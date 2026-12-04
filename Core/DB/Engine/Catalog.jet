@@ -534,7 +534,7 @@ find_function: fn(db: conn.Conn, name: [U8], n_arg: Int, enc: Int) -> conn.FuncD
     }
     if best >= 0 && db.m_db_flags & conn.DBFLAG_PREFER_BUILTIN == 0 {
         def: db.funcs[best]
-        return if def.has_sfunc || def.has_step { Val(def) } else { None }
+        return if def.has_sfunc || def.has_step { Val(def.copy()) } else { None }
     }
     guard: core.mem.__process_shared(init_builtin_funcs).guard_read()
     ^b_best: -1
@@ -549,12 +549,12 @@ find_function: fn(db: conn.Conn, name: [U8], n_arg: Int, enc: Int) -> conn.FuncD
         j = guard.value.next[j]
     }
     if b_best >= 0 {
-        def: guard.value.defs[b_best]
+        def: guard.value.defs[b_best].copy()
         return if def.has_sfunc || def.has_step { Val(def) } else { None }
     }
     if best < 0 { return None }
     def: db.funcs[best]
-    if def.has_sfunc || def.has_step { Val(def) } else { None }
+    if def.has_sfunc || def.has_step { Val(def.copy()) } else { None }
 }
 
 // sqlite3FindFunction with createFlag: the index in db.funcs of the
@@ -585,7 +585,7 @@ find_coll_seq: fn(db: ^conn.Conn, name: [U8], create: Bool) -> Int {
     id: conn.find_coll(db, name)
     if id >= 0 || !create { return id }
     new_id: db.colls.len()
-    db.colls.push(conn.CollSeq{name: name, enc: 0, id: new_id})
+    db.colls.push(conn.CollSeq{name: name.copy(), enc: 0, id: new_id})
     new_id
 }
 
@@ -667,10 +667,10 @@ locate_table: fn(p: ^cg.Parse, a: ^ast.AST, flags: Int, name: [U8], db_name: [U8
 // sqlite3LocateTableItem: FROM item `si`, within its schema when it has one.
 locate_table_item: fn(p: ^cg.Parse, a: ^ast.AST, flags: Int, si: Int) -[DB]> Int {
     item: a.items[si]
-    ^db_name: item.database
+    ^db_name: item.database.copy()
     if item.schema >= 0 {
         i_db: conn.schema_to_index(p.db, item.schema)
-        db_name = Val(p.db.dbs[i_db].name)
+        db_name = Val(p.db.dbs[i_db].name.copy())
     }
     locate_table(^p, ^a, flags, item.name ?? [U8]{}, db_name)
 }
@@ -720,19 +720,19 @@ column_expr: fn(db: conn.Conn, a: ast.AST, t: Int, col: Int) -> Int {
 
 // sqlite3ColumnSetColl.
 column_set_coll: fn(db: ^conn.Conn, t: Int, col: Int, coll: [U8]) {
-    db.tables[t].cols[col].coll = coll
+    db.tables[t].cols[col].coll = coll.copy()
     db.tables[t].cols[col].col_flags = db.tables[t].cols[col].col_flags | conn.COLFLAG_HASCOLL
 }
 
 // sqlite3ColumnColl: the collation name of a column, or None.
 column_coll: fn(col: conn.Column) -> [U8]? {
     if col.col_flags & conn.COLFLAG_HASCOLL == 0 { return None }
-    Val(col.coll)
+    Val(col.coll.copy())
 }
 
 // sqlite3ColumnType: the declared type of a column, or `dflt`.
 column_decl_type: fn(col: conn.Column, dflt: [U8]) -> [U8] {
-    if col.col_flags & conn.COLFLAG_HASTYPE != 0 { col.typ } else { dflt }
+    if col.col_flags & conn.COLFLAG_HASTYPE != 0 { col.typ.copy() } else { dflt.copy() }
 }
 
 // sqlite3PrimaryKeyIndex: the PRIMARY KEY index of table t, or -1.

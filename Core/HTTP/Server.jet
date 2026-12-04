@@ -434,7 +434,7 @@ priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler
 priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
     route_add(mux, method, pattern, handler, "", at)
     ^guard: mux.__state.guard_edit()
-    guard.value.admits.push(HTTPAdmitRow{method: method, pattern: pattern, cell: Shared{HTTPAdmitCell{check: admit.move(), spool: spool.move()}}})
+    guard.value.admits.push(HTTPAdmitRow{method: method.copy(), pattern: pattern.copy(), cell: Shared{HTTPAdmitCell{check: admit.move(), spool: spool.move()}}})
 }
 
 // A middleware layer: the first registered layer is the outermost.
@@ -457,7 +457,7 @@ priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [
         }
     }
     ^guard: mux.__state.guard_edit()
-    guard.value.routes.push(HTTPRoute{method: method, pattern: pattern, segments: segments, handler: handler, contract: contract, at: at})
+    guard.value.routes.push(HTTPRoute{method: method.copy(), pattern: pattern.copy(), segments: segments.copy(), handler: handler.copy(), contract: contract.copy(), at: at.copy()})
 }
 
 // A refused registration, reported at the registering call in the stop
@@ -731,14 +731,14 @@ priv drain_close: fn(state: Shared<HTTPServerState>, accepted: Int, overloaded: 
 // Whether the drain of `server` (None: a lone `serve_once` connection, which
 // no drain ends) ran out before this connection's handler returned.
 priv drain_ended: fn(server: Shared<HTTPServerState>?) -> Bool {
-    state: server ?? return false
+    state: server.copy() ?? return false
     guard: state.guard_read()
     guard.value.drained
 }
 
 priv server_report: fn(server: HTTPServer) -> HTTPShutdownReport {
     guard: server.__state.guard_read()
-    guard.value.report ?? HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0}
+    guard.value.report.copy() ?? HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0}
 }
 
 // The peer's address without its port: what the per-peer limit counts.
@@ -883,7 +883,7 @@ priv accept_transient: fn(error: NetError) -> Bool {
 }
 
 priv accept_transient_code: fn(os_code: Int?) -> Bool {
-    code: os_code ?? return false
+    code: os_code.copy() ?? return false
     code == 12 || code == 23 || code == 24 || code == 71 || code == 105
 }
 
@@ -1004,9 +1004,9 @@ priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls: HTTPServerTLS?, dea
     HTTPServer{
         __state: Shared{HTTPServerState{phase: 0, stopping: false, report: None}},
         __listener: Shared{[TCPListener]{listener}},
-        __mux: mux,
-        __deadline: deadline,
-        __tls: tls,
+        __mux: mux.copy(),
+        __deadline: deadline.copy(),
+        __tls: tls.copy(),
         __done: pair.sender,
         __finished: pair.receiver,
     }
@@ -1014,7 +1014,7 @@ priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls: HTTPServerTLS?, dea
 
 // `app.static_files(prefix, root)`: GET `{prefix}/*` answers from `root`.
 priv mount_static_files: fn(mux: HTTPMux, prefix: String, root: String, index: Bool?, dotfiles: Bool?, follow_links: Bool?, at: SourceLocation) {
-    mount: HTTPStaticMount{root: root, index: index ?? true, dotfiles: dotfiles ?? false, follow_links: follow_links ?? false}
+    mount: HTTPStaticMount{root: root.copy(), index: index.copy() ?? true, dotfiles: dotfiles.copy() ?? false, follow_links: follow_links.copy() ?? false}
     base: trim_trailing_slashes(prefix)
     route_add(mux, "GET", "{base}/*jet_static_path", __handler(fn(request: HTTPRequest) { Ok(static_serve(mount, request)) }), "", at)
 }
@@ -1064,7 +1064,7 @@ static_file_range: fn(request: HTTPRequest, path: String, content_type: String) 
 }
 
 tls: fn(cert: String, key: String) -> HTTPServerTLS {
-    HTTPServerTLS{cert_pem: cert, key_pem: key, __ops: Shared{HTTPTLSOps{check: tls_check, accept: tls_accept}}}
+    HTTPServerTLS{cert_pem: cert.copy(), key_pem: key.copy(), __ops: Shared{HTTPTLSOps{check: tls_check, accept: tls_accept}}}
 }
 
 priv tls_check: fn(cert_pem: String, key_pem: String) -[]> String {
@@ -1118,7 +1118,7 @@ sse: fn(body: String) -> HTTPResponse {
 
 cors_policy: fn(origins: HTTPCorsOrigins | [String], methods: [String]{[String]{}}, headers: [String]{[String]{}}, credentials: Bool{false}, max_age: Int{86400}) -> HTTPCorsPolicy HTTPError! {
     selected: if origins == {
-        .M__String_(names) -> HTTPCorsOrigins.List(names)
+        .M__String_(names) -> HTTPCorsOrigins.List(names.copy())
         .HTTPCorsOrigins(value) -> value
     }
     if credentials && selected == .Any {
@@ -1141,7 +1141,7 @@ access_log: fn(request: HTTPRequest, status: Int) -[Net]> String {
 priv access_log_template: fn(request: HTTPRequest) -> String? { request.__route_template.copy() }
 
 priv access_log_parts: fn(method: String, path: String, template: String?, status: Int) -> String {
-    route: template ?? access_log_path(path)
+    route: template.copy() ?? access_log_path(path)
     "{method} {route} {status}"
 }
 
@@ -1391,15 +1391,15 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
         }
         ^allowed: empty_response(204)
         allowed.headers = http.headers_set(allowed.headers, "Allow", allow_value(everything))
-        return HTTPPick{answer: Val(allowed), index: -1, request: request, routes: routes}
+        return HTTPPick{answer: Val(allowed), index: -1, request: request.copy(), routes: routes}
     }
-    segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request, routes: routes}
+    segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request.copy(), routes: routes}
     ^best: -1
     ^matched: [String]{}
     loop index in 0..<routes.len() {
         route: routes[index]
         if !route_matches(route.segments, segments) { skip }
-        if !list_contains(matched, route.method) { matched.push(route.method) }
+        if !list_contains(matched, route.method) { matched.push(route.method.copy()) }
         if route.method != request.method && !(request.method == "HEAD" && route.method == "GET") {
             skip
         }
@@ -1407,15 +1407,15 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
     }
     if best < 0 {
         if matched.len() == 0 {
-            return HTTPPick{answer: Val(status_page(404)), index: -1, request: request, routes: routes}
+            return HTTPPick{answer: Val(status_page(404)), index: -1, request: request.copy(), routes: routes}
         }
         ^refused: status_page(405)
         refused.headers = http.headers_set(refused.headers, "Allow", allow_value(matched))
-        return HTTPPick{answer: Val(refused), index: -1, request: request, routes: routes}
+        return HTTPPick{answer: Val(refused), index: -1, request: request.copy(), routes: routes}
     }
     ^routed: request.copy()
     routed.__params = route_params(routes[best].segments, segments)
-    routed.__route_template = Val(routes[best].pattern)
+    routed.__route_template = Val(routes[best].pattern.copy())
     HTTPPick{answer: None, index: best, request: routed, routes: routes}
 }
 
@@ -1447,7 +1447,7 @@ priv sorted_text: fn(values: [String]) -> [String] {
         ^rebuilt: [String]{}
         loop i in 0..<out.len() {
             if i == at { rebuilt.push(value.copy()) }
-            rebuilt.push(out[i])
+            rebuilt.push(out[i].copy())
         }
         if at == out.len() { rebuilt.push(value.copy()) }
         out = rebuilt
@@ -1502,7 +1502,7 @@ priv comma_items: fn(list: String) -> [String] {
 // `*name` catch-all.
 
 priv route_problem: fn(problem: String) -> HTTPParsedRoute {
-    HTTPParsedRoute{segments: [HTTPSegment]{}, problem: problem}
+    HTTPParsedRoute{segments: [HTTPSegment]{}, problem: problem.copy()}
 }
 
 // What a pattern the route grammar refused gets wrong.
@@ -1677,7 +1677,7 @@ priv route_openapi_path: fn(segments: [HTTPSegment]) -> String {
 // (jet_http_mux_register): a handler contract (`"pattern":""` or `"method":""`)
 // gets the route's method, pattern, path inputs, and provenance here.
 priv route_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String, at: SourceLocation) -> String {
-    completed: if contract.contains("\"pattern\":\"\"") || contract.contains("\"method\":\"\"") { route_complete_contract(method, pattern, segments, contract, at) } else { contract }
+    completed: if contract.contains("\"pattern\":\"\"") || contract.contains("\"method\":\"\"") { route_complete_contract(method, pattern, segments, contract, at) } else { contract.copy() }
     route_require_contract(method, pattern, completed, at)
     completed
 }
@@ -1723,7 +1723,7 @@ priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String
         if made.callee == "fn:core.http.server.response" {
             responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{{\"type\":\"string\"}},\"content_type\":null}}")
         } else if made.callee == "fn:core.http.server.json" {
-            body_ty: if made.type_args.len() > 0 { made.type_args[0] } else { made.args[1].type }
+            body_ty: if made.type_args.len() > 0 { made.type_args[0].copy() } else { made.args[1].type.copy() }
             schema: route_type_schema(body_ty, schema_entries) ?? skip
             responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{schema},\"content_type\":\"application/json\"}}")
         }
@@ -1733,7 +1733,7 @@ priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String
 
 priv route_binding_type: fn(ty: Type, name: String) -> Type? {
     loop binding in ty.generic_bindings {
-        if binding.name == name { return Val(binding.type) }
+        if binding.name == name { return Val(binding.type.copy()) }
     }
     None
 }
@@ -1804,7 +1804,7 @@ priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> St
 
 priv contract_member: fn(fields: [{key: String, value: Dyn}], name: String) -> Dyn? {
     loop pair in fields {
-        if pair.key == name { return Val(pair.value) }
+        if pair.key == name { return Val(pair.value.copy()) }
     }
     None
 }
@@ -2009,10 +2009,10 @@ priv route_params: fn(pattern: [HTTPSegment], path: [String]) -> [Header] {
     loop i in 0..<pattern.len() {
         if pattern[i] == {
             .Static(_) -> {}
-            .Param(name) -> { out.push(Header{name: name, value: path[i]}) }
+            .Param(name) -> { out.push(Header{name: name, value: path[i].copy()}) }
             .CatchAll(name) -> {
                 ^rest: ""
-                loop j in i..<path.len() { rest = if j == i { path[j] } else { "{rest}/{path[j]}" } }
+                loop j in i..<path.len() { rest = if j == i { path[j].copy() } else { "{rest}/{path[j]}" } }
                 out.push(Header{name: name, value: rest})
             }
         }
@@ -2256,7 +2256,7 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
 // and a 503 for any other request on a `refusing` connection. None: the mux
 // answers. A lone `serve_once` connection (no `server`) has neither.
 priv server_answer: fn(server: Shared<HTTPServerState>?, mux: HTTPMux, request: HTTPRequest, refusing: Bool) -> HTTPResponse? {
-    state: server ?? return None
+    state: server.copy() ?? return None
     if request.method == "GET" && request.path == C_READY_PATH && mux_pick(mux, request).answer == .Val(_) {
         readiness: server_readiness(state)
         status: if readiness == .Ready { 200 } else { 503 }
@@ -2667,7 +2667,7 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
     loop value in http.headers_all(reply.headers, "connection") {
         loop name in comma_items(value) { skipped.push(http.ascii_lower(name)) }
     }
-    trailer_fields: reply.__trailers ?? http.headers()
+    trailer_fields: reply.__trailers.copy() ?? http.headers()
     ^trailer_names: [String]{}
     ^trailer_lowers: [String]{}
     loop field in trailer_fields.fields {
@@ -2844,7 +2844,7 @@ priv static_hashed_name: fn(relative: String, hash: String) -> String? {
 // The hashed name of the file `relative` names under `root` (no dot-files,
 // no links, nothing outside the root), or None when there is no such file.
 priv static_hashed: fn(root: String, relative: String) -[FS.Read]> String? {
-    mount: HTTPStaticMount{root: root, index: false, dotfiles: false, follow_links: false}
+    mount: HTTPStaticMount{root: root.copy(), index: false, dotfiles: false, follow_links: false}
     target: static_target(mount, relative) ?? return None
     bytes: core.files.read_bytes(target.path) !! return None
     static_hashed_name(relative, static_hash(bytes))

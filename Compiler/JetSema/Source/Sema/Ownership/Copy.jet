@@ -629,7 +629,14 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
             err_facts: sema_copy_type_facts(^type_delta, err, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(false, ok_facts.cloneable && err_facts.cloneable, ok_facts.heap || err_facts.heap, ok_facts.observable_clock || err_facts.observable_clock, false, ok_facts.dynamic_loan || err_facts.dynamic_loan, ok_facts.complete && err_facts.complete), ok_facts.holds_resource || err_facts.holds_resource)
         }
-        .Fn(_, _, _, _, _, _) -> sema_copy_type_facts_known(false, false, false, false, false, false, true)
+        // A plain function type promises its copy, which copies each capture
+        // under its own law (spec: "Copying a function value copies its
+        // captures"); a `#Once` value never copies, and `Unique<fn>` refuses
+        // through its own nominal row.
+        .Fn(_, _, _, _, metadata, _) -> {
+            once: if metadata == .Val(call) { call.once } else { false }
+            sema_copy_type_facts_known(false, !once, false, false, false, false, true)
+        }
         .TraitObject(_) -> sema_copy_type_facts_known(false, false, true, false, false, false, true)
         .Tuple(fields) -> {
             ^copyable: true
@@ -745,6 +752,9 @@ sema_copy_named_facts: fn(type_delta: ^[InternerDelta],
         name == "Range" -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
         name == "Unit" -> sema_copy_type_facts_known(true, true, false, false, false, false, true)
         sema_copy_named_is_core(name) -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
+        // A handle registered with `clone` (`Authority`) copies through its
+        // `jet_rt_handle_clone_<runtime>` routine.
+        ir_runtime_handle_row(name) != None -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
         // A compiler value is one word naming it in the evaluator's host
         // table; a copy copies that word.
         ir_host_value_name(name) -> sema_copy_type_facts_known(false, true, false, false, false, false, true)

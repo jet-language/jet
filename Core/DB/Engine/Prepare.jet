@@ -52,6 +52,7 @@ use {
     upd: __core_db_update
     bld: __core_db_build
     func: __core_db_func
+    mem: core.mem
 }
 
 // SQLITE_MAX_PREPARE_RETRY (sqliteInt.h).
@@ -155,23 +156,9 @@ db_set_property: fn(db: ^conn.Conn, i_db: Int, prop: Int) {
 
 // Move the Parse out of `p`, leaving an empty one, for a builder to own.
 take_parse: fn(p: ^cg.Parse) -> cg.Parse {
-    out: cg.Parse{
-        db: cg.take_conn(^p.db),
-        up: EngineGen{unused: 0},
-        f: p.f,
-        outer: p.outer,
-        walks: p.walks,
-        ncs: p.ncs,
-        aggs: p.aggs,
-        idx_exprs: p.idx_exprs,
-        aincs: p.aincs,
-        trigger_prgs: p.trigger_prgs,
-        returnings: p.returnings,
-        renames: p.renames,
-        wfuncs: p.wfuncs,
-        reprepare_vars: p.reprepare_vars,
-    }
-    p = cg.parse_new(conn.conn_new(), EngineGen{unused: 0})
+    fresh: cg.parse_new(conn.conn_new(), EngineGen{unused: 0})
+    ^out: mem.replace(^p, ^^fresh)
+    out.up = EngineGen{unused: 0}
     out
 }
 
@@ -235,7 +222,7 @@ finish_coding: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> {
         ^names: [[U8]?]{}
         loop _ in 0..<a.ctx.nvar { names.push(None) }
         loop x in a.ctx.vlist {
-            if x.num >= 1 && x.num <= names.len() { names[x.num - 1] = Val(x.name) }
+            if x.num >= 1 && x.num <= names.len() { names[x.num - 1] = Val(x.name.copy()) }
         }
         p.f.v.var_names = names
         a.ctx.rc = base.DONE
@@ -474,7 +461,7 @@ EngineGen: struct {
             if code != conn.AUTH_READ && code != conn.AUTH_INSERT && code != conn.AUTH_UPDATE && code != conn.AUTH_DELETE {
                 return base.OK
             }
-            name: arg1 ?? return base.OK
+            name: arg1.copy() ?? return base.OK
             t: conn.find_table(p.db, name, arg3)
             if t < 0 { return base.OK }
             loop held in p.db.auth_tables {
@@ -536,24 +523,24 @@ EngineGen: struct {
             p = b.p
             run_parser_cleanup(^p, ^a)
             p.db.m_db_flags = saved_flags
-            a.ctx.sql = s_sql
+            a.ctx.sql = s_sql.copy()
             a.ctx.tail = s_tail
             a.ctx.last_token = s_last
             a.ctx.nvar = s_nvar
-            a.ctx.vlist = s_vlist
+            a.ctx.vlist = s_vlist.copy()
             a.ctx.explain = s_explain
             a.ctx.parse_mode = s_mode
             a.ctx.reprepare = s_reprepare
             a.ctx.cur_with = s_with
-            p.reprepare_vars = s_vars
+            p.reprepare_vars = s_vars.copy()
             p.f.i_pk_sort_order = s_pk_sort
-            p.f.vtab_lock = s_vtab_lock
+            p.f.vtab_lock = s_vtab_lock.copy()
             p.f.n_height = s_height
             p.f.addr_explain = s_explain_addr
             p.f.new_table = s_table
             p.f.new_index = s_index
             p.f.new_trigger = s_trigger
-            p.f.auth_context = s_auth
+            p.f.auth_context = s_auth.copy()
             p.f.s_arg = s_arg
             p.f.rename = s_rename
             a.ctx.nested -= 1
@@ -773,7 +760,7 @@ corrupt_schema: fn(db: conn.Conn, data: ^InitData, obj_type: [U8]?, obj_name: [U
         data.err = Val("error in {ast.text(obj_type ?? [U8]{})} {ast.text(obj_name ?? [U8]{})} after {alter}: {ast.text(extra ?? [U8]{})}".bytes())
         data.rc = base.ERROR
     } else if db.flags & btree.SQLITE_WRITE_SCHEMA != 0 { data.rc = base.CORRUPT } else {
-        obj: obj_name ?? "?".bytes()
+        obj: obj_name.copy() ?? "?".bytes()
         ^z: "malformed database schema ({ast.text(obj)})"
         if extra == .Val(x) && x.len() > 0 { z = "{z} - {ast.text(x)}" }
         data.err = Val(z.bytes())
@@ -794,7 +781,7 @@ init_callback: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, data: ^InitDa
         corrupt_schema(db, ^data, argv[0], argv[1], None)
         return 1
     }
-    sql: argv[4] ?? [U8]{}
+    sql: argv[4].copy() ?? [U8]{}
     if argv[3] == None { corrupt_schema(db, ^data, argv[0], argv[1], None) } else if argv[4] != None && sql.len() >= 2 && init_lower(Int{sql[0]}) == 99 && init_lower(Int{sql[1]}) == 114 {
         // A CREATE TABLE, INDEX or VIEW: with db->init.busy set, the parser
         // builds the schema object and generates no code.
@@ -930,7 +917,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
     ^ignored: [U8]?{None}
     ^rc: exec_in<H>(^h, ^db, ^a, sql, true, ^data, ^ignored)
     db.has_auth = saved_auth
-    if data.err != None { err = data.err }
+    if data.err != None { err = data.err.copy() }
     if rc == base.OK { rc = data.rc }
     if rc == base.OK { _: h.load_analysis(^db, i_db) }
     if db.malloc_failed {
@@ -1011,7 +998,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
     saved_limits: a.limits
     saved_opt: a.opt_flags
     ^p: cg.parse_new(cg.take_conn(^db), EngineGen{unused: 0})
-    if rep == .Val(r) { p.reprepare_vars = r.vars }
+    if rep == .Val(r) { p.reprepare_vars = r.vars.copy() }
     if p.db.malloc_failed {
         p.db.err_code = base.NOMEM
         out.rc = base.NOMEM
@@ -1079,11 +1066,11 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
         error_clear(^p.db)
     }
     db = cg.take_conn(^p.db)
-    a.ctx = saved_ctx
+    a.ctx = saved_ctx.copy()
     a.init_busy = saved_busy
     a.suppress_err = saved_suppress
     a.err_offset = saved_offset
-    a.limits = saved_limits
+    a.limits = saved_limits.copy()
     a.opt_flags = saved_opt
     out
 }
@@ -1123,7 +1110,7 @@ lock_and_prepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql: [U8],
 // expiry mask, flags and counters, and v's bound values move to it.
 reprepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int {
     ^a: cg.take_ast(^db)
-    r: lock_and_prepare<H>(^h, ^db, ^a, v.sql, -1, v.prep_flags, Val(PrepareFrom{explain: v.explain, vars: v.vars}))
+    r: lock_and_prepare<H>(^h, ^db, ^a, v.sql, -1, v.prep_flags, Val(PrepareFrom{explain: v.explain, vars: v.vars.copy()}))
     db.ast = a
     if r.rc != base.OK {
         if r.rc == base.NOMEM { aux.oom_fault(^db) }
@@ -1148,7 +1135,7 @@ reprepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int {
     // sqlite3TransferBindings(pNew, p).
     n: if old.n_var < v.n_var { old.n_var } else { v.n_var }
     loop i in 0..<n {
-        v.vars[i] = old.vars[i]
+        v.vars[i] = old.vars[i].copy()
         old.vars[i] = base.mem_null()
     }
     aux.reset_step_result(^old)
@@ -1408,7 +1395,7 @@ prepare_tables: fn(db: ^conn.Conn, sql: [U8], flags: Int) -[DB]> {rc: Int, stmt:
     db.has_auth = false
     tables: db.auth_tables
     db.auth_tables = [[U8]]{}
-    {rc: r.rc, stmt: r.stmt, tail: r.tail, tables: tables}
+    {rc: r.rc, stmt: r.stmt, tail: r.tail, tables: tables.copy()}
 }
 
 // sqlite3_step.

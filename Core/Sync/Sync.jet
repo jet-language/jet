@@ -137,7 +137,7 @@ text_edit: fn(doc: SyncText, replica: String, index: Int, delete_count: Int, val
 text_merge: fn(left: SyncText, right: SyncText) -> SyncText {
     if !left.valid || !right.valid { return invalid_text() }
     ^merged: [String:SyncTextAtom]{}
-    sides: [[SyncTextAtom]]{left.atoms, right.atoms}
+    sides: [[SyncTextAtom]]{left.atoms.copy(), right.atoms.copy()}
     loop side in sides {
         loop atom in side {
             if !valid_token(atom.replica) || atom.counter <= 0 || scalars(atom.scalar).len() != 1 {
@@ -179,7 +179,7 @@ text_metadata: fn(doc: SyncText) -> String {
     ^clocks: [String:Int]{}
     loop atom in doc.atoms {
         seen: clocks.get(atom.replica) ?? 0
-        if atom.counter > seen { _: clocks.add(atom.replica, atom.counter) }
+        if atom.counter > seen { _: clocks.add(atom.replica.copy(), atom.counter) }
     }
     ^replicas: [String]{}
     loop replica in clocks.keys() { replicas.push(replica) }
@@ -214,7 +214,7 @@ counter_inc: fn(counter: SyncCounter, replica: String, delta: Int) -> SyncCounte
         if count.negative > MAX_INT + delta { return invalid_counter() }
         count.negative -= delta
     }
-    ^counts: counter.counts
+    ^counts: counter.counts.copy()
     _: counts.add(replica.copy(), count)
     updated: SyncCounter{counts: counts, valid: true}
     if counter_total(updated) == .None { return invalid_counter() }
@@ -224,7 +224,7 @@ counter_inc: fn(counter: SyncCounter, replica: String, delta: Int) -> SyncCounte
 counter_merge: fn(left: SyncCounter, right: SyncCounter) -> SyncCounter {
     if !left.valid || !right.valid { return invalid_counter() }
     ^counts: [String:CounterCount]{}
-    sides: [[String:CounterCount]]{left.counts, right.counts}
+    sides: [[String:CounterCount]]{left.counts.copy(), right.counts.copy()}
     loop side in sides {
         loop replica in side.keys() {
             incoming: side.get(replica) ?? return invalid_counter()
@@ -256,7 +256,7 @@ map_new: fn() -> SyncMap { SyncMap{entries: [String:LWW]{}, valid: true} }
 // write after a remote observation never loses to that older value.
 map_set: fn(map: SyncMap, key: String, value: String) -> SyncMap {
     if !map.valid || !valid_token(key) || value.len() > MAX_TEXT { return map.copy() }
-    write_entry(map, key, LWW{value: value, clock: 0, writer: "local", deleted: false})
+    write_entry(map, key, LWW{value: value.copy(), clock: 0, writer: "local", deleted: false})
 }
 
 // Delete by writing a tombstone at the next clock.
@@ -278,7 +278,7 @@ map_get: fn(map: SyncMap, key: String) -> String? {
 map_merge: fn(left: SyncMap, right: SyncMap) -> SyncMap {
     if !left.valid || !right.valid { return invalid_map() }
     ^entries: [String:LWW]{}
-    sides: [[String:LWW]]{left.entries, right.entries}
+    sides: [[String:LWW]]{left.entries.copy(), right.entries.copy()}
     loop side in sides {
         loop key in side.keys() {
             incoming: side.get(key) ?? return invalid_map()
@@ -330,13 +330,13 @@ list_push: fn(list: SyncList, replica: String, value: String) -> SyncList {
         if item.replica == replica && item.value == value { return list.copy() }
     }
     if list.items.len() >= MAX_ENTRIES { return invalid_list() }
-    SyncList{items: insert_item(list.items, RGAItem{replica: replica, value: value}), valid: true}
+    SyncList{items: insert_item(list.items, RGAItem{replica: replica.copy(), value: value.copy()}), valid: true}
 }
 
 list_merge: fn(left: SyncList, right: SyncList) -> SyncList {
     if !left.valid || !right.valid { return invalid_list() }
     ^items: [RGAItem]{}
-    sides: [[RGAItem]]{left.items, right.items}
+    sides: [[RGAItem]]{left.items.copy(), right.items.copy()}
     loop side in sides {
         loop item in side {
             if !valid_token(item.replica) || item.value.len() > MAX_TEXT { return invalid_list() }
@@ -465,8 +465,8 @@ priv write_entry: fn(map: SyncMap, key: String, entry: LWW) -> SyncMap {
     }
     if clock >= MAX_INT { return invalid_map() }
     if map.entries.get(key) == .None && map.entries.len() >= MAX_ENTRIES { return invalid_map() }
-    ^entries: map.entries
-    _: entries.add(key.copy(), LWW{value: entry.value, clock: clock + 1, writer: entry.writer, deleted: entry.deleted})
+    ^entries: map.entries.copy()
+    _: entries.add(key.copy(), LWW{value: entry.value.copy(), clock: clock + 1, writer: entry.writer.copy(), deleted: entry.deleted})
     SyncMap{entries: entries, valid: true}
 }
 
@@ -557,7 +557,7 @@ priv mark_deleted: fn(doc: SyncText, indices: [Int]) -> SyncText {
     loop index in 0..<doc.atoms.len() {
         atom: doc.atoms[index]
         if marked.get(index) == .None { atoms.push(atom.copy()) } else {
-            atoms.push(SyncTextAtom{replica: atom.replica, counter: atom.counter, after: atom.after, scalar: atom.scalar, deleted: true})
+            atoms.push(SyncTextAtom{replica: atom.replica.copy(), counter: atom.counter, after: atom.after.copy(), scalar: atom.scalar.copy(), deleted: true})
         }
     }
     SyncText{atoms: atoms, valid: doc.valid}
@@ -566,12 +566,12 @@ priv mark_deleted: fn(doc: SyncText, indices: [Int]) -> SyncText {
 // Write `inserted` as a chain of atoms after `anchor`, each with its own
 // identity so a later insert can land between any two characters.
 priv insert_after: fn(doc: SyncText, replica: String, anchor: String, inserted: [String]) -> SyncText {
-    ^atoms: doc.atoms
+    ^atoms: doc.atoms.copy()
     ^after: anchor
     ^clock: text_clock(doc)
     loop scalar in inserted {
         clock += 1
-        atoms.push(SyncTextAtom{replica: replica, counter: clock, after: after, scalar: scalar, deleted: false})
+        atoms.push(SyncTextAtom{replica: replica.copy(), counter: clock, after: after, scalar: scalar.copy(), deleted: false})
         after = atom_id(replica, clock)
     }
     SyncText{atoms: atoms, valid: doc.valid}

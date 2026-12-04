@@ -49,6 +49,7 @@ use {
     asn1: __core_crypto_asn1
     pem: __core_crypto_pem
     pkparse: __core_crypto_pkparse
+    mem: core.mem
     core.encoding.[Dyn]
     core.crypto.[Secret, X25519SecretKey, X25519PublicKey, SigningKey, Hasher, Sealed, WrappedKey, Digest256]
 }
@@ -643,13 +644,13 @@ ssl_set_hs_psk: fn(ssl: ^ssldefs.SSLContext, psk: [U8]) ssldefs.SSLError! {
 ssl_get_psk: fn(ssl: ssldefs.SSLContext) -> [U8] ssldefs.SSLError! {
     if ssl.handshake.psk == {
         .Val(k) -> {
-            if k.len() > 0 { return Ok(k) }
+            if k.len() > 0 { return Ok(k.copy()) }
         }
         None -> {}
     }
     if ssl.conf.psk == {
         .Val(k) -> {
-            if k.len() > 0 { return Ok(k) }
+            if k.len() > 0 { return Ok(k.copy()) }
         }
         None -> {}
     }
@@ -805,7 +806,7 @@ ssl_has_set_hostname_been_called: fn(ssl: ssldefs.SSLContext) -> Bool {
 /// (mbedtls_ssl_get_hostname_pointer).
 ssl_get_hostname_pointer: fn(ssl: ssldefs.SSLContext) -> String? {
     if ssl.hostname_skip_cn { return None }
-    ssl.hostname
+    ssl.hostname.copy()
 }
 
 /// The server's name, for SNI and to check its certificate against;
@@ -817,7 +818,7 @@ ssl_set_hostname: fn(ssl: ^ssldefs.SSLContext, hostname: String?) ssldefs.SSLErr
         }
         None -> {}
     }
-    ssl.hostname = hostname
+    ssl.hostname = hostname.copy()
     ssl.hostname_skip_cn = hostname == None
 }
 
@@ -1079,7 +1080,7 @@ ssl_sig_from_pk: fn(key: pk.PKContext) -> Int {
 
 /// mbedtls_ssl_sig_from_pk_alg.
 ssl_sig_from_pk_alg: fn(kind: oids.PKType?) -> Int {
-    t: kind ?? return ssldefs.SSL_SIG_ANON
+    t: kind.copy() ?? return ssldefs.SSL_SIG_ANON
     if t == {
         .RSA -> ssldefs.SSL_SIG_RSA
         .ECDSA | .ECKey -> ssldefs.SSL_SIG_ECDSA
@@ -1109,7 +1110,7 @@ ssl_md_alg_from_hash: fn(hash: Int) -> hashes.Md? {
 
 /// The TLS 1.2 hash byte of a digest (mbedtls_ssl_hash_from_md_alg).
 ssl_hash_from_md_alg: fn(md: hashes.Md?) -> Int {
-    m: md ?? return ssldefs.SSL_HASH_NONE
+    m: md.copy() ?? return ssldefs.SSL_HASH_NONE
     if m == {
         .MD5 -> ssldefs.SSL_HASH_MD5
         .SHA1 -> ssldefs.SSL_HASH_SHA1
@@ -1122,7 +1123,7 @@ ssl_hash_from_md_alg: fn(md: hashes.Md?) -> Int {
 }
 
 /// The configured groups (mbedtls_ssl_get_groups).
-ssl_get_groups: fn(ssl: ssldefs.SSLContext) -> [Int] { ssl.conf.group_list }
+ssl_get_groups: fn(ssl: ssldefs.SSLContext) -> [Int] { ssl.conf.group_list.copy() }
 
 /// Whether a group the peer proposed is configured
 /// (mbedtls_ssl_check_curve_tls_id, true where C returns 0).
@@ -1211,7 +1212,7 @@ ssl_named_group_is_supported: fn(g: Int) -> Bool {
 }
 
 /// The configured signature algorithms (mbedtls_ssl_get_sig_algs).
-ssl_get_sig_algs: fn(ssl: ssldefs.SSLContext) -> [Int] { ssl.conf.sig_algs }
+ssl_get_sig_algs: fn(ssl: ssldefs.SSLContext) -> [Int] { ssl.conf.sig_algs.copy() }
 
 /// Whether the peer offered a signature algorithm
 /// (mbedtls_ssl_sig_alg_is_received).
@@ -1671,7 +1672,7 @@ ssl_compute_master: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
         return
     }
     ^lbl: "master secret".bytes()
-    ^seed: ssl.handshake.randbytes
+    ^seed: ssl.handshake.randbytes.copy()
     if ssl.handshake.extended_ms == ssldefs.SSL_EXTENDED_MS_ENABLED {
         lbl = "extended master secret".bytes()
         seed = ssl_calc_verify(ssl) !! return Err(err)
@@ -1749,8 +1750,8 @@ ssl_tls12_populate_transform: fn(ssl: ^ssldefs.SSLContext, tix: Int, ciphersuite
     ssl.tpool[tix].taglen = taglen
     info: suites.ssl_ciphersuite_cipher_info(cs) ?? return Err(.BadInputData)
     if ssl.handshake.cid_in_use == ssldefs.SSL_CID_ENABLED {
-        ssl.tpool[tix].in_cid = ssl.own_cid
-        ssl.tpool[tix].out_cid = ssl.handshake.peer_cid
+        ssl.tpool[tix].in_cid = ssl.own_cid.copy()
+        ssl.tpool[tix].out_cid = ssl.handshake.peer_cid.copy()
     }
     ^keyblk: ssl_tls_prf_generic(prf_md, master, "key expansion".bytes(), randbytes, 256)
     keylen: info.key_bits /% 8
@@ -1812,7 +1813,7 @@ ssl_tls12_populate_transform: fn(ssl: ^ssldefs.SSLContext, tix: Int, ciphersuite
     if ssl.f_export_keys == {
         .Val(cb) -> {
             call: cb.call
-            ^_: call(ssldefs.SSLExportedKey{ktype: ssldefs.SSL_KEY_EXPORT_TLS12_MASTER_SECRET, secret: master, client_random: ssldefs.ssl_bytes_of(randbytes, 32, 32), server_random: ssldefs.ssl_bytes_of(randbytes, 0, 32), tls_prf_type: ssl_tls_prf_get_type(Val(prf_md))})
+            ^_: call(ssldefs.SSLExportedKey{ktype: ssldefs.SSL_KEY_EXPORT_TLS12_MASTER_SECRET, secret: master.copy(), client_random: ssldefs.ssl_bytes_of(randbytes, 32, 32), server_random: ssldefs.ssl_bytes_of(randbytes, 0, 32), tls_prf_type: ssl_tls_prf_get_type(Val(prf_md))})
         }
         None -> {}
     }
@@ -2279,7 +2280,7 @@ ssl_tls12_get_preferred_hash_for_sig_alg: fn(ssl: ssldefs.SSLContext, sig_alg: I
 /// a PSK one only with a PSK (mbedtls_ssl_validate_ciphersuite, true where
 /// C returns 0).
 ssl_validate_ciphersuite: fn(ssl: ssldefs.SSLContext, suite_info: suites.SSLCiphersuite?, min_tls_version: Int, max_tls_version: Int) -> Bool {
-    cs: suite_info ?? return false
+    cs: suite_info.copy() ?? return false
     if cs.min_tls_version > max_tls_version || cs.max_tls_version < min_tls_version { return false }
     if suites.ssl_ciphersuite_uses_psk(cs) && !ssl_conf_has_static_psk(ssl.conf) { return false }
     true
@@ -2410,7 +2411,7 @@ ssl_parse_alpn_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.SSL
             protocol_name_len: ssldefs.ssl_u8(ssl.in_buf, q)
             q += 1
             if protocol_name_len == alpn_bytes.len() && ssldefs.ssl_range_eq(ssl.in_buf, q, alpn_bytes, 0, protocol_name_len) {
-                ssl.alpn_chosen = Val(alpn)
+                ssl.alpn_chosen = Val(alpn.copy())
                 return
             }
             q += protocol_name_len
@@ -2447,7 +2448,7 @@ ssl_session_set_hostname: fn(session: ^ssldefs.SSLSession, hostname: String?) ss
         }
         None -> {}
     }
-    session.hostname = hostname
+    session.hostname = hostname.copy()
 }
 
 // ---------------------------------------------------------------------------
@@ -2582,11 +2583,6 @@ ssl_verify_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, authmode: Int, chai
         ssl.spool[sn].verify_result = 0
         return
     }
-    ^vrfy: ssl.conf.f_vrfy
-    if ssl.f_vrfy == {
-        .Val(_) -> { vrfy = ssl.f_vrfy }
-        None -> {}
-    }
     // get_hostname_for_verification.
     if !ssl_has_set_hostname_been_called(ssl) && ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT && ssl.conf.authmode == ssldefs.SSL_VERIFY_REQUIRED {
         return Err(.CertificateVerificationWithoutHostname)
@@ -2595,10 +2591,17 @@ ssl_verify_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, authmode: Int, chai
     have_ca_chain: ssl.handshake.sni_ca_chain != None || ssl.conf.ca_chain != None
     ^failed: false
     ^reason: ssldefs.SSLError.InternalError
-    if ssl_verify_chain(^ssl, ^chain, cn, vrfy) == {
+    // The context's own callback, else the configuration's. A callback has
+    // one owner, so it leaves its field for the check and goes back after.
+    from_context: ssl.f_vrfy != None
+    empty: x509crt.X509VerifyCallback?{None}
+    vrfy: if from_context { mem.replace(^ssl.f_vrfy, ^^empty) } else { mem.replace(^ssl.conf.f_vrfy, ^^empty) }
+    verdict: ssl_verify_chain(^ssl, ^chain, cn, vrfy)
+    if from_context { ssl.f_vrfy = vrfy.move() } else { ssl.conf.f_vrfy = vrfy.move() }
+    if verdict == {
         .Val(e) -> {
             failed = true
-            reason = ssldefs.SSLError.X509(e)
+            reason = ssldefs.SSLError.X509(e.copy())
             // C's flags: those of the failed check, all set for any other error.
             if e == {
                 .CertVerifyFailed(f) -> ssl.spool[sn].verify_result = f
@@ -2762,7 +2765,7 @@ VecTally: struct {
 }
 
 vec_tally: fn(what: String) -> VecTally {
-    VecTally{what: what, pass: 0, fail: 0, lenient: 0, failures: [String]{}}
+    VecTally{what: what.copy(), pass: 0, fail: 0, lenient: 0, failures: [String]{}}
 }
 
 vec_check: fn(t: ^VecTally, ok: Bool, record: String) {
@@ -2776,7 +2779,7 @@ vec_check: fn(t: ^VecTally, ok: Bool, record: String) {
 
 /// `got` holds exactly `want`.
 vec_is: fn(got: [U8]?, want: [U8]) -> Bool {
-    g: got ?? return false
+    g: got.copy() ?? return false
     g == want
 }
 
@@ -2793,7 +2796,7 @@ vec_assert: fn(t: VecTally) {
 /// `e = 7485b`, so an odd-length value takes one back.
 vec_hex: fn(text: String) -> [U8] {
     digits: text.trim()
-    even: if digits.len() %% 2 == 1 { "0{digits}" } else { digits }
+    even: if digits.len() %% 2 == 1 { "0{digits}" } else { digits.copy() }
     core.encoding.hex_to_bytes(even) !! panic("bad hex `{text}`")
 }
 
@@ -2860,7 +2863,7 @@ vec_nist: fn(file: String) -[FS.Read]> [VecRecord] {
             skip
         }
         // `Name = value`, the value possibly empty.
-        if line.split_once("=") == {
+        if line.copy().split_once("=") == {
             .Val(parts) -> {
                 names.push(parts.before.trim())
                 values.push(parts.after.trim())
@@ -3933,7 +3936,7 @@ ct_take: fn(bytes: [U8], from: Int, count: Int) -> [U8] {
 
 /// The length of an opened message; 0 for a refused one.
 ct_opened: fn(got: [U8]?) -> Int {
-    g: got ?? return 0
+    g: got.copy() ?? return 0
     g.len()
 }
 

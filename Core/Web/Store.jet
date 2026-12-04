@@ -112,11 +112,11 @@ WebStoreInspection: struct {
 Derived: struct<T> {
     value: T,
 
-    get: fn(self) -> T { self.value }
+    get: fn(self) -> T { self.value.copy() }
 }
 
 new: fn<T>(name: String, value: T) -> WebStore<T> {
-    WebStore<T>{name: name, state: reactive.signal(value), initial: value, history: [T]{}, transactions: [WebStoreTransaction<T>]{}, event_log: [WebStoreEvent]{}, cursor: 0, generation: 0, history_enabled: true, history_limit: 1000, subs: 0}
+    WebStore<T>{name: name.copy(), state: reactive.signal(value), initial: value.copy(), history: [T]{}, transactions: [WebStoreTransaction<T>]{}, event_log: [WebStoreEvent]{}, cursor: 0, generation: 0, history_enabled: true, history_limit: 1000, subs: 0}
 }
 
 with_history: fn<T>(name: String, value: T, limit: Int) -> WebStore<T> {
@@ -132,7 +132,7 @@ value: fn<T>(store: WebStore<T>) -> T { reactive.get(store.state) }
 
 get: fn<T>(store: WebStore<T>) -> T { value<T>(store) }
 
-signal: fn<T>(store: WebStore<T>) -> Signal<T> { store.state }
+signal: fn<T>(store: WebStore<T>) -> Signal<T> { store.state.copy() }
 
 state_signal: fn<T>(store: WebStore<T>) -> Signal<T> { signal<T>(store) }
 
@@ -184,7 +184,7 @@ patch_generation: fn<T>(patch: WebStorePatch<T>) -> Int { patch.store.generation
 patch_active: fn<T>(patch: WebStorePatch<T>) -> Bool { patch.active }
 
 patch_transaction: fn<T>(patch: WebStorePatch<T>) -> WebStoreTransaction<T> {
-    patch.transaction
+    patch.transaction.copy()
 }
 
 patch_commit: fn<T>(patch: ^WebStorePatch<T>) -> WebStoreTransaction<T> {
@@ -194,7 +194,7 @@ patch_commit: fn<T>(patch: ^WebStorePatch<T>) -> WebStoreTransaction<T> {
 
 patch_rollback: fn<T>(patch: ^WebStorePatch<T>) -> WebStore<T>? {
     if !patch.active { return None }
-    ^store: patch.store
+    ^store: patch.store.copy()
     before: value<T>(store)
     store.state = reactive.set(store.state, patch.backup)
     _: record<T>(^store, "rollback", [String]{}, before)
@@ -227,14 +227,14 @@ jump: fn<T>(store: ^WebStore<T>, index: Int) -> WebStore<T>? {
 
 scrub: fn<T>(store: ^WebStore<T>, index: Int) -> WebStore<T>? { jump<T>(^store, index) }
 
-history: fn<T>(store: WebStore<T>) -> [WebStoreTransaction<T>] { store.transactions }
+history: fn<T>(store: WebStore<T>) -> [WebStoreTransaction<T>] { store.transactions.copy() }
 
 history_at: fn<T>(store: WebStore<T>, index: Int) -> WebStoreTransaction<T>? {
     if index < 0 || index >= store.transactions.len() { return None }
-    Val(store.transactions[index])
+    Val(store.transactions[index].copy())
 }
 
-events: fn<T>(store: WebStore<T>) -> [WebStoreEvent] { store.event_log }
+events: fn<T>(store: WebStore<T>) -> [WebStoreEvent] { store.event_log.copy() }
 
 events_since: fn<T>(store: WebStore<T>, cursor: Int) -> [WebStoreEvent] {
     ^out: [WebStoreEvent]{}
@@ -306,7 +306,7 @@ selector: fn<T, U, E>(store: WebStore<T>, project: fn(T) -> U E!) -> Derived<U> 
 }
 
 inspect: fn<T>(store: WebStore<T>) -> WebStoreInspection {
-    WebStoreInspection{name: store.name, cursor: store.cursor, generation: store.generation, history_len: store.history.len()}
+    WebStoreInspection{name: store.name.copy(), cursor: store.cursor, generation: store.generation, history_len: store.history.len()}
 }
 
 // The summaries (Examples/Apps/Web/StoreHistory.out) describe
@@ -331,14 +331,14 @@ priv record: fn<T>(store: ^WebStore<T>, action: String, fields: [String], before
     ^changed: [String]{}
     loop field in fields { changed.push("\"{esc_json(field)}\"") }
     diff: "{{\"kind\":\"transaction\",\"generation\":{store.generation},\"action\":\"{esc_json(action)}\",\"changed_fields\":[{changed.join(",")}]}}"
-    transaction: WebStoreTransaction<T>{action: action, after: value<T>(store.copy()), generation: store.generation, changed_fields: fields, before: before, diff: diff}
+    transaction: WebStoreTransaction<T>{action: action.copy(), after: value<T>(store.copy()), generation: store.generation, changed_fields: fields.copy(), before: before.copy(), diff: diff.copy()}
     if store.history_enabled {
         if store.cursor < store.history.len() {
             ^kept: [T]{}
             ^entries: [WebStoreTransaction<T>]{}
             loop i in 0..<store.cursor {
-                kept.push(store.history[i])
-                entries.push(store.transactions[i])
+                kept.push(store.history[i].copy())
+                entries.push(store.transactions[i].copy())
             }
             store.history = kept
             store.transactions = entries
@@ -355,7 +355,7 @@ priv record: fn<T>(store: ^WebStore<T>, action: String, fields: [String], before
 priv trim: fn<T>(store: ^WebStore<T>) {
     excess: store.history.len() - store.history_limit
     if excess > 0 {
-        store.initial = store.history[excess - 1]
+        store.initial = store.history[excess - 1].copy()
         store.history = tail<T>(store.history, store.history_limit)
         store.transactions = tail<WebStoreTransaction<T>>(store.transactions, store.history_limit)
         store.cursor -= excess
@@ -372,7 +372,7 @@ priv tail: fn<U>(values: [U], count: Int) -> [U] {
     ^start: values.len() - count
     if start < 0 { start = 0 }
     ^out: [U]{}
-    loop i in start..<values.len() { out.push(values[i]) }
+    loop i in start..<values.len() { out.push(values[i].copy()) }
     out
 }
 

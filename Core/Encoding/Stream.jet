@@ -123,7 +123,7 @@ validate_limits: fn(limits: EncodingLimits) EncodingError! {
 }
 
 stream_error: fn(kind: EncodingErrorKind, offset: Int, line: Int, column: Int, reason: String) -> EncodingError {
-    EncodingError{format: .JSON, kind: kind, byte_offset: offset, line: Val(line), column: Val(column), path: "", reason: reason, cause: None}
+    EncodingError{format: .JSON, kind: kind, byte_offset: offset, line: Val(line), column: Val(column), path: "", reason: reason.copy(), cause: None}
 }
 
 io_error: fn(offset: Int, line: Int, column: Int, cause: EncodingCause) -> EncodingError {
@@ -252,7 +252,7 @@ JSONPull: struct<R: Reader> {
     seen_starts: [Int],
 
     next: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! {
-        if self.terminal == .Val(first) { return Err(first) }
+        if self.terminal == .Val(first) { return Err(first.copy()) }
         result: if self.next_inner() == {
             .Ok(value) -> value
             .Err(failure) -> {
@@ -949,7 +949,7 @@ fold_reserve: fn<T, R: Reader>(parser: ^JSONPull<R>, values: ^[T], heap: ^FoldBu
 
 json_reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits, allow_duplicates: Bool) -> JSONPull<R> EncodingError! {
     validate_limits(limits)!
-    Ok(JSONPull<R>{input: input, limits: limits, total: 0, offset: 0, line: 1, column: 1, buffer: [U8]{}, buffered: 0, frames: [ReadFrame]{}, root_started: false, eof: false, record_mode: false, typed_numbers: false, terminal: None, allocation: budget(limits), output_heap: 0, allow_duplicates: allow_duplicates, seen_keys: [String]{}, seen_places: [Int]{}, seen_starts: [Int]{}})
+    Ok(JSONPull<R>{input: input, limits: limits.copy(), total: 0, offset: 0, line: 1, column: 1, buffer: [U8]{}, buffered: 0, frames: [ReadFrame]{}, root_started: false, eof: false, record_mode: false, typed_numbers: false, terminal: None, allocation: budget(limits), output_heap: 0, allow_duplicates: allow_duplicates, seen_keys: [String]{}, seen_places: [Int]{}, seen_starts: [Int]{}})
 }
 
 valid_number: fn(bytes: [U8]) -> Bool {
@@ -1413,7 +1413,7 @@ JSONPush: struct<W: Writer> {
     }
 
     write: fn(^self, event: ^^DataEvent) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.canonical {
             self.write_canonical(event) !! {
                 self.discard()
@@ -1758,7 +1758,7 @@ JSONPush: struct<W: Writer> {
     }
 
     flush: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         self.output.flush() !! {
             error: io_error(self.total, 1, self.total + 1, io_cause(err))
             self.discard()
@@ -1768,7 +1768,7 @@ JSONPush: struct<W: Writer> {
     }
 
     finish: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
             return
         }
@@ -1812,7 +1812,7 @@ escaped_unit: fn(text: String, at: Int, out: ^[U8#6]) -> Int {
 
 json_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits, canonical: Bool) -> JSONPush<W> EncodingError! {
     validate_limits(limits)!
-    Ok(JSONPush<W>{output: output, out: [U8]{}, limits: limits, frames: [WriteFrame]{}, root_written: false, finished: false, terminal: None, total: 0, canonical: canonical, canonical_frames: [CanonicalFrame]{}, canonical_retained: 0})
+    Ok(JSONPush<W>{output: output, out: [U8]{}, limits: limits.copy(), frames: [WriteFrame]{}, root_written: false, finished: false, terminal: None, total: 0, canonical: canonical, canonical_frames: [CanonicalFrame]{}, canonical_retained: 0})
 }
 
 canonical_frame: fn(is_object: Bool) -> CanonicalFrame {
@@ -1994,7 +1994,7 @@ JSONLinesPull: struct<R: Reader> {
     terminal: EncodingError?,
 
     next: fn(^self) -[IO, Time.Wait]> Dyn? EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         value: if self.next_inner() == {
             .Ok(row) -> row
             .Err(failure) -> {
@@ -2070,17 +2070,17 @@ write_tree: fn<W: Writer>(writer: ^JSONPush<W>, value: Dyn) -[IO]> EncodingError
         .Float(v) -> { writer.write(DataEvent.Float(v))! }
         .Number(text) -> {
             #Unsafe("retain a validated number lexeme in the private event carrier") {
-                writer.write(DataEvent.Number(text))!
+                writer.write(DataEvent.Number(text.copy()))!
             }
         }
         .Bytes(bytes) -> {
             #Unsafe("project the native compiler-private Bytes carrier into its event") {
-                writer.write(DataEvent.Bytes(bytes))!
+                writer.write(DataEvent.Bytes(bytes.copy()))!
             }
         }
         // As in JSON event projection: a temporal value is its RFC 3339 text.
         .DateTime(_) -> { writer.write(DataEvent.Text(value.to_text() ?? ""))! }
-        .Text(v) -> { writer.write(DataEvent.Text(v))! }
+        .Text(v) -> { writer.write(DataEvent.Text(v.copy()))! }
         .Array(values) -> {
             writer.write(DataEvent.ArrayStart)!
             loop child in values { write_tree(^writer, child)! }
@@ -2220,7 +2220,7 @@ JSONLinesPush: struct<W: Writer> {
     }
 
     write: fn(^self, value: ^^Dyn) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished { return self.fail(self.writer.state_error("write called after finish"))! }
         self.close_line() !! return Err(err)
         _: jsonl_tree_size(value, 0, self.writer.limits) !! {
@@ -2248,19 +2248,19 @@ JSONLinesPush: struct<W: Writer> {
         ^first: jsonl_under(error, "$[{self.record_index}]")
         first.format = .JSONL
         if self.terminal == None { self.writer.discard() }
-        if self.terminal == .Val(prior) { return Err(prior) }
+        if self.terminal == .Val(prior) { return Err(prior.copy()) }
         self.terminal = Val(first)
         return Err(first)
     }
 
     flush: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         self.close_line() !! return Err(err)
         self.writer.flush() !! return self.fail(err)!
     }
 
     finish: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
             return
         }

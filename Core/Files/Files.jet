@@ -527,7 +527,7 @@ FileScope: struct {
 #[!Equatable, !Comparable]
 MappedFile: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     bytes: [U8],
     priv handle: Int,
 
@@ -659,7 +659,7 @@ priv map_window_error: fn(map: MappedFile, range: String) -> IOError {
 #[!Equatable, !Comparable]
 MappedWrite: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv mapping: MappedFile,
 
     /// The number of mapped bytes, and whether there are none.
@@ -707,7 +707,7 @@ MappedWrite: struct {
     write_at: fn(^self, offset: Int, bytes: [U8]) -[FS.Replace]> IOError! {
         total: self.mapping.bytes.len()
         if offset < 0 || offset > total || bytes.len() > total - offset {
-            return Err(IOError.Other(IOContext{operation: .Write, resource: Val(self.stored_path), os_code: None, cause: Val("mapped write {offset} length {bytes.len()} is outside file length {total}")}))
+            return Err(IOError.Other(IOContext{operation: .Write, resource: Val(self.stored_path.copy()), os_code: None, cause: Val("mapped write {offset} length {bytes.len()} is outside file length {total}")}))
         }
         rt.map_write_at(^self.mapping, offset, bytes)!
     }
@@ -797,21 +797,21 @@ MappedWrite: struct {
 #[!Equatable, !Comparable]
 TempDir: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv handle: Int,
 }
 
 #[!Equatable, !Comparable]
 TempFile: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv handle: Int,
 }
 
 #[!Equatable, !Comparable]
 FileLock: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv handle: Int,
 
     // Kept only for CacheLease, which passes one lease lock into many specs
@@ -897,7 +897,7 @@ ReadOnlyHandle: struct {
         check: fn(self, call: CompilerCall) {
             name: call.name.text
             if name == "write_line" || name == "write_bytes" || name == "flush" || name == "fsync" || name == "set_mode" {
-                reject(HandleDirectionMismatch{method: name, direction: "read-only", opener: "`files.open`", can: "read lines or bytes", remedy: "use `files.create` or `files.append` to get a writable handle"}, at: call.name)
+                reject(HandleDirectionMismatch{method: name.copy(), direction: "read-only", opener: "`files.open`", can: "read lines or bytes", remedy: "use `files.create` or `files.append` to get a writable handle"}, at: call.name)
             }
         }
     }
@@ -912,7 +912,7 @@ WriteOnlyHandle: struct {
         check: fn(self, call: CompilerCall) {
             name: call.name.text
             if name == "lines" || name == "read_line" || name == "read_bytes" || name == "read_into" {
-                reject(HandleDirectionMismatch{method: name, direction: "write-only", opener: "`files.create`", can: "write lines", remedy: "use `files.open` to get a readable handle"}, at: call.name)
+                reject(HandleDirectionMismatch{method: name.copy(), direction: "write-only", opener: "`files.create`", can: "write lines", remedy: "use `files.open` to get a readable handle"}, at: call.name)
             }
         }
     }
@@ -949,7 +949,7 @@ priv HandleDirectionMismatch: struct {
 #[ReadOnlyHandle, !Equatable, !Comparable]
 FileReader: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv handle: Int,
 
     /// What the open file is now (fstat). Comparing
@@ -1107,7 +1107,7 @@ FileReader: struct {
 #[WriteOnlyHandle, !Equatable, !Comparable]
 FileWriter: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv handle: Int,
 
     /// What the open file is now (fstat). Bytes still
@@ -1228,7 +1228,7 @@ FileWriter: struct {
 /// held.read("a.txt") !! "" // => inside
 /// held.read("/etc/hostname") == .Err(_) // => true
 /// ```
-scope: fn(authority: Authority) -[FS]> FileScope { authority: authority }
+scope: fn(authority: Authority) -[FS]> FileScope { authority: authority.copy() }
 
 /// Open `path` for reading. `links: .Refuse` refuses a
 /// path that ends in a symbolic link. Every handle is close-on-exec.
@@ -1334,7 +1334,7 @@ priv rename_code: fn(if_exists: RenameIfExists) -> Int {
 /// leaves scope or at `close(directory)`.
 Directory: struct {
     priv stored_path: String,
-    path: String -> stored_path,
+    path: String -> stored_path.copy(),
     priv handle: Int,
 
     /// Open the regular file `name` for reading.
@@ -1497,7 +1497,7 @@ Directory: struct {
             name: text ?? replacement_name(raw)
             out.push(
                 DirectoryEntry{
-                    name: name,
+                    name: name.copy(),
                     path: join(self.path, name),
                     is_dir: row[0] == (U8{1}),
                     raw_name: raw,
@@ -1712,7 +1712,7 @@ Directory: struct {
 // duplication, so a later rename or close here never changes the child's view.
 // `Directory.pass_to` and `toolchain.run_in` are its callers.
 priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: Int, as_cwd: Bool) -[FS, Exec, Env]> ProcessSpec IOError! {
-    context: IOContext{operation: .Resolve, resource: Val(directory.stored_path), os_code: None, cause: None}
+    context: IOContext{operation: .Resolve, resource: Val(directory.stored_path.copy()), os_code: None, cause: None}
     if child_fd < 3 || child_fd > 2147483646 {
         return Err(
             IOError.InvalidInput(
@@ -1805,7 +1805,7 @@ priv link_held: fn(source: FileReader, folder: Directory, name: String) -[FS, En
             if held.available && held.held { held.fd } else { -1 }
         }
     }
-    slot: at ?? fd
+    slot: at.copy() ?? fd
     child: if slot < 3 || slot > 2147483646 { -1 } else { slot }
     process_rt.keep_open_raw(spec, fd, child, false).spec
 }
@@ -1890,18 +1890,18 @@ priv held_name_error: fn(shown: String, write: Bool, why: String) -> IOError {
         return IOError.InvalidInput(
             IOContext{
                 operation: .Write,
-                resource: Val(shown),
+                resource: Val(shown.copy()),
                 os_code: None,
-                cause: Val(why),
+                cause: Val(why.copy()),
             },
         )
     }
     IOError.InvalidInput(
         IOContext{
             operation: .Read,
-            resource: Val(shown),
+            resource: Val(shown.copy()),
             os_code: None,
-            cause: Val(why),
+            cause: Val(why.copy()),
         },
     )
 }
@@ -2032,9 +2032,9 @@ priv io_err: fn(operation: String, path: String, message: String) -> IOError {
         return IOError.InvalidInput(
             IOContext{
                 operation: .Write,
-                resource: Val(path),
+                resource: Val(path.copy()),
                 os_code: None,
-                cause: Val(message),
+                cause: Val(message.copy()),
             },
         )
     }
@@ -2042,18 +2042,18 @@ priv io_err: fn(operation: String, path: String, message: String) -> IOError {
         return IOError.InvalidInput(
             IOContext{
                 operation: .Resolve,
-                resource: Val(path),
+                resource: Val(path.copy()),
                 os_code: None,
-                cause: Val(message),
+                cause: Val(message.copy()),
             },
         )
     }
     IOError.InvalidInput(
         IOContext{
             operation: .Read,
-            resource: Val(path),
+            resource: Val(path.copy()),
             os_code: None,
-            cause: Val(message),
+            cause: Val(message.copy()),
         },
     )
 }
@@ -2065,7 +2065,7 @@ priv file_fault: fn(operation_path: String, operation: IOOperation, path: String
             IOError.Other(
                 IOContext{
                     operation: operation.copy(),
-                    resource: Val(path),
+                    resource: Val(path.copy()),
                     os_code: None,
                     cause: Val("fault injected: {operation_path}"),
                 },
@@ -2131,7 +2131,7 @@ read: fn(path: Path | String) -[FS.Read]> String IOError! {
 /// read_or("{root}/missing", "none") // => none
 /// ```
 read_or: fn(path: Path | String, fallback: String) -[FS.Read]> String {
-    read(path) !! fallback
+    read(path) !! fallback.copy()
 }
 
 /// Map the file at `path` read-only; the map keeps the bytes it showed
@@ -2612,7 +2612,7 @@ is_fifo: fn(path: Path | String) -[FS.Read]> Bool IOError! {
 priv files8_u32: fn(value: Int) -> Bool { value >= 0 && value <= 4294967295 }
 
 priv files8_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError {
-    IOError.Other(IOContext{operation: operation, resource: resource, os_code: None, cause: Val(cause)})
+    IOError.Other(IOContext{operation: operation, resource: resource.copy(), os_code: None, cause: Val(cause.copy())})
 }
 
 priv files8_preflight: fn(probe: String, operation: IOOperation, path: String) IOError! {
@@ -2634,7 +2634,7 @@ priv join_parts: fn(parts: [String]) -> String {
     loop p in parts {
         if p.bytes().len() == 0 { skip }
         if first {
-            s = p
+            s = p.copy()
             first = false
         } else { s = "{s}/{p}" }
     }
@@ -2939,7 +2939,7 @@ list_dir: fn(path: Path | String, matching: String?{None}) -[FS.Read]> [DirEntry
     text: path_text(path)
     files8_preflight("FS.Read", .Read, text)!
     entries: rt.list_dir_raw(text)!
-    pattern: matching ?? return Ok(entries)
+    pattern: matching.copy() ?? return Ok(entries)
     ^kept: [DirEntry]{}
     loop entry in entries {
         if entries_glob_match(pattern.bytes(), entry.name.bytes()) { kept.push(entry.copy()) }
@@ -2958,7 +2958,7 @@ list_dir: fn(path: Path | String, matching: String?{None}) -[FS.Read]> [DirEntry
 /// list_dir_or("{root}/missing", [DirEntry]{}).len() // => 0
 /// ```
 list_dir_or: fn(path: Path | String, fallback: [DirEntry], matching: String?{None}) -[FS.Read]> [DirEntry] {
-    list_dir(path, matching: matching) !! fallback
+    list_dir(path, matching: matching) !! fallback.copy()
 }
 
 priv dirname_impl: fn(path: String) -> String {
@@ -3572,7 +3572,7 @@ priv relative_impl: fn(path: String, start: String) -> String {
         j += 1
     }
     loop i < ap.len() {
-        out.push(ap[i])
+        out.push(ap[i].copy())
         i += 1
     }
     s: join_parts(out)
@@ -3590,7 +3590,7 @@ priv relative_impl: fn(path: String, start: String) -> String {
 relative: fn(path: String, start: String) -> String { relative_impl(path, start) }
 
 priv walk_error: fn(operation: IOOperation, kind: Int, code: Int?, cause: String?, resource: String) -> IOError {
-    context: IOContext{operation: operation, resource: Val(resource), os_code: code, cause: cause}
+    context: IOContext{operation: operation, resource: Val(resource.copy()), os_code: code.copy(), cause: cause.copy()}
     if kind == {
         1 -> IOError.InvalidInput(context)
         2 -> IOError.NotFound(context)
@@ -3883,7 +3883,7 @@ priv walk_finish: fn(cursor: ^WalkCursor) -[FS]> {
 /// names == [String]{"src", "src/main.jet"} // => true
 /// ```
 walk: fn(root: Path | String, ignore: String?{None}, skip: [String]{[String]{}}) -[FS]> Walk {
-    Walk{root: path_text(root), ignore: ignore, files_only: false, skip: skip}
+    Walk{root: path_text(root), ignore: ignore.copy(), files_only: false, skip: skip.copy()}
 }
 
 /// The regular files below `root`, as `walk` reads them.
@@ -3897,7 +3897,7 @@ walk: fn(root: Path | String, ignore: String?{None}, skip: [String]{[String]{}})
 /// files[0].relative // => src/main.jet
 /// ```
 walk_files: fn(root: Path | String, ignore: String?{None}, skip: [String]{[String]{}}) -[FS]> Walk {
-    Walk{root: path_text(root), ignore: ignore, files_only: true, skip: skip}
+    Walk{root: path_text(root), ignore: ignore.copy(), files_only: true, skip: skip.copy()}
 }
 
 // Match the native byte grammar: '*' crosses separators, '?' is one byte,
@@ -4178,7 +4178,7 @@ try_lock: fn(path: Path | String) -[FS, Env]> FileLock? IOError! {
 }
 
 priv lock_context: fn(path: String, code: Int?, cause: String) -> IOContext {
-    IOContext{operation: .Write, resource: Val(path), os_code: code, cause: Val(cause)}
+    IOContext{operation: .Write, resource: Val(path.copy()), os_code: code.copy(), cause: Val(cause.copy())}
 }
 
 priv lock_path: fn(path: String) IOError! {
@@ -4595,7 +4595,7 @@ commonpath: fn(paths: [String]) -> String {
         ^kept: [String]{}
         ^i: 0
         loop i < k {
-            kept.push(parts[i])
+            kept.push(parts[i].copy())
             i += 1
         }
         parts = kept
@@ -4939,7 +4939,7 @@ readdir: fn(path: String) -[FS.Read]> [DirEntry] IOError! { core.files.list_dir(
 /// entries[0].relative // => b.txt
 /// ```
 walkdir: fn(root: String, ignore: String?) -[FS]> Walk {
-    Walk{root: root, ignore: ignore, files_only: false, skip: [String]{}}
+    Walk{root: root.copy(), ignore: ignore.copy(), files_only: false, skip: [String]{}}
 }
 
 /// Cut or zero-extend the file at `path` to `size` bytes.
@@ -5063,7 +5063,7 @@ priv scope_denied: fn(path: String) -> IOError {
     IOError.PermissionDenied(
         IOContext{
             operation: .Read,
-            resource: Val(path),
+            resource: Val(path.copy()),
             os_code: None,
             cause: Val("path is outside the granted FS.Read root"),
         },
@@ -5132,7 +5132,7 @@ priv scope_reads: module {
     }
 
     scope_input_error: fn(requested: String, why: String) -> IOError {
-        IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(requested), os_code: None, cause: Val(why)})
+        IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(requested.copy()), os_code: None, cause: Val(why.copy())})
     }
 
     // `requested` below `root`, as scope_relative gives it ("" for the root
@@ -5141,7 +5141,7 @@ priv scope_reads: module {
     scope_target: fn(root: ScopeRoot, requested: host_path.OSPath) -> String? {
         if !host_path.is_absolute(requested) { return scope_relative(requested) }
         if !root.absolute { return None }
-        root_path: host_path.OSPath{encoded: root.encoded, platform: requested.platform}
+        root_path: host_path.OSPath{encoded: root.encoded.copy(), platform: requested.platform}
         extent: host_path.strip_prefix_span(requested, root_path) ?? return None
         scope_relative(host_path.owned_span(requested, extent))
     }
@@ -5150,7 +5150,7 @@ priv scope_reads: module {
     // from its held parent without following a link, the deepest one last.
     scope_parents: fn(root: ScopeRoot, parts: [String], depth: Int, platform: host_path.PathPlatform, requested: String, directories: ^[Directory]) -[FS.Read]> IOError! {
         directories.push(open_directory(if root.absolute { "/" } else { "." })!)
-        root_path: host_path.OSPath{encoded: root.encoded, platform: platform}
+        root_path: host_path.OSPath{encoded: root.encoded.copy(), platform: platform}
         ^cursor: host_path.components(root_path)
         loop {
             part: host_path.next(root_path, ^cursor) ?? break
@@ -5192,7 +5192,7 @@ priv scope_reads: module {
         }
         after: reader.stat()!
         if after.id != opened.id || after.size != bytes.len() {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(requested), os_code: None, cause: Val("file changed while reading")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(requested.copy()), os_code: None, cause: Val("file changed while reading")}))
         }
         Ok(bytes)
     }

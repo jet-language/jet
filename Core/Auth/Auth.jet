@@ -131,7 +131,7 @@ auth_oauth: fn(auth: Auth, providers: String) -> Auth {
     loop comma_group in providers.split(",") {
         loop raw in comma_group.split(" ") {
             provider: raw.trim()
-            if valid_provider(provider) && !contains_string(configured, provider) && configured.len() < AUTH_MAX_PROVIDERS {
+            if valid_provider(provider.copy()) && !contains_string(configured, provider.copy()) && configured.len() < AUTH_MAX_PROVIDERS {
                 configured.push(provider.copy())
             }
         }
@@ -189,7 +189,7 @@ priv valid_provider: fn(value: String) -> Bool {
 
 priv valid_table: fn(value: String) -> Bool {
     trimmed: value.trim()
-    if trimmed == "" || trimmed.len() > 128 || value != trimmed { return false }
+    if trimmed.copy() == "" || trimmed.len() > 128 || value != trimmed.copy() { return false }
     loop byte in value.bytes() {
         n: Int{byte}
         allowed: (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
@@ -275,7 +275,7 @@ priv token_claims: fn(payload: [U8], audience: String, issuer: String?, skew_ns:
     if issuer == {
         .Val(expected) -> {
             if !same_text(actual_issuer, expected) {
-                return Err(AuthError.WrongIssuer{expected: expected, actual: actual_issuer})
+                return Err(AuthError.WrongIssuer{expected: expected.copy(), actual: actual_issuer})
             }
         }
         .None -> {}
@@ -377,7 +377,7 @@ priv audience_claim: fn(fields: encoding.Dyn, expected: String) -> String AuthEr
         if i > 0 { actual = "{actual}," }
         actual = "{actual}{values[i]}"
     }
-    Err(AuthError.WrongAudience{expected: expected, actual: actual})
+    Err(AuthError.WrongAudience{expected: expected.copy(), actual: actual})
 }
 
 /// The numeric token of top-level member `name` in an already validated JSON
@@ -513,7 +513,7 @@ register_user: fn(user_id: String, password_hash: String) -[DB, State]> Err! {
                 return Err("user `{user_id}` already registered")
             }
         }
-        records.push(AuthRecord{kind: 1, a: user_id, b: password_hash, c: delivery ?? "", n: if delivery == None { 0 } else { 1 }})
+        records.push(AuthRecord{kind: 1, a: user_id.copy(), b: password_hash.copy(), c: delivery ?? "", n: if delivery == None { 0 } else { 1 }})
         if store_replace(seen, encode_store(records)) { return Ok() }
     }
 }
@@ -552,7 +552,7 @@ session_validate: fn(session_id: String, now_ms: Int) -[DB, State.Read]> Session
     if !shaped || found < 0 { return Err("missing: session") }
     record: records[found]
     if now_ms >= record.n { return Err("token expired") }
-    Ok(Session{id: record.a, user_id: record.b, cookie: record.c, expires_at: record.n})
+    Ok(Session{id: record.a.copy(), user_id: record.b.copy(), cookie: record.c.copy(), expires_at: record.n})
 }
 
 /// Issue a single-use magic-link token for a registered delivery identity.
@@ -571,7 +571,7 @@ magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, Stat
         }
         if !registered { return Err("magic link requires a registered delivery identity") }
         token: opaque_token("magic")!
-        records.push(AuthRecord{kind: 3, a: token, b: user_id, c: delivery, n: expires_at})
+        records.push(AuthRecord{kind: 3, a: token.copy(), b: user_id.copy(), c: delivery.copy(), n: expires_at})
         if store_replace(seen, encode_store(records)) { return Ok(token) }
     }
 }
@@ -624,7 +624,7 @@ oauth_begin: fn(provider: String) -[DB, Env, Time, Rand, State]> String Err! {
                 if drop_oldest { drop_oldest = false } else { next.push(record) }
             }
         }
-        next.push(AuthRecord{kind: 4, a: state, b: provider, c: state, n: expires_at})
+        next.push(AuthRecord{kind: 4, a: state.copy(), b: provider.copy(), c: state.copy(), n: expires_at})
         if store_replace(seen, encode_store(next)) { return Ok(state) }
     }
 }
@@ -649,11 +649,11 @@ oauth_finish: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[D
     }
 }
 
-session_user: fn(session: Session) -> String { session.user_id }
+session_user: fn(session: Session) -> String { session.user_id.copy() }
 
-session_cookie: fn(session: Session) -> String { session.cookie }
+session_cookie: fn(session: Session) -> String { session.cookie.copy() }
 
-session_id: fn(session: Session) -> String { session.id }
+session_id: fn(session: Session) -> String { session.id.copy() }
 
 /// A redacted summary: the id and cookie bytes are never printed.
 session_show: fn(session: Session) -> String {
@@ -708,9 +708,9 @@ tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms:
         if !ok { return Err("invalid credentials") }
         ^next: without_device(records, user_id, device)
         next.push(session_record(session))
-        next.push(AuthRecord{kind: 5, a: refresh, b: user_id, c: device, n: refresh_until})
+        next.push(AuthRecord{kind: 5, a: refresh.copy(), b: user_id.copy(), c: device.copy(), n: refresh_until})
         if store_replace(seen, encode_store(next)) {
-            return Ok(Tokens{access: session.id, refresh: refresh, access_expires_at: session.expires_at, device: device})
+            return Ok(Tokens{access: session.id, refresh: refresh, access_expires_at: session.expires_at, device: device.copy()})
         }
     }
 }
@@ -731,9 +731,9 @@ tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int
         session: new_session(entry.b, now_ms, access_ms)!
         ^next: without_index(records, index)
         next.push(session_record(session))
-        next.push(AuthRecord{kind: 5, a: next_refresh, b: entry.b, c: entry.c, n: refresh_until})
+        next.push(AuthRecord{kind: 5, a: next_refresh.copy(), b: entry.b.copy(), c: entry.c.copy(), n: refresh_until})
         if store_replace(seen, encode_store(next)) {
-            return Ok(Tokens{access: session.id, refresh: next_refresh, access_expires_at: session.expires_at, device: entry.c})
+            return Ok(Tokens{access: session.id, refresh: next_refresh, access_expires_at: session.expires_at, device: entry.c.copy()})
         }
     }
 }
@@ -767,7 +767,7 @@ priv without_device: fn(records: [AuthRecord], user_id: String, device: String) 
     ^out: [AuthRecord]{}
     loop i in 0..<records.len() {
         if records[i].kind != 5 || records[i].b != user_id || records[i].c != device {
-            out.push(records[i])
+            out.push(records[i].copy())
         }
     }
     out
@@ -796,11 +796,11 @@ priv OAuthConfig: struct {
 priv new_session: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[Rand]> Session Err! {
     expires_at: expiry(now_ms, ttl_ms)!
     id: opaque_token("sess")!
-    Ok(Session{id: id, user_id: user_id, cookie: session_cookie_mint(id), expires_at: expires_at})
+    Ok(Session{id: id.copy(), user_id: user_id.copy(), cookie: session_cookie_mint(id), expires_at: expires_at})
 }
 
 priv session_record: fn(session: Session) -> AuthRecord {
-    AuthRecord{kind: 2, a: session.id, b: session.user_id, c: session.cookie, n: session.expires_at}
+    AuthRecord{kind: 2, a: session.id.copy(), b: session.user_id.copy(), c: session.cookie.copy(), n: session.expires_at}
 }
 
 /// The session cookie's HttpOnly/Secure/SameSite/Path defaults are ONE fact:
@@ -838,7 +838,7 @@ priv find_live: fn(records: [AuthRecord], kind: Int, token: String, now_ms: Int)
 priv without_index: fn(records: [AuthRecord], index: Int) -> [AuthRecord] {
     ^out: [AuthRecord]{}
     loop i in 0..<records.len() {
-        if i != index { out.push(records[i]) }
+        if i != index { out.push(records[i].copy()) }
     }
     out
 }
@@ -886,7 +886,7 @@ priv decode_store: fn(raw: [U8]) -> [AuthRecord]? {
             pos += n
         }
         number: Int.parse(fields[3]) !! return None
-        out.push(AuthRecord{kind: kind, a: fields[0], b: fields[1], c: fields[2], n: number})
+        out.push(AuthRecord{kind: kind, a: fields[0].copy(), b: fields[1].copy(), c: fields[2].copy(), n: number})
     }
     Val(out)
 }
@@ -978,8 +978,8 @@ priv oauth_config: fn(provider: String) -[Env]> OAuthConfig Err! {
     suffix: String.from_bytes(upper) !! return Err("OAuth provider is invalid")
     secret: sys.get("JET_OAUTH_{suffix}_SECRET") ?? return Err("OAuth provider is not configured")
     if secret.bytes().len() < 32 { return Err("OAuth provider secret is too short") }
-    issuer: sys.get("JET_OAUTH_{suffix}_ISSUER") ?? provider
-    audience: sys.get("JET_OAUTH_{suffix}_AUDIENCE") ?? provider
+    issuer: sys.get("JET_OAUTH_{suffix}_ISSUER") ?? provider.copy()
+    audience: sys.get("JET_OAUTH_{suffix}_AUDIENCE") ?? provider.copy()
     if !valid_identifier(issuer, 1024) || !valid_identifier(audience, 1024) {
         return Err("OAuth provider metadata is invalid")
     }
@@ -1025,7 +1025,7 @@ priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAu
     }
     subject: claims.sub ?? return Err("OAuth assertion subject is missing")
     if !valid_identifier(subject, 512) { return Err("OAuth assertion subject is invalid") }
-    Ok(subject)
+    Ok(subject.copy())
 }
 
 priv oauth_b64: fn(text: String) -> [U8] Err! {

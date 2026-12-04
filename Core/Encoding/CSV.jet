@@ -18,8 +18,8 @@ priv syntax_error: fn(format: EncodingFormat, offset: Int, line: Int, column: In
         byte_offset: offset,
         line: Val(line),
         column: Val(column),
-        path: path,
-        reason: reason,
+        path: path.copy(),
+        reason: reason.copy(),
         cause: None,
     }
 }
@@ -32,7 +32,7 @@ priv unsupported_error: fn(format: EncodingFormat, offset: Int, reason: String) 
         line: None,
         column: None,
         path: "",
-        reason: reason,
+        reason: reason.copy(),
         cause: None,
     }
 }
@@ -871,7 +871,7 @@ priv encode_field: fn(field: String, formulas: CSVFormulas) -> String {
         } else { out.push(b) }
     }
     out.push(U8{34})
-    String.from_bytes(out) !! field
+    String.from_bytes(out) !! field.copy()
 }
 
 /// One data record of a headed table: the header's names and the record's
@@ -920,7 +920,7 @@ dict_rows: fn(text: String) -> [DictRow] EncodingError! {
 dict_get: fn(row: DictRow, key: String) -> String? {
     ^i: 0
     loop i < row.fields.len() {
-        if row.fields[i] == key { return Val(row.values[i]) }
+        if row.fields[i] == key { return Val(row.values[i].copy()) }
         i += 1
     }
     None
@@ -934,7 +934,7 @@ dict_get: fn(row: DictRow, key: String) -> String? {
 /// dict_get_or(row, "age", "?") // => ?
 /// ```
 dict_get_or: fn(row: DictRow, key: String, fallback: String) -> String {
-    dict_get(row, key) ?? fallback
+    dict_get(row, key) ?? fallback.copy()
 }
 
 /// The header (from the first row) and every row's values as CSV text, one
@@ -961,7 +961,7 @@ write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> St
 /// ```
 fieldnames: fn(rows: [DictRow]) -> [String] {
     if rows.len() == 0 { return [String]{} }
-    rows[0].fields
+    rows[0].fields.copy()
 }
 
 #Test("CSV typed renderer retains whole-value wire layout") {
@@ -970,7 +970,7 @@ fieldnames: fn(rows: [DictRow]) -> [String] {
 }
 
 priv codec_error: fn(kind: EncodingErrorKind, offset: Int, line: Int, column: Int, path: String, reason: String) -> EncodingError {
-    EncodingError{format: .CSV, kind: kind, byte_offset: offset, line: Val(line), column: Val(column), path: path, reason: reason, cause: None}
+    EncodingError{format: .CSV, kind: kind, byte_offset: offset, line: Val(line), column: Val(column), path: path.copy(), reason: reason.copy(), cause: None}
 }
 
 priv csv_limits: fn(limits: EncodingLimits) EncodingError! {
@@ -1110,7 +1110,7 @@ CSVWriter: struct<W: Writer> {
     /// written == "x,\"y,\"\"z\"\"\"\r\n'=1+1\r\n" // => true
     /// ```
     write: fn(^self, row: ^^[String]) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         self.write_inner(row) !! {
             self.terminal = Val(err)
             return Err(err)
@@ -1129,7 +1129,7 @@ CSVWriter: struct<W: Writer> {
     /// flushed == "a\r\n" // => true
     /// ```
     flush: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         self.close_record() !! {
             self.terminal = Val(err)
             return Err(err)
@@ -1154,7 +1154,7 @@ CSVWriter: struct<W: Writer> {
     /// again_failed // => true
     /// ```
     finish: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
             return
         }
@@ -1176,7 +1176,7 @@ CSVWriter: struct<W: Writer> {
 /// ```
 writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, formulas: CSVFormulas{CSVFormulas.Escape}) -> CSVWriter<W> EncodingError! {
     csv_limits(limits) !! return Err(err)
-    Ok(CSVWriter<W>{output: target.move(), limits: limits, terminal: None, total: 0, record_index: 0, finished: false, pending_crlf: false, buffer: [U8]{}, formulas: formulas})
+    Ok(CSVWriter<W>{output: target.move(), limits: limits.copy(), terminal: None, total: 0, record_index: 0, finished: false, pending_crlf: false, buffer: [U8]{}, formulas: formulas})
 }
 
 // A record that takes its fields, not a copy of them.
@@ -1724,7 +1724,7 @@ CSVReader: struct<R: Reader> {
         if self.buffered < self.plain_end {
             if self.__next_plain_row() == .Val(row) { return Ok(Val(row)) }
         }
-        if self.terminal == .Val(error) { return Err(error) }
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         result: if self.next_inner() == {
             .Ok(row) -> row
             .Err(error) -> {
@@ -1809,7 +1809,7 @@ reader: fn<R: Reader>(source: ^^R, limits: EncodingLimits{EncodingLimits.safe()}
     loop b in 0..<256 {
         stops.push(if b >= 128 || b == 34 || b == 13 || b == 10 || b == code { U8{1} } else { U8{0} })
     }
-    Ok(CSVReader<R>{input: source.move(), limits: limits, delimiter: code, stops: stops, header: header, skip_blank: skip_blank, field: [U8]{}, fields: [String]{}, fields_heap: 0, record_width: 0, allocation: stream.budget(limits), quoted: false, after_quote: false, pending_cr: false, pending_cr_line: 1, pending_cr_column: 1, record: 1, parser_line: 1, parser_column: 0, record_line: 1, record_has_content: false, ended_record: false, saw_input: false, total: 0, offset: 0, line: 1, column: 1, eof: false, terminal: None, char0: U8{0}, char1: U8{0}, char2: U8{0}, char3: U8{0}, char_width: 0, buffer: [U8]{}, buffered: 0, plain_chunk: "", plain_start: 0, plain_end: 0, plain_checked: false})
+    Ok(CSVReader<R>{input: source.move(), limits: limits.copy(), delimiter: code, stops: stops, header: header, skip_blank: skip_blank, field: [U8]{}, fields: [String]{}, fields_heap: 0, record_width: 0, allocation: stream.budget(limits), quoted: false, after_quote: false, pending_cr: false, pending_cr_line: 1, pending_cr_column: 1, record: 1, parser_line: 1, parser_column: 0, record_line: 1, record_has_content: false, ended_record: false, saw_input: false, total: 0, offset: 0, line: 1, column: 1, eof: false, terminal: None, char0: U8{0}, char1: U8{0}, char2: U8{0}, char3: U8{0}, char_width: 0, buffer: [U8]{}, buffered: 0, plain_chunk: "", plain_start: 0, plain_end: 0, plain_checked: false})
 }
 
 #Test("typed CSV whole records preserve blank rows, doubled quotes and Unicode columns") {

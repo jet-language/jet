@@ -351,8 +351,8 @@ priv webhook_signed: fn(signature: Signature, key: String, sent: String, body: S
             ^macs: [String]{}
             loop part in sent.split(",") {
                 entry: part.trim()
-                if entry.starts_with("t=") { stamp = entry.slice(2, entry.len()) }
-                if entry.starts_with("v1=") { macs.push(entry.slice(3, entry.len())) }
+                if entry.starts_with("t=") { stamp = entry.copy().slice(2, entry.len()) }
+                if entry.starts_with("v1=") { macs.push(entry.copy().slice(3, entry.len())) }
             }
             if stamp == "" { return false }
             expected: crypto.hex_encode(crypto.hmac_sha256(key.bytes(), "{stamp}.{body}".bytes()))
@@ -549,7 +549,7 @@ CallError: enum {
 // reports it (E2813), so the error shows beside that field, as a failed
 // `validate` check does.
 field_error: fn(at: String, reason: String) -> FieldError {
-    FieldError{path: at, reason: reason}
+    FieldError{path: at.copy(), reason: reason.copy()}
 }
 
 // A fresh UUIDv7, as lowercase text, made where it is called: the Unix
@@ -692,7 +692,7 @@ priv notice_decode: fn(raw: [U8]) -> [Notice] {
     ^listed: [Notice]{}
     ^at: 0
     loop at + 1 < fields.len() {
-        listed.push(Notice{text: fields[at], retry: fields[at + 1] == "1"})
+        listed.push(Notice{text: fields[at].copy(), retry: fields[at + 1] == "1"})
         at += 2
     }
     listed
@@ -736,7 +736,7 @@ priv REMOTE_MAX_REPLY: 16777216
 // marked method on `service` directly. `client` names the client that holds
 // it, which a test can cut off (`disconnect`); "" names none.
 remote: fn<S>(service: ^^S, client: String{""}) -> Remote<S> {
-    Remote<S>{service: Val(service), address: "", client: client, local: false}
+    Remote<S>{service: Val(service), address: "", client: client.copy(), local: false}
 }
 
 // The Remote of a service a server mounts at `address`, its mount prefix
@@ -744,7 +744,7 @@ remote: fn<S>(service: ^^S, client: String{""}) -> Remote<S> {
 // `{address}/{method}`. In a page an address with no origin (`/api`) is on
 // the page's own. `client` is as for `remote`.
 remote_at: fn<S>(address: String, client: String{""}) -> Remote<S> {
-    Remote<S>{service: None, address: address, client: client, local: false}
+    Remote<S>{service: None, address: address.copy(), client: client.copy(), local: false}
 }
 
 // The test host's link between each client and the servers. `disconnect`
@@ -877,7 +877,7 @@ priv queue_decode: fn(raw: [U8]) -> [QueuedWrite] {
     ^writes: [QueuedWrite]{}
     ^at: 0
     loop at + 5 < fields.len() {
-        writes.push(QueuedWrite{client: fields[at], address: fields[at + 1], local: fields[at + 2] == "1", method: fields[at + 3], body: fields[at + 4], key: fields[at + 5]})
+        writes.push(QueuedWrite{client: fields[at].copy(), address: fields[at + 1].copy(), local: fields[at + 2] == "1", method: fields[at + 3].copy(), body: fields[at + 4].copy(), key: fields[at + 5].copy()})
         at += 6
     }
     writes
@@ -1026,7 +1026,7 @@ priv queue_invalid: fn(fields: [FieldError]) -> String {
 // no answer comes; else the reply it got, which is never empty. Sent or
 // queued, the write keeps one request key.
 priv queue_post: fn(client: String, address: String, local: Bool, method: String, args: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
-    write: QueuedWrite{client: client, address: address, local: local, method: method, body: "[{args.join(",")}]", key: remote_key(address, method)}
+    write: QueuedWrite{client: client.copy(), address: address.copy(), local: local, method: method.copy(), body: "[{args.join(",")}]", key: remote_key(address, method)}
     if links_cut(client) || !queue_drain(client) {
         queue_add(write)
         return Ok("")
@@ -1133,7 +1133,7 @@ priv remote_send_as: fn(address: String, method: String, body: String, key: Stri
     ^headers: [http.Header]{
         http.Header{name: "traceparent", value: "00-{trace}-{make_trace_id("span:{seed}", 8)}-01"},
         http.Header{name: "x-request-id", value: trace},
-        http.Header{name: "idempotency-key", value: key},
+        http.Header{name: "idempotency-key", value: key.copy()},
     }
     if bearer != "" { headers.push(http.Header{name: "authorization", value: "Bearer {bearer}"}) }
     ^lost: ""
@@ -1196,14 +1196,14 @@ priv remote_send_page: fn(url: String, headers: [http.Header], body: String) -> 
     loop header in headers { lines.push("{header.name}: {header.value}") }
     fields: app_page_answer(WEB_DEVICE_POST, "{lines.join("\n")}\n\n{body}")
     if fields.len() < 3 {
-        why: if fields.len() == 1 { fields[0] } else { "There is no page to send it from" }
+        why: if fields.len() == 1 { fields[0].copy() } else { "There is no page to send it from" }
         return RemoteReply{status: 0, retry_after: None, text: why}
     }
     status: Int.parse(fields[0]) !! return RemoteReply{status: 0, retry_after: None, text: "The page answered no status"}
     if fields[2].len() > REMOTE_MAX_REPLY {
         return RemoteReply{status: 0, retry_after: None, text: "The reply is over {REMOTE_MAX_REPLY} bytes"}
     }
-    RemoteReply{status: status, retry_after: if fields[1] == "" { None } else { Val(fields[1]) }, text: fields[2]}
+    RemoteReply{status: status, retry_after: if fields[1] == "" { None } else { Val(fields[1].copy()) }, text: fields[2].copy()}
 }
 
 // ---- native sessions
@@ -1276,7 +1276,7 @@ priv AppSessionRefresh: struct {
 // the Secret Service doesn't answer.
 sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time, Rand, FS.Read, State]> CallError! {
     held: session_start(session_origin(server)) !! return Err(err)
-    body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) !! return Err(.Unreachable("the sign-in can't be encoded: {err:Debug}"))
+    body: live_json.to_string(AppSessionSignIn{account: account.copy(), password: password.copy(), device: device.copy()}) !! return Err(.Unreachable("the sign-in can't be encoded: {err:Debug}"))
     tokens: session_post(held.origin, "sign-in", body) !! return Err(err)
     session_keep(held, tokens) !! return Err(err)
     Ok()
@@ -1302,7 +1302,7 @@ priv session_start: fn(origin: String) -[Env]> AppSession CallError! {
     #if #build.target.os == {
         .Linux -> {
             bus: dbus.session_path(sys.get("DBUS_SESSION_BUS_ADDRESS") ?? "", sys.get("XDG_RUNTIME_DIR") ?? "") !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
-            return Ok(AppSession{origin: origin, access: "", access_until_ns: 0, bus: bus, uid: sys.getuid()})
+            return Ok(AppSession{origin: origin.copy(), access: "", access_until_ns: 0, bus: bus, uid: sys.getuid()})
         }
         .MacOS -> { return Err(.Unreachable(SESSION_UNBUILT)) }
         .Windows -> { return Err(.Unreachable(SESSION_UNBUILT)) }
@@ -1336,7 +1336,7 @@ priv session_put: fn(session: AppSession) {
     ^held: APP_SESSIONS.guard_edit()
     ^kept: [AppSession]{}
     loop i in 0..<held.value.len() {
-        if held.value[i].origin != session.origin { kept.push(held.value[i]) }
+        if held.value[i].origin != session.origin { kept.push(held.value[i].copy()) }
     }
     kept.push(session.copy())
     held.value = kept
@@ -1347,7 +1347,7 @@ priv session_drop: fn(origin: String) {
     ^held: APP_SESSIONS.guard_edit()
     ^kept: [AppSession]{}
     loop i in 0..<held.value.len() {
-        if held.value[i].origin != origin { kept.push(held.value[i]) }
+        if held.value[i].origin != origin { kept.push(held.value[i].copy()) }
     }
     held.value = kept
 }
@@ -1389,7 +1389,7 @@ priv session_renew: fn(origin: String) -[Net, Time, Rand, Env.Read, FS.Read, Sta
 // Keeps `tokens` for the session `held`: the refresh token in the Secret
 // Service, then the access token in memory.
 priv session_keep: fn(held: AppSession, tokens: AppSessionTokens) -[Net, Time, State]> CallError! {
-    _: session_secret(held, .Store(tokens.refresh)) !! return Err(err)
+    _: session_secret(held, .Store(tokens.refresh.copy())) !! return Err(err)
     ^next: held.copy()
     next.access = tokens.access.copy()
     next.access_until_ns = rt.clock_mono_ns() + tokens.expires_in_ms * 1000000
@@ -1421,7 +1421,7 @@ priv session_secret: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]
 priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]> String CallError! {
     stream: net.unix_connect(held.bus) !! return Err(.Unreachable("the Secret Service: the session bus at {held.bus}: {err:Debug}"))
     ^c: dbus.start(^^stream, held.uid, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
-    attributes: [String:String]{"xdg:schema": SESSION_SCHEMA, "server": held.origin}
+    attributes: [String:String]{"xdg:schema": SESSION_SCHEMA, "server": held.origin.copy()}
     if change == {
         .Store(refresh) -> {
             dbus.secret_store(^c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
@@ -2120,7 +2120,7 @@ priv acting_within: fn<R, E>(acting: Acting?, run: fn() -> R E!) -> R E! {
 
 priv acting_begin: fn(task: TaskID, acting: Acting?) {
     ^runs: ACTING.guard_edit()
-    runs.value.runs.push(ActingRun{task: task, acting: acting})
+    runs.value.runs.push(ActingRun{task: task, acting: acting.copy()})
 }
 
 priv acting_end: fn(task: TaskID) {
@@ -2172,7 +2172,7 @@ priv(package) callers: module {
 
     // This task acts for `account` until `end`, as a signed-in call does.
     begin_account: fn(account: auth.AccountID) {
-        acting_begin(tasks.current_task(), Val(Acting.Account(account)))
+        acting_begin(tasks.current_task(), Val(Acting.Account(account.copy())))
     }
 
     // Ends this task's innermost `begin_system` or `begin_account`.
@@ -2738,7 +2738,7 @@ App: struct {
     // mounts `S` answers its calls in this process (`__remote`).
     __api: fn<S>(self, path: String, service: String, max_upload: Int) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.apis[service] = AppAPI{path: path, max_upload: max_upload}
+        held.value.apis[service] = AppAPI{path: path.copy(), max_upload: max_upload}
         self.copy()
     }
 
@@ -2748,7 +2748,7 @@ App: struct {
     // (`reply_cache.policy`). The last policy set for `V` holds.
     __cache: fn<V>(self, reply: String, policy: CachePolicy) -> App {
         ^held: APP_CACHE.guard_edit()
-        held.value[reply.copy()] = policy
+        held.value[reply.copy()] = policy.copy()
         self.copy()
     }
 
@@ -2801,7 +2801,7 @@ App: struct {
             panic("`.installable(color: {color})` is no color: write it as 0xRRGGBB, as 0x2a5bd7")
         }
         ^held: APP_GRAPH.guard_edit()
-        held.value.install = Val(AppInstall{name: name, icon: icon, color: color})
+        held.value.install = Val(AppInstall{name: name.copy(), icon: icon.copy(), color: color})
         self.copy()
     }
 
@@ -2949,7 +2949,7 @@ App: struct {
     // notice list (`notices`). Gives back the graph.
     tray: fn(self, icon: String, menu: ^^fn() -> [MenuItem] Notice!) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.tray = Val(AppTray{icon: icon, menu: Shared{AppTrayMenu{menu: menu.move()}}})
+        held.value.tray = Val(AppTray{icon: icon.copy(), menu: Shared{AppTrayMenu{menu: menu.move()}}})
         self.copy()
     }
 
@@ -3011,10 +3011,10 @@ App: struct {
     push: fn(self, *, apns: APNs?{None}, fcm: FCM?{None}, web: WebPush?{None}, at: SourceLocation{#caller}) -[Env, State]> App {
         ^held: APP_GRAPH.guard_edit()
         if held.value.push == .Val(first) {
-            held.value.push = Val(AppPush{settings: first.settings.copy(), refused: first.refused.copy(), at: first.at.copy(), again: Val(at)})
+            held.value.push = Val(AppPush{settings: first.settings.copy(), refused: first.refused.copy(), at: first.at.copy(), again: Val(at.copy())})
             return self.copy()
         }
-        ^named: AppPush{settings: push_wire.PushSettings{apns: None, fcm: None, web: None}, refused: "", at: at, again: None}
+        ^named: AppPush{settings: push_wire.PushSettings{apns: None, fcm: None, web: None}, refused: "", at: at.copy(), again: None}
         if app_push_read(apns, fcm, web) == {
             .Ok(settings) -> { named.settings = settings }
             .Err(problem) -> named.refused = problem.reason
@@ -3085,7 +3085,7 @@ App: struct {
     // (`screens`).
     __screen: fn<V>(self, path: String, state: String, query: [String], signed_in: Bool, open: ^^fn(App, [String:String]) -[Net, FS.Read]> UINode?) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.screens.push(AppScreen{path: path, state: state, query: query, signed_in: signed_in, open: Shared{AppOpen{run: open.move()}}})
+        held.value.screens.push(AppScreen{path: path.copy(), state: state.copy(), query: query.copy(), signed_in: signed_in, open: Shared{AppOpen{run: open.move()}}})
         self.copy()
     }
 
@@ -3126,7 +3126,7 @@ App: struct {
         api: held.value.apis.get(service) ?? panic("the app graph declares no `.api` of `{service}`: add `.api<{service}>(path)` to the graph")
         loop path in held.value.endpoints.keys() {
             if path.starts_with("{service}/") {
-                return Remote<S>{service: None, address: service, client: "", local: true}
+                return Remote<S>{service: None, address: service.copy(), client: "", local: true}
             }
         }
         Remote<S>{service: None, address: api.path.copy(), client: "", local: false}
@@ -3386,7 +3386,7 @@ new: fn(title: String) -> App {
     ^heads: APP_HEADS.guard_edit()
     heads.value = [String:Shared<AppHead>]{}
     app_lifecycle_graph()
-    App{title: title}
+    App{title: title.copy()}
 }
 
 // Apple's push service (APNs), as `App.push(apns:)` takes it: the
@@ -3419,20 +3419,20 @@ WebPush: struct {
 // line, and its key ID; `team` and `topic` are the team's ID and the app's
 // bundle ID.
 apns: fn(key_env: String, key_id_env: String, team: String, topic: String) -> APNs {
-    APNs{key_env: key_env, key_id_env: key_id_env, team: team, topic: topic}
+    APNs{key_env: key_env.copy(), key_id_env: key_id_env.copy(), team: team.copy(), topic: topic.copy()}
 }
 
 // FCM's settings for `App.push(fcm:)`: `service_account_env` names the
 // variable that holds the service account file, as the JSON or its base64
 // on one line.
-fcm: fn(service_account_env: String) -> FCM { FCM{service_account_env: service_account_env} }
+fcm: fn(service_account_env: String) -> FCM { FCM{service_account_env: service_account_env.copy()} }
 
 // Web Push's settings for `App.push(web:)`: `key_env` names the variable
 // that holds the VAPID private key, as the PEM file or its base64 on one
 // line, and `contact` is the `mailto:` or `https:` address push services
 // may write to.
 web_push: fn(key_env: String, contact: String) -> WebPush {
-    WebPush{key_env: key_env, contact: contact}
+    WebPush{key_env: key_env.copy(), contact: contact.copy()}
 }
 
 // The push services a graph's `.push` names, with the keys it read, or why
@@ -4150,7 +4150,7 @@ priv AppMenuRun: struct {
 // list (`notices`). Panics on a key equivalent it can't read.
 item: fn(label: String, run: ^^fn() Notice!, key: String{""}, enabled: Bool{true}) -> MenuItem {
     _: app_menu_shortcut(key)
-    MenuItem{label: label, kind: .Item, key: key, enabled: enabled, run: Shared{AppMenuRun{run: run.move()}}}
+    MenuItem{label: label.copy(), kind: .Item, key: key.copy(), enabled: enabled, run: Shared{AppMenuRun{run: run.move()}}}
 }
 
 // A separator line between items.
@@ -4160,7 +4160,7 @@ separator: fn() -> MenuItem { app_menu_entry("", .Separator, "") }
 quit_item: fn() -> MenuItem { app_menu_entry("Quit", .Quit, "Cmd+Q") }
 
 // The menu titled `title` with the items `items`.
-menu: fn(title: String, items: [MenuItem]) -> Menu { Menu{title: title, items: items} }
+menu: fn(title: String, items: [MenuItem]) -> Menu { Menu{title: title.copy(), items: items.copy()} }
 
 // The Edit menu: Cut (Cmd+X), Copy (Cmd+C) and Paste (Cmd+V), on the text
 // input the window's focus is on, through the clipboard. Cut and Copy take
@@ -4177,7 +4177,7 @@ window_menu: fn() -> Menu {
 
 // An enabled entry of the kind `kind` with nothing of its own to run.
 priv app_menu_entry: fn(label: String, kind: MenuItemKind, key: String) -> MenuItem {
-    MenuItem{label: label, kind: kind, key: key, enabled: true, run: Shared{AppMenuRun{run: app_menu_nothing}}}
+    MenuItem{label: label.copy(), kind: kind, key: key.copy(), enabled: true, run: Shared{AppMenuRun{run: app_menu_nothing}}}
 }
 
 // The shortcut the key equivalent `key` names (`item`), None for "".
@@ -4232,7 +4232,7 @@ priv __api_max_upload: fn(service: String) -> Int? {
 // the current one, and gives the graph.
 priv app_graph_open: fn(state: String, fields: [String:String]) -> App {
     ^held: APP_GRAPH.guard_edit()
-    held.value.current = Val(AppCurrent{state: state, fields: fields})
+    held.value.current = Val(AppCurrent{state: state.copy(), fields: fields.copy()})
     App{title: held.value.title.copy()}
 }
 
@@ -4248,7 +4248,7 @@ priv app_graph_route_data: fn(reads: [Int]) -> [Int] {
     loop id in held.value.route_data {
         if !reads.contains(id) { left.push(id) }
     }
-    held.value.route_data = reads
+    held.value.route_data = reads.copy()
     left
 }
 
@@ -4320,7 +4320,7 @@ priv app_link_address: fn(link: String) -> String? {
     after: cut.tail
     held: APP_GRAPH.guard_read()
     if held.value.schemes.contains(scheme) {
-        tail: app_link_authority(after) ?? after
+        tail: app_link_authority(after) ?? after.copy()
         if tail.starts_with("/") { return Val(tail) }
         return Val("/{tail}")
     }
@@ -4390,7 +4390,7 @@ priv app_link_register: fn(title: String) -[Env, FS, State.Read]> {
     config: app_xdg_dir("XDG_CONFIG_HOME", home, ".config") ?? return
     id: "{app_desktop_id(title)}.desktop"
     files.create_dir_all("{data}/applications") !! return
-    files.write("{data}/applications/{id}", App{title: title}.desktop_entry(sys.executable())) !! return
+    files.write("{data}/applications/{id}", App{title: title.copy()}.desktop_entry(sys.executable())) !! return
     files.create_dir_all(config) !! return
     list: "{config}/mimeapps.list"
     kept: if files.exists(list) { files.read(list) !! return } else { "" }
@@ -4871,7 +4871,7 @@ priv app_lifecycle_resuming: fn() -> Bool {
 
 // The visibility a window's `UIEvent.Visible` says.
 priv app_visibility: fn(shown: Bool?) -> Visibility {
-    seen: shown ?? return .Unknown
+    seen: shown.copy() ?? return .Unknown
     if seen { .Visible } else { .Hidden }
 }
 
@@ -4893,7 +4893,7 @@ priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Rea
 priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     queue_resume()
     live_invalidate(None, None, None, 0)
-    on_resume: resume ?? return
+    on_resume: resume.copy() ?? return
     held: on_resume.guard_read()
     app_resume_once(held.value.run)
 }
@@ -4941,7 +4941,7 @@ priv app_autostart: fn(title: String, at_login: Bool) -[Env, FS, State.Read]> {
         return
     }
     files.create_dir_all("{config}/autostart") !! return
-    files.write(entry, App{title: title}.desktop_entry(sys.executable())) !! return
+    files.write(entry, App{title: title.copy()}.desktop_entry(sys.executable())) !! return
 }
 
 // `$name` when it is an absolute path, else `{home}/{fallback}`; None
@@ -5014,7 +5014,7 @@ priv app_mimeapps_with: fn(text: String, schemes: [String], id: String) -> Strin
     loop line in lines[0..<end] {
         trimmed: line.trim()
         if trimmed.starts_with("[") {
-            group = trimmed == "[Default Applications]"
+            group = trimmed.copy() == "[Default Applications]"
             out.push(line.copy())
             if group && !added {
                 loop handler in handlers { out.push(handler.copy()) }
@@ -5142,7 +5142,7 @@ priv app_permission_key: fn(permission: Permission) -> String {
 // The grant a page's answer gives: none when there is no page to ask in, or
 // its entry can't wait for the browser.
 priv app_grant_web: fn(said: String?) -> Grant {
-    answer: said ?? return Grant.Restricted
+    answer: said.copy() ?? return Grant.Restricted
     if answer == "granted" { return Grant.Granted }
     if answer == "denied" { return Grant.Denied }
     Grant.Restricted
@@ -5209,7 +5209,7 @@ PickedFile: struct {
             .Path(path) -> files.read(path)!
             .Page(number) -> {
                 bytes: app_page_whole(number, self.name, self.bytes) !! return Err(err)
-                text: String.from_bytes(bytes) !! return Err(IOError.InvalidInput(IOContext{operation: .Codec, resource: Val(self.name), os_code: None, cause: Val("the file is not UTF-8 text")}))
+                text: String.from_bytes(bytes) !! return Err(IOError.InvalidInput(IOContext{operation: .Codec, resource: Val(self.name.copy()), os_code: None, cause: Val("the file is not UTF-8 text")}))
                 Ok(text)
             }
         }
@@ -5218,8 +5218,8 @@ PickedFile: struct {
     // The file's bytes a part at a time, for a file too big to hold whole.
     stream: fn(self) -[FS.Read]> PickedStream IOError! {
         if self.source == {
-            .Path(path) -> Ok(PickedStream{file: Val(files.open(path) !! return Err(err)), page: -1, name: self.name, at: 0})
-            .Page(number) -> Ok(PickedStream{file: None, page: number, name: self.name, at: 0})
+            .Path(path) -> Ok(PickedStream{file: Val(files.open(path) !! return Err(err)), page: -1, name: self.name.copy(), at: 0})
+            .Page(number) -> Ok(PickedStream{file: None, page: number, name: self.name.copy(), at: 0})
         }
     }
 }
@@ -5312,9 +5312,9 @@ priv app_page_whole: fn(number: Int, name: String, size: Int) -> [U8] IOError! {
 // has.
 priv app_page_read: fn(number: Int, name: String, at: Int, limit: Int) -> [U8] IOError! {
     if limit < 1 {
-        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(name), os_code: None, cause: Val("a read takes at least one byte")}))
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(name.copy()), os_code: None, cause: Val("a read takes at least one byte")}))
     }
-    part: ui_rt.device_bytes(WEB_DEVICE_READ, "{number} {at} {limit}") ?? return Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(name), os_code: None, cause: Val("the page no longer holds the file")}))
+    part: ui_rt.device_bytes(WEB_DEVICE_READ, "{number} {at} {limit}") ?? return Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(name.copy()), os_code: None, cause: Val("the page no longer holds the file")}))
     Ok(part)
 }
 
@@ -5329,7 +5329,7 @@ priv app_page_answer: fn(kind: Int, request: String) -> [String] {
 // The first field of a page's answer: a device request's grant.
 priv app_page_first: fn(fields: [String]) -> String? {
     if fields.len() == 0 { return None }
-    Val(fields[0])
+    Val(fields[0].copy())
 }
 
 // The place a page's answer holds from its field `from` on: latitude,
@@ -5381,12 +5381,12 @@ priv app_page_folder: fn(fields: [String], from: Int) -> PickedFolder? {
 priv app_page_listed: fn(number: Int, name: String) -> [PickedFile] IOError! {
     fields: app_page_answer(WEB_DEVICE_LIST, "{number}")
     if app_page_first(fields) != .Val("listed") {
-        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(name), os_code: None, cause: Val("the browser no longer lets the page list the folder")}))
+        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(name.copy()), os_code: None, cause: Val("the browser no longer lets the page list the folder")}))
     }
     ^found: [PickedFile]{}
     ^at: 1
     loop at + 3 <= fields.len() {
-        found.push(app_page_file(fields, at) ?? return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(name), os_code: None, cause: Val("the page listed a file without its number and size")})))
+        found.push(app_page_file(fields, at) ?? return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(name.copy()), os_code: None, cause: Val("the page listed a file without its number and size")})))
         at += 3
     }
     Ok(found)
@@ -5398,7 +5398,7 @@ priv app_page_listed: fn(number: Int, name: String) -> [PickedFile] IOError! {
 priv app_page_write: fn(number: Int, name: String, file: String, bytes: [U8]) IOError! {
     said: ui_rt.device(WEB_DEVICE_WRITE, "{number} {base64.encode(bytes)} {file}") ?? ""
     if said != "written" {
-        return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(file), os_code: None, cause: Val("the browser did not let the page write to {name}")}))
+        return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(file.copy()), os_code: None, cause: Val("the browser did not let the page write to {name}")}))
     }
     Ok()
 }
@@ -5545,7 +5545,7 @@ priv app_file_accept: fn(types: [FileType]) -> String {
 priv app_picked: fn(path: String) -[FS.Read]> PickedFile IOError! {
     size: files.stat(path)!.size
     head: files.read_at(path, 0, BLOB_HEAD)!
-    Ok(PickedFile{name: files.basename(path), bytes: size, media: blob_media(blob_type(head, size)), source: .Path(path)})
+    Ok(PickedFile{name: files.basename(path), bytes: size, media: blob_media(blob_type(head, size)), source: .Path(path.copy())})
 }
 
 // Keeps the notice that no file was opened, and why; gives `None`.
@@ -5583,7 +5583,7 @@ PickedFolder: struct {
     // or `.` or `..`, is an error: it would leave the folder.
     write: fn(self, name: String, bytes: [U8]) -[FS.Replace]> IOError! {
         if name == "" || name == "." || name == ".." || name.contains("/") {
-            return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("a file in a folder is named without a `/`, and is not `.` or `..`")}))
+            return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("a file in a folder is named without a `/`, and is not `.` or `..`")}))
         }
         if self.source == {
             .Path(path) -> { files.write_atomic("{path}/{name}", bytes)! }
@@ -6106,7 +6106,7 @@ priv app_menu_fit: fn(at: Int, size: Int, room: Int) -> Int {
 // The item of the open menu `open` under the pointer of `frame`, if it
 // is one the person can choose.
 priv app_context_chosen: fn(frame: ui.Frame, open: AppOpenMenu?) -> MenuItem? {
-    menu: open ?? return None
+    menu: open.copy() ?? return None
     x: frame.get_mouse_x()
     y: frame.get_mouse_y()
     if x < menu.x || x >= menu.x + menu.width || y < menu.y || menu.row < 1 { return None }
@@ -7184,7 +7184,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
 // (`picked`), which then takes the keys (`app_picked_key`). Whether it
 // took the event, which changes what the window shows.
 priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focused: Int, pressed: ^AppPress?, picked: ^AppPicked?, open: ^AppOpenMenu?) -[Time, State]> Bool {
-    held: picked ?? AppPicked{drag: 0, zone: 0}
+    held: picked.copy() ?? AppPicked{drag: 0, zone: 0}
     if held.drag != 0 {
         if event == .KeyDown(key) {
             picked = app_picked_key(held, key)
@@ -7203,7 +7203,7 @@ priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focus
         }
         .PointerUp(button) -> {
             if button != .Left { return false }
-            press: pressed ?? return false
+            press: pressed.copy() ?? return false
             pressed = None
             if app_press_moved(frame, press) {
                 zone: tree.__zone_at(frame, frame.get_mouse_x(), frame.get_mouse_y())
@@ -7386,7 +7386,7 @@ priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net, State]> UINode {
     app_drops_clear()
     app_context_menus_clear()
     app_drags_clear()
-    current: now ?? return ui.box([UINode]{})
+    current: now.copy() ?? return ui.box([UINode]{})
     screen: app_screen(current.state) ?? return ui.box([UINode]{})
     me: tasks.current_task()
     resume_begin(me)
@@ -7999,7 +7999,7 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time, State]> Str
     tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
     ^account: ""
     if maybe_caller() == .Val(who) { account = who.raw() }
-    asked: CallRequest{account: account, key: key, at: time.now_utc().to_timestamp()}
+    asked: CallRequest{account: account, key: key.copy(), at: time.now_utc().to_timestamp()}
     held: answer.guard_read()
     loop _ in 0..<transactions.attempts() {
         call: transactions.begin() ?? return graph_answered(graph_run(held.value.run, tree))!
@@ -8039,7 +8039,7 @@ priv graph_endpoint: fn(path: String) -> AppEndpoint? {
 priv graph_answered: fn(replied: String [FieldError]!) -> String CallError! {
     if replied == {
         .Ok(given) -> Ok(given)
-        .Err(fields) -> Err(.Invalid(fields))
+        .Err(fields) -> Err(.Invalid(fields.copy()))
     }
 }
 
@@ -8818,7 +8818,7 @@ priv RemoteArgs: struct {
 // the job runs once the call commits (`transactions`); queued outside one,
 // it runs at once, on a task of its own.
 #Builtin.Role(.AppEnqueue) priv __enqueue: fn(name: String, args: [String], retries: Int, run: ^^fn(RemoteArgs) -> String [FieldError]!) {
-    job: CallJob{name: name, args: "[{args.join(",")}]", retries: retries, run: Shared{CallJobCall{call: run.move()}}}
+    job: CallJob{name: name.copy(), args: "[{args.join(",")}]", retries: retries, run: Shared{CallJobCall{call: run.move()}}}
     call: transactions.current() ?? return job_start(job, "", None, 0)
     transactions.enqueue(call, job)
 }
@@ -8963,7 +8963,7 @@ priv jobs_leave: fn() {
 
 // Whether a stop left the job of key `key` the process runs from `outbox`.
 priv jobs_left: fn(outbox: Shared<CallOutbox>?, key: String) -> Bool {
-    kept: outbox ?? return false
+    kept: outbox.copy() ?? return false
     store: jobs_store_name(kept)
     runtime: JOBS.guard_read()
     loop known in runtime.value.stores {
@@ -10085,7 +10085,7 @@ priv live_decode: fn(raw: [U8]) -> LiveRegistry? {
         every_ns: Int.parse(fields[at + 8]) !! return None
         ran_ns: Int.parse(fields[at + 9]) !! return None
         reads: if fields[at + 10] == "" { [String]{} } else { fields[at + 10].split("\n").to_list() }
-        records.push(LiveRecord{id: id, source: fields[at + 1], key: fields[at + 2], value: fields[at + 3], dirty: fields[at + 4] == "1", generation: generation, overtaken: overtaken, held_ns: held_ns, every_ns: every_ns, ran_ns: ran_ns, reads: reads, caller: fields[at + 11]})
+        records.push(LiveRecord{id: id, source: fields[at + 1].copy(), key: fields[at + 2].copy(), value: fields[at + 3].copy(), dirty: fields[at + 4] == "1", generation: generation, overtaken: overtaken, held_ns: held_ns, every_ns: every_ns, ran_ns: ran_ns, reads: reads, caller: fields[at + 11].copy()})
         at += 12
     }
     Val(LiveRegistry{next_id: next_id, invalidations: invalidations, changes: changes, evictions: evictions, ws_pushes: ws_pushes, capped: capped, window_ns: window_ns, window_runs: window_runs, records: records})

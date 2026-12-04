@@ -472,12 +472,12 @@ priv sql_seal_new: fn(text: String, values: [DBValue], kind: SQLClass, purge_gra
     identity: sql_compute_identity(text, kind, purge_granted, purge_reason, raw_reason)
     seal: sql_compute_seal(text, values, kind, purge_granted, purge_reason, raw_reason, identity)
     SQL{
-        text: text,
-        values: values,
+        text: text.copy(),
+        values: values.copy(),
         kind: kind,
         purge_granted: purge_granted,
-        purge_reason: purge_reason,
-        raw_reason: raw_reason,
+        purge_reason: purge_reason.copy(),
+        raw_reason: raw_reason.copy(),
         identity: identity,
         seal: seal,
     }
@@ -1029,8 +1029,8 @@ policy: fn(table: String, expression: String) -[DB.Read]> RowPolicy DBError! {
     if !sql_identifier(name_raw) {
         return Err(db_error("row policy table must be a simple identifier"))
     }
-    if expr == "true" { return Ok(RowPolicy{table: name.copy(), owner: false}) }
-    if expr == "owner == user" { return Ok(RowPolicy{table: name.copy(), owner: true}) }
+    if expr.copy() == "true" { return Ok(RowPolicy{table: name.copy(), owner: false}) }
+    if expr.copy() == "owner == user" { return Ok(RowPolicy{table: name.copy(), owner: true}) }
     Err(db_error("unsupported row policy expression `{expr}`; supported forms are `true` and `owner == user`"))
 }
 
@@ -1513,7 +1513,7 @@ priv DBState: struct {
                 return
             }
         }
-        self.written.push(DBWritten{table: table.copy(), rows: rows})
+        self.written.push(DBWritten{table: table.copy(), rows: rows.copy()})
     }
 }
 
@@ -1540,7 +1540,7 @@ priv DBLooked: struct {
 // `rows` named, every binding that read the table re-runs.
 priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
     source: live_source(table)
-    changed: rows ?? return app.__live_invalidate_all(source)
+    changed: rows.copy() ?? return app.__live_invalidate_all(source)
     reads: app.live_reads.narrowed(source)
     if reads.len() == 0 { return app.live_reads.invalidate(source, [String]{}) }
     // Each changed row as a one-row table of its field columns.
@@ -1867,19 +1867,19 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
 
     // This table judged by the row policy `policy`, in place of any it had.
     guard: fn(self, policy: ^^fn(T, Op, Who, Store) -[DB.Read]> Bool DBError!) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of, search_of: self.search_of, policy: Val(policy.move()), policy_join: None}
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(policy.move()), policy_join: None}
     }
 
     // Compiler lowering target for `Table.guard(policy)`: carries the policy
     // name and compiled SQL join plan (or per-row reason) so queries run
     // key-lookup policies in SQL and `jet inspect choices` names every policy.
     __guard_plan: fn(self, _policy_name: String, join_spec: String, policy: ^^fn(T, Op, Who, Store) -[DB.Read]> Bool DBError!) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of, search_of: self.search_of, policy: Val(policy.move()), policy_join: table_parse_policy_join(join_spec)}
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(policy.move()), policy_join: table_parse_policy_join(join_spec)}
     }
 
     // This table again, over the same store, for a query to read later.
     priv again: fn(self) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of, search_of: self.search_of, policy: self.policy, policy_join: self.policy_join.copy()}
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: self.policy.copy(), policy_join: self.policy_join.copy()}
     }
 
     // The row whose key is `key`, or None, also when the policy refuses to
@@ -2793,8 +2793,8 @@ priv table_value: fn(value: Dyn) -> DBValue {
         .Bool(flag) -> DBValue.Bool(flag)
         .Int(number) -> DBValue.Int(number)
         .Float(number) -> DBValue.Float(number)
-        .Text(text) -> DBValue.Text(text)
-        .Bytes(bytes) -> DBValue.Blob(bytes)
+        .Text(text) -> DBValue.Text(text.copy())
+        .Bytes(bytes) -> DBValue.Blob(bytes.copy())
         .Number(_) | .DateTime(_) | .Array(_) | .Object(_) -> DBValue.Text(json.to_string(value) !! panic("a decoded key field always encodes as JSON"))
     }
 }
@@ -3409,7 +3409,7 @@ priv call_count: fn(counts: Table<Int, CallCount>) -> Int {
 // the delivery.
 priv call_deliver: fn(counts: Table<Int, CallCount>, id: String, at: Int, count: Int, commit: Bool) -> Bool {
     call: app.transactions.begin() ?? panic("no call is open")
-    app.transactions.deliver(call, app.CallDelivery{id: id, at: at})
+    app.transactions.deliver(call, app.CallDelivery{id: id.copy(), at: at})
     if counts.put(CallCount{id: 1, count: count}) == {
         .Ok(_) -> {}
         .Err(failure) -> assert(app.transactions.repeated(call), failure.message())
@@ -3448,7 +3448,7 @@ priv call_deliver: fn(counts: Table<Int, CallCount>, id: String, at: Int, count:
 // kept under the key.
 priv call_request: fn(counts: Table<Int, CallCount>, account: String, key: String, at: Int, count: Int, commit: Bool) -> String {
     call: app.transactions.begin() ?? panic("no call is open")
-    app.transactions.ask(call, app.CallRequest{account: account, key: key, at: at})
+    app.transactions.ask(call, app.CallRequest{account: account.copy(), key: key.copy(), at: at})
     if counts.put(CallCount{id: 1, count: count}) == {
         .Ok(_) -> {}
         .Err(failure) -> assert(app.transactions.repeated(call), failure.message())
@@ -3489,7 +3489,7 @@ priv call_request: fn(counts: Table<Int, CallCount>, account: String, key: Strin
 // to `counts`; whether the store had recorded that run, or a later one.
 priv call_schedule: fn(counts: Table<Int, CallCount>, schedule: String, due: Int, count: Int, commit: Bool) -> Bool {
     call: app.transactions.begin() ?? panic("no call is open")
-    app.transactions.schedule(call, app.CallTick{schedule: schedule, due: due})
+    app.transactions.schedule(call, app.CallTick{schedule: schedule.copy(), due: due})
     if counts.put(CallCount{id: 1, count: count}) == {
         .Ok(_) -> {}
         .Err(failure) -> assert(app.transactions.repeated(call), failure.message())
@@ -4047,7 +4047,7 @@ priv LookTestMember: struct {
 }
 
 priv look_test_members: fn(store: Store) -> Table<LookTestKey, LookTestMember> {
-    store.table("look_test_members", key: fn(row: LookTestMember) { LookTestKey{project: row.project, account: row.account} })
+    store.table("look_test_members", key: fn(row: LookTestMember) { LookTestKey{project: row.project, account: row.account.copy()} })
 }
 
 // A caller reads the tasks of the projects it is a member of.
@@ -5068,7 +5068,7 @@ priv driver_compile: fn(driver: ^DBDriver, sql: String) -> CachedStatement DBErr
     }
     key: sql.trim()
     loop index in 0..<driver.cache.len() {
-        if driver.cache[index].sql == key {
+        if driver.cache[index].sql == key.copy() {
             cached: driver.cache.remove(index, .Slot) ?? panic("SQLite cache index disappeared")
             return Ok(cached)
         }
@@ -5098,7 +5098,7 @@ priv driver_compile: fn(driver: ^DBDriver, sql: String) -> CachedStatement DBErr
             return Err(db_error("a table the statement reads has a name that is not UTF-8: {err:Debug}"))
         })
     }
-    Ok(CachedStatement{stmt: prepared.stmt, sql: key, tables: tables})
+    Ok(CachedStatement{stmt: prepared.stmt, sql: key.copy(), tables: tables})
 }
 
 priv release: fn(driver: ^DBDriver, statement: ^^CachedStatement) {
@@ -6269,8 +6269,8 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
     }
     assert(writes >= min_writes)
     assert(syncs >= min_syncs)
-    storage: CrashStorageSpec{fs_type: "ext4", journal_mode: journal_mode, synchronous: synchronous, honors_fsync: true, honors_dirsync: true}
-    oracle: CrashOracleSpec{require_integrity_check: true, allowed_states: allowed}
+    storage: CrashStorageSpec{fs_type: "ext4", journal_mode: journal_mode.copy(), synchronous: synchronous.copy(), honors_fsync: true, honors_dirsync: true}
+    oracle: CrashOracleSpec{require_integrity_check: true, allowed_states: allowed.copy()}
     budget: CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}
     if run_crash_harness("{root}/{tag}_crash", rec.base, rec.events, seed, storage, oracle, budget) == {
         .Passed(count, seen) -> {

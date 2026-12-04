@@ -221,7 +221,7 @@ stmt_step: fn<H: Host>(h: ^H, db: ^conn.Conn, s: Int) -[DB]> Int {
             // Recompiling failed: the connection's error becomes the
             // statement's.
             if !db.malloc_failed {
-                v.err_msg = db.err_msg
+                v.err_msg = db.err_msg.copy()
                 rc = aux.api_exit(^db, rc)
             } else {
                 v.err_msg = None
@@ -287,7 +287,7 @@ stmt_status: fn(db: ^conn.Conn, s: Int, op: Int, reset: Bool) -> Int {
 }
 
 // sqlite3_sql.
-stmt_sql: fn(db: conn.Conn, s: Int) -> [U8] { db.vdbes[s].sql }
+stmt_sql: fn(db: conn.Conn, s: Int) -> [U8] { db.vdbes[s].sql.copy() }
 
 // ---------------------------------------------------------------------------
 // Result columns.
@@ -322,7 +322,7 @@ column_malloc_failure: fn(db: ^conn.Conn, s: Int) {
 column_blob: fn(db: ^conn.Conn, s: Int, i: Int) -> [U8] {
     k: column_mem(^db, s, i)
     ^out: [U8]{}
-    if k >= 0 && mem.value_blob(^db.vdbes[s].mem[k]) { out = db.vdbes[s].mem[k].z }
+    if k >= 0 && mem.value_blob(^db.vdbes[s].mem[k]) { out = db.vdbes[s].mem[k].z.copy() }
     column_malloc_failure(^db, s)
     out
 }
@@ -377,7 +377,7 @@ column_int64: fn(db: ^conn.Conn, s: Int, i: Int) -> Int {
 column_text_enc: fn(db: ^conn.Conn, s: Int, i: Int, enc: Int) -> [U8]? {
     k: column_mem(^db, s, i)
     ^out: [U8]?{None}
-    if k >= 0 && mem.value_text(^db.vdbes[s].mem[k], enc) { out = Val(db.vdbes[s].mem[k].z) }
+    if k >= 0 && mem.value_text(^db.vdbes[s].mem[k], enc) { out = Val(db.vdbes[s].mem[k].z.copy()) }
     column_malloc_failure(^db, s)
     out
 }
@@ -428,7 +428,7 @@ column_name_of: fn(db: ^conn.Conn, s: Int, n: Int, enc: Int, use_type: Int) -> [
     if n >= count { return None }
     k: n + use_type * count
     if !mem.value_text(^db.vdbes[s].col_names[k], enc) { return None }
-    Val(db.vdbes[s].col_names[k].z)
+    Val(db.vdbes[s].col_names[k].z.copy())
 }
 
 // sqlite3_column_name.
@@ -615,7 +615,7 @@ bind_parameter_count: fn(db: conn.Conn, s: Int) -> Int { db.vdbes[s].n_var }
 // a nameless "?" or an index out of range.
 bind_parameter_name: fn(db: conn.Conn, s: Int, i: Int) -> [U8]? {
     if i < 1 || i > db.vdbes[s].var_names.len() { return None }
-    db.vdbes[s].var_names[i - 1]
+    db.vdbes[s].var_names[i - 1].copy()
 }
 
 // sqlite3_bind_parameter_index (sqlite3VdbeParameterIndex): the index of
@@ -712,7 +712,7 @@ result_pointer: fn(v: ^conn.Vdbe, handle: Int, ptype: [U8]) {
     run.release_dyn(^v, o)
     ^m: base.mem_init(base.MEM_NULL | conn.MEM_DYN | base.MEM_SUBTYPE)
     m.subtype = conn.DYN_POINTER
-    m.z = ptype
+    m.z = ptype.copy()
     m.i = handle
     v.mem[o] = m
 }
@@ -912,7 +912,7 @@ get_auxdata: fn(v: conn.Vdbe, i_arg: Int) -> base.Mem? {
     depth: v.frames.len()
     loop a in v.aux {
         if a.depth == depth && a.i_aux_arg == i_arg && (a.i_aux_op == v.fctx.i_op || i_arg < 0) {
-            return Val(a.value)
+            return Val(a.value.copy())
         }
     }
     None
@@ -925,11 +925,11 @@ set_auxdata: fn(v: ^conn.Vdbe, i_arg: Int, value: base.Mem) {
     loop k in 0..<v.aux.len() {
         a: v.aux[k]
         if a.depth == depth && a.i_aux_arg == i_arg && (a.i_aux_op == v.fctx.i_op || i_arg < 0) {
-            v.aux[k].value = value
+            v.aux[k].value = value.copy()
             return
         }
     }
-    v.aux.push(conn.AuxData{depth: depth, i_aux_op: v.fctx.i_op, i_aux_arg: i_arg, value: value})
+    v.aux.push(conn.AuxData{depth: depth, i_aux_op: v.fctx.i_op, i_aux_arg: i_arg, value: value.copy()})
     if v.fctx.is_error == 0 { v.fctx.is_error = -1 }
 }
 

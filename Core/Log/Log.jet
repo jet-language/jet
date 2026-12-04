@@ -56,7 +56,7 @@ LogSpan: struct {
 
     id: fn(self) -> Int { self.id }
 
-    name: fn(self) -> String { self.name }
+    name: fn(self) -> String { self.name.copy() }
 
     impl Close {
         close: fn(^^self) { rt.span_close(self) }
@@ -119,23 +119,23 @@ error_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#calle
 }
 
 field: fn(key: String, value: String) -> LogField {
-    LogField{key: key, value: value, kind: "string", redacted: false}
+    LogField{key: key.copy(), value: value.copy(), kind: "string", redacted: false}
 }
 
 int: fn(key: String, value: Int) -> LogField {
-    LogField{key: key, value: "{value}", kind: "int", redacted: false}
+    LogField{key: key.copy(), value: "{value}", kind: "int", redacted: false}
 }
 
 float: fn(key: String, value: Float) -> LogField {
-    LogField{key: key, value: "{value}", kind: "float", redacted: false}
+    LogField{key: key.copy(), value: "{value}", kind: "float", redacted: false}
 }
 
 bool: fn(key: String, value: Bool) -> LogField {
-    LogField{key: key, value: "{value}", kind: "bool", redacted: false}
+    LogField{key: key.copy(), value: "{value}", kind: "bool", redacted: false}
 }
 
 redact: fn(key: String) -> LogField {
-    LogField{key: key, value: "[redacted]", kind: "redacted", redacted: true}
+    LogField{key: key.copy(), value: "[redacted]", kind: "redacted", redacted: true}
 }
 
 /// Developer-supplied event key field, kept distinct from compiler-verified
@@ -447,15 +447,15 @@ priv valid_json_scalar: fn(kind: String, value: String) -> Bool {
 
 priv normalize_field: fn(item: LogField) -> LogField {
     if is_redacted(item) {
-        return LogField{key: item.key, value: "[redacted]", kind: "redacted", redacted: true}
+        return LogField{key: item.key.copy(), value: "[redacted]", kind: "redacted", redacted: true}
     }
     if item.kind == "string" {
-        return LogField{key: item.key, value: item.value, kind: "string", redacted: false}
+        return LogField{key: item.key.copy(), value: item.value.copy(), kind: "string", redacted: false}
     }
     if (item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter") && valid_json_scalar(item.kind, item.value) {
-        return LogField{key: item.key, value: item.value, kind: item.kind, redacted: false}
+        return LogField{key: item.key.copy(), value: item.value.copy(), kind: item.kind.copy(), redacted: false}
     }
-    LogField{key: item.key, value: item.value, kind: "string", redacted: false}
+    LogField{key: item.key.copy(), value: item.value.copy(), kind: "string", redacted: false}
 }
 
 priv reject_setting: fn(message: String) -[Log]> { rt.record_emit("error", message, [LogField]{}) }
@@ -522,7 +522,7 @@ priv internal: module {
             SourceSite?{None}
         }
         has_emitter: if attached_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
-        ^tagged: [LogField]{LogField{key: "module", value: path, kind: "string", redacted: false}}
+        ^tagged: [LogField]{LogField{key: "module", value: path.copy(), kind: "string", redacted: false}}
         loop item in normalize_fields(fields) {
             if item.key == "source_site" || item.key.starts_with("source_site.") { skip }
             if has_emitter && item.key == "emitter" { skip }
@@ -639,11 +639,11 @@ priv internal: module {
     put_pair: fn(pairs: ^[FilterPair], path: String, rank: Int) {
         loop i in 0..<pairs.len() {
             if pairs[i].path == path {
-                pairs[i] = FilterPair{path: path, rank: rank}
+                pairs[i] = FilterPair{path: path.copy(), rank: rank}
                 return
             }
         }
-        pairs.push(FilterPair{path: path, rank: rank})
+        pairs.push(FilterPair{path: path.copy(), rank: rank})
     }
 
     // The pairs of a filter text. The compiler and the runtime have already
@@ -709,7 +709,7 @@ priv internal: module {
                 target: if path == "" { "every module" } else { "`{path}`" }
                 note: "log.set_level({rank_name(rank)}) at {at} for {target} is kept below {operator}, which sets {rank_name(kept)}"
                 if !rt.disabled_load() {
-                    rt.record_emit("warn", note, [LogField]{LogField{key: "module", value: at.module, kind: "string", redacted: false}})
+                    rt.record_emit("warn", note, [LogField]{LogField{key: "module", value: at.module.copy(), kind: "string", redacted: false}})
                 }
                 return
             }
@@ -760,7 +760,7 @@ priv escape: fn(text: String) -> String {
         }
         out.push(b)
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 priv hex_digit: fn(value: Int) -> U8 {
@@ -953,8 +953,8 @@ source_site: fn(emitter: String{"core.log"}, at: SourceLocation{#caller}) -> Sou
         version: SOURCE_SITE_SCHEMA_VERSION,
         state: .Known,
         site_id: site_id,
-        content_hash: at.source_hash,
-        file: at.file,
+        content_hash: at.source_hash.copy(),
+        file: at.file.copy(),
         line: at.line,
         column: at.column,
         emitter: clean_emitter,
@@ -1067,7 +1067,7 @@ priv validate_source_site_for_lookup: fn(site: SourceSite) -> SourceLookupOutcom
         .Known -> {}
     }
     if is_prelude_source(site.file, "") {
-        return Val(SourceLookupOutcome.PreludeRejected(site.file))
+        return Val(SourceLookupOutcome.PreludeRejected(site.file.copy()))
     }
     if !is_valid_relative_source_path(site.file) || site.line <= 0 || site.column <= 0 {
         return Val(SourceLookupOutcome.Unavailable("invalid source site location"))
@@ -1091,14 +1091,14 @@ verify_source_site: fn(site: SourceSite, source_text: String) -> SourceLookupOut
     }
     actual_hash: "sha256:{crypto.sha256(source_text.bytes()).hex()}"
     if actual_hash != site.content_hash {
-        return SourceLookupOutcome.HashMismatch{expected: site.content_hash, actual: actual_hash}
+        return SourceLookupOutcome.HashMismatch{expected: site.content_hash.copy(), actual: actual_hash}
     }
     line_text: source_line_at(source_text, site.line) ?? return SourceLookupOutcome.Unavailable("line {site.line} out of range")
     SourceLookupOutcome.Verified(SourceNavigation{
-        file: site.file,
+        file: site.file.copy(),
         line: site.line,
         column: site.column,
-        site_id: site.site_id,
+        site_id: site.site_id.copy(),
         content_hash: actual_hash,
         source_line: line_text,
     })
@@ -1112,7 +1112,7 @@ lookup_source_site: fn(site: SourceSite, root_dir: String{""}) -[FS.Read]> Sourc
         return rejected
     }
     base: trim(root_dir)
-    target: if base == "" { site.file } else { "{base}/{site.file}" }
+    target: if base == "" { site.file.copy() } else { "{base}/{site.file}" }
     text: files.read(target) !! return SourceLookupOutcome.IOError("could not read {site.file}")
     verify_source_site(site, text)
 }
@@ -1138,7 +1138,7 @@ Handler: struct {
 }
 
 record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
-    LogRecord{level: level, message: message, fields: normalize_fields(fields), source_site: None}
+    LogRecord{level: level, message: message.copy(), fields: normalize_fields(fields), source_site: None}
 }
 
 /// Construct a `LogRecord` carrying optional compiler-verified `SourceSite`
@@ -1146,7 +1146,7 @@ record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
 record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: String{"core.log"}, at: SourceLocation{#caller}) -> LogRecord {
     LogRecord{
         level: level,
-        message: message,
+        message: message.copy(),
         fields: normalize_fields(fields),
         source_site: Val(source_site(emitter: emitter, at: at)),
     }
@@ -1156,9 +1156,9 @@ record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: St
 with_source_site: fn(event: LogRecord, site: SourceSite?) -> LogRecord {
     LogRecord{
         level: event.level,
-        message: event.message,
+        message: event.message.copy(),
         fields: normalize_fields(event.fields),
-        source_site: site,
+        source_site: site.copy(),
     }
 }
 
@@ -1248,13 +1248,13 @@ Pair: struct {
 priv split_once: fn(text: String, sep: String) -> Pair {
     hay: text.bytes()
     nd: sep.bytes()
-    if nd.len() == 0 || nd.len() > hay.len() { return {left: text, right: ""} }
+    if nd.len() == 0 || nd.len() > hay.len() { return {left: text.copy(), right: ""} }
     loop i in 0..<(hay.len() - nd.len() + 1) {
         if matches_at(hay, nd, i) {
             return {left: slice_ascii(hay, 0, i), right: slice_ascii(hay, i + nd.len(), hay.len())}
         }
     }
-    {left: text, right: ""}
+    {left: text.copy(), right: ""}
 }
 
 priv matches_at: fn(hay: [U8], needle: [U8], offset: Int) -> Bool {
@@ -1280,7 +1280,7 @@ priv ascii_lower: fn(text: String) -> String {
         n: b
         if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 priv parse_int: fn(text: String) -> Int? {
@@ -1300,7 +1300,7 @@ priv parse_int: fn(text: String) -> Int? {
 add: fn(event: LogRecord, field: LogField) -> LogRecord {
     ^fields: normalize_fields(event.fields)
     fields.push(normalize_field(field))
-    LogRecord{level: event.level, message: event.message, fields: fields, source_site: event.source_site}
+    LogRecord{level: event.level, message: event.message.copy(), fields: fields, source_site: event.source_site.copy()}
 }
 
 group: fn(event: LogRecord, prefix: String) -> LogRecord {
@@ -1309,7 +1309,7 @@ group: fn(event: LogRecord, prefix: String) -> LogRecord {
         item: normalize_field(raw)
         fields.push(LogField{key: "{prefix}.{item.key}", value: item.value, kind: item.kind, redacted: item.redacted})
     }
-    LogRecord{level: event.level, message: event.message, fields: fields, source_site: event.source_site}
+    LogRecord{level: event.level, message: event.message.copy(), fields: fields, source_site: event.source_site.copy()}
 }
 
 time: fn(event: LogRecord, timestamp: Int) -> LogRecord {
@@ -1317,7 +1317,7 @@ time: fn(event: LogRecord, timestamp: Int) -> LogRecord {
 }
 
 clear: fn(event: LogRecord) -> LogRecord {
-    LogRecord{level: event.level, message: event.message, fields: [LogField]{}, source_site: event.source_site}
+    LogRecord{level: event.level, message: event.message.copy(), fields: [LogField]{}, source_site: event.source_site.copy()}
 }
 
 /// The role of a traced span, as OTLP numbers it.
@@ -1525,11 +1525,11 @@ priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok
         int("attempt", 2),
         float("latency", 1.5),
         bool("ok", false),
-        LogField{key: "token", value: raw_secret, kind: "string", redacted: true},
-        LogField{key: "cookie", value: raw_secret, kind: "redacted", redacted: false},
-        LogField{key: "secret_hdr", value: raw_secret, kind: " REDACTED ", redacted: false},
+        LogField{key: "token", value: raw_secret.copy(), kind: "string", redacted: true},
+        LogField{key: "cookie", value: raw_secret.copy(), kind: "redacted", redacted: false},
+        LogField{key: "secret_hdr", value: raw_secret.copy(), kind: " REDACTED ", redacted: false},
     })
-    added: add(rec, LogField{key: "pin", value: raw_secret, kind: "int", redacted: true})
+    added: add(rec, LogField{key: "pin", value: raw_secret.copy(), kind: "int", redacted: true})
     grouped: group(added, "req")
     scrubbed: rec.fields[4].value == "[redacted]" && rec.fields[5].value == "[redacted]" && rec.fields[5].redacted && rec.fields[6].value == "[redacted]" && rec.fields[6].redacted && added.fields[7].value == "[redacted]"
     grouped_ok: grouped.fields[4].key == "req.token" && grouped.fields[4].value == "[redacted]"

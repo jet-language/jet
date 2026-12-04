@@ -180,7 +180,7 @@ Method: enum {
         if !valid_method(token) { return Err(.InvalidMethod) }
         parsed: method_parse(token)
         if method_text(parsed) == token { return Ok(parsed) }
-        Ok(Method.Custom(token))
+        Ok(Method.Custom(token.copy()))
     }
 
     impl Display {
@@ -240,7 +240,7 @@ HeaderName: struct {
     /// `name` as a field name; a name that is not one token is InvalidHeader.
     new: fn(name: String) -> HeaderName HTTPError! {
         if !valid_header_name(name) { return Err(.InvalidHeader) }
-        Ok(HeaderName{__text: name})
+        Ok(HeaderName{__text: name.copy()})
     }
 
     impl Display {
@@ -257,7 +257,7 @@ HeaderValue: struct {
     /// InvalidHeader.
     new: fn(value: String) -> HeaderValue HTTPError! {
         if !client_header_value(value) { return Err(.InvalidHeader) }
-        Ok(HeaderValue{__text: value})
+        Ok(HeaderValue{__text: value.copy()})
     }
 
     impl Display {
@@ -320,7 +320,7 @@ Body: struct {
         if take_body(self.stream.cell, self.stream.failure) == .Err(error) {
             return HTTPBodyChunks{__bytes: [U8]{}, __max: max_chunk, __error: Val(error)}
         }
-        HTTPBodyChunks{__bytes: self.stream.held, __max: max_chunk, __live: self.stream.live}
+        HTTPBodyChunks{__bytes: self.stream.held.copy(), __max: max_chunk, __live: self.stream.live.copy()}
     }
 }
 
@@ -395,11 +395,11 @@ HTTPRequest: struct {
         json_codec.decode<Target>(text) !! return Err(.InvalidFraming)
     }
 
-    trailers: fn(self) -[Net]> Headers HTTPError! { Ok(self.__trailers ?? headers()) }
+    trailers: fn(self) -[Net]> Headers HTTPError! { Ok(self.__trailers.copy() ?? headers()) }
 
     param: fn(self, name: String) -[Net]> String? {
         loop pair in self.__params {
-            if pair.name == name { return Val(pair.value) }
+            if pair.name == name { return Val(pair.value.copy()) }
         }
         None
     }
@@ -434,7 +434,7 @@ HTTPRequest: struct {
             out.__header_error = Val(HTTPError.InvalidHeader)
             return out
         }
-        out.headers.fields.push(Header{name: name, value: value})
+        out.headers.fields.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
@@ -531,19 +531,19 @@ HTTPRequest: struct {
 
     cookie: fn(self, name: String, value: String) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__cookies.push(Header{name: name, value: value})
+        out.__cookies.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
     form: fn(self, name: String, value: String) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__form.push(Header{name: name, value: value})
+        out.__form.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
     multipart_text: fn(self, name: String, value: String) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__multipart.push(Header{name: name, value: value})
+        out.__multipart.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
@@ -600,7 +600,7 @@ HTTPResponse: struct {
     __with_header: fn(self, name: String, value: String) -> HTTPResponse {
         ^out: self.copy()
         if !client_header_name(name) || !client_header_value(value) { return out }
-        out.headers.fields.push(Header{name: name, value: value})
+        out.headers.fields.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
@@ -666,7 +666,7 @@ priv HTTPBodyCursor: struct {
             if self.done { return None }
             if self.error == .Val(error) {
                 self.done = true
-                return Val(Err(error))
+                return Val(Err(error.copy()))
             }
             if self.live == .Val(cell) {
                 ^piece: [U8]{}
@@ -713,7 +713,7 @@ priv body_bytes_within: fn(body: Body, limit: Int) -[Net, State]> [U8] HTTPError
 priv body_held_within: fn(body: Body, limit: Int) -> [U8] HTTPError! {
     if limit < 0 || limit > C_MAX_CONSUME_BYTES { return Err(.BodyTooLarge{limit: limit}) }
     if body.stream.held.len() > limit { return Err(.BodyTooLarge{limit: limit}) }
-    Ok(body.stream.held)
+    Ok(body.stream.held.copy())
 }
 
 priv body_text_within: fn(body: Body, limit: Int) -[Net, State]> String HTTPError! {
@@ -727,7 +727,7 @@ priv body_text_of: fn(raw: [U8]) -> String HTTPError! {
 priv body_attach: fn(body: Body, cell: Shared<HTTPBodyCell>, failure: HTTPError?) -> Body {
     ^out: body.copy()
     out.stream.cell = Val(cell)
-    out.stream.failure = failure
+    out.stream.failure = failure.copy()
     out
 }
 
@@ -739,7 +739,7 @@ priv take_body: fn(cell: Shared<HTTPBodyCell>?, failure: HTTPError?) HTTPError! 
         if guard.value.taken { return Err(.BodyConsumed) }
         guard.value.taken = true
     }
-    if failure == .Val(error) { return Err(error) }
+    if failure == .Val(error) { return Err(error.copy()) }
     Ok()
 }
 
@@ -764,12 +764,12 @@ priv upgrade_claim: fn(request: HTTPRequest) -> Int? {
 
 priv __request: fn(method: String, url: String) -> HTTPRequest {
     cell: Shared{HTTPBodyCell{taken: false}}
-    HTTPRequest{method: method, path: request_target_path(url), body: body_attach(body_empty(), cell, None), headers: headers(), __url: url, __cell: Val(cell)}
+    HTTPRequest{method: method.copy(), path: request_target_path(url), body: body_attach(body_empty(), cell, None), headers: headers(), __url: url.copy(), __cell: Val(cell)}
 }
 
 priv server_request: fn(method: String, path: String, body: Body, fields: Headers) -> HTTPRequest {
     cell: Shared{HTTPBodyCell{taken: false}}
-    HTTPRequest{method: method, path: path, body: body_attach(body, cell, None), headers: fields, __url: path, __body_set: true, __cell: Val(cell)}
+    HTTPRequest{method: method.copy(), path: path.copy(), body: body_attach(body, cell, None), headers: fields.copy(), __url: path.copy(), __body_set: true, __cell: Val(cell)}
 }
 
 priv make_response: fn(status: Int, body: ^^Body, fields: ^^Headers) -> HTTPResponse {
@@ -793,15 +793,15 @@ priv client_response: fn(status: Int, body: Body, fields: Headers, redirect_hist
     HTTPResponse{
         status: status,
         body: body_attach(body, cell, body_error),
-        headers: fields,
-        __redirect_history: redirect_history,
-        __timings: timings,
+        headers: fields.copy(),
+        __redirect_history: redirect_history.copy(),
+        __timings: timings.copy(),
         __reused: reused,
-        __raw_encoding: raw_encoding,
-        __body_error: body_error,
+        __raw_encoding: raw_encoding.copy(),
+        __body_error: body_error.copy(),
         __cell: Val(cell),
-        __protocol: protocol,
-        __remote: remote,
+        __protocol: protocol.copy(),
+        __remote: remote.copy(),
     }
 }
 
@@ -820,7 +820,7 @@ priv request_target_path: fn(url: String) -> String {
 // field of that name.
 priv route_text: fn(request: HTTPRequest, name: String) -> String? {
     loop pair in request.__params {
-        if pair.name == name { return Val(pair.value) }
+        if pair.name == name { return Val(pair.value.copy()) }
     }
     raw: request.path.bytes()
     at: index_byte(raw, 63)
@@ -861,7 +861,7 @@ priv headers_set_raw: fn(h: Headers, name: String, value: String) -> Headers {
     loop f in h.fields {
         if ascii_lower(f.name) != want { fields.push(f.copy()) }
     }
-    fields.push(Header{name: name, value: value})
+    fields.push(Header{name: name.copy(), value: value.copy()})
     Headers{fields: fields}
 }
 
@@ -955,7 +955,7 @@ StaticRoutes: struct {
             if (custom || standard) && call.args.len() == at + 2 {
                 path_type: call.args[at].type.name
                 if path_type == "String" || path_type == "Path" {
-                    handler: call.args[at + 1].function ?? {
+                    handler: call.args[at + 1].function.copy() ?? {
                         reject(RouteHandlerNotCallable{}, at: call.args[at + 1])
                     }
                     params: handler.signature.params
@@ -983,7 +983,7 @@ StaticRoutes: struct {
                         loop (i, param) in params {
                             loop j in 0..<i {
                                 if params[j].name == param.name {
-                                    reject(RouteHandlerAmbiguousInput{pattern: pattern, name: param.name}, at: call.args[at + 1])
+                                    reject(RouteHandlerAmbiguousInput{pattern: pattern.copy(), name: param.name.copy()}, at: call.args[at + 1])
                                 }
                             }
                         }
@@ -1011,10 +1011,10 @@ StaticRoutes: struct {
             }
             if first == .Val(earlier) && static_route(call) == .Val(route) {
                 if earlier.source == .Val(file) && call.source == None && static_route(earlier) == .Val(page) {
-                    reject(RouteClash{method: page.method, pattern: page.pattern, source: file}, at: earlier.name, also: call.name, label: "the other registration, by `builder`")
+                    reject(RouteClash{method: page.method, pattern: page.pattern, source: file.copy()}, at: earlier.name, also: call.name, label: "the other registration, by `builder`")
                 }
                 label: if route_chained(call, earlier) { "the other registration, by `{earlier.source ?? "builder"}`" } else { "first registered here" }
-                reject(RouteClash{method: route.method, pattern: route.pattern, source: call.source ?? ""}, at: call.name, also: earlier.name, label: label)
+                reject(RouteClash{method: route.method, pattern: route.pattern, source: call.source.copy() ?? ""}, at: call.name, also: earlier.name, label: label)
             }
         }
     }
@@ -1055,7 +1055,7 @@ priv route_written_pattern: fn(parts: [CompilerWrittenPart]) -> String {
         if part == {
             .Text(text) -> { pattern = "{pattern}{text}" }
             .Hole(name, _) -> {
-                hole: name ?? "…"
+                hole: name.copy() ?? "…"
                 pattern = "{pattern}{{{hole}}}"
             }
         }
@@ -1230,7 +1230,7 @@ priv static_route: fn(call: CompilerCall) -> StaticRoute? {
 
 // The text the build knows argument `at` of `call` to be.
 priv static_route_text: fn(call: CompilerCall, at: Int) -> String? {
-    if at < call.args.len() && call.args[at].value == .Val(.Text(text)) { return Val(text) }
+    if at < call.args.len() && call.args[at].value == .Val(.Text(text)) { return Val(text.copy()) }
     None
 }
 
@@ -1312,7 +1312,7 @@ router: fn() -> HTTPRouter {
 }
 
 // The router's route table, for `web.openapi(router)`.
-priv router_mux: fn(router: HTTPRouter) -> HTTPMux { router.__mux }
+priv router_mux: fn(router: HTTPRouter) -> HTTPMux { router.__mux.copy() }
 
 // A request message, leniently: lines may end in `\n` or `\r\n`, a message
 // without a blank line is all head lines, and an unparseable message is
@@ -1347,7 +1347,7 @@ method_parse: fn(token: String) -> Method {
         "OPTIONS" -> Method.Options
         "TRACE" -> Method.Trace
         "CONNECT" -> Method.Connect
-        else -> Method.Custom(token)
+        else -> Method.Custom(token.copy())
     }
 }
 
@@ -1537,7 +1537,7 @@ headers: fn() -> Headers { Headers{fields: [Header]{}} }
 headers_get: fn(h: Headers, name: String) -> String? {
     want: ascii_lower(name)
     loop f in h.fields {
-        if ascii_lower(f.name) == want { return Val(f.value) }
+        if ascii_lower(f.name) == want { return Val(f.value.copy()) }
     }
     None
 }
@@ -1546,7 +1546,7 @@ headers_all: fn(h: Headers, name: String) -> [String] {
     want: ascii_lower(name)
     ^out: [String]{}
     loop f in h.fields {
-        if ascii_lower(f.name) == want { out.push(f.value) }
+        if ascii_lower(f.name) == want { out.push(f.value.copy()) }
     }
     out
 }
@@ -1559,12 +1559,12 @@ headers_set: fn(h: Headers, name: String, value: String) -> Headers {
     loop f in h.fields {
         if ascii_lower(f.name) == want {
             if !replaced {
-                fields.push(Header{name: name, value: trim(value)})
+                fields.push(Header{name: name.copy(), value: trim(value)})
                 replaced = true
             }
         } else { fields.push(f.copy()) }
     }
-    if !replaced { fields.push(Header{name: name, value: trim(value)}) }
+    if !replaced { fields.push(Header{name: name.copy(), value: trim(value)}) }
     Headers{fields: fields}
 }
 
@@ -1572,7 +1572,7 @@ headers_append: fn(h: Headers, name: String, value: String) -> Headers {
     if !valid_header_name(name) || has_ctl(value.bytes()) { return h.copy() }
     ^fields: [Header]{}
     loop f in h.fields { fields.push(f.copy()) }
-    fields.push(Header{name: name, value: trim(value)})
+    fields.push(Header{name: name.copy(), value: trim(value)})
     Headers{fields: fields}
 }
 
@@ -1607,7 +1607,7 @@ body_empty: fn() -> Body { body_bytes([U8]{}) }
 body_text: fn(text: String) -> Body { body_bytes(text.bytes()) }
 
 body_bytes: fn(bytes: [U8]) -> Body {
-    Body{stream: body_carrier.BodyStream{held: bytes, live: None}}
+    Body{stream: body_carrier.BodyStream{held: bytes.copy(), live: None}}
 }
 
 // A client response's body still on its connection.
@@ -1680,7 +1680,7 @@ body_as_text: fn(body: Body) -> String HTTPError! { body_text_of(body_as_bytes(b
 // read from it so far.
 body_as_bytes: fn(body: Body) -> [U8] {
     if body.stream.live == .Val(cell) { return provider.live_seen(cell) }
-    body.stream.held
+    body.stream.held.copy()
 }
 
 body_len: fn(body: Body) -> Int { body_as_bytes(body).len() }
@@ -1688,7 +1688,7 @@ body_len: fn(body: Body) -> Int { body_as_bytes(body).len() }
 // All of a body's bytes, reading a body still on its connection to its end.
 priv body_all: fn(body: Body) -[Net, State]> [U8] HTTPError! {
     if body.stream.live == .Val(cell) { return provider.live_kept(cell, C_MAX_CONSUME_BYTES)! }
-    Ok(body.stream.held)
+    Ok(body.stream.held.copy())
 }
 
 // The one reason-phrase table: the server's status lines, its own error
@@ -1768,7 +1768,7 @@ priv ascii_upper: fn(text: String) -> String {
         n: Int{b}
         if n >= 97 && n <= 122 { out.push(U8{n - 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 ascii_lower: fn(text: String) -> String {
@@ -1777,7 +1777,7 @@ ascii_lower: fn(text: String) -> String {
         n: Int{b}
         if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 trim: fn(text: String) -> String {
@@ -1905,9 +1905,9 @@ parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
         if target == "*" && method != "OPTIONS" { return Err(.InvalidURL) }
     }
     parsed_version: version_parse(version)
-    if version_text(parsed_version) != version { return Err(.Protocol{version: version}) }
+    if version_text(parsed_version) != version { return Err(.Protocol{version: version.copy()}) }
     if parsed_version == Version.HTTP2 || parsed_version == Version.HTTP3 {
-        return Err(.Protocol{version: version})
+        return Err(.Protocol{version: version.copy()})
     }
     if !parsed.fields_ok || !header_bytes_bounded(parsed.line_bytes) { return Err(.InvalidHeader) }
     h: head_headers(parsed)
@@ -1949,7 +1949,7 @@ priv head_status: fn(head: head_syntax.ParsedHead) -> Status? {
     if !head.reason_space { return Val(Status{code: code, reason: reason_phrase(code)}) }
     reason: head.reason ?? return None
     if !head_syntax.single_spaced(reason) { return None }
-    Val(Status{code: code, reason: reason})
+    Val(Status{code: code, reason: reason.copy()})
 }
 
 // The field lines of a head as read, each value without its surrounding
@@ -1957,7 +1957,7 @@ priv head_status: fn(head: head_syntax.ParsedHead) -> Status? {
 priv head_headers: fn(head: head_syntax.ParsedHead) -> Headers {
     ^h: headers()
     loop field in head.headers {
-        h.fields.push(Header{name: field.name, value: field.value})
+        h.fields.push(Header{name: field.name.copy(), value: field.value.copy()})
     }
     h
 }
@@ -2016,7 +2016,7 @@ query: fn() -> Query { Query{pairs: [QueryPair]{}} }
 
 query_get: fn(q: Query, key: String) -> String? {
     loop p in q.pairs {
-        if p.key == key { return Val(p.value) }
+        if p.key == key { return Val(p.value.copy()) }
     }
     None
 }
@@ -2024,7 +2024,7 @@ query_get: fn(q: Query, key: String) -> String? {
 query_all: fn(q: Query, key: String) -> [String] {
     ^out: [String]{}
     loop p in q.pairs {
-        if p.key == key { out.push(p.value) }
+        if p.key == key { out.push(p.value.copy()) }
     }
     out
 }
@@ -2035,12 +2035,12 @@ query_set: fn(q: Query, key: String, value: String) -> Query {
     loop p in q.pairs {
         if p.key == key {
             if !replaced {
-                pairs.push(QueryPair{key: key, value: value})
+                pairs.push(QueryPair{key: key.copy(), value: value.copy()})
                 replaced = true
             }
         } else { pairs.push(p.copy()) }
     }
-    if !replaced { pairs.push(QueryPair{key: key, value: value}) }
+    if !replaced { pairs.push(QueryPair{key: key.copy(), value: value.copy()}) }
     Query{pairs: pairs}
 }
 
@@ -2354,7 +2354,7 @@ form_decode_strict: fn(text: String) -> Query FormDecodeError! { query_decode_st
 }
 
 cookie: fn(name: String, value: String) -> Cookie {
-    Cookie{name: name, value: value, domain: "", path: "/", secure: false, http_only: false, same_site: "Lax", max_age: -1}
+    Cookie{name: name.copy(), value: value.copy(), domain: "", path: "/", secure: false, http_only: false, same_site: "Lax", max_age: -1}
 }
 
 cookie_encode: fn(c: Cookie) -> String {
@@ -2692,7 +2692,7 @@ priv percent_encode: fn(text: String) -> String {
             out.push(hex_digit(n %% 16))
         }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 priv base64_encode: fn(bytes: [U8]) -> String {
@@ -2765,7 +2765,7 @@ priv FragmentSplit: struct {
 
 priv split_fragment: fn(text: String) -> FragmentSplit {
     at: index_byte_str(text, 35)
-    if at < 0 { return FragmentSplit{url: text, fragment: ""} }
+    if at < 0 { return FragmentSplit{url: text.copy(), fragment: ""} }
     FragmentSplit{url: slice_str(text, 0, at), fragment: slice_str(text, at + 1, text.bytes().len())}
 }
 

@@ -194,7 +194,7 @@ process_join: fn(p: cg.Parse, a: ^ast.AST, s: Int) -> Int {
             list: a.items[sr].u3
             synth: a.items[sr].is_synth_using
             loop j in 0..<a.idlists[list].items.len() {
-                z: a.idlists[list].items[j].name ?? [U8]{}
+                z: a.idlists[list].items[j].name.copy() ?? [U8]{}
                 i_right_col: cat.column_index(p.db, right_tab, z)
                 ^found: {tab: -1, col: -1}
                 if i_right_col >= 0 {
@@ -512,7 +512,7 @@ select_inner_loop: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, src_tab: Int, sort: ^So
             push_onto_sorter(^p, ^a, ^sort, s, reg_result, reg_orig, n_result_col, n_prefix_reg)
         } else {
             r1: cg.get_temp_reg(^p)
-            aff: dest.aff_sdst ?? [U8]{}
+            aff: dest.aff_sdst.copy() ?? [U8]{}
             _: cg.op4_text(^p, opc.OP_MAKE_RECORD, reg_result, n_result_col, r1, aff)
             _: cg.op4_int(^p, opc.OP_IDX_INSERT, i_parm, r1, reg_result, n_result_col)
             cg.release_temp_reg(^p, r1)
@@ -636,7 +636,7 @@ generate_sort_tail: fn(p: ^cg.Parse, a: ast.AST, s: Int, sort: SortCtx, n_column
         _: cg.op3(^p, opc.OP_INSERT, i_parm, reg_row, reg_rowid)
         cg.v_change_p5(^p, conn.OPFLAG_APPEND)
     } else if e_dest == cg.SRT_SET {
-        aff: dest.aff_sdst ?? [U8]{}
+        aff: dest.aff_sdst.copy() ?? [U8]{}
         _: cg.op4_text(^p, opc.OP_MAKE_RECORD, reg_row, n_column, reg_rowid, aff)
         _: cg.op4_int(^p, opc.OP_IDX_INSERT, i_parm, reg_rowid, reg_row, n_column)
     } else if e_dest == cg.SRT_MEM {
@@ -787,7 +787,7 @@ generate_column_names: fn(p: ^cg.Parse, a: ast.AST, s0: Int) {
                 cg.v_set_col_name(^p, i, conn.COLNAME_NAME, z)
             } else { cg.v_set_col_name(^p, i, conn.COLNAME_NAME, z_col) }
         } else {
-            z: item.ename ?? "column{i + 1}".bytes()
+            z: item.ename.copy() ?? "column{i + 1}".bytes()
             cg.v_set_col_name(^p, i, conn.COLNAME_NAME, z)
         }
     }
@@ -813,7 +813,7 @@ columns_from_expr_list: fn(p: cg.Parse, a: ast.AST, elist: Int) -[DB]> [conn.Col
     ^i: 0
     loop i < n_col && cg.n_err(a) == 0 {
         x: a.lists[elist].items[i]
-        ^z_name: x.ename
+        ^z_name: x.ename.copy()
         if x.ename == None || x.eename != ast.ENAME_NAME {
             ^ce: ast.skip_collate_and_likely(a, x.expr)
             loop ce >= 0 && a.exprs[ce].op == tk.TK_DOT { ce = a.exprs[ce].right }
@@ -822,7 +822,7 @@ columns_from_expr_list: fn(p: cg.Parse, a: ast.AST, elist: Int) -[DB]> [conn.Col
                 ^ic: a.exprs[ce].icolumn
                 if ic < 0 { ic = p.db.tables[t].ipkey }
                 z_name = if ic >= 0 { Val(p.db.tables[t].cols[ic].name.copy()) } else { Val("rowid".bytes()) }
-            } else if a.exprs[ce].op == tk.TK_ID { z_name = a.exprs[ce].token }
+            } else if a.exprs[ce].op == tk.TK_ID { z_name = a.exprs[ce].token.copy() }
             // Otherwise the span of the expression names it.
         }
         ^name: "column{i + 1}".bytes()
@@ -1365,7 +1365,7 @@ generate_output_subroutine: fn(p: ^cg.Parse, a: ast.AST, s: Int, inp: cg.SelectD
     i_continue: cg.v_make_label(^p)
     if reg_prev != 0 {
         addr1: cg.op1(^p, opc.OP_IF_NOT, reg_prev)
-        addr2: cg.op4(^p, opc.OP_COMPARE, inp.i_sdst, reg_prev + 1, inp.n_sdst, conn.P4.KeyInfo(key_dup))
+        addr2: cg.op4(^p, opc.OP_COMPARE, inp.i_sdst, reg_prev + 1, inp.n_sdst, conn.P4.KeyInfo(key_dup.copy()))
         _: cg.op3(^p, opc.OP_JUMP, addr2 + 2, i_continue, addr2 + 2)
         cg.v_jump_here(^p, addr1)
         _: cg.op3(^p, opc.OP_COPY, inp.i_sdst, reg_prev + 1, inp.n_sdst - 1)
@@ -1385,7 +1385,7 @@ generate_output_subroutine: fn(p: ^cg.Parse, a: ast.AST, s: Int, inp: cg.SelectD
         cg.release_temp_reg(^p, r1)
     } else if e_dest == cg.SRT_SET {
         r1: cg.get_temp_reg(^p)
-        aff: dest.aff_sdst ?? [U8]{}
+        aff: dest.aff_sdst.copy() ?? [U8]{}
         _: cg.op4_text(^p, opc.OP_MAKE_RECORD, inp.i_sdst, inp.n_sdst, r1, aff)
         _: cg.op4_int(^p, opc.OP_IDX_INSERT, dest.i_sd_parm, r1, inp.i_sdst, inp.n_sdst)
         cg.release_temp_reg(^p, r1)
@@ -1888,9 +1888,9 @@ flatten_subquery: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, i_from: Int, is_agg: Boo
         }
     }
     // Flattening is permitted.
-    p.f.auth_context = a.items[sub_item].name
+    p.f.auth_context = a.items[sub_item].name.copy()
     _: cg.auth_check(^p, ^a, conn.AUTH_SELECT, None, None, None)
-    p.f.auth_context = saved_auth
+    p.f.auth_context = saved_auth.copy()
     sub1: a.items[sub_item].select
     a.items[sub_item].database = None
     a.items[sub_item].name = None
@@ -2269,7 +2269,7 @@ min_max_query: fn(p: cg.Parse, a: ^ast.AST, e: Int) -> {ret: Int, ob: Int} {
     if elist < 0 || ast.list_len(a, elist) != 1 || ast.has(a, e, ast.EP_WIN_FUNC) || cg.opt_disabled(p, cg.OPT_MIN_MAX_OPT) {
         return {ret: cg.WHERE_ORDERBY_NORMAL, ob: -1}
     }
-    z: a.exprs[e].token ?? [U8]{}
+    z: a.exprs[e].token.copy() ?? [U8]{}
     ^ret: cg.WHERE_ORDERBY_NORMAL
     ^sort_flags: 0
     if util.str_icmp(z, "min".bytes()) == 0 {
@@ -2307,7 +2307,7 @@ is_simple_count: fn(p: cg.Parse, a: ast.AST, s: Int, ai: Int) -> Int {
 // its u2; an error when its table has none.
 indexed_by_lookup: fn(p: ^cg.Parse, a: ^ast.AST, si: Int) -> Int {
     t: a.items[si].tab
-    z: a.items[si].indexed_by ?? [U8]{}
+    z: a.items[si].indexed_by.copy() ?? [U8]{}
     ^ix: p.db.tables[t].index
     loop ix >= 0 && util.str_icmp(p.db.indexes[ix].name, z) != 0 { ix = p.db.indexes[ix].next }
     if ix < 0 {
@@ -2419,7 +2419,7 @@ resolve_from_term_to_cte: fn(p: ^cg.Parse, a: ^ast.AST, si: Int) -[DB]> Int {
     cte: found.cte
     if cte < 0 { return 0 }
     with: found.with
-    name: a.ctes[cte].name ?? [U8]{}
+    name: a.ctes[cte].name.copy() ?? [U8]{}
     if a.ctes[cte].cte_err == .Val(msg0) {
         msg: msg0.copy()
         ast.error(^a, "{msg}{ast.text(name)}")
@@ -2680,7 +2680,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int {
             loop i in 0..<n_src {
                 si: ast.src_item(a, tab_list, i)
                 tb: a.items[si].tab
-                z_tab_name: a.items[si].alias ?? p.db.tables[tb].name.copy()
+                z_tab_name: a.items[si].alias.copy() ?? p.db.tables[tb].name.copy()
                 if p.db.malloc_failed { break }
                 ^nested_from: -1
                 ^z_schema_name: [U8]?{None}
@@ -2695,7 +2695,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int {
                     if a.items[nx].is_using {
                         using = a.items[nx].u3
                         loop ii in 0..<a.idlists[using].items.len() {
-                            zu: a.idlists[using].items[ii].name ?? [U8]{}
+                            zu: a.idlists[using].items[ii].name.copy() ?? [U8]{}
                             r: ast.expr_alloc(^a, tk.TK_ID, Val(zu), false)
                             ast.expr_set_error_offset(^a, r, err_ofst)
                             nw = ast.expr_list_append(^a, nw, r)
@@ -2754,7 +2754,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int {
                         if nested_from >= 0 {
                             a.lists[nw].items[last].ename = a.lists[nested_from].items[j].ename.copy()
                         } else {
-                            a.lists[nw].items[last].ename = Val(join_bytes([[U8]]{z_schema_name ?? [U8]{}, z_tab_name, z_name}, U8{46}))
+                            a.lists[nw].items[last].ename = Val(join_bytes([[U8]]{z_schema_name ?? [U8]{}, z_tab_name.copy(), z_name.copy()}, U8{46}))
                         }
                         a.lists[nw].items[last].eename = if j == n_col { ast.ENAME_ROWID } else { ast.ENAME_TAB }
                         in_using: a.items[si].is_using && ast.id_list_index(a, a.items[si].u3, z_name) >= 0
@@ -2764,7 +2764,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int {
                             a.lists[nw].items[last].no_expand = true
                         }
                     } else if long_names {
-                        a.lists[nw].items[last].ename = Val(join_bytes([[U8]]{z_tab_name, z_name}, U8{46}))
+                        a.lists[nw].items[last].ename = Val(join_bytes([[U8]]{z_tab_name.copy(), z_name}, U8{46}))
                         a.lists[nw].items[last].eename = ast.ENAME_NAME
                     } else {
                         a.lists[nw].items[last].ename = Val(z_name)
@@ -3546,11 +3546,11 @@ code_from_subqueries: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Bool {
             _: disable_unused_subquery_result_columns(p, ^a, si)
         }
         saved_auth: p.f.auth_context
-        p.f.auth_context = a.items[si].name
+        p.f.auth_context = a.items[si].name.copy()
         code_from_subquery(^p, ^a, s, i, si, sub)
         if p.db.malloc_failed { return true }
         p.f.n_height -= ast.height_of_select(a, s, 0)
-        p.f.auth_context = saved_auth
+        p.f.auth_context = saved_auth.copy()
     }
     false
 }
@@ -3850,7 +3850,7 @@ select_body: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, dest: ^cg.SelectDest) -[DB]> 
         src: a.selects[s].src
         p0: ast.src_item(a, src, 0)
         if same_src_alias(a, p0, src) {
-            name: a.items[p0].alias ?? p.db.tables[a.items[p0].tab].name
+            name: a.items[p0].alias.copy() ?? p.db.tables[a.items[p0].tab].name.copy()
             ast.error(^a, "target object/alias may not appear in FROM clause: {ast.text(name)}")
             return {rc: 1, pop: true}
         }

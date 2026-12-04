@@ -443,7 +443,7 @@ Connection: struct {
     // Pixels per logical unit of the display the window is on.
     scale: fn(self) -> Float { Float{self.scale120} / 120.0 }
 
-    failure: fn(self) -> UIError? { self.failure }
+    failure: fn(self) -> UIError? { self.failure.copy() }
 
     // A descriptor whose write wakes the frame loop: a duplicate of the
     // write end of the window's wake pipe, None when it can't be made.
@@ -976,7 +976,7 @@ has_close: fn(events: [UIEvent]) -> Bool {
 // flight leave one free; if none is, this waits for a release rather
 // than drop the frame.
 present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> UIError! {
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     frame_bytes: c.width * c.height * 4
     if pixels.len() != frame_bytes {
         return Err(UIError.Size("present needs {frame_bytes} bytes for {c.width}x{c.height} RGBA, got {pixels.len()}"))
@@ -988,7 +988,7 @@ present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> U
             receive(^c, 1000000000 - (rt.clock_mono_ns() - started))
             free = free_buffer(c)
         }
-        if c.failure == .Val(failure) { return Err(failure) }
+        if c.failure == .Val(failure) { return Err(failure.copy()) }
         if free < 0 {
             return Err(UIError.Protocol("the compositor released no buffer for a second"))
         }
@@ -1016,7 +1016,7 @@ present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> U
     }
     // The chrome commits first; the content's commit shows both.
     if c.chrome_stale { draw_chrome(^c) }
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     loop index in 0..<c.buffers.len() {
         if index == free { c.buffers[index].stale = [UIRect]{} } else {
             loop rect in shown { grow_damage(^c.buffers[index].stale, rect) }
@@ -1055,7 +1055,7 @@ present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> U
     c.mapped = true
     tell_visibility(^c)
     flush(^c)
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     cost: rt.clock_mono_ns() - c.frame_start
     if c.costs.len() < COSTS_KEPT { c.costs.push(cost) } else { c.costs[c.cost_at] = cost }
     c.cost_at = (c.cost_at + 1) %% COSTS_KEPT
@@ -1778,7 +1778,7 @@ hold: fn(c: ^Connection, code: Int, key: Key, text: String) -[Time]> {
         return
     }
     c.held = code
-    c.held_key = key
+    c.held_key = key.copy()
     c.held_text = text.copy()
     c.held_at = rt.clock_mono_ns()
     c.held_repeats = 0
@@ -1847,7 +1847,7 @@ take_appearance: fn(c: ^Connection, look: dbus.PortalAppearance) {
         c.look.dark = dark
         c.chrome_stale = true
     }
-    c.appearance = look
+    c.appearance = look.copy()
 }
 
 // The held key repeats once, as a KeyDown and its text, when a repeat has
@@ -1863,8 +1863,8 @@ repeat_key: fn(c: ^Connection) -[Time]> {
         return
     }
     c.held_repeats = due
-    c.events.push(UIEvent.KeyDown(c.held_key))
-    if c.held_text != "" { c.events.push(UIEvent.Text(c.held_text)) }
+    c.events.push(UIEvent.KeyDown(c.held_key.copy()))
+    if c.held_text != "" { c.events.push(UIEvent.Text(c.held_text.copy())) }
 }
 
 // Positions arrive in 1/256ths of a logical unit; programs see pixels.
@@ -2132,7 +2132,7 @@ send_text: fn(fd: sys.Fd, bytes: [U8]) -[Env, Time]> {
 // clipboard, else the holder's, in the first text type it offers
 // (`offer_text`); "" when the clipboard is empty or holds no text.
 clipboard_text: fn(c: ^Connection) -[Env, Net, Time]> String UIError! {
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     if c.data_device == 0 {
         return Err(UIError.Unsupported("the compositor offers no wl_data_device_manager"))
     }
@@ -2155,7 +2155,7 @@ offer_text: fn(c: ^Connection, offer: Int, kind: String) -[Env, Net, Time]> Stri
     request(^c, offer, 1, text_argument(kind))
     c.out_fds.push(writer)
     flush(^c)
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     read_text(reader)!
 }
 
@@ -2184,7 +2184,7 @@ read_text: fn(reader: sys.Fd) -[Env, Time]> String UIError! {
 // compositor takes a copy only from the client with the keyboard focus).
 // The source answers pastes until another client copies.
 set_clipboard_text: fn(c: ^Connection, text: String) -[Net, Time]> UIError! {
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     if c.data_device == 0 {
         return Err(UIError.Unsupported("the compositor offers no wl_data_device_manager"))
     }
@@ -2195,7 +2195,7 @@ set_clipboard_text: fn(c: ^Connection, text: String) -[Net, Time]> UIError! {
     request(^c, c.data_device, 1, words([Int]{c.source, c.input_serial}))
     c.source_text = text.copy()
     flush(^c)
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     Ok()
 }
 
@@ -2281,7 +2281,7 @@ preedit_composition: fn(text: String, begin: Int, end: Int) -> UIIMEComposition 
     length: characters(bytes, bytes.len())
     hidden: begin < 0 || end < begin || end > bytes.len()
     selection: if hidden { UITextRange{start: length, end: length} } else { UITextRange{start: characters(bytes, begin), end: characters(bytes, end)} }
-    UIIMEComposition{text: text, selection: selection, marked: Val(UITextRange{start: 0, end: length})}
+    UIIMEComposition{text: text.copy(), selection: selection, marked: Val(UITextRange{start: 0, end: length})}
 }
 
 // The characters (Unicode scalars) in the first `count` bytes of UTF-8.
@@ -2299,7 +2299,7 @@ compose: fn(c: ^Connection, composition: UIIMEComposition) {
         return
     }
     c.composing = composition.copy()
-    c.events.push(UIEvent.Compose(composition))
+    c.events.push(UIEvent.Compose(composition.copy()))
 }
 
 // enable, then the content type (no hints, normal) and the caret's area,
@@ -2317,7 +2317,7 @@ enable_text_input: fn(c: ^Connection) {
 // method off and ends the composition. A compositor without
 // zwp_text_input_v3 leaves typing to the keyboard alone.
 set_text_input: fn(c: ^Connection, area: UIRect?) -[Net, Time]> UIError! {
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     ^logical: [Int]{}
     if area == .Val(rect) {
         x: (rect.x * 120) /% c.scale120
@@ -2341,7 +2341,7 @@ set_text_input: fn(c: ^Connection, area: UIRect?) -[Net, Time]> UIError! {
         compose(^c, no_composition())
     }
     flush(^c)
-    if c.failure == .Val(failure) { return Err(failure) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     Ok()
 }
 
@@ -2904,7 +2904,7 @@ set_geometry: fn(c: ^Connection, geometry: [Int]) {
         return
     }
     request(^c, c.xdg_surface, 3, words(geometry))
-    c.geometry = geometry
+    c.geometry = geometry.copy()
 }
 
 // Fades the content's bottom corners outside the frame's rounded ones,
@@ -3290,7 +3290,7 @@ US_ROW_STARTS: [Int]{2, 16, 30, 43}
 evdev_symbol: fn(code: Int, shifted: Bool) -> String {
     loop row in 0..<4 {
         start: US_ROW_STARTS[row]
-        text: if shifted { US_SHIFTED_ROWS[row] } else { US_ROWS[row] }
+        text: if shifted { US_SHIFTED_ROWS[row].copy() } else { US_ROWS[row].copy() }
         bytes: text.bytes()
         if code >= start && code < start + bytes.len() {
             return String.from_bytes(bytes[(code - start)..<(code - start + 1)]) !! panic("core.ui.wayland.evdev_symbol: Core-built text is not UTF-8: {err:Debug}")

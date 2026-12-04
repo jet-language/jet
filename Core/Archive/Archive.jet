@@ -156,7 +156,7 @@ decompress_bounded: fn(data: [U8], max_output_bytes: Int) -> [U8] ArchiveError! 
 zip_decompress: fn(data: [U8]) -> [U8] ArchiveError! {
     files: zip_files(data)!
     if files.len() == 0 { return Err(ArchiveError.NotFound) }
-    Ok(files[0].data)
+    Ok(files[0].data.copy())
 }
 
 zip_names_json: fn(archive: [U8]) -> String ArchiveError! {
@@ -191,7 +191,7 @@ zip_open: fn(archive: [U8]) -> [U8] ArchiveError! {
 zip_next: fn(reader: [U8], index: Int) -> String ArchiveError! {
     names: zip_list(reader)!
     if index < 0 || index >= names.len() { return Err(ArchiveError.NotFound) }
-    Ok(names[index])
+    Ok(names[index].copy())
 }
 
 zip_read: fn(reader: [U8], name: String) -> [U8] ArchiveError! { zip_extract(reader, name)! }
@@ -199,7 +199,7 @@ zip_read: fn(reader: [U8], name: String) -> [U8] ArchiveError! { zip_extract(rea
 zip_write: fn(writer: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
     ^files: zip_parse_writer(writer)!
     if files.len() >= C_MAX_ENTRIES { return Err(ArchiveError.Unsupported) }
-    files.push(ZipFile{name: name, data: data})
+    files.push(ZipFile{name: name.copy(), data: data.copy()})
     zip_from_files(files)!
 }
 
@@ -914,7 +914,7 @@ priv u8_int: fn(b: U8) -> Int { Int{b} }
 /// Create a one-entry ZIP archive. An unsafe name is `ArchiveError.Malformed`;
 /// data above the 64 MiB budget is `ArchiveError.Unsupported`.
 create: fn(name: String, data: [U8]) -> [U8] ArchiveError! {
-    zip_from_files([ZipFile]{ZipFile{name: name, data: data}})!
+    zip_from_files([ZipFile]{ZipFile{name: name.copy(), data: data.copy()}})!
 }
 
 // ── Streaming tar reader and writer (ustar + PAX + GNU long names/links) ──
@@ -946,11 +946,11 @@ TarEntry: struct {
 }
 
 priv tar_io_invalid: fn(reason: String) -> IOError {
-    IOError.InvalidInput(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(reason)})
+    IOError.InvalidInput(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(reason.copy())})
 }
 
 priv tar_io_unsupported: fn(reason: String) -> IOError {
-    IOError.Unsupported(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(reason)})
+    IOError.Unsupported(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(reason.copy())})
 }
 
 priv TarPaxFields: struct {
@@ -1251,9 +1251,9 @@ TarWriter: struct<W: Writer> {
             loop b in tb {
                 if b == (U8{0}) { return Err(tar_io_invalid("tar link target cannot contain NUL")) }
             }
-            link_str = t
+            link_str = t.copy()
         }
-        payload: if kind == .File { data } else { [U8]{} }
+        payload: if kind == .File { data.copy() } else { [U8]{} }
         // Emit a POSIX PAX extended header whenever name, linkpath, or size
         // cannot fit cleanly in a standard ustar header.
         ^pax: [U8]{}

@@ -173,7 +173,7 @@ Client: struct {
     /// retries none.
     retries: fn(self, policy: RetryPolicy?) -> Client {
         ^out: self.copy()
-        out.retry = policy
+        out.retry = policy.copy()
         out
     }
 
@@ -319,11 +319,11 @@ session_redirects: fn(s: Session, n: Int) -> Session {
 }
 
 session_auth: fn(s: Session, user: String, password: String) -> Session {
-    Session{headers: s.headers.copy(), cookies: s.cookies.copy(), retries: s.retries, redirects: s.redirects, user: user, password: password, proxy: s.proxy.copy()}
+    Session{headers: s.headers.copy(), cookies: s.cookies.copy(), retries: s.retries, redirects: s.redirects, user: user.copy(), password: password.copy(), proxy: s.proxy.copy()}
 }
 
 session_proxy: fn(s: Session, url: String) -> Session {
-    Session{headers: s.headers.copy(), cookies: s.cookies.copy(), retries: s.retries, redirects: s.redirects, user: s.user.copy(), password: s.password.copy(), proxy: url}
+    Session{headers: s.headers.copy(), cookies: s.cookies.copy(), retries: s.retries, redirects: s.redirects, user: s.user.copy(), password: s.password.copy(), proxy: url.copy()}
 }
 
 session_cookie: fn(s: Session, cookie: String) -> Session {
@@ -348,7 +348,7 @@ cookie_header: fn(cookies: [String]) -> String {
     loop c in cookies {
         if !valid_cookie_pair(c) { skip }
         if first {
-            s = c
+            s = c.copy()
             first = false
         } else { s = "{s}; {c}" }
     }
@@ -651,7 +651,7 @@ priv ascii_lower: fn(text: String) -> String {
         n: Int{b}
         if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 priv trim: fn(text: String) -> String {
@@ -763,7 +763,7 @@ priv __BuildHTTPFailure: struct {
 }
 
 priv build_fail: fn(message: String) -> __BuildHTTPFailure {
-    __BuildHTTPFailure{message: message}
+    __BuildHTTPFailure{message: message.copy()}
 }
 
 // The connection (exactly one of tcp/tls), the bytes of the last read with
@@ -1051,7 +1051,7 @@ priv build_io_portable: fn(failure: IOError) -> String {
 // The portable name of a Linux errno (the journal's platform), one errno
 // per name; `unmapped` for any other.
 priv build_errno_portable: fn(code: Int?) -> String {
-    errno: code ?? return "unmapped"
+    errno: code.copy() ?? return "unmapped"
     if errno == {
         4 -> "interrupted"
         110 -> "timed_out"
@@ -1402,7 +1402,7 @@ priv client_policy: fn(client: Client) -> ClientPolicy {
         redirects: client.redirects,
         keep_credentials: client.same_origin_credentials,
         downgrade: client.downgrade,
-        retry: client.retry,
+        retry: client.retry.copy(),
         proxy: client.proxy.copy(),
         environment: client.proxy == "" && client.proxy_from_environment,
         http1: client.http1,
@@ -1410,16 +1410,16 @@ priv client_policy: fn(client: Client) -> ClientPolicy {
         decode: !client.keep_encoding,
         tls: tls,
         budgets: client.timeouts.copy(),
-        jar: client.__jar,
+        jar: client.__jar.copy(),
     }
 }
 
 priv client_send: fn(req: HTTPRequest, policy: ClientPolicy) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    if req.__header_error == .Val(error) { return Err(error) }
+    if req.__header_error == .Val(error) { return Err(error.copy()) }
     // HTTP/3 has no transport here; a client that allows only it cannot send.
     if !policy.http1 && !policy.http2 { return Err(.Protocol{version: "HTTP/3"}) }
     phases: client_phases(req, policy.budgets) !! return Err(err)
-    limit: req.__redirects ?? policy.redirects
+    limit: req.__redirects.copy() ?? policy.redirects
     if limit < 0 || limit > 4294967295 { return Err(.Redirect{reason: "limit"}) }
     explicit_limit: req.__redirects != None
     ^body: [U8]?{None}
@@ -1471,7 +1471,7 @@ priv client_default_fields: fn(lines: [String], fields: [http.Header]) -> [http.
         }
         if !named { out.push(http.Header{name: name, value: value}) }
     }
-    loop field in fields { out.push(http.Header{name: field.name, value: field.value}) }
+    loop field in fields { out.push(http.Header{name: field.name.copy(), value: field.value.copy()}) }
     Ok(out)
 }
 
@@ -1483,7 +1483,7 @@ priv client_phases: fn(req: HTTPRequest, budgets: [Int]) -[Time.Wait]> ClientPha
     if (req.__timeout_ms ?? 0) < 0 { return Err(.Timeout{phase: "transport"}) }
     now: rt.clock_mono_ns()
     ^end_ns: C_BUILD_INT_MAX
-    ^total: req.__total_timeout_ms
+    ^total: req.__total_timeout_ms.copy()
     if total == None && budgets.len() == 7 { total = Val(budgets[2]) }
     if total == .Val(ms) {
         if ms < 0 { return Err(.Timeout{phase: "transport"}) }
@@ -1540,7 +1540,7 @@ priv client_request_headers: fn(fields: [http.Header]) -> [http.Header] HTTPErro
                 break
             }
         }
-        if !merged { out.push(http.Header{name: field.name, value: field.value}) }
+        if !merged { out.push(http.Header{name: field.name.copy(), value: field.value.copy()}) }
     }
     Ok(out)
 }
@@ -1595,7 +1595,7 @@ priv client_component: fn(text: String) -> String {
 priv client_boundary: fn(pairs: [http.Header]) -> String {
     ^used: [String]{}
     loop pair in pairs {
-        texts: [String]{pair.name, pair.value}
+        texts: [String]{pair.name.copy(), pair.value.copy()}
         loop text in texts {
             raw: text.bytes()
             prefix: C_CLIENT_BOUNDARY.bytes()
@@ -1698,7 +1698,7 @@ priv client_url: fn(url: String) -> ClientURL HTTPError! {
             host = build_slice(authority, 0, colon)
             port_text = build_slice(authority, colon + 1, authority.len())
             has_port = true
-        } else { host = authority }
+        } else { host = authority.copy() }
     }
     if host.len() == 0 { return Err(.InvalidURL) }
     loop byte in host {
@@ -1761,7 +1761,7 @@ priv client_redirect_url: fn(base: ClientURL, location: String) -> String HTTPEr
     default_port: (base.scheme == "http" && base.port == 80) || (base.scheme == "https" && base.port == 443)
     authority: if default_port { base.host.copy() } else { "{base.host}:{base.port}" }
     if location.starts_with("/") { return Ok("{base.scheme}://{authority}{location}") }
-    path: base.target.split("?").to_list()[0]
+    path: base.target.split("?").to_list()[0].copy()
     raw: path.bytes()
     ^slash: raw.len() - 1
     loop slash >= 0 && raw[slash] != (U8{47}) { slash -= 1 }
@@ -1987,7 +1987,7 @@ priv client_pool_put: fn(key: String, tcp: ^^TCPStream) -[Net, State]> {
         if guard.value.idle.len() > 1 { guard.value.idle.__swap(0, guard.value.idle.len() - 1) }
         if guard.value.idle.pop() == .Val(evicted) { client_close_tcp(evicted.tcp.move()) }
     }
-    guard.value.idle.push(PoolEntry{key: key, tcp: tcp})
+    guard.value.idle.push(PoolEntry{key: key.copy(), tcp: tcp})
 }
 
 // The proxy the environment names for `url`: none when `no_proxy` (else
@@ -2608,7 +2608,7 @@ priv live_release: fn(live: ^LiveBody, reusable: Bool) -[Net, State]> {
 // the keep-alive pool when cleanly drained), and a failure is returned again
 // by every later read.
 priv live_take: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net, State]> Int HTTPError! {
-    if live.failure == .Val(error) { return Err(error) }
+    if live.failure == .Val(error) { return Err(error.copy()) }
     if live.done { return Ok(0) }
     if live_step(^live, max, ^out) == {
         .Ok(count) -> {
@@ -2829,7 +2829,7 @@ priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, 
 // configured by `tls` for an https URL. Each dial failure leaves its stage
 // and portable name on the wire for a capture to record.
 priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, proxy: ClientURL?, tls: build_tls.ClientConfig) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> HTTPError! {
-    destination: proxy ?? url
+    destination: proxy.copy() ?? url.copy()
     dial_at: rt.clock_mono_ns()
     connect_end: client_until(phases.connect_ns, phases.end_ns)
     if connect_end <= rt.clock_mono_ns() {
@@ -2963,7 +2963,7 @@ priv client_carry: fn(wire: ^BuildWire, tunnel: BuildWire) {
     wire.buffer = tunnel.buffer.copy()
     wire.at = tunnel.at
     wire.idle_ns = tunnel.idle_ns
-    wire.taped.extend(tunnel.taped)
+    wire.taped.extend(tunnel.taped.copy())
     wire.sends += tunnel.sends
     wire.ending = tunnel.ending.copy()
 }
@@ -2996,7 +2996,7 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
         if stage == C_CLIENT_STAGE_RESOLVE { return Err(.Resolve{host: "<redacted>"}) }
         return Err(.Connect{address: "<redacted>"})
     }
-    ^wire: BuildWire{tcp: None, tls: None, buffer: build_slice(record, 24, 24 + size), at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: C_CLIENT_PROVE_REPLAY, taped: [U8]{}, sends: sends, ending: ending, stage: stage, addresses: [[U8]]{}}
+    ^wire: BuildWire{tcp: None, tls: None, buffer: build_slice(record, 24, 24 + size), at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: C_CLIENT_PROVE_REPLAY, taped: [U8]{}, sends: sends, ending: ending.copy(), stage: stage, addresses: [[U8]]{}}
     if url.scheme == "https" {
         if proxy != None {
             wire.idle_ns = phases.tls_ns
@@ -3198,9 +3198,9 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
             length == None -> C_LIVE_EOF
             else -> C_LIVE_LENGTH
         }
-        live_pool_key: if keep_alive && framing != C_LIVE_EOF { pool_key } else { "" }
+        live_pool_key: if keep_alive && framing != C_LIVE_EOF { pool_key.copy() } else { "" }
         live: LiveBody{tcp: [TCPStream]{}, tls: None, buffer: wire.buffer.copy(), at: wire.at, read_ns: read_bound, framing: framing, left: length ?? 0, total: 0, done: false, failure: None, kept: [U8]{}, streamed: false, pool_key: live_pool_key}
-        return Ok(ClientReply{status: reply.status, headers: reply.headers, body: [U8]{}, body_error: None, raw_encoding: raw_encoding, live: Val(live), keep_alive: keep_alive, protocol: reply.protocol})
+        return Ok(ClientReply{status: reply.status, headers: reply.headers, body: [U8]{}, body_error: None, raw_encoding: raw_encoding.copy(), live: Val(live), keep_alive: keep_alive, protocol: reply.protocol})
     }
     body_at: rt.clock_mono_ns()
     if !bodyless {

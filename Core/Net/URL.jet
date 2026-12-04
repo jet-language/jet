@@ -145,23 +145,23 @@ URL: struct {
     /// A copy with a lowercase scheme, ASCII host, and dot segments removed.
     normalize: fn(self) -> URL {
         scheme: ascii_lower(self.scheme_text)
-        ^path: self.path_text
+        ^path: self.path_text.copy()
         if scheme != "data" && self.path_recipe.len() == 0 {
             path = normalize_path(self.path_text, self.host_text.bytes().len() > 0 || starts(self.path_text, "/"))
         }
         URL{
             scheme_text: scheme,
-            user_text: self.user_text,
-            password_text: self.password_text,
-            host_text: if self.host_recipe.len() == 0 { host_to_ascii(ascii_lower(self.host_text)) } else { self.host_text },
+            user_text: self.user_text.copy(),
+            password_text: self.password_text.copy(),
+            host_text: if self.host_recipe.len() == 0 { host_to_ascii(ascii_lower(self.host_text)) } else { self.host_text.copy() },
             port_value: self.port_value,
             port_explicit: self.port_explicit,
             path_text: path,
-            query_text: self.query_text,
-            fragment_text: self.fragment_text,
+            query_text: self.query_text.copy(),
+            fragment_text: self.fragment_text.copy(),
             raw: "",
-            host_recipe: self.host_recipe,
-            path_recipe: self.path_recipe,
+            host_recipe: self.host_recipe.copy(),
+            path_recipe: self.path_recipe.copy(),
         }
     }
 
@@ -281,18 +281,18 @@ priv url_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
 
 priv with_query: fn(url: URL, rows: [[String]]) -> URL {
     URL{
-        scheme_text: url.scheme_text,
-        user_text: url.user_text,
-        password_text: url.password_text,
-        host_text: url.host_text,
+        scheme_text: url.scheme_text.copy(),
+        user_text: url.user_text.copy(),
+        password_text: url.password_text.copy(),
+        host_text: url.host_text.copy(),
         port_value: url.port_value,
         port_explicit: url.port_explicit,
-        path_text: url.path_text,
+        path_text: url.path_text.copy(),
         query_text: encode_query(rows),
-        fragment_text: url.fragment_text,
+        fragment_text: url.fragment_text.copy(),
         raw: "",
-        host_recipe: url.host_recipe,
-        path_recipe: url.path_recipe,
+        host_recipe: url.host_recipe.copy(),
+        path_recipe: url.path_recipe.copy(),
     }
 }
 
@@ -734,7 +734,7 @@ unparse: fn(url: URL) -> String {
             authority = "{authority}:{url.port_value}"
         }
     }
-    ^path: url.path_text
+    ^path: url.path_text.copy()
     if authority.bytes().len() > 0 && path.bytes().len() == 0 { path = "/" }
     path_text: if url.path_recipe.len() > 0 { render_recipe(url.path_recipe, true, scheme == "data" && url.host_text == "") } else if scheme == "data" { path } else { encode_component(path.bytes(), true, false) }
     ^query_text: ""
@@ -770,17 +770,17 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
         return with_parts(parsed, parsed.path_text, escape_query(query), "")
     }
     hash: index_of(rel.bytes(), 35)
-    rel_no_frag: if hash >= 0 { slice(rel.bytes(), 0, hash) } else { rel }
+    rel_no_frag: if hash >= 0 { slice(rel.bytes(), 0, hash) } else { rel.copy() }
     frag_raw: if hash >= 0 { slice(rel.bytes(), hash + 1, rel.bytes().len()) } else { "" }
     frag: percent_decode(frag_raw) !! return Err(URLError.Percent)
     qpos: index_of(rel_no_frag.bytes(), 63)
-    rel_path_raw: if qpos >= 0 { slice(rel_no_frag.bytes(), 0, qpos) } else { rel_no_frag }
+    rel_path_raw: if qpos >= 0 { slice(rel_no_frag.bytes(), 0, qpos) } else { rel_no_frag.copy() }
     rel_path: percent_decode(rel_path_raw) !! return Err(URLError.Percent)
     rel_query: if qpos >= 0 { slice(rel_no_frag.bytes(), qpos + 1, rel_no_frag.bytes().len()) } else { "" }
     if !valid_percent(rel_query) { return Err(URLError.Percent) }
-    ^path: parsed.path_text
-    ^query: parsed.query_text
-    ^path_recipe: parsed.path_recipe
+    ^path: parsed.path_text.copy()
+    ^query: parsed.query_text.copy()
+    ^path_recipe: parsed.path_recipe.copy()
     if rel_path.bytes().len() == 0 {
         if qpos >= 0 { query = escape_query(rel_query) }
     } else if rel_path.bytes()[0] == (U8{47}) {
@@ -806,18 +806,18 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
 
 priv with_parts: fn(url: URL, path: String, query: String, fragment: String) -> URL {
     URL{
-        scheme_text: url.scheme_text,
-        user_text: url.user_text,
-        password_text: url.password_text,
-        host_text: url.host_text,
+        scheme_text: url.scheme_text.copy(),
+        user_text: url.user_text.copy(),
+        password_text: url.password_text.copy(),
+        host_text: url.host_text.copy(),
         port_value: url.port_value,
         port_explicit: url.port_explicit,
-        path_text: path,
-        query_text: query,
-        fragment_text: fragment,
+        path_text: path.copy(),
+        query_text: query.copy(),
+        fragment_text: fragment.copy(),
         raw: "",
-        host_recipe: url.host_recipe,
-        path_recipe: if path == url.path_text { url.path_recipe } else { [URLPart]{} },
+        host_recipe: url.host_recipe.copy(),
+        path_recipe: if path == url.path_text { url.path_recipe.copy() } else { [URLPart]{} },
     }
 }
 
@@ -828,7 +828,7 @@ priv recipe_directory: fn(parts: [URLPart]) -> [URLPart] {
             slash: last_index(parts[i].text.bytes(), 47)
             if slash >= 0 {
                 ^out: [URLPart]{}
-                loop j in 0..<i { out.push(parts[j]) }
+                loop j in 0..<i { out.push(parts[j].copy()) }
                 out.push(URLPart{text: slice(parts[i].text.bytes(), 0, slash + 1), hole: false})
                 return out
             }
@@ -875,7 +875,7 @@ priv host_to_ascii: fn(host: String) -> String {
     loop i in 0..<(raw.len() + 1) {
         if i == raw.len() || raw[i] == (U8{46}) {
             label: slice(raw, start, i)
-            ^encoded: label
+            ^encoded: label.copy()
             points: utf8_points(label.bytes()) ?? return host.copy()
             ^non_ascii: false
             loop cp in points {

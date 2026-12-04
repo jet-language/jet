@@ -166,7 +166,7 @@ rsa_new: fn() -> RSAContext {
 /// (mbedtls_rsa_set_padding). Every Md is built in, so this cannot fail.
 rsa_set_padding: fn(ctx: ^RSAContext, padding: RSAPadding, hash_id: hashes.Md?) {
     ctx.padding = padding
-    ctx.hash_id = hash_id
+    ctx.hash_id = hash_id.copy()
 }
 
 /// The bit length of the modulus (mbedtls_rsa_get_bitlen).
@@ -191,7 +191,7 @@ rsa_copy: fn(src: RSAContext) -> RSAContext {
         vi: bn.copy_mpi_ct(src.vi),
         vf: bn.copy_mpi_ct(src.vf),
         padding: src.padding,
-        hash_id: src.hash_id,
+        hash_id: src.hash_id.copy(),
     }
 }
 
@@ -1216,7 +1216,7 @@ hash_matches: fn(md: hashes.Md?, hash: [U8]) -> Bool {
 pss_sign_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8], saltlen: Int) -> [U8] RSAError! {
     olen: ctx.len
     if !hash_matches(md, hash) { return Err(.BadInput(None)) }
-    hash_id: ctx.hash_id ?? md ?? return Err(.BadInput(None))
+    hash_id: ctx.hash_id.copy() ?? md.copy() ?? return Err(.BadInput(None))
     hlen: hashes.md_size(hash_id)
     if saltlen != SALT_LEN_ANY && (saltlen < 0 || saltlen + hlen + 2 > olen) {
         return Err(.BadInput(None))
@@ -1355,7 +1355,7 @@ rsa_rsassa_pss_verify_ext: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], mgf1
     ^buf: rsa_public(^ctx, sig) !! return Err(err)
     if buf[siglen - 1] != (U8{0xBC}) { return Err(.InvalidPadding) }
     if !hash_matches(md, hash) { return Err(.BadInput(None)) }
-    mgf: mgf1_hash_id ?? return Err(.BadInput(None))
+    mgf: mgf1_hash_id.copy() ?? return Err(.BadInput(None))
     hlen: hashes.md_size(mgf)
     // EMSA-PSS decodes from bitlen(n) - 1 bits: the bits above are zero.
     msb: bn.bitlen(ctx.n) - 1
@@ -1384,7 +1384,7 @@ rsa_rsassa_pss_verify_ext: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], mgf1
 /// RSASSA-PSS-VERIFY with MGF1 over the context's hash, else md, and any
 /// salt length (mbedtls_rsa_rsassa_pss_verify).
 rsa_rsassa_pss_verify: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) RSAError! {
-    mgf1_hash_id: if ctx.hash_id == None { md } else { ctx.hash_id }
+    mgf1_hash_id: if ctx.hash_id == None { md.copy() } else { ctx.hash_id.copy() }
     rsa_rsassa_pss_verify_ext(^ctx, md, hash, mgf1_hash_id, SALT_LEN_ANY, sig)!
 }
 

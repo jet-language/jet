@@ -64,7 +64,7 @@ JobError: struct {
     /// `reason` (exposed on `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`)
     /// carries only `"{error}"` (`Display`), while `detail` carries `"{error:Debug}"` (`Debug`) for operators.
     from_error: fn<E: [Display, Debug]>(type_id: String, error: E) -> JobError {
-        JobError{type_id: type_id, reason: "{error}", detail: Val("{error:Debug}")}
+        JobError{type_id: type_id.copy(), reason: "{error}", detail: Val("{error:Debug}")}
     }
 
     impl Display {
@@ -190,7 +190,7 @@ priv QueueJobShape: struct {
     impl Diagnostic {
         code: "E0112",
 
-        what: fn(self) -> String { self.what_text }
+        what: fn(self) -> String { self.what_text.copy() }
 
         why: fn(self) -> String { "the queue identity is attached to the declared #Job and cannot be selected by an arbitrary function value" }
 
@@ -199,7 +199,7 @@ priv QueueJobShape: struct {
 }
 
 priv queue_declared_job: fn(heard: FunctionInfo?) -> Bool {
-    info: heard ?? return false
+    info: heard.copy() ?? return false
     if info.signature.params.len() != 1 { return false }
     loop marker in info.markers {
         if marker.name == "Job" { return true }
@@ -236,7 +236,7 @@ JobQueue: struct {
     /// with the same key answers the first receipt.
     #QueueJob enqueue: fn<T: Encode>(^self, job: fn(T), payload: T, key: String?{None}, job_type: String{#run (job.reflect()).name}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         encoded: queue_encoded_payload(job_type, payload) !! return Err(err)
-        queue_enqueue_request(self, EnqueueRequest{job_type: job_type, payload: encoded, idempotency_key: key, request_id: None, delay_ms: 0})!
+        queue_enqueue_request(self, EnqueueRequest{job_type: job_type.copy(), payload: encoded, idempotency_key: key.copy(), request_id: None, delay_ms: 0})!
     }
 
     /// Queues one run of the `#Job` function `job` with `payload`, claimable
@@ -247,7 +247,7 @@ JobQueue: struct {
         if millis < 0 || millis > 9223372036854775807 {
             return Err(queue_unavailable("queue delay duration is outside the supported range"))
         }
-        queue_enqueue_request(self, EnqueueRequest{job_type: job_type, payload: encoded, idempotency_key: None, request_id: None, delay_ms: millis})!
+        queue_enqueue_request(self, EnqueueRequest{job_type: job_type.copy(), payload: encoded, idempotency_key: None, request_id: None, delay_ms: millis})!
     }
 
     receipt: fn(self, id: String) -[DB, State.Replace]> JobQueueReceipt ServiceError! {
@@ -490,7 +490,7 @@ priv queue_finish: fn<T>(driver: ^db.DBDriver, value: ^^T) -[DB]> T ServiceError
 
 priv queue_encoded_payload: fn<T: Encode>(job_type: String, payload: T) -> JobPayload ServiceError! {
     if core.encoding.cbor.to_bytes_canonical<T>(payload) == {
-        .Ok(bytes) -> Ok(JobPayload{type_id: job_type, bytes: bytes, publish: false})
+        .Ok(bytes) -> Ok(JobPayload{type_id: job_type.copy(), bytes: bytes, publish: false})
         .Err(error) -> {
             location: if error.path == "" { "byte {error.byte_offset}" } else { "{error.path} at byte {error.byte_offset}" }
             Err(ServiceError.Policy("job payload cannot be encoded as canonical CBOR ({error.kind:Debug}, {location}): {error.reason}"))
@@ -508,7 +508,7 @@ priv queue_enqueue_request: fn(queue: JobQueue, request: EnqueueRequest) -[DB, T
     if committed.receipts.len() == 0 {
         return Err(queue_unavailable("queue enqueue returned no receipt"))
     }
-    Ok(committed.receipts[0])
+    Ok(committed.receipts[0].copy())
 }
 
 priv queue_set_paused: fn(queue: JobQueue, paused: Bool) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
@@ -780,7 +780,7 @@ priv StoredJob: struct {
     event_sequence: Int,
 }
 
-priv queue_unavailable: fn(message: String) -> ServiceError { ServiceError.Unavailable(message) }
+priv queue_unavailable: fn(message: String) -> ServiceError { ServiceError.Unavailable(message.copy()) }
 
 priv queue_validate_text: fn(value: String, label: String, maximum: Int, allow_empty: Bool) ServiceError! {
     if (!allow_empty && value.len() == 0) || text.byte_count(value) > maximum || text.has_control(value) {
@@ -1073,23 +1073,23 @@ priv queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt {
         }
     }
     JobQueueReceipt{
-        id: record.id,
-        authority: record.authority,
-        queue: record.queue,
-        job_type: record.job_type,
+        id: record.id.copy(),
+        authority: record.authority.copy(),
+        queue: record.queue.copy(),
+        job_type: record.job_type.copy(),
         state: record.state,
         sequence: record.sequence,
         attempts: record.attempts,
         due_at_ms: record.due_at_ms,
         accepted_at_ms: record.accepted_at_ms,
-        request_id: record.request_id,
-        idempotency_key: record.idempotency_key,
-        lease_until_ms: record.lease_until_ms,
+        request_id: record.request_id.copy(),
+        idempotency_key: record.idempotency_key.copy(),
+        lease_until_ms: record.lease_until_ms.copy(),
         duration_ms: duration,
-        error_reason: record.error_reason,
+        error_reason: record.error_reason.copy(),
         delivery: JobQueueDeliveryPolicy.AtLeastOnce,
         duplicate: duplicate,
-        signature: record.signature,
+        signature: record.signature.copy(),
     }
 }
 
@@ -1098,18 +1098,18 @@ priv queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecor
     ^result: JobResult?{None}
     ^error: JobError?{None}
     if include_payload && record.payload_public {
-        payload = Val(JobPayload{type_id: record.payload_type, bytes: record.payload, publish: true})
+        payload = Val(JobPayload{type_id: record.payload_type.copy(), bytes: record.payload.copy(), publish: true})
     }
     if include_payload && record.result_public {
         if record.result == .Val(bytes) {
             if record.result_type == .Val(type_id) {
-                result = Val(JobResult{type_id: type_id, bytes: bytes, publish: true})
+                result = Val(JobResult{type_id: type_id.copy(), bytes: bytes.copy(), publish: true})
             }
         }
     }
     if record.error_type == .Val(type_id) {
         if record.error_reason == .Val(reason) {
-            error = Val(JobError{type_id: type_id, reason: reason, detail: record.error_detail})
+            error = Val(JobError{type_id: type_id.copy(), reason: reason.copy(), detail: record.error_detail.copy()})
         }
     }
     JobQueueRecord{
@@ -1117,8 +1117,8 @@ priv queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecor
         payload: payload,
         result: result,
         error: error,
-        started_at_ms: record.started_at_ms,
-        finished_at_ms: record.finished_at_ms,
+        started_at_ms: record.started_at_ms.copy(),
+        finished_at_ms: record.finished_at_ms.copy(),
     }
 }
 
@@ -1164,7 +1164,7 @@ priv queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceErro
         .Policy(message) -> ServiceError.Policy("queue {operation}: {message}")
         .Revoked(message) -> ServiceError.Revoked("queue {operation}: {message}")
         .Stale(message) -> ServiceError.Stale("queue {operation}: {message}")
-        .Full(_) | .Ambiguous(_) | .Unknown(_) | .NotStarted(_) | .Partitioned(_) | .Expired(_) -> detail
+        .Full(_) | .Ambiguous(_) | .Unknown(_) | .NotStarted(_) | .Partitioned(_) | .Expired(_) -> detail.copy()
     }
 }
 
@@ -1212,7 +1212,7 @@ priv queue_format_version: fn(driver: ^db.DBDriver) -[DB]> Int ServiceError! {
 }
 
 priv queue_text_binding: fn(value: String?) -> DBValue {
-    if value == .Val(found) { return DBValue.Text(found) }
+    if value == .Val(found) { return DBValue.Text(found.copy()) }
     DBValue.Null
 }
 
@@ -1240,13 +1240,13 @@ priv queue_initialize_on_driver: fn(driver: ^db.DBDriver, authority: String, nam
     _: queue_execute(
         ^driver,
         "INSERT OR IGNORE INTO jet_job_queue_meta (authority, queue, capacity, paused, updated_at_ms) VALUES (?, ?, ?, 0, ?)",
-        [DBValue]{.Text(authority), .Text(name), .Int(capacity), .Int(now)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Int(capacity), .Int(now)},
         "metadata",
     ) !! return Err(err)
     _: queue_execute(
         ^driver,
         "UPDATE jet_job_queue_meta SET capacity = ?, updated_at_ms = ? WHERE authority = ? AND queue = ?",
-        [DBValue]{.Int(capacity), .Int(now), .Text(authority), .Text(name)},
+        [DBValue]{.Int(capacity), .Int(now), .Text(authority.copy()), .Text(name.copy())},
         "metadata",
     ) !! return Err(err)
     Ok()
@@ -1257,9 +1257,9 @@ priv queue_insert_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQ
         ^driver,
         "INSERT INTO jet_job_queue_events (authority, queue, job_id, event_sequence, state, attempts, timestamp_ms, reason, duration_ms, worker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [DBValue]{
-            .Text(record.authority),
-            .Text(record.queue),
-            .Text(record.id),
+            .Text(record.authority.copy()),
+            .Text(record.queue.copy()),
+            .Text(record.id.copy()),
             .Int(queue_saturating_add(record.event_sequence, 1)),
             .Text(queue_state_text(state)),
             .Int(attempts),
@@ -1283,7 +1283,7 @@ priv queue_update_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQ
     }
     loop pair in extra {
         assignments = "{assignments}, {pair.column} = ?"
-        bindings.push(pair.value)
+        bindings.push(pair.value.copy())
     }
     bindings.push(.Text(record.authority.copy()))
     bindings.push(.Text(record.queue.copy()))
@@ -1304,7 +1304,7 @@ priv queue_find: fn(driver: ^db.DBDriver, authority: String, name: String, id: S
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND id = ? LIMIT 1",
-        [DBValue]{.Text(authority), .Text(name), .Text(id)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(id.copy())},
         "receipt lookup",
     ) !! return Err(err)
     if rows.len() == 0 { return Err(ServiceError.Unknown("queue job `{id}` is unknown")) }
@@ -1315,7 +1315,7 @@ priv queue_find_by_key: fn(driver: ^db.DBDriver, authority: String, name: String
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND idempotency_key = ? LIMIT 1",
-        [DBValue]{.Text(authority), .Text(name), .Text(key)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(key.copy())},
         "idempotency lookup",
     ) !! return Err(err)
     if rows.len() == 0 { return Ok(None) }
@@ -1327,7 +1327,7 @@ priv queue_next_sequence: fn(driver: ^db.DBDriver, authority: String, name: Stri
     rows: queue_query(
         ^driver,
         "SELECT COALESCE(MAX(sequence), 0) AS sequence FROM jet_job_queue_jobs WHERE authority = ? AND queue = ?",
-        [DBValue]{.Text(authority), .Text(name)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy())},
         "sequence",
     ) !! return Err(err)
     ^last: 0
@@ -1383,18 +1383,18 @@ priv queue_transition: fn(record: StoredJob, state: JobQueueState, attempts: Int
     }
     QueueTransition{
         event: event,
-        authority: record.authority,
-        queue: record.queue,
-        job_type: record.job_type,
-        job_id: record.id,
+        authority: record.authority.copy(),
+        queue: record.queue.copy(),
+        job_type: record.job_type.copy(),
+        job_id: record.id.copy(),
         sequence: queue_saturating_add(record.event_sequence, 1),
         state: state,
         attempts: attempts,
         timestamp_ms: now,
-        reason: reason,
-        duration_ms: duration,
-        worker: worker,
-        request_id: record.request_id,
+        reason: reason.copy(),
+        duration_ms: duration.copy(),
+        worker: worker.copy(),
+        request_id: record.request_id.copy(),
     }
 }
 
@@ -1455,7 +1455,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
         rows: queue_query(
             ^driver,
             "SELECT COUNT(*) AS depth FROM jet_job_queue_jobs WHERE authority = ? AND queue = ? AND state IN ('queued', 'running', 'retrying')",
-            [DBValue]{.Text(authority), .Text(name)},
+            [DBValue]{.Text(authority.copy()), .Text(name.copy())},
             "capacity",
         ) !! return Err(err)
         ^depth: 0
@@ -1480,14 +1480,14 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
         signature: queue_signature(signing_key, authority, id, name, request.job_type, sequence, due, request.payload.bytes)
         record: StoredJob{
             id: id,
-            authority: authority,
-            queue: name,
-            job_type: request.job_type,
-            payload_type: request.payload.type_id,
-            payload: request.payload.bytes,
+            authority: authority.copy(),
+            queue: name.copy(),
+            job_type: request.job_type.copy(),
+            payload_type: request.payload.type_id.copy(),
+            payload: request.payload.bytes.copy(),
             payload_public: request.payload.publish && publish_payload,
-            idempotency_key: request.idempotency_key,
-            request_id: request.request_id,
+            idempotency_key: request.idempotency_key.copy(),
+            request_id: request.request_id.copy(),
             sequence: sequence,
             state: .Queued,
             due_at_ms: due,
@@ -1635,8 +1635,8 @@ priv queue_acknowledge_on_driver: fn(driver: ^db.DBDriver, authority: String, na
             {column: "lease_token", value: .Null},
             {column: "lease_until_ms", value: .Null},
             {column: "retry_at_ms", value: .Null},
-            {column: "result_type", value: .Text(result.type_id)},
-            {column: "result", value: .Blob(result.bytes)},
+            {column: "result_type", value: .Text(result.type_id.copy())},
+            {column: "result", value: .Blob(result.bytes.copy())},
             {column: "result_public", value: .Int(if result.publish { 1 } else { 0 })},
             {column: "error_type", value: .Null},
             {column: "error_reason", value: .Null},
@@ -1650,8 +1650,8 @@ priv queue_acknowledge_on_driver: fn(driver: ^db.DBDriver, authority: String, na
     record.lease_token = None
     record.lease_until_ms = None
     record.retry_at_ms = None
-    record.result_type = Val(result.type_id)
-    record.result = Val(result.bytes)
+    record.result_type = Val(result.type_id.copy())
+    record.result = Val(result.bytes.copy())
     record.result_public = result.publish
     record.error_type = None
     record.error_reason = None
@@ -1714,8 +1714,8 @@ priv queue_fail_on_driver: fn(driver: ^db.DBDriver, authority: String, name: Str
             {column: "result_type", value: .Null},
             {column: "result", value: .Null},
             {column: "result_public", value: .Int(0)},
-            {column: "error_type", value: .Text(failure.type_id)},
-            {column: "error_reason", value: .Text(failure.reason)},
+            {column: "error_type", value: .Text(failure.type_id.copy())},
+            {column: "error_reason", value: .Text(failure.reason.copy())},
             {column: "error_detail", value: queue_text_binding(failure.detail)},
         },
     ) !! return Err(err)
@@ -1730,9 +1730,9 @@ priv queue_fail_on_driver: fn(driver: ^db.DBDriver, authority: String, name: Str
     record.result_type = None
     record.result = None
     record.result_public = false
-    record.error_type = Val(failure.type_id)
-    record.error_reason = Val(failure.reason)
-    record.error_detail = failure.detail
+    record.error_type = Val(failure.type_id.copy())
+    record.error_reason = Val(failure.reason.copy())
+    record.error_detail = failure.detail.copy()
     record.updated_at_ms = now
     record.event_sequence = queue_saturating_add(record.event_sequence, 1)
     Ok({receipt: queue_receipt(record, false), observation: Val(observation)})
@@ -1764,7 +1764,7 @@ priv queue_cancel_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
             {column: "lease_until_ms", value: .Null},
             {column: "retry_at_ms", value: .Null},
             {column: "error_type", value: .Text("jet.queue.cancel")},
-            {column: "error_reason", value: .Text(reason)},
+            {column: "error_reason", value: .Text(reason.copy())},
             {column: "error_detail", value: .Null},
         },
     ) !! return Err(err)
@@ -1812,7 +1812,7 @@ priv queue_dead_letter_on_driver: fn(driver: ^db.DBDriver, authority: String, na
             {column: "lease_until_ms", value: .Null},
             {column: "retry_at_ms", value: .Null},
             {column: "error_type", value: .Text("jet.queue.dead_letter")},
-            {column: "error_reason", value: .Text(reason)},
+            {column: "error_reason", value: .Text(reason.copy())},
             {column: "error_detail", value: .Null},
         },
     ) !! return Err(err)
@@ -1835,7 +1835,7 @@ priv queue_recover_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND state = 'running' AND lease_until_ms IS NOT NULL AND lease_until_ms <= ? ORDER BY sequence",
-        [DBValue]{.Text(authority), .Text(name), .Int(now)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Int(now)},
         "lease recovery",
     ) !! return Err(err)
     ^observations: [QueueTransition]{}
@@ -1862,7 +1862,7 @@ priv queue_recover_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
                 {column: "lease_token", value: .Null},
                 {column: "lease_until_ms", value: .Null},
                 {column: "error_type", value: .Text("jet.queue.lease")},
-                {column: "error_reason", value: .Text(reason)},
+                {column: "error_reason", value: .Text(reason.copy())},
                 {column: "error_detail", value: .Null},
             },
         ) !! return Err(err)
@@ -1885,7 +1885,7 @@ priv queue_age: fn(value: Int?, now: Int) -> Int {
 }
 
 priv queue_status_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String) -[DB, Time]> JobQueueStatus ServiceError! {
-    bindings: [DBValue]{.Text(authority), .Text(name)}
+    bindings: [DBValue]{.Text(authority.copy()), .Text(name.copy())}
     rows: queue_query(
         ^driver,
         "SELECT COALESCE(SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END), 0) AS queued, COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0) AS running, COALESCE(SUM(CASE WHEN state = 'retrying' THEN 1 ELSE 0 END), 0) AS retrying, COALESCE(SUM(CASE WHEN state = 'completed' THEN 1 ELSE 0 END), 0) AS completed, COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0) AS failed, COALESCE(SUM(CASE WHEN state = 'dead_lettered' THEN 1 ELSE 0 END), 0) AS dead_lettered, COALESCE(SUM(CASE WHEN state = 'canceled' THEN 1 ELSE 0 END), 0) AS canceled, MIN(CASE WHEN state IN ('queued', 'retrying') THEN accepted_at_ms END) AS oldest_accepted, MAX(updated_at_ms) AS latest_update FROM jet_job_queue_jobs WHERE authority = ? AND queue = ?",
@@ -1930,7 +1930,7 @@ priv queue_status_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
     throughput_rows: queue_query(
         ^driver,
         "SELECT COUNT(*) AS throughput FROM jet_job_queue_events WHERE authority = ? AND queue = ? AND state = 'completed' AND timestamp_ms >= ?",
-        [DBValue]{.Text(authority), .Text(name), .Int(queue_saturating_sub(now, 60000))},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Int(queue_saturating_sub(now, 60000))},
         "throughput status",
     ) !! return Err(err)
     ^throughput: 0
@@ -1939,8 +1939,8 @@ priv queue_status_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
     }
     Ok(
         JobQueueStatus{
-            queue: name,
-            authority: authority,
+            queue: name.copy(),
+            authority: authority.copy(),
             queued: queued,
             running: running,
             retrying: retrying,
@@ -1962,7 +1962,7 @@ priv queue_pause_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     changed: queue_execute(
         ^driver,
         "UPDATE jet_job_queue_meta SET paused = ?, updated_at_ms = ? WHERE authority = ? AND queue = ?",
-        [DBValue]{.Int(if paused { 1 } else { 0 }), .Int(now), .Text(authority), .Text(name)},
+        [DBValue]{.Int(if paused { 1 } else { 0 }), .Int(now), .Text(authority.copy()), .Text(name.copy())},
         "pause",
     ) !! return Err(err)
     if changed != 1 { return Err(queue_unavailable("queue metadata is missing")) }
@@ -1974,13 +1974,13 @@ priv queue_prune_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     events: queue_execute(
         ^driver,
         "DELETE FROM jet_job_queue_events WHERE authority = ? AND queue = ? AND job_id IN (SELECT id FROM jet_job_queue_jobs WHERE authority = ? AND queue = ? AND state IN ('completed', 'failed', 'dead_lettered', 'canceled') AND finished_at_ms IS NOT NULL AND finished_at_ms <= ?)",
-        [DBValue]{.Text(authority), .Text(name), .Text(authority), .Text(name), .Int(cutoff)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(authority.copy()), .Text(name.copy()), .Int(cutoff)},
         "event retention",
     ) !! return Err(err)
     jobs: queue_execute(
         ^driver,
         "DELETE FROM jet_job_queue_jobs WHERE authority = ? AND queue = ? AND state IN ('completed', 'failed', 'dead_lettered', 'canceled') AND finished_at_ms IS NOT NULL AND finished_at_ms <= ?",
-        [DBValue]{.Text(authority), .Text(name), .Int(cutoff)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Int(cutoff)},
         "job retention",
     ) !! return Err(err)
     queue_count(queue_saturating_add(events, jobs), "pruned records")!
@@ -1990,7 +1990,7 @@ priv queue_inspect_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? ORDER BY sequence LIMIT ?",
-        [DBValue]{.Text(authority), .Text(name), .Int(limit)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Int(limit)},
         "inspection",
     ) !! return Err(err)
     ^records: [JobQueueRecord]{}
@@ -2005,7 +2005,7 @@ priv queue_events_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
     rows: queue_query(
         ^driver,
         "SELECT event_sequence, state, attempts, timestamp_ms, reason, duration_ms, worker FROM jet_job_queue_events WHERE authority = ? AND queue = ? AND job_id = ? ORDER BY event_sequence",
-        [DBValue]{.Text(authority), .Text(name), .Text(record.id)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(record.id)},
         "events",
     ) !! return Err(err)
     ^events: [JobQueueEvent]{}
@@ -2058,7 +2058,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     rows: queue_query(
         ^driver,
         "SELECT paused FROM jet_job_queue_meta WHERE authority = ? AND queue = ?",
-        [DBValue]{.Text(authority), .Text(name)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy())},
         "pause lookup",
     ) !! return Err(err)
     if rows.len() > 0 {
@@ -2070,7 +2070,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     candidates: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND state IN ('queued', 'retrying') AND due_at_ms <= ? ORDER BY sequence LIMIT ?",
-        [DBValue]{.Text(authority), .Text(name), .Int(now), .Int(limit)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Int(now), .Int(limit)},
         "claim lookup",
     ) !! return Err(err)
     ^claims: [JobQueueClaim]{}
@@ -2116,8 +2116,8 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
             [{column: String, value: DBValue}]{
                 {column: "started_at_ms", value: .Int(now)},
                 {column: "finished_at_ms", value: .Null},
-                {column: "lease_owner", value: .Text(worker)},
-                {column: "lease_token", value: .Text(token)},
+                {column: "lease_owner", value: .Text(worker.copy())},
+                {column: "lease_token", value: .Text(token.copy())},
                 {column: "lease_until_ms", value: .Int(until)},
                 {column: "retry_at_ms", value: .Null},
                 {column: "result_type", value: .Null},
@@ -2149,7 +2149,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
             JobQueueClaim{
                 receipt: queue_receipt(record, false),
                 payload: JobPayload{type_id: record.payload_type, bytes: record.payload, publish: record.payload_public},
-                worker: worker,
+                worker: worker.copy(),
                 lease_token: token,
                 lease_until_ms: until,
             },

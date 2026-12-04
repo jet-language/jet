@@ -164,7 +164,7 @@ priv env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] {
     ^entries: [{name: [U8], value: [U8]}]{}
     ^index: 0
     loop index < columns.len() {
-        entries.push({name: columns[index], value: columns[index + 1]})
+        entries.push({name: columns[index].copy(), value: columns[index + 1].copy()})
         index += 2
     }
     entries
@@ -206,7 +206,7 @@ priv env_process_error: fn(name: String, error: EnvError) -> IOError {
     IOError.InvalidInput(
         IOContext{
             operation: .Resolve,
-            resource: Val(name),
+            resource: Val(name.copy()),
             os_code: None,
             cause: Val("{error:Debug}"),
         },
@@ -262,11 +262,11 @@ priv entry_names: fn(entries: [{name: [U8], value: [U8]}]) -> [String] EnvError!
     loop entry in entries {
         name: String.from_bytes(entry.name) !! return Err(EnvError.NonUnicode)
         _: String.from_bytes(entry.value) !! return Err(EnvError.NonUnicode)
-        raw.push(entry.name)
+        raw.push(entry.name.copy())
         names.push(name)
     }
     ^ordered: [String]{}
-    loop index in env_key_order(raw) { ordered.push(names[index]) }
+    loop index in env_key_order(raw) { ordered.push(names[index].copy()) }
     Ok(ordered)
 }
 
@@ -608,7 +608,7 @@ env_file: fn(path: String) -[Env, FS.Read]> [String:String] IOError! {
 /// (env_text("readonly D=1\nD=2", vars) !! [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
 /// ```
 env_text: fn(text: String, vars: [String:String], source: String{"env text"}) -> [String:String] IOError! {
-    ^scope: EnvScope{vars: vars, assigned: [String:String]{}, readonly: [String]{}}
+    ^scope: EnvScope{vars: vars.copy(), assigned: [String:String]{}, readonly: [String]{}}
     ^number: 0
     loop raw in text.lines() {
         number += 1
@@ -761,7 +761,7 @@ priv env_keyword: fn(line: ^EnvLine) -> String {
 /// ```
 priv env_assign: fn(scope: ^EnvScope, name: String, value: String) -> String? {
     if scope.readonly.contains(name) { return Val("{name}: readonly variable") }
-    scope.assigned[name] = value
+    scope.assigned[name] = value.copy()
     None
 }
 
@@ -1433,7 +1433,7 @@ priv process_errors: module {
     // IOError kinds.
     process_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOError {
         if errno == 3 {
-            return IOError.NotFound(IOContext{operation: kind, resource: Val(operation), os_code: Val(errno), cause: Val(sys_rt.errno_text(errno))})
+            return IOError.NotFound(IOContext{operation: kind, resource: Val(operation.copy()), os_code: Val(errno), cause: Val(sys_rt.errno_text(errno))})
         }
         limit_error(kind, operation, errno)
     }
@@ -1452,7 +1452,7 @@ priv limit_write: fn(resource: Int, soft: Int?, hard: Int?, operation: String) I
             IOError.InvalidInput(
                 IOContext{
                     operation: .Write,
-                    resource: Val(operation),
+                    resource: Val(operation.copy()),
                     os_code: None,
                     cause: Val("a limit cannot be negative; pass None for unlimited"),
                 },
@@ -1470,7 +1470,7 @@ priv limit_value: fn(raw: Int) -> Int? { if raw < 0 { None } else { Val(raw) } }
 
 // A CPU limit past Duration's range (about 292 years) is unlimited in effect.
 priv limit_duration: fn(raw: Int?) -> Duration? {
-    seconds: raw ?? return None
+    seconds: raw.copy() ?? return None
     if Duration.seconds(seconds) == {
         .Ok(span) -> Val(span)
         .Err(_) -> None
@@ -1478,13 +1478,13 @@ priv limit_duration: fn(raw: Int?) -> Duration? {
 }
 
 priv limit_seconds: fn(value: Duration?, operation: String) -> Int? IOError! {
-    span: value ?? return Ok(None)
+    span: value.copy() ?? return Ok(None)
     if span.ns < 0 {
         return Err(
             IOError.InvalidInput(
                 IOContext{
                     operation: .Write,
-                    resource: Val(operation),
+                    resource: Val(operation.copy()),
                     os_code: None,
                     cause: Val("a CPU-time limit cannot be negative; pass None for unlimited"),
                 },
@@ -1500,7 +1500,7 @@ priv limit_seconds: fn(value: Duration?, operation: String) -> Int? IOError! {
 // EPERM (raising a hard limit without privilege) and EINVAL (soft above
 // hard) get their own IOError kinds; the rest keep the errno text.
 priv limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOError {
-    context: IOContext{operation: kind, resource: Val(operation), os_code: Val(errno), cause: Val(sys_rt.errno_text(errno))}
+    context: IOContext{operation: kind, resource: Val(operation.copy()), os_code: Val(errno), cause: Val(sys_rt.errno_text(errno))}
     if errno == 1 { return IOError.PermissionDenied(context) }
     if errno == 22 { return IOError.InvalidInput(context) }
     IOError.Other(context)
@@ -2021,13 +2021,13 @@ priv id_rows: module {
 
     // 4294967295 is (uid_t)-1, which the kernel reads as "keep".
     id_input: fn(id: Int?, operation: String) IOError! {
-        value: id ?? return Ok()
+        value: id.copy() ?? return Ok()
         if value < 0 || value > 4294967294 {
             return Err(
                 IOError.InvalidInput(
                     IOContext{
                         operation: .Write,
-                        resource: Val(operation),
+                        resource: Val(operation.copy()),
                         os_code: None,
                         cause: Val("ID {value} is outside 0..4294967294"),
                     },
@@ -2207,12 +2207,12 @@ priv ascii_lower: fn(text: String) -> String {
         n: byte
         if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(byte) }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 // A platform with no POSIX identity syscall keeps the public zero fact.
 // The provider reports availability, never supplies this fallback.
-priv posix_identity: fn(value: Int?) -> Int { value ?? 0 }
+priv posix_identity: fn(value: Int?) -> Int { value.copy() ?? 0 }
 
 #Test("POSIX identity policy keeps the public zero fact") {
     assert(posix_identity(None) == 0)
@@ -2324,7 +2324,7 @@ priv posix_identity: fn(value: Int?) -> Int { value ?? 0 }
 priv host_env: fn(name: String) -[Env.Read, Env]> String? { decode_host_env(sys_rt.host_env(name)) }
 
 priv decode_host_env: fn(raw: [U8]?) -> String? {
-    bytes: raw ?? return None
+    bytes: raw.copy() ?? return None
     Val(String.from_bytes(bytes) !! return None)
 }
 
@@ -2405,7 +2405,7 @@ priv syscall_error: fn(operation: IOOperation, resource: String?, errno: Int) ->
 priv syscall_input: fn(operation: IOOperation, resource: String?, cause: String) -> IOError {
     // Preserve the existing Other context: the host's cause string includes
     // errno, while the public os_code field was historically absent.
-    IOError.Other(IOContext{operation: operation, resource: resource, os_code: None, cause: Val(cause)})
+    IOError.Other(IOContext{operation: operation, resource: resource.copy(), os_code: None, cause: Val(cause.copy())})
 }
 
 priv has_nul: fn(value: String) -> Bool {
@@ -2576,7 +2576,7 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
             full_match: ascii_lower(entry.name) == ascii_lower(rename.env_name)
             suffix_match: ascii_lower(slice_ascii(entry.name.bytes(), prefix.bytes().len(), entry.name.bytes().len())) == ascii_lower(rename.env_name)
             if full_match || suffix_match {
-                segments = [String]{rename.key}
+                segments = [String]{rename.key.copy()}
                 break
             }
         }
@@ -2596,7 +2596,7 @@ priv __decode_errors: fn(errors: [FieldError], origins: [{name: String, path: St
         ^variable: String?{None}
         loop entry in origins {
             if ascii_lower(entry.path) == ascii_lower(error.path) {
-                variable = Val(entry.name)
+                variable = Val(entry.name.copy())
                 break
             }
         }
@@ -2607,12 +2607,12 @@ priv __decode_errors: fn(errors: [FieldError], origins: [{name: String, path: St
             own: if ascii_lower(name).starts_with(ascii_lower(prefix)) { slice_ascii(raw, prefix.bytes().len(), raw.len()) } else { name }
             if decode_secret(own) { hidden = true }
         }
-        reason: if hidden { "secret value rejected" } else { error.reason }
+        reason: if hidden { "secret value rejected" } else { error.reason.copy() }
         message: if variable == {
             .Val(name) -> "Jet.EnvDecodeFailed: env var {name} -> {error.path}: {reason}"
             .None -> "Jet.EnvDecodeFailed: config field {error.path}: {reason}"
         }
-        framed.push(FieldError{path: error.path, reason: message})
+        framed.push(FieldError{path: error.path.copy(), reason: message})
     }
     framed
 }
@@ -2636,7 +2636,7 @@ priv decode_variable: fn(path: String, prefix: String, names: [{env_name: String
         loop rename in names {
             if ascii_lower(rename.key) == ascii_lower(path) {
                 if prefix.len() > 0 && ascii_lower(rename.env_name).starts_with(ascii_lower(prefix)) {
-                    return Val(rename.env_name)
+                    return Val(rename.env_name.copy())
                 }
                 return Val("{prefix}{rename.env_name}")
             }
@@ -2646,7 +2646,7 @@ priv decode_variable: fn(path: String, prefix: String, names: [{env_name: String
 }
 
 priv config_error: fn(reason: String) -> [FieldError] {
-    [FieldError]{FieldError{path: "", reason: reason}}
+    [FieldError]{FieldError{path: "", reason: reason.copy()}}
 }
 
 priv ConfigEntry: struct {
@@ -2693,11 +2693,11 @@ priv config_put: fn(values: ^[ConfigValue], name: String, value: String) {
     folded: ascii_upper(name)
     loop index in 0..<values.len() {
         if values[index].folded == folded {
-            values[index] = ConfigValue{folded: folded, name: name, value: value}
+            values[index] = ConfigValue{folded: folded, name: name.copy(), value: value.copy()}
             return
         }
     }
-    values.push(ConfigValue{folded: folded, name: name, value: value})
+    values.push(ConfigValue{folded: folded, name: name.copy(), value: value.copy()})
 }
 
 priv config_find: fn(raw: [U8], needle: [U8]) -> Int? {
@@ -2802,7 +2802,7 @@ priv config_insert: fn(tree: ^^ConfigTree, segments: [String], at: Int, value: S
                 matches: ascii_lower(out[index].key) == ascii_lower(segment)
                 if matches && at + 1 == segments.len() {
                     pair: out.remove(index, .Slot) ?? panic("checked config entry")
-                    out.insert(index, {key: pair.key.move(), value: ConfigTree.Text(value)})
+                    out.insert(index, {key: pair.key.move(), value: ConfigTree.Text(value.copy())})
                     return ConfigTree.Object(out)
                 }
                 if matches && out[index].value == .Object(_) {
@@ -2812,8 +2812,8 @@ priv config_insert: fn(tree: ^^ConfigTree, segments: [String], at: Int, value: S
                     return ConfigTree.Object(out)
                 }
             }
-            child: if at + 1 == segments.len() { ConfigTree.Text(value) } else { config_insert(ConfigTree.Object([{key: String, value: ConfigTree}]{}), segments, at + 1, value) }
-            out.push({key: segment, value: child})
+            child: if at + 1 == segments.len() { ConfigTree.Text(value.copy()) } else { config_insert(ConfigTree.Object([{key: String, value: ConfigTree}]{}), segments, at + 1, value) }
+            out.push({key: segment.copy(), value: child})
             ConfigTree.Object(out)
         }
         .Text(text) -> ConfigTree.Text(text)

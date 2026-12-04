@@ -400,7 +400,7 @@ xml_entry: fn(entries: View<{key: String, value: Dyn}>, key: String) -> Dyn? {
 }
 
 text_value: fn(value: Dyn?) -> String? {
-    item: value ?? return None
+    item: value.copy() ?? return None
     if item == {
         .Text(body) -> Val(body.copy())
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
@@ -408,7 +408,7 @@ text_value: fn(value: Dyn?) -> String? {
 }
 
 array_value: fn(value: Dyn?) -> [Dyn]? {
-    item: value ?? return None
+    item: value.copy() ?? return None
     if item == {
         .Array(items) -> Val(items.copy())
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> None
@@ -416,7 +416,7 @@ array_value: fn(value: Dyn?) -> [Dyn]? {
 }
 
 field_kind: fn(value: Dyn?) -> String {
-    item: value ?? return "missing"
+    item: value.copy() ?? return "missing"
     if item == {
         .Text(_) -> "text"
         .Null -> "null"
@@ -1611,7 +1611,7 @@ parse_name: fn(value: Dyn) -> Name XMLFault! {
     if !valid_name(raw) || !valid_name(local) || (prefix.map(fn(p) { !valid_name(p) }) ?? false) {
         return Err(XMLFault.at_kind(0, Reason.InvalidName, "invalid XML expanded name"))
     }
-    expected: if prefix == .Val(p) { "{p}:{local}" } else { local }
+    expected: if prefix == .Val(p) { "{p}:{local}" } else { local.copy() }
     if raw != expected {
         return Err(XMLFault.at_kind(0, Reason.InvalidName, "XML name raw/prefix/local fields disagree"))
     }
@@ -2003,11 +2003,11 @@ canonical_attr_escape: fn(value: String) -> String {
 xml_tag_of: fn(value: Dyn) -> String? { text_value(field(value, "$xml")) }
 
 projection_err: fn(path: String, reason: String) -> XMLFault {
-    XMLFault{kind: Reason.Shape, offset: 0, line: None, column: None, path: path, reason: reason}
+    XMLFault{kind: Reason.Shape, offset: 0, line: None, column: None, path: path.copy(), reason: reason.copy()}
 }
 
 entity_err: fn(path: String, reason: String) -> XMLFault {
-    XMLFault{kind: Reason.Entity, offset: 0, line: None, column: None, path: path, reason: reason}
+    XMLFault{kind: Reason.Entity, offset: 0, line: None, column: None, path: path.copy(), reason: reason.copy()}
 }
 
 clark_key: fn(local: String, namespace_uri: String?) -> String {
@@ -2178,7 +2178,7 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
         attr_name: field(attribute, "name") ?? return Err(projection_err(path, "XML attribute name missing"))
         parts: read_name_parts(attr_name, path)!
         key: "@{clark_key(parts.local, parts.namespace_uri)}"
-        child_path: if path == "$" { key } else { "{path}.{key}" }
+        child_path: if path == "$" { key.copy() } else { "{path}.{key}" }
         normalized: if optional_text_field(attribute, "normalized_value") == {
             .Val(content) -> Val(content)
             .None -> String?{None}
@@ -2215,7 +2215,7 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
         name: field(child, "name") ?? return Err(projection_err(path, "XML child element name missing"))
         parts: read_name_parts(name, path)!
         key: clark_key(parts.local, parts.namespace_uri)
-        child_path: if path == "$" { key } else { "{path}.{key}" }
+        child_path: if path == "$" { key.copy() } else { "{path}.{key}" }
         projected: project_element_value(child, child_path) !! return Err(err)
         if key_index.get(key) == .Val(index) {
             last: child_keys.len() - 1
@@ -2427,7 +2427,7 @@ ByteLexer: struct {
         ByteLexer{encoding: None, bom: [], undecided: [], pending: [], units: [], retained_bytes: 0, max_item_bytes: max_item_bytes, wire_offset: 0, eof: false, terminal: None}
     }
 
-    encoding: fn(self: ByteLexer) -> WireEncoding? { self.encoding }
+    encoding: fn(self: ByteLexer) -> WireEncoding? { self.encoding.copy() }
 
     bom: fn(self: ByteLexer) -> View<U8> from self { self.bom[0..<self.bom.len()] }
 
@@ -2796,7 +2796,7 @@ Scanner: struct {
 
     new: fn(source: [U8]) -> Scanner {
         Scanner{
-            source: source,
+            source: source.copy(),
             wire_encoding: None,
             offset: 0,
             started: false,
@@ -2826,7 +2826,7 @@ Scanner: struct {
         loop frame in self.stack {
             path += "/"
             if frame.name.namespace_uri == .Val(uri) { path += "{{{uri}}}" }
-            path += frame.name.local
+            path += frame.name.local.copy()
         }
         path.move()
     }
@@ -2957,7 +2957,7 @@ Scanner: struct {
         if prefix != .None && uri == .None {
             return Err(self.fail("unbound namespace prefix in `{raw}`"))
         }
-        Name{raw: raw, prefix: prefix, local: name, namespace_uri: uri.move()}
+        Name{raw: raw.copy(), prefix: prefix, local: name, namespace_uri: uri.move()}
     }
 
     reference: fn(self: ^Scanner) -> Reference XMLFault! {
@@ -2988,7 +2988,7 @@ Scanner: struct {
                 if rel > 0 {
                     literal: byte_text(bytes[0..<bytes.len()], at, at + rel)
                     value: normalize_attribute_text(literal)
-                    normalized += value
+                    normalized += value.copy()
                     parts.push(Part.Text{value: value.move(), raw: literal.copy()})
                 }
                 start: at + rel
@@ -3015,7 +3015,7 @@ Scanner: struct {
             } else {
                 literal: byte_text(bytes[0..<bytes.len()], at, bytes.len())
                 value: normalize_attribute_text(literal)
-                normalized += value
+                normalized += value.copy()
                 parts.push(Part.Text{value: value.move(), raw: literal.copy()})
                 break
             }
@@ -3242,7 +3242,7 @@ Scanner: struct {
                 }
             }
             self.declaration_seen = true
-            return Val(ScanEvent.Declaration{version: version.move(), encoding: encoding, standalone: standalone, raw: raw.move()})
+            return Val(ScanEvent.Declaration{version: version.move(), encoding: encoding, standalone: standalone.copy(), raw: raw.move()})
         }
         if self.starts("<?") {
             taken: self.take_until("?>", "unterminated processing instruction") !! return Err(err)
@@ -3631,7 +3631,7 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
     ^names: [String:DeclaredEntityKind]{}
     ^replacements: [String:String]{}
     ^count: 0
-    source: subset ?? return DeclaredEntityTable{names: names.move(), count: count}
+    source: subset.copy() ?? return DeclaredEntityTable{names: names.move(), count: count}
     bytes: source.bytes()
     reject_parameter_entity_markup(bytes[0..<bytes.len()], 0) !! return Err(err)
     ^search_from: 0
@@ -3724,7 +3724,7 @@ declaration_fields: fn(data: String) -> DeclarationFields XMLFault! {
 }
 
 declaration_matches_input: fn(name: String, encoding: WireEncoding?) -> Bool {
-    input: encoding ?? WireEncoding.UTF8
+    input: encoding.copy() ?? WireEncoding.UTF8
     if input == {
         .UTF8 -> ascii_equal(name, "UTF-8")
         .UTF16Le | .UTF16Be -> ascii_equal(name, "UTF-16") || ascii_equal(name, "UTF-16LE") || ascii_equal(name, "UTF-16BE")

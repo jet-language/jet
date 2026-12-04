@@ -44,21 +44,21 @@ no_key_info: fn() -> record.KeyInfo {
 // under cursor ci's key (the r.aMem form of the seek ops).
 regs_key: fn(v: conn.Vdbe, ci: Int, first: Int, n: Int) -> record.UnpackedRecord {
     ^vals: [base.Mem]{}
-    loop k in 0..<n { vals.push(v.mem[first + k]) }
-    record.UnpackedRecord{key_info: v.csr[ci].key_info ?? no_key_info(), mem: vals, u_i: 0, u_z: [U8]{}, n_field: n, default_rc: 0, err_code: 0, r1: 0, r2: 0, eq_seen: false}
+    loop k in 0..<n { vals.push(v.mem[first + k].copy()) }
+    record.UnpackedRecord{key_info: v.csr[ci].key_info.copy() ?? no_key_info(), mem: vals, u_i: 0, u_z: [U8]{}, n_field: n, default_rc: 0, err_code: 0, r1: 0, r2: 0, eq_seen: false}
 }
 
 // The n registers from Vdbe.mem index first (BtreePayload.aMem).
 regs: fn(v: conn.Vdbe, first: Int, n: Int) -> [base.Mem] {
     ^vals: [base.Mem]{}
-    loop k in 0..<n { vals.push(v.mem[first + k]) }
+    loop k in 0..<n { vals.push(v.mem[first + k].copy()) }
     vals
 }
 
 // Take sorter cursor ci's sorter out of its slot to work on it; sorter_put
 // puts it back.
 sorter_take: fn(v: ^conn.Vdbe, ci: Int) -> sorter.VdbeSorter {
-    s: v.csr[ci].sorter ?? sorter.sorter_new(v.csr[ci].key_info ?? no_key_info(), 0)
+    s: v.csr[ci].sorter.copy() ?? sorter.sorter_new(v.csr[ci].key_info ?? no_key_info(), 0)
     v.csr[ci].sorter = None
     s
 }
@@ -71,11 +71,11 @@ row_bytes: fn(db: conn.Conn, v: conn.Vdbe, ci: Int, at: ^Int) -> [U8] {
     k: v.csr[ci].row_kind
     if k == conn.ROW_PAGE {
         at = v.csr[ci].row_off
-        return db.btrees[v.csr[ci].bt].pager.pcache.pages[v.csr[ci].row_page].data
+        return db.btrees[v.csr[ci].bt].pager.pcache.pages[v.csr[ci].row_page].data.copy()
     }
     at = 0
-    if k == conn.ROW_REGISTER { return v.mem[v.csr[ci].pseudo_reg].z }
-    v.csr[ci].row
+    if k == conn.ROW_REGISTER { return v.mem[v.csr[ci].pseudo_reg].z.copy() }
+    v.csr[ci].row.copy()
 }
 
 // op_column_corrupt: to the corruption handler of an integrity check
@@ -700,7 +700,7 @@ op_open_dup: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> I
     ci: run.alloc_cursor<H>(^h, ^db, ^v, r.p1, v.csr[orig].n_field, conn.CURTYPE_BTREE)
     v.csr[ci].null_row = true
     v.csr[ci].is_ephemeral = true
-    v.csr[ci].key_info = v.csr[orig].key_info
+    v.csr[ci].key_info = v.csr[orig].key_info.copy()
     v.csr[ci].is_table = v.csr[orig].is_table
     v.csr[ci].pgno_root = v.csr[orig].pgno_root
     v.csr[ci].is_ordered = v.csr[orig].is_ordered
@@ -958,7 +958,7 @@ op_found: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int {
         rc = btree.btree_index_moveto(^db.btrees[bt], btc, ^key, ^seek_result)
     } else {
         mem.expand_blob(^v.mem[first])
-        info: v.csr[ci].key_info ?? no_key_info()
+        info: v.csr[ci].key_info.copy() ?? no_key_info()
         ^key: record.unpacked_record_alloc(info)
         record.record_unpack(info, v.mem[first].z.len(), v.mem[first].z, ^key)
         key.default_rc = 0
@@ -1091,7 +1091,7 @@ op_insert: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
     }
     seek_result: if r.p5 & conn.OPFLAG_USESEEKRESULT != 0 { v.csr[ci].seek_result } else { 0 }
     n_zero: if v.mem[di].flags & MEM_ZERO != 0 { v.mem[di].i } else { 0 }
-    x: btree.BtreePayload{key: [U8]{}, n_key: n_key, data: v.mem[di].z, n_data: v.mem[di].z.len(), n_zero: n_zero, mem: [base.Mem]{}}
+    x: btree.BtreePayload{key: [U8]{}, n_key: n_key, data: v.mem[di].z.copy(), n_data: v.mem[di].z.len(), n_zero: n_zero, mem: [base.Mem]{}}
     flags: r.p5 & (conn.OPFLAG_APPEND | conn.OPFLAG_SAVEPOSITION | conn.OPFLAG_PREFORMAT)
     rc: btree.btree_insert(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, x, flags, seek_result)
     v.csr[ci].deferred_moveto = false
@@ -1340,7 +1340,7 @@ op_idx_insert: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int {
     i2: v.mem_base + r.p2
     if r.p5 & conn.OPFLAG_NCHANGE != 0 { v.n_change += 1 }
     mem.expand_blob(^v.mem[i2])
-    x: btree.BtreePayload{key: v.mem[i2].z, n_key: v.mem[i2].z.len(), data: [U8]{}, n_data: 0, n_zero: 0, mem: regs(v, v.mem_base + r.p3, run.p4_int(v, r.pc))}
+    x: btree.BtreePayload{key: v.mem[i2].z.copy(), n_key: v.mem[i2].z.len(), data: [U8]{}, n_data: 0, n_zero: 0, mem: regs(v, v.mem_base + r.p3, run.p4_int(v, r.pc))}
     seek_result: if r.p5 & conn.OPFLAG_USESEEKRESULT != 0 { v.csr[ci].seek_result } else { 0 }
     flags: r.p5 & (conn.OPFLAG_APPEND | conn.OPFLAG_SAVEPOSITION | conn.OPFLAG_PREFORMAT)
     rc: btree.btree_insert(^db.btrees[v.csr[ci].bt], v.csr[ci].btc, x, flags, seek_result)

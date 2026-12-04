@@ -73,7 +73,7 @@ WebQuery: struct {
     online: Bool,
     subscribers: Int,
 
-    get: fn(self) -> String { self.data }
+    get: fn(self) -> String { self.data.copy() }
 
     show: fn(self) -> String { "{self.key}={self.data}" }
 
@@ -134,7 +134,7 @@ new: fn(key: String, initial: WebQuerySeed) -> WebQuery {
         status = WebQueryStatus.Error
         error = "invalid"
     }
-    WebQuery{key: key.copy(), data: initial.data, status: status, error: error, generation: generation, mode: WebQueryNetworkMode.Online, online: true, subscribers: subscribers}
+    WebQuery{key: key.copy(), data: initial.data.copy(), status: status, error: error, generation: generation, mode: WebQueryNetworkMode.Online, online: true, subscribers: subscribers}
 }
 
 // A query entry for `key` holding `data`, or what `loader` returns when the
@@ -151,7 +151,7 @@ load: fn<E>(key: String, data: String, url: String, loader: fn() -> String E!) -
     WebQuery{key: key.copy(), data: loaded, status: status, error: error, generation: 1, mode: WebQueryNetworkMode.Online, online: true, subscribers: 0}
 }
 
-get: fn(q: WebQuery) -> String { q.data }
+get: fn(q: WebQuery) -> String { q.data.copy() }
 
 show: fn(q: WebQuery) -> String { "{q.key}={q.data}" }
 
@@ -170,7 +170,7 @@ mutation_state: fn(q: WebQuery) -> WebMutationState {
         status = WebMutationStatus.Error
     }
     if q.status == WebQueryStatus.Fresh { status = WebMutationStatus.Success }
-    WebMutationState{status: status, data: q.data, error: q.error}
+    WebMutationState{status: status, data: q.data.copy(), error: q.error.copy()}
 }
 
 mutation_signal: fn(q: WebQuery) -> String { "{status_name(q.status)}:{q.generation}" }
@@ -248,22 +248,22 @@ mutate: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String)
         q.status = WebQueryStatus.Error
         q.error = "key"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     if expected != None {
-        actual: expected
+        actual: expected.copy()
         if actual.len() > C_MAX_QUERY_PAYLOAD || actual != q.data {
             q.status = WebQueryStatus.Error
             q.error = "conflict"
             q.generation += 1
-            return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+            return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
         }
     }
     if !q.online && q.mode != WebQueryNetworkMode.Always && q.mode != WebQueryNetworkMode.OfflineFirst {
         q.status = WebQueryStatus.Offline
         q.error = "offline"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     q.status = WebQueryStatus.Pending
     q.error = ""
@@ -272,16 +272,16 @@ mutate: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String)
         q.status = WebQueryStatus.Error
         q.error = "payload"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     q.data = next.copy()
     q.generation += 1
     if !q.online && q.mode == WebQueryNetworkMode.OfflineFirst {
         q.error = "offline"
-        return WebMutationState{status: WebMutationStatus.Pending, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Pending, data: q.data.copy(), error: q.error.copy()}
     }
     q.status = WebQueryStatus.Fresh
-    WebMutationState{status: WebMutationStatus.Success, data: q.data, error: ""}
+    WebMutationState{status: WebMutationStatus.Success, data: q.data.copy(), error: ""}
 }
 
 mutate_with_invalidations: fn<E>(q: ^WebQuery, key: String, expected: String?, invalidations: [String], mutation: fn(String) -> String E!) -> WebMutationState E! {
@@ -289,14 +289,14 @@ mutate_with_invalidations: fn<E>(q: ^WebQuery, key: String, expected: String?, i
         q.status = WebQueryStatus.Error
         q.error = "invalidations"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     loop target in invalidations {
         if !valid_key(target) {
             q.status = WebQueryStatus.Error
             q.error = "invalidations"
             q.generation += 1
-            return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+            return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
         }
     }
     result: mutate<E>(^q, key, expected, mutation)!

@@ -407,7 +407,7 @@ vdbe_create: fn(db: ^conn.Conn) -> conn.Vdbe {
 set_sql: fn(v: ^conn.Vdbe, z: [U8], prep_flags: Int) {
     v.prep_flags = prep_flags
     if prep_flags & conn.PREPARE_SAVESQL == 0 { v.expmask = 0 }
-    v.sql = z
+    v.sql = z.copy()
 }
 
 // growOpArray: double the op capacity (1024 bytes' worth to start), within
@@ -466,7 +466,7 @@ add_op4_int: fn(db: ^conn.Conn, v: ^conn.Vdbe, opcode: Int, p1: Int, p2: Int, p3
 
 // sqlite3VdbeLoadString: OP_String8 of z into register dest.
 load_string: fn(db: ^conn.Conn, v: ^conn.Vdbe, dest: Int, z: [U8]) -> Int {
-    add_op4(^db, ^v, opc.OP_STRING8, 0, dest, 0, conn.P4.Text(z))
+    add_op4(^db, ^v, opc.OP_STRING8, 0, dest, 0, conn.P4.Text(z.copy()))
 }
 
 // sqlite3VdbeMultiLoad: load vals (texts, integers and NULLs) into
@@ -607,7 +607,7 @@ op_at: fn(db: conn.Conn, v: conn.Vdbe, addr: Int) -> conn.VdbeOp {
     if db.malloc_failed || a < 0 {
         return conn.VdbeOp{opcode: 0, p1: 0, p2: 0, p3: 0, p4: conn.P4.NotUsed, p5: 0}
     }
-    v.ops[a]
+    v.ops[a].copy()
 }
 
 // sqlite3VdbeChangeOpcode.
@@ -676,7 +676,7 @@ change_p4: fn(db: ^conn.Conn, v: ^conn.Vdbe, addr: Int, p4: conn.P4) {
     }
     a: if addr < 0 { v.ops.len() - 1 } else { addr }
     if p4 == .Vtab(vt) { conn.vtab_lock(^db, vt) }
-    v.ops[a].p4 = p4
+    v.ops[a].p4 = p4.copy()
 }
 
 // sqlite3VdbeAppendP4: the P4 of the last op, taking the caller's
@@ -686,7 +686,7 @@ append_p4: fn(db: ^conn.Conn, v: ^conn.Vdbe, p4: conn.P4) {
         free_p4(^db, p4)
         return
     }
-    v.ops[v.ops.len() - 1].p4 = p4
+    v.ops[v.ops.len() - 1].p4 = p4.copy()
 }
 
 // sqlite3VdbeChangeToNoop.
@@ -836,8 +836,8 @@ display_p4: fn(db: conn.Conn, p4: conn.P4) -> [U8]? {
 
 // The ops of program prog (-1 for the statement's own).
 op_of: fn(v: conn.Vdbe, prog: Int, i: Int) -> conn.VdbeOp {
-    if prog < 0 { return v.ops[i] }
-    v.programs[prog].ops[i]
+    if prog < 0 { return v.ops[i].copy() }
+    v.programs[prog].ops[i].copy()
 }
 
 // sqlite3VdbeList: the next row of EXPLAIN (explain 1: every op of the
@@ -1133,7 +1133,7 @@ cursor_payload: fn(db: ^conn.Conn, bt: Int, btc: Int, n: Int, buf: ^[U8], at: ^I
     ^amt: 0
     off: btree.btree_payload_fetch(db.btrees[bt], btc, ^amt)
     if n <= amt {
-        buf = db.btrees[bt].pager.pcache.pages[db.btrees[bt].cursors[btc].page].data
+        buf = db.btrees[bt].pager.pcache.pages[db.btrees[bt].cursors[btc].page].data.copy()
         at = off
         return base.OK
     }
@@ -1430,7 +1430,7 @@ reset_step_result: fn(v: ^conn.Vdbe) { v.rc = base.OK }
 // connection's.
 transfer_error: fn(db: ^conn.Conn, v: conn.Vdbe) -> Int {
     if v.err_msg == .Val(msg) {
-        db.err_msg = Val(msg)
+        db.err_msg = Val(msg.copy())
         db.has_err_msg = true
     } else if db.has_err_msg { db.err_msg = None }
     db.err_code = v.rc

@@ -137,11 +137,11 @@ ToolErrorReport: struct {
     operator_detail: String,
 
     ok: fn(tool: String, content: String) -> ToolErrorReport {
-        ToolErrorReport{tool: tool, is_error: false, public_content: content, operator_detail: ""}
+        ToolErrorReport{tool: tool.copy(), is_error: false, public_content: content.copy(), operator_detail: ""}
     }
 
     from_error: fn<E: [Display, Debug]>(tool: String, error: E) -> ToolErrorReport {
-        ToolErrorReport{tool: tool, is_error: true, public_content: "{error}", operator_detail: "{error:Debug}"}
+        ToolErrorReport{tool: tool.copy(), is_error: true, public_content: "{error}", operator_detail: "{error:Debug}"}
     }
 
     /// Renders the caller-facing MCP tool result JSON (`isError` + `content`)
@@ -323,7 +323,7 @@ priv authority_validate_snapshot: fn(identity: ServiceEndpoint, exact: EndpointS
 }
 
 priv endpoint_state_fixture: fn(authority: String, tree: String, worker: String, generation: Int, started: Bool, partitioned: Bool) -> EndpointState {
-    EndpointState{tree: tree, worker: worker, authority: authority, generation: generation, started: started, draining: false, partitioned: partitioned, store: None, store_generation: 0}
+    EndpointState{tree: tree.copy(), worker: worker.copy(), authority: authority.copy(), generation: generation, started: started, draining: false, partitioned: partitioned, store: None, store_generation: 0}
 }
 
 #Test("endpoint snapshot preserves mismatch partition stale and stopped priorities") {
@@ -542,7 +542,7 @@ priv select_state_adapter: fn(tree: ^ServiceTree, store: ServiceStateStore, sche
     }
     adapter: if event_log { TreeStateAdapter.EventLog } else { TreeStateAdapter.Snapshot }
     tree.state_adapter = adapter
-    tree.state_authority = Val(TreeStateAuthority{store: store.path, schema: schema, version: version, migration: migration, adapter: adapter})
+    tree.state_authority = Val(TreeStateAuthority{store: store.path.copy(), schema: schema.copy(), version: version, migration: migration.copy(), adapter: adapter})
 }
 
 priv valid_service_text: fn(text: String, limit: Int) -> Bool {
@@ -610,7 +610,7 @@ priv read_state_record: fn(prefix: String, record: String) -> String ServiceErro
 }
 
 priv upgrade_receipt: fn(tree: ServiceTree) -> ServiceUpgradeReceipt ServiceError! {
-    tree.last_upgrade ?? return Err(ServiceError.Policy("service tree has no completed generation handoff"))
+    tree.last_upgrade.copy() ?? return Err(ServiceError.Policy("service tree has no completed generation handoff"))
 }
 
 // The rollback store is omitted from every text view.
@@ -1084,11 +1084,11 @@ priv ServiceShape: struct {
     impl Diagnostic {
         code: "E0112",
 
-        what: fn(self) -> String { self.what_text }
+        what: fn(self) -> String { self.what_text.copy() }
 
-        why: fn(self) -> String { self.why_text }
+        why: fn(self) -> String { self.why_text.copy() }
 
-        fix: fn(self) -> String { self.fix_text }
+        fix: fn(self) -> String { self.fix_text.copy() }
     }
 }
 
@@ -1245,7 +1245,7 @@ priv ServiceEndpointSend: struct {
 
 #ServiceTreeName tree: fn(name: String) -> ServiceTree {
     ServiceTree{
-        name: name,
+        name: name.copy(),
         authority: "",
         generation: 1,
         delivery: ServiceDelivery.AtMostOnce,
@@ -1613,7 +1613,7 @@ priv registry_index: fn(endpoints: [EndpointState], authority: String, worker: S
 
 priv endpoint_new: fn(tree: String, worker: String, generation: Int, authority: String) -> ServiceEndpoint ServiceError! {
     validate_endpoint_identity(authority, tree, worker, generation)!
-    Ok(ServiceEndpoint{tree: tree, worker: worker, generation: generation, authority: authority})
+    Ok(ServiceEndpoint{tree: tree.copy(), worker: worker.copy(), generation: generation, authority: authority.copy()})
 }
 
 priv authority_register: fn(endpoint: ServiceEndpoint, started: Bool) ServiceError! {
@@ -1641,7 +1641,7 @@ priv authority_register: fn(endpoint: ServiceEndpoint, started: Bool) ServiceErr
         )
         return Ok()
     }
-    state: registry.value.endpoints[index]
+    state: registry.value.endpoints[index].copy()
     if state.tree != endpoint.tree || state.worker != endpoint.worker {
         return Err(ServiceError.Revoked("service endpoint authority does not match its tree"))
     }
@@ -1707,7 +1707,7 @@ priv feed_registry: fn() -> Shared<FeedRegistry> {
 
 priv feed_register: fn(endpoint: ServiceEndpoint, wake: service_tasks.Semaphore) {
     ^registry: feed_registry().guard_edit()
-    registry.value.feeds.push(EndpointFeed{endpoint: endpoint, wake: wake})
+    registry.value.feeds.push(EndpointFeed{endpoint: endpoint.copy(), wake: wake.copy()})
 }
 
 // Wakes the feeder of the typed worker behind `endpoint`, when it has one.
@@ -1768,7 +1768,7 @@ priv authority_require_registered: fn(endpoint: ServiceEndpoint) ServiceError! {
     if index < 0 {
         return Err(ServiceError.Revoked("service endpoint authority was not issued in this process"))
     }
-    state: registry.value.endpoints[index]
+    state: registry.value.endpoints[index].copy()
     if state.tree != endpoint.tree || state.worker != endpoint.worker || state.authority != endpoint.authority || state.generation != endpoint.generation {
         return Err(ServiceError.Revoked("service endpoint authority does not match its issued identity"))
     }
@@ -1778,7 +1778,7 @@ priv __authority_validate: fn(endpoint: ServiceEndpoint) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
     registry: service_registry().guard_read()
     index: registry_index(registry.value.endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
-    exact: if index < 0 { None } else { Val(registry.value.endpoints[index]) }
+    exact: if index < 0 { None } else { Val(registry.value.endpoints[index].copy()) }
     authority_validate_snapshot(endpoint, exact, registry.value.endpoints)!
 }
 
@@ -1868,7 +1868,7 @@ priv authority_bound_store: fn(endpoint: ServiceEndpoint) -> String? ServiceErro
 priv registry_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
     registry: service_registry().guard_read()
     index: registry_row(registry.value.endpoints, endpoint)!
-    state: registry.value.endpoints[index]
+    state: registry.value.endpoints[index].copy()
     if state.store_generation != endpoint.generation { return Ok(None) }
     Ok(state.store)
 }
@@ -1905,7 +1905,7 @@ priv authority_adopt_alias: fn(source: ServiceEndpoint, authority: String) -> Se
     if source_index < 0 {
         return Err(ServiceError.Partitioned("service endpoint authority is not registered"))
     }
-    source_state: registry.value.endpoints[source_index]
+    source_state: registry.value.endpoints[source_index].copy()
     if source_state.tree != alias.tree || source_state.worker != alias.worker {
         return Err(ServiceError.Revoked("service authority alias does not match its worker"))
     }
@@ -1914,7 +1914,7 @@ priv authority_adopt_alias: fn(source: ServiceEndpoint, authority: String) -> Se
     }
     alias_index: registry_index(registry.value.endpoints, alias.authority, alias.worker, alias.generation)
     if alias_index >= 0 {
-        existing: registry.value.endpoints[alias_index]
+        existing: registry.value.endpoints[alias_index].copy()
         if existing.tree != alias.tree || existing.worker != alias.worker || existing.generation != alias.generation {
             return Err(ServiceError.Revoked("service authority alias is already bound to another worker"))
         }
@@ -1940,13 +1940,13 @@ priv authority_rotate: fn(old: ServiceEndpoint, next: ServiceEndpoint, started: 
     if old_index < 0 {
         return Err(ServiceError.Partitioned("service endpoint authority is not registered"))
     }
-    old_state: registry.value.endpoints[old_index]
+    old_state: registry.value.endpoints[old_index].copy()
     if old_state.tree != old.tree || old_state.worker != old.worker {
         return Err(ServiceError.Revoked("service endpoint authority does not match its worker"))
     }
     next_index: registry_index(registry.value.endpoints, next.authority, next.worker, next.generation)
     if next_index >= 0 {
-        state: registry.value.endpoints[next_index]
+        state: registry.value.endpoints[next_index].copy()
         if state.tree != next.tree || state.worker != next.worker {
             return Err(ServiceError.Revoked("new service endpoint authority does not match its worker"))
         }
@@ -1960,9 +1960,9 @@ priv authority_rotate: fn(old: ServiceEndpoint, next: ServiceEndpoint, started: 
     if next_index < 0 {
         registry.value.endpoints.push(
             EndpointState{
-                tree: next.tree,
-                worker: next.worker,
-                authority: next.authority,
+                tree: next.tree.copy(),
+                worker: next.worker.copy(),
+                authority: next.authority.copy(),
                 generation: next.generation,
                 started: started,
                 draining: draining,
@@ -2011,7 +2011,7 @@ priv authority_has_uncommitted: fn(endpoint: ServiceEndpoint) -> Bool ServiceErr
 }
 
 runtime: fn(store: String, retention: Duration) -> ServiceRuntime {
-    ServiceRuntime{store: store, retention_ms: retention.ns /% 1000000}
+    ServiceRuntime{store: store.copy(), retention_ms: retention.ns /% 1000000}
 }
 
 state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
@@ -2044,7 +2044,7 @@ state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
         }
         parent = state_parent_lex(ancestor, windows)
     }
-    ServiceStateStore{path: path}
+    ServiceStateStore{path: path.copy()}
 }
 
 // Metadata-only raw read: Windows identity acquisition would add failures that
@@ -2273,7 +2273,7 @@ priv state_encode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, 
     }
     prefix: "v{authority.version}:"
     header: "{SERVICE_STATE_MAGIC}\nadapter:{state_adapter_name(adapter)}\nschema:{workflow_frame(authority.schema)}\nversion:{authority.version}\nmigration:{workflow_frame(authority.migration)}\n"
-    ^parts: [String]{header}
+    ^parts: [String]{header.copy()}
     ^size: header.bytes().len()
     loop record in records {
         read_state_record(prefix, record)!
@@ -2331,7 +2331,7 @@ priv state_decode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, 
     if bytes.len() > 134217728 {
         return Err(state_error("service state store exceeds its byte limit"))
     }
-    ^cursor: StateCursor{bytes: bytes, offset: 0}
+    ^cursor: StateCursor{bytes: bytes.copy(), offset: 0}
     magic: state_read_line(^cursor, "state magic")!
     if magic != SERVICE_STATE_MAGIC { return Err(state_error("service state magic is invalid")) }
     if state_read_line(^cursor, "state adapter")! != "adapter:{state_adapter_name(adapter)}" {
@@ -2540,13 +2540,13 @@ priv RolloutState: struct {
 priv rollout_snapshot: fn(tree: ServiceTree) -> RolloutState {
     ^workers: [RolloutWorker]{}
     loop worker in tree.workers {
-        workers.push(RolloutWorker{name: worker.name, generation: worker.endpoint.generation})
+        workers.push(RolloutWorker{name: worker.name.copy(), generation: worker.endpoint.generation})
     }
     ^directory: [RolloutDirectory]{}
     loop record in tree.directory {
-        directory.push(RolloutDirectory{name: record.name, worker: record.endpoint.worker, generation: record.endpoint.generation})
+        directory.push(RolloutDirectory{name: record.name.copy(), worker: record.endpoint.worker.copy(), generation: record.endpoint.generation})
     }
-    RolloutState{generation: tree.generation, previous_generation: tree.previous_generation, last_upgrade: tree.last_upgrade, workers: workers, draining: tree.draining, partitioned: tree.partitioned, directory: directory}
+    RolloutState{generation: tree.generation, previous_generation: tree.previous_generation, last_upgrade: tree.last_upgrade.copy(), workers: workers, draining: tree.draining.copy(), partitioned: tree.partitioned.copy(), directory: directory}
 }
 
 priv rollout_scalar: fn(lines: ^[String], label: String, value: String) {
@@ -2697,7 +2697,7 @@ priv rollout_decode: fn(tree_name: String, bytes: [U8]) -> RolloutState ServiceE
     ^collected: [String]{}
     loop index in 0..<pieces.len() - 1 {
         piece: pieces[index]
-        collected.push(if piece.ends_with("\r") { piece.removesuffix("\r") } else { piece })
+        collected.push(if piece.ends_with("\r") { piece.removesuffix("\r") } else { piece.copy() })
     }
     ^lines: RolloutLines{lines: collected, next: 0}
     if lines.lines.len() == 0 || lines.lines[0] != "JET-SERVICE-ROLLOUT/1" {
@@ -2824,7 +2824,7 @@ priv rollback_store_path: fn(authority: TreeStateAuthority, generation: Int) -> 
 
 // The state authority with its store moved to `store`.
 priv state_authority_at: fn(authority: TreeStateAuthority, store: String) -> TreeStateAuthority {
-    TreeStateAuthority{store: store, schema: authority.schema, version: authority.version, migration: authority.migration, adapter: authority.adapter}
+    TreeStateAuthority{store: store.copy(), schema: authority.schema.copy(), version: authority.version, migration: authority.migration.copy(), adapter: authority.adapter}
 }
 
 // Serializes lifecycle operations across controllers of one state store.
@@ -2944,7 +2944,7 @@ priv restore_rollout_state: fn(tree: ^ServiceTree) ServiceError! {
         if endpoint.generation != entry.generation {
             return Err(state_error("rollout journal directory generation does not match its worker"))
         }
-        tree.directory.push(DirectoryRecord{name: entry.name, endpoint: endpoint, proof: directory_sign(tree.authority, tree.name, entry.name, endpoint)!})
+        tree.directory.push(DirectoryRecord{name: entry.name, endpoint: endpoint.copy(), proof: directory_sign(tree.authority, tree.name, entry.name, endpoint)!})
     }
 }
 
@@ -2999,7 +2999,7 @@ priv workflow_authority: fn(tree: ServiceTree) -> TreeStateAuthority ServiceErro
     authority: tree.state_authority ?? return Err(ServiceError.Policy("durable workflow history needs the injected service state authority"))
     store: "{authority.store}.workflows"
     authority_validate_text(store, "service workflow store", 4096, false)!
-    Ok(TreeStateAuthority{store: store, schema: authority.schema, version: authority.version, migration: authority.migration, adapter: TreeStateAdapter.EventLog})
+    Ok(TreeStateAuthority{store: store, schema: authority.schema.copy(), version: authority.version, migration: authority.migration.copy(), adapter: TreeStateAdapter.EventLog})
 }
 
 priv workflow_handle: fn(tree: ServiceTree, run_id: Int) -> ServiceWorkflow ServiceError! {
@@ -3009,17 +3009,17 @@ priv workflow_handle: fn(tree: ServiceTree, run_id: Int) -> ServiceWorkflow Serv
             return Ok(
                 ServiceWorkflow{
                     run_id: run_id,
-                    authority: authority,
+                    authority: authority.copy(),
                     state: Shared{TreeWorkflowState{
-                        id: workflow.id,
+                        id: workflow.id.copy(),
                         run_id: workflow.run_id,
                         version: workflow.version,
-                        steps: workflow.steps,
-                        history: workflow.history,
+                        steps: workflow.steps.copy(),
+                        history: workflow.history.copy(),
                         replay_cursor: workflow.replay_cursor,
                         status: workflow.status,
-                        activity_outcomes: workflow.activity_outcomes,
-                        outcome: workflow.outcome,
+                        activity_outcomes: workflow.activity_outcomes.copy(),
+                        outcome: workflow.outcome.copy(),
                     }},
                 },
             )
@@ -3146,7 +3146,7 @@ priv workflow_refresh_outcome: fn(workflow: ^TreeWorkflowState) {
     }
     loop pair in workflow.activity_outcomes {
         if pair.outcome != TaskOutcome.Finished {
-            workflow.outcome = Val(pair.outcome)
+            workflow.outcome = Val(pair.outcome.copy())
             return
         }
     }
@@ -3424,7 +3424,7 @@ priv workflow_handle_replay: fn(workflow: ServiceWorkflow, expected: String) -> 
         return Ok(false)
     }
     if cursor >= state.value.history.len() { return Ok(false) }
-    actual: state.value.history[cursor]
+    actual: state.value.history[cursor].copy()
     if actual != expected {
         return Err(ServiceError.Policy("workflow replay diverged: expected `{actual}`, got `{expected}`"))
     }
@@ -3446,7 +3446,7 @@ priv workflow_append_handle: fn(workflow: ServiceWorkflow, payload: String) Serv
     workflow_apply(^applied, payload)!
     state_append(workflow.authority, state_record("v{workflow.authority.version}:", payload))!
     after: workflow_find_run(applied, state.value.run_id) ?? return Err(state_error("workflow handle disappeared after append"))
-    state.value = applied[after]
+    state.value = applied[after].copy()
     state.value.replay_cursor = state.value.history.len()
 }
 
@@ -3704,7 +3704,7 @@ priv workflow_activity_parts: fn(step: String) -> WorkflowActivityDefinition? {
     if fields.len() != 5 || fields[0] != "activity" { return None }
     attempt: workflow_i64(fields[3]) ?? return None
     maximum: workflow_i64(fields[4]) ?? return None
-    Val(WorkflowActivityDefinition{index: 0, activity: fields[1], key: fields[2], attempt: attempt, max_attempts: maximum})
+    Val(WorkflowActivityDefinition{index: 0, activity: fields[1].copy(), key: fields[2].copy(), attempt: attempt, max_attempts: maximum})
 }
 
 priv workflow_activity_definition: fn(workflow: TreeWorkflowState, key: String) -> WorkflowActivityDefinition? {
@@ -3720,7 +3720,7 @@ priv workflow_activity_definition: fn(workflow: TreeWorkflowState, key: String) 
 
 priv workflow_activity_outcome: fn(outcomes: [ActivityOutcome], key: String) -> TaskOutcome? {
     loop pair in outcomes {
-        if pair.key == key { return Val(pair.outcome) }
+        if pair.key == key { return Val(pair.outcome.copy()) }
     }
     None
 }
@@ -3785,11 +3785,11 @@ priv workflow_replay_retry: fn(tree: ^ServiceTree, index: Int, key: String, maxi
 priv group: fn(tree: ^ServiceTree, name: String, workers: [String]) ServiceError! {
     if tree.started { return Err(ServiceError.Policy("cannot add groups after start")) }
     ^known: [String]{}
-    loop worker in tree.workers { known.push(worker.name) }
+    loop worker in tree.workers { known.push(worker.name.copy()) }
     ^groups: [{name: String, workers: [String]}]{}
-    loop existing in tree.groups { groups.push({name: existing.name, workers: existing.workers}) }
+    loop existing in tree.groups { groups.push({name: existing.name.copy(), workers: existing.workers.copy()}) }
     validate_group(name, workers, known, groups)!
-    tree.groups.push(TreeGroup{name: name, restart: tree.restart, budget_max: tree.budget_max, budget_per_ms: tree.budget_per_ms, budget_backoff_ms: tree.budget_backoff_ms, workers: workers})
+    tree.groups.push(TreeGroup{name: name.copy(), restart: tree.restart, budget_max: tree.budget_max, budget_per_ms: tree.budget_per_ms, budget_backoff_ms: tree.budget_backoff_ms, workers: workers.copy()})
 }
 
 priv validate_group: fn(name: String, workers: [String], known: [String], groups: [{name: String, workers: [String]}]) ServiceError! {
@@ -3836,7 +3836,7 @@ priv chaos_fail: fn(tree: ^ServiceTree) -> Int ServiceError! {
     ^endpoint: ServiceEndpoint?{None}
     loop worker in tree.workers {
         if worker.running {
-            endpoint = Val(worker.endpoint)
+            endpoint = Val(worker.endpoint.copy())
             break
         }
     }
@@ -3874,7 +3874,7 @@ priv commit_snapshot: fn(tree: ^ServiceTree, payload: String) ServiceError! {
     }
     record: state_record("v{authority.version}:", payload)
     _gate: authority_gate().guard_edit()
-    state_write(authority, TreeStateAdapter.Snapshot, [String]{record})!
+    state_write(authority, TreeStateAdapter.Snapshot, [String]{record.copy()})!
     tree.snapshot = Val(record)
 }
 
@@ -3997,7 +3997,7 @@ priv worker_slot: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? {
 }
 
 priv directory_payload: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint) -> [U8] {
-    delivery_signature_payload([String]{"jet-service-directory-v2", authority, tree_name, name, endpoint.tree, endpoint.worker, "{endpoint.generation}"})
+    delivery_signature_payload([String]{"jet-service-directory-v2", authority, tree_name, name, endpoint.tree.copy(), endpoint.worker.copy(), "{endpoint.generation}"})
 }
 
 // Directory entries are signed with the provider-issued tree authority; they
@@ -4032,7 +4032,7 @@ priv directory_resolve: fn(tree: ServiceTree, name: String) -> ServiceEndpoint S
     ^entry: DirectoryRecord?{None}
     loop record in tree.directory {
         if record.name == name {
-            entry = Val(record)
+            entry = Val(record.copy())
             break
         }
     }
@@ -4056,7 +4056,7 @@ priv directory_resolve: fn(tree: ServiceTree, name: String) -> ServiceEndpoint S
             return Err(ServiceError.Unavailable("directory entry `{name}` is draining"))
         }
     }
-    Ok(endpoint)
+    Ok(endpoint.copy())
 }
 
 priv service_saturating_add: fn(left: Int, right: Int) -> Int {
@@ -4130,7 +4130,7 @@ DeliveryEvent: struct {
     signature: String,
 }
 
-priv authority_error: fn(message: String) -> ServiceError { ServiceError.Unavailable(message) }
+priv authority_error: fn(message: String) -> ServiceError { ServiceError.Unavailable(message.copy()) }
 
 priv authority_record: fn(op: String, fields: [String]) -> String {
     ^parts: [String]{op}
@@ -4349,7 +4349,7 @@ priv delivery_acceptance_signature: fn(authority: String, generation: Int, id: S
 
 priv delivery_retention_signature: fn(entry: DeliveryEntry, retained_until: Int) -> [U8] ServiceError! {
     signing_key: delivery_generation_key(entry.authority, entry.generation)!
-    fields: [String]{"jet-service-delivery-retention-v1", entry.id, "{retained_until}"}
+    fields: [String]{"jet-service-delivery-retention-v1", entry.id.copy(), "{retained_until}"}
     Ok(service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields)))
 }
 
@@ -4395,7 +4395,7 @@ priv authority_entries: fn(runtime: ServiceRuntime, records: [DeliveryRecord]) -
                     return Err(authority_error("service authority log contains duplicate idempotency work"))
                 }
             }
-            entries.push(DeliveryEntry{id: fields[0], key: fields[1], tree: fields[3], worker: fields[4], authority: fields[2], generation: generation, message: fields[6], created: created, expires: expires, retained_until: None, attempts: 0, state: DeliveryState.Accepted, event_sequence: 1, delivered_to_worker: false, delivered: false, dead: false})
+            entries.push(DeliveryEntry{id: fields[0].copy(), key: fields[1].copy(), tree: fields[3].copy(), worker: fields[4].copy(), authority: fields[2].copy(), generation: generation, message: fields[6].copy(), created: created, expires: expires, retained_until: None, attempts: 0, state: DeliveryState.Accepted, event_sequence: 1, delivered_to_worker: false, delivered: false, dead: false})
         } else if record.op == "K" && fields.len() == 3 {
             until: workflow_i64(fields[1]) ?? return Err(authority_error("service retention deadline is malformed"))
             index: delivery_entry_index(entries, fields[0]) ?? return Err(authority_error("service retention references an unknown id"))
@@ -4436,14 +4436,14 @@ priv delivery_entry_expired: fn(entry: DeliveryEntry, now: Int) -> Bool {
 }
 
 priv delivery_for_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry, duplicate: Bool) -> Delivery {
-    Delivery{id: entry.id, store: authority_store_identity(runtime.store), duplicate: duplicate, authority: entry.authority, generation: entry.generation}
+    Delivery{id: entry.id.copy(), store: authority_store_identity(runtime.store), duplicate: duplicate, authority: entry.authority.copy(), generation: entry.generation}
 }
 
 priv authority_append_event: fn(runtime: ServiceRuntime, entry: DeliveryEntry, state: DeliveryState, attempts: Int, timestamp: Int) ServiceError! {
     delivery_transition_allowed(entry, state, attempts)!
     sequence: service_saturating_add(entry.event_sequence, 1)
     signature: delivery_event_signature(entry.authority, entry.generation, entry.id, sequence, state, attempts, timestamp)!
-    authority_append(runtime, "E", [String]{entry.id, "{sequence}", delivery_state_show(state), "{attempts}", "{timestamp}", service_encoding.bytes_to_hex(signature)})!
+    authority_append(runtime, "E", [String]{entry.id.copy(), "{sequence}", delivery_state_show(state), "{attempts}", "{timestamp}", service_encoding.bytes_to_hex(signature)})!
 }
 
 // Pending delivery queues: one per (store, authority, worker, generation).
@@ -4455,7 +4455,7 @@ priv pending_queue_slot: fn(pending: ^PendingRegistry, store: String, endpoint: 
             return index
         }
     }
-    pending.queues.push(PendingQueue{store: identity, authority: endpoint.authority, worker: endpoint.worker, generation: endpoint.generation, entries: [PendingEntry]{}})
+    pending.queues.push(PendingQueue{store: identity, authority: endpoint.authority.copy(), worker: endpoint.worker.copy(), generation: endpoint.generation, entries: [PendingEntry]{}})
     pending.queues.len() - 1
 }
 
@@ -4524,7 +4524,7 @@ priv authority_enqueue: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, i
     if pending.value.queues[slot].entries.len() >= 100000 {
         return Err(ServiceError.Full("service authority pending delivery queue is full"))
     }
-    pending.value.queues[slot].entries.push(PendingEntry{id: id, message: message, store: store})
+    pending.value.queues[slot].entries.push(PendingEntry{id: id.copy(), message: message.copy(), store: store})
 }
 
 priv RouteCandidate: struct {
@@ -4572,11 +4572,11 @@ priv authority_route_scan: fn(entry: DeliveryEntry) -> RouteScan {
 
 priv authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryEntry) -> RouteCandidate ServiceError! {
     if scan.exact == {
-        .Val(exact) -> return Ok(exact)
+        .Val(exact) -> return Ok(exact.copy())
         .None -> {}
     }
     if scan.newer_exact == {
-        .Val(newer) -> return Ok(newer)
+        .Val(newer) -> return Ok(newer.copy())
         .None -> {}
     }
     ^bound: [RouteCandidate]{}
@@ -4588,11 +4588,11 @@ priv authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryE
             .None -> {}
         }
     }
-    if bound.len() == 1 { return Ok(bound[0]) }
+    if bound.len() == 1 { return Ok(bound[0].copy()) }
     if bound.len() > 1 {
         return Err(ServiceError.Ambiguous("multiple active service authorities are bound to this store"))
     }
-    if scan.candidates.len() == 1 { return Ok(scan.candidates[0]) }
+    if scan.candidates.len() == 1 { return Ok(scan.candidates[0].copy()) }
     if scan.candidates.len() > 1 {
         return Err(ServiceError.Ambiguous("service receipt matches multiple active provider authorities"))
     }
@@ -4652,7 +4652,7 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
     if capacity <= 0 { return Ok([PendingEntry]{}) }
     bound: authority_bound_store(endpoint)!
     store: bound ?? return Ok([PendingEntry]{})
-    runtime: ServiceRuntime{store: store, retention_ms: 0}
+    runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
     _gate: authority_gate().guard_edit()
     entries: authority_load(runtime)!
     ^pending: pending_registry().guard_edit()
@@ -4681,7 +4681,7 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
         if pending.value.queues[slot].entries.len() >= 100000 {
             return Err(ServiceError.Full("service authority pending delivery queue is full"))
         }
-        pending.value.queues[slot].entries.push(PendingEntry{id: entry.id, message: entry.message, store: store})
+        pending.value.queues[slot].entries.push(PendingEntry{id: entry.id, message: entry.message, store: store.copy()})
     }
     ^selected: [PendingEntry]{}
     ^retained: [PendingEntry]{}
@@ -4698,7 +4698,7 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
 // commit: a crash after this marker and before commit stays retryable.
 priv authority_mark_delivered: fn(store: String, id: String) ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
-    runtime: ServiceRuntime{store: store, retention_ms: 0}
+    runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
     authority_validate_runtime(runtime)!
     operation: authority_operation_lock(runtime, id)!
     _gate: authority_gate().guard_edit()
@@ -4729,7 +4729,7 @@ priv DeliveryRead: struct {
 // The receipt behind a delivery handle, checked against the handle.
 priv delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     authority_validate_text(delivery.id, "delivery id", 1024, false)!
-    runtime: ServiceRuntime{store: delivery.store, retention_ms: 0}
+    runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
     authority_validate_runtime(runtime)!
     operation: authority_operation_lock(runtime, delivery.id)!
     _gate: authority_gate().guard_edit()
@@ -4747,7 +4747,7 @@ priv delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     if delivery.generation != entry.generation {
         return Err(ServiceError.Stale("delivery handle generation does not match its receipt"))
     }
-    Ok(DeliveryRead{entry: entry, records: records})
+    Ok(DeliveryRead{entry: entry.copy(), records: records})
 }
 
 priv delivery_validate_runtime: fn(runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
@@ -4784,7 +4784,7 @@ priv delivery_events: fn(delivery: Delivery) -> [DeliveryEvent] ServiceError! {
             if events.len() != 0 {
                 return Err(authority_error("delivery event sequence is not monotonic"))
             }
-            events.push(DeliveryEvent{sequence: 1, state: DeliveryState.Accepted, attempts: 0, timestamp: timestamp, signature: fields[9]})
+            events.push(DeliveryEvent{sequence: 1, state: DeliveryState.Accepted, attempts: 0, timestamp: timestamp, signature: fields[9].copy()})
             expires: workflow_i64(fields[8]) ?? return Err(authority_error("delivery acceptance expiry is malformed"))
             expected: delivery_acceptance_signature(fields[2], generation, fields[0], fields[1], fields[3], fields[4], fields[6], timestamp, expires)!
             delivery_signature_matches(expected, fields[9], "delivery acceptance signature is malformed", "delivery acceptance history signature does not validate")!
@@ -4799,7 +4799,7 @@ priv delivery_events: fn(delivery: Delivery) -> [DeliveryEvent] ServiceError! {
             }
             expected: delivery_event_signature(entry.authority, entry.generation, fields[0], sequence, state, attempts, timestamp)!
             delivery_signature_matches(expected, fields[5], "delivery event signature is malformed", "delivery event signature does not validate")!
-            events.push(DeliveryEvent{sequence: sequence, state: state, attempts: attempts, timestamp: timestamp, signature: fields[5]})
+            events.push(DeliveryEvent{sequence: sequence, state: state, attempts: attempts, timestamp: timestamp, signature: fields[5].copy()})
         }
     }
     if events.len() != entry.event_sequence || events.len() == 0 || events[0].sequence != 1 {
@@ -4810,12 +4810,12 @@ priv delivery_events: fn(delivery: Delivery) -> [DeliveryEvent] ServiceError! {
 
 priv delivery_retry: fn(delivery: Delivery) -> Delivery ServiceError! {
     _: delivery_entry(delivery)!
-    runtime_retry(ServiceRuntime{store: delivery.store, retention_ms: 0}, delivery)!
+    runtime_retry(ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}, delivery)!
 }
 
 priv delivery_cancel: fn(delivery: Delivery) -> Delivery ServiceError! {
     _: delivery_entry(delivery)!
-    runtime: ServiceRuntime{store: delivery.store, retention_ms: 0}
+    runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
     authority_validate_runtime(runtime)!
     operation: authority_operation_lock(runtime, delivery.id)!
     _gate: authority_gate().guard_edit()
@@ -4869,9 +4869,9 @@ priv runtime_send_checked: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint
     id: authority_delivery_id(runtime.store, endpoint.tree, endpoint.worker, message, key)
     expires: authority_retention_deadline(now, runtime.retention_ms)
     signature: delivery_acceptance_signature(endpoint.authority, endpoint.generation, id, key, endpoint.tree, endpoint.worker, message, now, expires)!
-    authority_append(runtime, "S", [String]{id, key, endpoint.authority, endpoint.tree, endpoint.worker, "{endpoint.generation}", message, "{now}", "{expires}", service_encoding.bytes_to_hex(signature)})!
+    authority_append(runtime, "S", [String]{id.copy(), key, endpoint.authority.copy(), endpoint.tree.copy(), endpoint.worker.copy(), "{endpoint.generation}", message, "{now}", "{expires}", service_encoding.bytes_to_hex(signature)})!
     authority_enqueue(runtime, endpoint, id, message)!
-    Ok(Delivery{id: id, store: authority_store_identity(runtime.store), duplicate: false, authority: endpoint.authority, generation: endpoint.generation})
+    Ok(Delivery{id: id, store: authority_store_identity(runtime.store), duplicate: false, authority: endpoint.authority.copy(), generation: endpoint.generation})
 }
 
 // The one explicit operation that may reset a receipt already handed to a
@@ -4909,10 +4909,10 @@ priv retry_accept: fn(runtime: ServiceRuntime, delivery: Delivery) -> DeliveryEn
     if entry.state == DeliveryState.Canceled {
         return Err(ServiceError.Policy("canceled delivery cannot be retried"))
     }
-    if entry.delivered && entry.retained_until == None { return Ok(entry) }
+    if entry.delivered && entry.retained_until == None { return Ok(entry.copy()) }
     authority_append_event(runtime, entry, DeliveryState.Accepted, service_saturating_add(entry.attempts, 1), now)!
     authority_enqueue_entry(runtime, entry)!
-    Ok(entry)
+    Ok(entry.copy())
 }
 
 priv runtime_dead_letter: fn(runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
@@ -4930,10 +4930,10 @@ priv authority_dead_letter: fn(runtime: ServiceRuntime, id: String) -> DeliveryE
     entries: authority_load(runtime)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
-    if entry.dead { return Ok(entry) }
+    if entry.dead { return Ok(entry.copy()) }
     authority_append_event(runtime, entry, DeliveryState.DeadLettered, entry.attempts, service_now())!
     pending_remove_entry(runtime, entry)
-    Ok(entry)
+    Ok(entry.copy())
 }
 
 priv runtime_retain: fn(runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
@@ -4952,7 +4952,7 @@ priv runtime_retain: fn(runtime: ServiceRuntime, delivery: Delivery) -> Delivery
     }
     until: authority_retention_deadline(service_now(), runtime.retention_ms)
     signature: delivery_retention_signature(entry, until)!
-    authority_append(runtime, "K", [String]{id, "{until}", service_encoding.bytes_to_hex(signature)})!
+    authority_append(runtime, "K", [String]{id.copy(), "{until}", service_encoding.bytes_to_hex(signature)})!
     Ok(delivery_for_entry(runtime, entry, false))
 }
 
@@ -4996,7 +4996,7 @@ priv authority_commit: fn(runtime: ServiceRuntime, id: String) ServiceError! {
 
 priv delivery_receipt_signature: fn(entry: DeliveryEntry, duplicate: Bool) -> String ServiceError! {
     key: delivery_generation_key(entry.authority, entry.generation)!
-    fields: [String]{"jet-service-delivery-receipt-v2", entry.id, entry.key, "{duplicate}", entry.tree, entry.worker, entry.message, delivery_state_show(entry.state), "{entry.attempts}", "{entry.expires}", "{entry.retained_until ?? -1}", "{entry.generation}"}
+    fields: [String]{"jet-service-delivery-receipt-v2", entry.id.copy(), entry.key.copy(), "{duplicate}", entry.tree.copy(), entry.worker.copy(), entry.message.copy(), delivery_state_show(entry.state), "{entry.attempts}", "{entry.expires}", "{entry.retained_until ?? -1}", "{entry.generation}"}
     Ok(service_encoding.bytes_to_hex(service_crypto.hmac_sha256(key, delivery_signature_payload(fields))))
 }
 
@@ -5187,7 +5187,7 @@ priv declare_worker: fn(tree: ^ServiceTree, name: String, handler_name: String, 
     if tree.authority == "" { tree.authority = service_issue_authority()! }
     endpoint: endpoint_new(tree.name, name, tree.generation, tree.authority)!
     authority_register(endpoint, false)!
-    tree.workers.push(TreeWorker{name: name, handler_name: handler_name, endpoint: endpoint, capacity: capacity, room: room, restarts: [Int]{}, live_restarts: Shared{[Int]{}}, running: false})
+    tree.workers.push(TreeWorker{name: name.copy(), handler_name: handler_name.copy(), endpoint: endpoint.copy(), capacity: capacity, room: room.copy(), restarts: [Int]{}, live_restarts: Shared{[Int]{}}, running: false})
     Ok(endpoint)
 }
 
@@ -5358,7 +5358,7 @@ Endpoint: struct<Q, R> {
     }
 
     impl ServiceWorkerRef {
-        __service_endpoint: fn(self) -> ServiceEndpoint { self.id }
+        __service_endpoint: fn(self) -> ServiceEndpoint { self.id.copy() }
         __service_stable: fn(self) -> Bool { true }
     }
 }
@@ -5507,7 +5507,7 @@ priv endpoint_ensure_feeder: fn<Q: Decode, R>(endpoint: Endpoint<Q, R>) {
 // A handled receipt is Delivered. One whose commit fails stays handed over
 // and not Delivered: runtime.retry hands it to the worker again.
 priv receipt_commit: fn(entry: PendingEntry) {
-    authority_commit(ServiceRuntime{store: entry.store, retention_ms: 0}, entry.id).drop("an uncommitted receipt waits for runtime.retry")
+    authority_commit(ServiceRuntime{store: entry.store.copy(), retention_ms: 0}, entry.id).drop("an uncommitted receipt waits for runtime.retry")
 }
 
 // Frees a mailbox place, and wakes the feeder when it waits for one.
@@ -5587,7 +5587,7 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: 
         if taken.len() == 0 { return Ok(false) }
         entry: taken[0]
         message: decode(entry.message) !! {
-            _: authority_dead_letter(ServiceRuntime{store: entry.store, retention_ms: 0}, entry.id)!
+            _: authority_dead_letter(ServiceRuntime{store: entry.store.copy(), retention_ms: 0}, entry.id)!
             skip
         }
         if !room_take(room, starved) {
@@ -5601,7 +5601,7 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: 
             }
             .Ok(_) -> {}
         }
-        if !inbox.send(Job<Q, R>.Message{message: message, reply: None, receipt: Val(entry)}) {
+        if !inbox.send(Job<Q, R>.Message{message: message, reply: None, receipt: Val(entry.copy())}) {
             room.release()
             return Err(ServiceError.Unavailable("worker `{id.worker}` stopped after its restart budget"))
         }
@@ -5676,7 +5676,7 @@ priv registry_resolve_typed: fn(endpoints: [EndpointState], endpoint: ServiceEnd
                         .Val(current) -> candidate.generation >= current.generation
                         .None -> true
                     }
-                    if better { active = Val(candidate) }
+                    if better { active = Val(candidate.copy()) }
                 } else if candidate.partitioned {
                     any_partitioned = true
                 } else if candidate.draining {
@@ -5756,7 +5756,7 @@ priv endpoint_typed_admit: fn<Q, R>(endpoint: Endpoint<Q, R>, message: ^^Q, repl
         endpoint.room.release()
         return Err(Refused<Q>{reason: ServiceError.Unavailable("worker `{endpoint.id.worker}` stopped after its restart budget"), value: Val(message)})
     }
-    if endpoint.inbox.inbox.send(WorkerEnvelope<Job<Q, R>>{message: Job<Q, R>.Message{message: message, reply: reply, receipt: None}, done: done}) == .Err(_) {
+    if endpoint.inbox.inbox.send(WorkerEnvelope<Job<Q, R>>{message: Job<Q, R>.Message{message: message, reply: reply.copy(), receipt: None}, done: done.copy()}) == .Err(_) {
         endpoint.room.release()
         return Err(Refused<Q>{reason: ServiceError.Unavailable("worker `{endpoint.id.worker}` stopped after its restart budget"), value: None})
     }
@@ -6328,13 +6328,13 @@ priv worker_index: fn(names: [String], name: String) -> Int? {
 
 priv worker_names: fn(tree: ServiceTree) -> [String] {
     ^names: [String]{}
-    loop worker in tree.workers { names.push(worker.name) }
+    loop worker in tree.workers { names.push(worker.name.copy()) }
     names
 }
 
 priv group_members: fn(tree: ServiceTree) -> [[String]] {
     ^members: [[String]]{}
-    loop group in tree.groups { members.push(group.workers) }
+    loop group in tree.groups { members.push(group.workers.copy()) }
     members
 }
 
@@ -6535,7 +6535,7 @@ priv bind_delivery_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) Se
 
 // `error`, or a Policy that also names the failed recovery `step`.
 priv recovery_error: fn(error: ^^ServiceError, recovery: ServiceError?, step: String) -> ServiceError {
-    failure: recovery ?? return error
+    failure: recovery.copy() ?? return error
     ServiceError.Policy("{error.debug()}; {step} failed: {failure.debug()}")
 }
 
@@ -6544,7 +6544,7 @@ priv names_remove: fn(names: ^[String], name: String) {
 }
 
 priv receipt_unpinned: fn(receipt: ServiceUpgradeReceipt?, name: String) -> ServiceUpgradeReceipt? {
-    ^current: receipt ?? return None
+    ^current: receipt.copy() ?? return None
     names_remove(^current.pinned_shards, name)
     Val(current)
 }
@@ -6596,7 +6596,7 @@ priv start_load_state: fn(tree: ^ServiceTree) ServiceError! {
     authority: tree.state_authority ?? return Ok()
     records: state_load(authority, tree.state_adapter)!
     if tree.state_adapter == TreeStateAdapter.Snapshot {
-        tree.snapshot = if records.len() == 0 { None } else { Val(records[0]) }
+        tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
     } else if tree.state_adapter == TreeStateAdapter.EventLog { tree.event_log = records }
     ^materialized: tree.workflows.copy()  // copy: the comparison must not move the live cursors
     loop index in 0..<materialized.len() { materialized[index].replay_cursor = 0 }
@@ -6741,7 +6741,7 @@ priv directory_register: fn(tree: ^ServiceTree, name: String, endpoint: ServiceE
     proof: directory_sign(tree.authority, tree.name, name, endpoint)!
     ^previous: DirectoryRecord?{None}
     if existing == .Val(at) { previous = tree.directory.remove(at, .Slot) }
-    tree.directory.push(DirectoryRecord{name: name, endpoint: endpoint, proof: proof})
+    tree.directory.push(DirectoryRecord{name: name.copy(), endpoint: endpoint.copy(), proof: proof})
     if rollout_store_write(tree) == {
         .Err(error) -> {
             _: tree.directory.pop()
@@ -6771,7 +6771,7 @@ priv drain_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceErro
     index: find_worker(tree, endpoint)!
     empty: worker_depth(tree.workers[index]) == 0
     if empty { tree.workers[index].running = false }
-    tree.draining.push(tree.workers[index].name)
+    tree.draining.push(tree.workers[index].name.copy())
     if rollout_store_write(tree) == {
         .Err(error) -> {
             names_remove(^tree.draining, endpoint.worker)
@@ -6812,7 +6812,7 @@ priv partition_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) Service
             tree.workers[index].running = was_running
             return Err(ServiceError.Policy("service partition limit exceeded"))
         }
-        tree.partitioned.push(tree.workers[index].name)
+        tree.partitioned.push(tree.workers[index].name.copy())
         added = true
     }
     if authority_update_partitioned(tree.workers[index].endpoint, true) == {
@@ -6888,12 +6888,12 @@ priv RollbackPlan: struct {
 priv prepare_rollback: fn(tree: ServiceTree) -> RollbackPlan ServiceError! {
     authority: tree.state_authority ?? return Ok(RollbackPlan{store: "", available: false, migration: "none"})
     if authority.migration == "forward_only" {
-        return Ok(RollbackPlan{store: "", available: false, migration: authority.migration})
+        return Ok(RollbackPlan{store: "", available: false, migration: authority.migration.copy()})
     }
     store: rollback_store_path(authority, tree.generation)!
     records: state_load(authority, tree.state_adapter)!
     state_write(state_authority_at(authority, store), tree.state_adapter, records)!
-    Ok(RollbackPlan{store: store, available: true, migration: authority.migration})
+    Ok(RollbackPlan{store: store, available: true, migration: authority.migration.copy()})
 }
 
 priv discard_rollback_store: fn(path: String) -> ServiceError? {
@@ -6980,7 +6980,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
     loop worker in tree.workers {
         uncommitted: authority_has_uncommitted(worker.endpoint)!
         if worker_contains(tree.partitioned, worker.name) || (worker_contains(tree.draining, worker.name) && worker_depth(worker) > 0) || uncommitted {
-            pinned.push(worker.name)
+            pinned.push(worker.name.copy())
         }
     }
     rollback: prepare_rollback(tree)!
@@ -7074,7 +7074,7 @@ priv restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) Ser
     records: state_load(state_authority_at(authority, plan.store), tree.state_adapter)!
     state_write(authority, tree.state_adapter, records)!
     if tree.state_adapter == TreeStateAdapter.Snapshot {
-        tree.snapshot = if records.len() == 0 { None } else { Val(records[0]) }
+        tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
     } else if tree.state_adapter == TreeStateAdapter.EventLog { tree.event_log = records }
     if service_remove(plan.store) == {
         .Err(error) -> return Err(state_error("cannot retire service rollback store: {error:Debug}"))

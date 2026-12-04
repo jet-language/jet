@@ -514,7 +514,7 @@ at: fn<T: Decode>(tree: Dyn, path: String) -> T [FieldError]! {
         return Err([FieldError]{FieldError{path: path.copy(), reason: "the path has more than max_depth {safe_limits().max_depth} steps"}})
     }
     node: pointer_select(tree, segments, 0) !! return Err([FieldError]{FieldError{path: path.copy(), reason: err.reason}})
-    value: node.decode<T>() !! return Err(err.map(fn(e) { FieldError{path: at_path(path, e.path), reason: e.reason} }))
+    value: node.decode<T>() !! return Err(err.map(fn(e) { FieldError{path: at_path(path, e.path), reason: e.reason.copy()} }))
     Ok(value)
 }
 
@@ -655,7 +655,7 @@ priv typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError
             if line.trim().is_empty() { skip }
             start = number
         }
-        pending += line
+        pending += line.copy()
         pending += "\n"
         depth += input_json_depth(line)
         if depth > 0 { skip }
@@ -706,15 +706,15 @@ priv append_events: fn(value: Dyn) -> [DataEvent] {
         .Float(n) -> { out.push(DataEvent.Float(n)) }
         .Number(text) -> {
             #Unsafe("preserve the native compiler-private Dyn carriers in Core JSON event projection") {
-                out.push(DataEvent.Number(text))
+                out.push(DataEvent.Number(text.copy()))
             }
         }
         .Bytes(bytes) -> {
             #Unsafe("preserve the native compiler-private Dyn carriers in Core JSON event projection") {
-                out.push(DataEvent.Bytes(bytes))
+                out.push(DataEvent.Bytes(bytes.copy()))
             }
         }
-        .Text(s) -> { out.push(DataEvent.Text(s)) }
+        .Text(s) -> { out.push(DataEvent.Text(s.copy())) }
         // JSON events carry temporal values as their RFC 3339 text, not a
         // format-specific event variant absent from the shared DataEvent rail.
         .DateTime(_) -> { out.push(DataEvent.Text(value.to_text() ?? "")) }
@@ -753,8 +753,8 @@ priv value_error: fn(kind: EncodingErrorKind, path: String, reason: String) -> E
     byte_offset: 0,
     line: None,
     column: None,
-    path: path,
-    reason: reason,
+    path: path.copy(),
+    reason: reason.copy(),
     cause: None,
 }
 
@@ -818,7 +818,7 @@ priv write_canonical: fn(out: ^[U8], value: Dyn, path: ^[String], depth: Int) ->
             out.push(U8{123})
             loop i in 0..<order.len() {
                 at: order[i]
-                path.push(entries[at].key)
+                path.push(entries[at].key.copy())
                 if i > 0 {
                     if stream.compare_units(units[order[i - 1]], units[at]) == 0 {
                         return Err(value_error(EncodingErrorKind.Syntax, pointer_text(path, path.len()), "JCS requires unique object keys"))
@@ -1206,7 +1206,7 @@ priv PatchOp: struct {
 // The first member named `name`, scanning the object's ordered pairs.
 priv object_member: fn(members: [{key: String, value: Dyn}], name: String) -> Dyn? {
     loop pair in members {
-        if pair.key == name { return Val(pair.value) }
+        if pair.key == name { return Val(pair.value.copy()) }
     }
     None
 }
@@ -1245,7 +1245,7 @@ priv patch_operations: fn(ops: Dyn, limits: EncodingLimits) -> [PatchOp] Encodin
     ^is_array: false
     if ops == {
         .Array(values) -> {
-            items = values
+            items = values.copy()
             is_array = true
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
@@ -1324,22 +1324,22 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
             ^found: false
             loop pair in entries {
                 if pair.key != segment {
-                    out.push({key: pair.key, value: pair.value})
+                    out.push({key: pair.key.copy(), value: pair.value.copy()})
                     skip
                 }
                 found = true
                 if !last {
                     child: patch_edit(pair.value, segments, depth + 1, kind, value)!
-                    out.push({key: pair.key, value: child})
+                    out.push({key: pair.key.copy(), value: child})
                     skip
                 }
-                if kind != PATCH_REMOVE { out.push({key: pair.key, value: value}) }
+                if kind != PATCH_REMOVE { out.push({key: pair.key.copy(), value: value}) }
             }
             if !found {
                 if !last || kind != PATCH_ADD {
                     return Err(value_error(EncodingErrorKind.Syntax, at, "no object member named `{segment}`"))
                 }
-                out.push({key: segment, value: value})
+                out.push({key: segment.copy(), value: value})
             }
             return Ok(stream.object_from_entries(out))
         }
@@ -1357,7 +1357,7 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
             ^out: [Dyn]{}
             loop i in 0..<items.len() {
                 if i != index {
-                    out.push(items[i])
+                    out.push(items[i].copy())
                     skip
                 }
                 if !last {
@@ -1367,7 +1367,7 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
                 }
                 if kind == PATCH_ADD {
                     out.push(value.copy())
-                    out.push(items[i])
+                    out.push(items[i].copy())
                     skip
                 }
                 if kind == PATCH_REPLACE { out.push(value.copy()) }
@@ -1673,7 +1673,7 @@ priv merge_patch_step: fn(target: Dyn, patch_doc: Dyn, depth: Int, max_depth: In
                 if pos >= 0 {
                     ^kept: [{key: String, value: Dyn}]{}
                     loop i in 0..<out.len() {
-                        if i != pos { kept.push(out[i]) }
+                        if i != pos { kept.push(out[i].copy()) }
                     }
                     out = kept
                 }
@@ -1725,7 +1725,7 @@ diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.safe()})
     diff_collect(before, after, "", ^ops, ^visited, max_nodes) !! return Err(err)
     result: Dyn.Array(ops)
     encoded: render_json(result, false) !! return Err(err)
-    byte_cap: limits.max_total_bytes ?? limits.max_item_bytes
+    byte_cap: limits.max_total_bytes.copy() ?? limits.max_item_bytes
     if encoded.bytes().len() > byte_cap {
         return Err(value_error(EncodingErrorKind.Limit, "", "JSON diff exceeds byte limit ({byte_cap})"))
     }
@@ -1821,7 +1821,7 @@ merge_diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.sa
     check_finite_and_depth(after, 0, limits.max_depth, "") !! return Err(err)
     patch_doc: merge_diff_step(before, after, "") !! return Err(err)
     encoded: render_json(patch_doc, false) !! return Err(err)
-    byte_cap: limits.max_total_bytes ?? limits.max_item_bytes
+    byte_cap: limits.max_total_bytes.copy() ?? limits.max_item_bytes
     if encoded.bytes().len() > byte_cap {
         return Err(value_error(EncodingErrorKind.Limit, "", "JSON merge diff exceeds byte limit ({byte_cap})"))
     }
@@ -1910,7 +1910,7 @@ priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String
         if p.len() == depth { return Ok(tree.copy()) }
     }
     if tree == .Array(_) {
-        where: if prefix == "" { "/" } else { prefix }
+        where: if prefix == "" { "/" } else { prefix.copy() }
         return Err(value_error(EncodingErrorKind.Unsupported, where, "array-element projection is not supported at `{where}`"))
     }
     if tree == .Object(entries) {

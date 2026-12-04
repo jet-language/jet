@@ -132,7 +132,7 @@ DataError: struct {
             row: None,
             column: None,
             index: None,
-            reason: message,
+            reason: message.copy(),
             cause: None,
         }
     }
@@ -141,11 +141,11 @@ DataError: struct {
 data_error: fn(kind: DataErrorKind, message: String, operation: String) -> DataError {
     DataError{
         kind: kind,
-        operation: operation,
+        operation: operation.copy(),
         row: None,
         column: None,
         index: None,
-        reason: message,
+        reason: message.copy(),
         cause: None,
     }
 }
@@ -167,11 +167,11 @@ priv data_error_text: fn(error: DataError) -> String {
 priv data_error_at: fn(kind: DataErrorKind, message: String, operation: String, index: Int) -> DataError {
     DataError{
         kind: kind,
-        operation: operation,
+        operation: operation.copy(),
         row: None,
         column: None,
         index: Val(index),
-        reason: message,
+        reason: message.copy(),
         cause: None,
     }
 }
@@ -666,7 +666,7 @@ priv ReplaySafe: struct {
         check: fn(self, call: CompilerCall) {
             loop argument in call.args {
                 if argument.type.signature == .Val(signature) && !declares_no_effects(signature) {
-                    reject(NotReplaySafe{stage: call.name.text}, at: argument)
+                    reject(NotReplaySafe{stage: call.name.text.copy()}, at: argument)
                 }
             }
         }
@@ -1308,7 +1308,7 @@ priv query_narrowing_grouped: fn<T>(steps: [String], one_shot: Bool, limits: Dat
         .Val(cb) -> Val(QueryCountCell{run: cb.move()})
         .None -> None
     }
-    Query<T>{__steps: steps, __one_shot: one_shot, __limits: limits, __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: run.move(), count_by: wrapped.move()}}, __take: None, __live: None}
+    Query<T>{__steps: steps.copy(), __one_shot: one_shot, __limits: limits.copy(), __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: run.move(), count_by: wrapped.move()}}, __take: None, __live: None}
 }
 
 // `query` maintained by watches as `live` says (QueryLive).
@@ -1411,7 +1411,7 @@ query: fn<T>(rows: [T]) -> Query<T> {
 // A stream over a pull source (the file readers of core.files.data): `pull`
 // reads and decodes one row, `None` at the end of input.
 priv __stream_from: fn<T>(pull: ^^fn() -> T? DataError!, limits: DataLimits) -> DataStream<T> {
-    source: Shared{StreamSource<T>{pull: pull, limits: limits, ahead: [T]{}, ahead_index: 0, terminal: None, done: false}}
+    source: Shared{StreamSource<T>{pull: pull, limits: limits.copy(), ahead: [T]{}, ahead_index: 0, terminal: None, done: false}}
     DataStream<T>{items: [T]{}, index: 0, canceled: false, __source: Val(source)}
 }
 
@@ -1675,7 +1675,7 @@ priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], wid
     ^kept: [PendingWindow<T>]{}
     loop open in pending {
         if flush || open.start_ns + width_ns <= watermark_ns {
-            ready.push(Window<K, T>{key: keys[open.key_index], start: time.from_unix_nanoseconds(open.start_ns), end: time.from_unix_nanoseconds(open.start_ns + width_ns), events: open.events})
+            ready.push(Window<K, T>{key: keys[open.key_index].copy(), start: time.from_unix_nanoseconds(open.start_ns), end: time.from_unix_nanoseconds(open.start_ns + width_ns), events: open.events.copy()})
         } else { kept.push(open.copy()) }
     }
     pending = kept
@@ -2038,7 +2038,7 @@ priv query_join_keys: fn<T>(rows: [T], key: Shared<QueryKeyCell<T, String>>) -> 
 
 priv __query_group_by: fn<T, K: Comparable>(query: Query<T>, key: ^^fn(T) -> K Err!) -> DataGroupedQuery<T, K> {
     DataGroupedQuery<T, K>{
-        __query: query,
+        __query: query.copy(),
         __key: Shared{QueryKeyCell<T, K>{
             key: fn(row: T) {
                 value: key(row) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.group_by"))
@@ -2973,13 +2973,13 @@ priv schema_record: fn(id: Type) -> Bool {
 priv schema_same: fn(id: Type, other: Type) -> Bool { id.identity == other.identity }
 
 // The name a column shows for type `id`.
-priv schema_type_name: fn(id: Type) -> String { id.name }
+priv schema_type_name: fn(id: Type) -> String { id.name.copy() }
 
 // The column named `name` whose type is `type`, shown without module
 // qualifiers.
 priv schema_column: fn(name: String, type: String) -> DataColumn {
     type_name: schema_unqualified(type)
-    DataColumn{id: column_identity(name, type_name), name: name.copy(), type_name: type_name, nullable: type_name.ends_with("?")}
+    DataColumn{id: column_identity(name, type_name), name: name.copy(), type_name: type_name.copy(), nullable: type_name.ends_with("?")}
 }
 
 // `name` without module qualifiers: `geo.Point` reads `Point` and
@@ -3353,14 +3353,14 @@ priv load_format_error: fn(error: DataError, format: String) -> DataError {
 }
 
 priv locator_format: fn(locator: String) -> String DataError! {
-    path: locator.split("?").to_list()[0].split("#").to_list()[0]
+    path: locator.split("?").to_list()[0].split("#").to_list()[0].copy()
     segments: path.split("/").to_list()
     name: segments[segments.len() - 1]
     parts: name.split(".").to_list()
     if parts.len() < 2 {
         return Err(data_error(DataErrorKind.Bridge, "source has no core format; import a provider package", "data.load"))
     }
-    parts[parts.len() - 1]
+    parts[parts.len() - 1].copy()
 }
 
 #Test("load discovers the final path extension before query and fragment") {
@@ -3396,7 +3396,7 @@ priv locator_format: fn(locator: String) -> String DataError! {
 // Typed CSV and JSON input report one DataError (kind Decode) that keeps
 // every field failure of the codec decode.
 data_decode_error: fn(errors: [FieldError], operation: String) -> DataError {
-    reasons: [loop error in errors { if error.path == "" { error.reason } else { "{error.path}: {error.reason}" } }]
+    reasons: [loop error in errors { if error.path == "" { error.reason.copy() } else { "{error.path}: {error.reason}" } }]
     data_error(DataErrorKind.Decode, reasons.join("; "), operation)
 }
 
@@ -3723,7 +3723,7 @@ priv inner_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], righ
     loop left_index in 0..<left.len() {
         position: right_index.positions.get(left_keys[left_index]) ?? skip
         loop right_index_at in right_index.rows[position] {
-            out.push(DataJoin<T, U>{left: left[left_index], right: right[right_index_at]})
+            out.push(DataJoin<T, U>{left: left[left_index].copy(), right: right[right_index_at].copy()})
         }
     }
     if out.len() > limits.max_output_rows {
@@ -3761,11 +3761,11 @@ priv left_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], right
     loop left_index in 0..<left.len() {
         position: right_index.positions.get(left_keys[left_index]) ?? -1
         if position < 0 {
-            out.push(DataJoin<T, U?>{left: left[left_index], right: None})
+            out.push(DataJoin<T, U?>{left: left[left_index].copy(), right: None})
             skip
         }
         loop right_index_at in right_index.rows[position] {
-            out.push(DataJoin<T, U?>{left: left[left_index], right: Val(right[right_index_at])})
+            out.push(DataJoin<T, U?>{left: left[left_index].copy(), right: Val(right[right_index_at].copy())})
         }
     }
     if out.len() > limits.max_output_rows {
@@ -3828,7 +3828,7 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
             cells.push(DataPivotCell{row_key: row_name, column_key: column_name, count: 1, sum: amount.copy(), mean: amount})
             skip
         }
-        ^cell: cells[found]
+        ^cell: cells[found].copy()
         cell.count += 1
         cell.sum += amount
         if nonfinite(cell.sum) {
@@ -3840,7 +3840,7 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
         return Err(data_error(DataErrorKind.Limit, "max_output_rows exceeded", "pivot_sum"))
     }
     loop index in 0..<cells.len() {
-        ^cell: cells[index]
+        ^cell: cells[index].copy()
         cell.mean = cell.sum / Float{cell.count}
         if nonfinite(cell.mean) {
             return Err(data_error(DataErrorKind.Overflow, "finite overflow while pivoting", "pivot_sum"))
@@ -3942,7 +3942,7 @@ line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> Strin
         if nonfinite(group.value) {
             return Err(data_error_at(DataErrorKind.NonFinite, "plot values must be finite", "line_text", index))
         }
-        labels.push(group.key)
+        labels.push(group.key.copy())
         values.push(group.value)
     }
     Ok(render_line_options_text(labels, values, options))
@@ -3957,7 +3957,7 @@ line_svg: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String
         if nonfinite(group.value) {
             return Err(data_error_at(DataErrorKind.NonFinite, "plot values must be finite", "line_svg", index))
         }
-        labels.push(group.key)
+        labels.push(group.key.copy())
         values.push(group.value)
     }
     Ok(render_line_options_svg(labels, values, options))
@@ -3994,7 +3994,7 @@ priv make_loader: fn<T>(kind: DataLoaderKind, locator: String, member: String, p
         return Err(data_loader_error(DataErrorKind.Bridge, "data.loader.authority", "loader authority does not cover this source"))
     }
     format: parse_format(format_name) ?? return Err(data_error(DataErrorKind.InvalidArgument, "unknown data format", "data.loader"))
-    source: DataSourceIdentity{kind: kind, locator: public_locator(kind, locator), member: member, parameters: public_parameters(parameters)}
+    source: DataSourceIdentity{kind: kind, locator: public_locator(kind, locator), member: member.copy(), parameters: public_parameters(parameters)}
     authority: DataAuthority{scope: authority_name.copy(), revision: ""}
     status: DataLoaderStatus{
         identity: "",
@@ -4012,7 +4012,7 @@ priv make_loader: fn<T>(kind: DataLoaderKind, locator: String, member: String, p
             format: Val(format),
             codec: None,
             authority: authority,
-            limits: limits,
+            limits: limits.copy(),
             payload: None,
             last_good: None,
             canceled: false,
@@ -4036,7 +4036,7 @@ priv public_parameter: fn(value: String) -> String {
     key: trim(parts[0])
     if key.len() == 0 { return "value-{sha256(normalized.bytes()).hex()}" }
     ^value_parts: [String]{}
-    loop i in 1..<parts.len() { value_parts.push(parts[i]) }
+    loop i in 1..<parts.len() { value_parts.push(parts[i].copy()) }
     parameter_value: trim(value_parts.join("="))
     upper_key: upper(key)
     upper_value: upper(parameter_value)
@@ -4052,7 +4052,7 @@ priv public_locator: fn(kind: DataLoaderKind, locator: String) -> String {
     fragment_parts: locator.split("#").to_list()
     without_fragment: fragment_parts[0]
     query_parts: without_fragment.split("?").to_list()
-    ^base: query_parts[0]
+    ^base: query_parts[0].copy()
     scheme_parts: base.split("://").to_list()
     if scheme_parts.len() > 1 {
         path_parts: scheme_parts[1].split("/").to_list()
@@ -4063,7 +4063,7 @@ priv public_locator: fn(kind: DataLoaderKind, locator: String) -> String {
     }
     if query_parts.len() == 1 { return base }
     ^raw_query_parts: [String]{}
-    loop i in 1..<query_parts.len() { raw_query_parts.push(query_parts[i]) }
+    loop i in 1..<query_parts.len() { raw_query_parts.push(query_parts[i].copy()) }
     raw_query: raw_query_parts.join("?")
     ^public_query: [String]{}
     loop parameter in raw_query.split("&") { public_query.push(public_parameter(parameter)) }
@@ -4075,7 +4075,7 @@ priv valid_encoding_limits: fn(limits: EncodingLimits) -> Bool {
     if limits.max_depth < 1 || limits.max_depth > 4096 { return false }
     if limits.max_item_bytes < 1 || limits.max_item_bytes > 1073741824 { return false }
     if limits.max_total_bytes != None {
-        total: limits.max_total_bytes ?? 0
+        total: limits.max_total_bytes.copy() ?? 0
         if total < 0 { return false }
     }
     if limits.max_expansion_depth < 0 || limits.max_expansion_depth > 256 { return false }
@@ -4203,8 +4203,8 @@ priv sort_pivot_cells: fn(cells: ^[DataPivotCell]) {
         loop j > 0 {
             if !pivot_before(cells[j], cells[j - 1]) { break }
             current: cells[j]
-            cells[j] = cells[j - 1]
-            cells[j - 1] = current
+            cells[j] = cells[j - 1].copy()
+            cells[j - 1] = current.copy()
             j -= 1
         }
     }
@@ -4235,7 +4235,7 @@ priv snapshot_from_rows: fn<T>(rows: [T]) -> DataSnapshot<[T]> {
     source: DataSourceIdentity{kind: DataLoaderKind.Value, locator: "rows", member: "", parameters: [String]{}}
     authority: DataAuthority{scope: "local", revision: ""}
     return DataSnapshot<[T]>{
-        value: rows,
+        value: rows.copy(),
         identity: DataSnapshotIdentity{id: "rows", source: "rows", content: "", schema: "", format: DataFormat.JSON},
         provenance: DataProvenance{source: source, format: DataFormat.JSON, authority: authority},
         schema: DataSchema{identity: "rows", format: DataFormat.JSON, columns: [DataColumn]{}, projection: None},
@@ -4701,7 +4701,7 @@ priv scale_between: fn(value: Float, minimum: Float, maximum: Float, extent: Int
 
 priv validate_line_options: fn(options: DataLineOptions, operation: String) DataError! {
     if options.reference != None {
-        reference: options.reference ?? Float{0.0}
+        reference: options.reference.copy() ?? Float{0.0}
         if nonfinite(reference) {
             return Err(data_error(DataErrorKind.NonFinite, "reference line must be finite", operation))
         }
@@ -4731,11 +4731,11 @@ priv normalize_plot_plan: fn(plan: JetDataPlotPlan) -> JetDataPlotPlan DataError
     Ok(
         JetDataPlotPlan{
             mark: plan.mark,
-            labels: plan.labels,
+            labels: plan.labels.copy(),
             values: values,
             layout: JetDataPlotLayout{width: 320, height: height},
-            encoding: plan.encoding,
-            schema: plan.schema,
+            encoding: plan.encoding.copy(),
+            schema: plan.schema.copy(),
         },
     )
 }
@@ -4790,7 +4790,7 @@ priv render_line_options_text: fn(labels: [String], values: [Float], options: Da
     if options.markers { markers = "on" }
     out = "{out}line: style={options.style} color={options.color} markers={markers}"
     if options.reference != None {
-        reference: options.reference ?? Float{0.0}
+        reference: options.reference.copy() ?? Float{0.0}
         out = "{out}\nreference: {normalize_zero(reference):Fixed(6)}"
     }
     if options.legend.len() > 0 { out = "{out}\nlegend: {options.legend}" }
@@ -4812,7 +4812,7 @@ priv render_line_options_svg: fn(labels: [String], values: [Float], options: Dat
         if value > maximum { maximum = value }
     }
     if options.reference != None {
-        reference: options.reference ?? Float{0.0}
+        reference: options.reference.copy() ?? Float{0.0}
         if values.len() == 0 {
             minimum = reference
             maximum = reference
@@ -4828,7 +4828,7 @@ priv render_line_options_svg: fn(labels: [String], values: [Float], options: Dat
     ^out: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"360\" viewBox=\"0 0 640 360\"><title>{xml_escape(options.title)}</title><rect width=\"640\" height=\"360\" fill=\"white\"/>"
     out = "{out}<line x1=\"64\" y1=\"44\" x2=\"64\" y2=\"308\" stroke=\"#333\"/><line x1=\"64\" y1=\"308\" x2=\"616\" y2=\"308\" stroke=\"#333\"/>"
     if options.reference != None {
-        reference: options.reference ?? Float{0.0}
+        reference: options.reference.copy() ?? Float{0.0}
         y: line_plot_y(reference, minimum, maximum)
         out = "{out}<line x1=\"64\" y1=\"{y:Fixed(3)}\" x2=\"616\" y2=\"{y:Fixed(3)}\" stroke=\"#888\" stroke-dasharray=\"4 4\"/>"
     }
@@ -4984,7 +4984,7 @@ priv data_loader_render: fn(out: ^[U8], tree: encoding.Dyn) {
         }
         .Object(_) -> {
             // Sort the owned entries directly; the comparator captures no tree.
-            ^entries: encoding_stream.object_entries(tree)
+            ^entries: encoding_stream.object_entries(tree).copy()
             entries.sort_by(fn(left: {key: String, value: Dyn}, right: {key: String, value: Dyn}) { left.key <=> right.key })
             out.push(U8{123})
             loop (position, entry) in entries {

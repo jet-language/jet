@@ -156,7 +156,7 @@ Predicate: struct<T> {
     not: fn(^^self) -> Predicate<T> {
         ^nodes: self.expr.nodes.copy()
         nodes.push(predicate_node(PredicateKind.Not, "", 0, self.expr.root, -1))
-        Predicate<T>{expr: PredicateExpr{nodes: nodes, root: nodes.len() - 1}, holds: predicate_negated<T>(self.holds)}
+        Predicate<T>{expr: PredicateExpr{nodes: nodes.copy(), root: nodes.len() - 1}, holds: predicate_negated<T>(self.holds)}
     }
 
     // The compiler's lowering of a `.member` expression written where a
@@ -258,13 +258,13 @@ priv PredicateParser: struct {
 // Source the canonical spelling can't read at all is one Opaque leaf.
 lift: fn(source: String, subject: String, captures: [PredicateCapture]?) -> PredicateExpr {
     bound: captures != None
-    ^parser: PredicateParser{source: source.copy(), toks: predicate_tokens(source), at: 0, nodes: [PredicateNode]{}, subject: subject.copy(), captures: captures ?? [PredicateCapture]{}, bound: bound, failed: false}
+    ^parser: PredicateParser{source: source.copy(), toks: predicate_tokens(source), at: 0, nodes: [PredicateNode]{}, subject: subject.copy(), captures: captures.copy() ?? [PredicateCapture]{}, bound: bound, failed: false}
     root: predicate_parse_or(^parser)
     if !parser.failed && predicate_peek(parser).kind == .End {
         return PredicateExpr{nodes: parser.nodes, root: root}
     }
     whole: source.trim()
-    ^node: predicate_node(PredicateKind.Opaque, whole, 0, -1, -1)
+    ^node: predicate_node(PredicateKind.Opaque, whole.copy(), 0, -1, -1)
     node.end = source.bytes().len()
     PredicateExpr{nodes: [PredicateNode]{node}, root: 0}
 }
@@ -283,7 +283,7 @@ priv predicate_combine: fn(left: PredicateExpr, right: PredicateExpr, kind: Pred
         nodes.push(moved)
     }
     nodes.push(predicate_node(kind, "", 0, left.root, right.root + offset))
-    PredicateExpr{nodes: nodes, root: nodes.len() - 1}
+    PredicateExpr{nodes: nodes.copy(), root: nodes.len() - 1}
 }
 
 priv predicate_join_path: fn(prefix: String, path: String) -> String {
@@ -1030,7 +1030,7 @@ priv predicate_sql_inline: fn(condition: String, values: [String]) -> String {
     parts: condition.split("?").to_list()
     ^out: parts[0].copy()
     loop index in 1..<parts.len() {
-        value: if index - 1 < values.len() { values[index - 1] } else { "" }
+        value: if index - 1 < values.len() { values[index - 1].copy() } else { "" }
         out = "{out}'{value.replace("'", "''")}'{parts[index]}"
     }
     out
@@ -1082,11 +1082,11 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
     }
     if node.kind != .Compare { return }
     ^op: node.text.copy()
-    ^subject: expr.nodes[node.left]
-    ^bound: expr.nodes[node.right]
+    ^subject: expr.nodes[node.left].copy()
+    ^bound: expr.nodes[node.right].copy()
     if bound.kind == .Path || bound.kind == .Len {
-        subject = expr.nodes[node.right]
-        bound = expr.nodes[node.left]
+        subject = expr.nodes[node.right].copy()
+        bound = expr.nodes[node.left].copy()
         op = predicate_flip(op)
     }
     if bound.kind != .Int && bound.kind != .Float { return }
@@ -1164,11 +1164,11 @@ int_domain: fn(rules: [PredicateInfo], field: String, low: Int, high: Int) -> {l
             node: rule.expr.nodes[conjunct]
             if node.kind != .Compare { skip }
             ^op: node.text.copy()
-            ^subject: rule.expr.nodes[node.left]
-            ^bound: rule.expr.nodes[node.right]
+            ^subject: rule.expr.nodes[node.left].copy()
+            ^bound: rule.expr.nodes[node.right].copy()
             if bound.kind == .Path {
-                subject = rule.expr.nodes[node.right]
-                bound = rule.expr.nodes[node.left]
+                subject = rule.expr.nodes[node.right].copy()
+                bound = rule.expr.nodes[node.left].copy()
                 op = predicate_flip(op)
             }
             if subject.kind != .Path || subject.text != field || bound.kind != .Int { skip }

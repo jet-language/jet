@@ -83,7 +83,7 @@ WebPage: struct {
     body: String,
 }
 
-page: fn(title: String, body: String) -> WebPage { WebPage{title: title, body: body} }
+page: fn(title: String, body: String) -> WebPage { WebPage{title: title.copy(), body: body.copy()} }
 
 // One request into a handler adapter: the matched request and the route's
 // encoded loader data ("" when the route has no loader).
@@ -108,7 +108,7 @@ priv __AppCall: struct {
 
     __path: fn(self) -> String { self.request.path() }
 
-    __page: fn(self, page: WebPage) -> __AppReply { __AppReply.Page(page) }
+    __page: fn(self, page: WebPage) -> __AppReply { __AppReply.Page(page.copy()) }
 
     __json: fn<Value: Encode>(self, value: Value) -> __AppReply {
         text: live_json.to_string(value.encode()) !! return __AppReply.Failed(WebRecordedError{public_text: err.display(), detail_text: err.debug()})
@@ -122,7 +122,7 @@ priv __AppCall: struct {
     }
 
     __failed: fn(self, message: String) -> __AppReply {
-        __AppReply.Failed(WebRecordedError{public_text: "An internal error occurred.", detail_text: message})
+        __AppReply.Failed(WebRecordedError{public_text: "An internal error occurred.", detail_text: message.copy()})
     }
 }
 
@@ -318,7 +318,7 @@ Form: struct {
             if call.name.text == "form" && call.args.len() == 1 && call.receiver == .Val(model) && call.args[0].function == .Val(action) {
                 params: action.signature.params
                 if params.len() != 1 || params[0].type.identity != model.type.identity {
-                    reject(FormActionInputMismatch{action: action.name, form: model.type.name}, at: call.args[0])
+                    reject(FormActionInputMismatch{action: action.name.copy(), form: model.type.name.copy()}, at: call.args[0])
                 }
             }
         }
@@ -382,10 +382,10 @@ App: struct {
         mode: guard.value.mode.copy()
         explicit: guard.value.explicit_mode
         route: AppRoute{
-            path: path,
+            path: path.copy(),
             handler: app_handler(handler),
-            identity: identity,
-            binding: binding,
+            identity: identity.copy(),
+            binding: binding.copy(),
             mode: mode,
             explicit_mode: explicit,
             loader: None,
@@ -417,10 +417,10 @@ App: struct {
         ^route: guard.value.routes[last].copy()
         if kind == "pending" {
             route.pending = Val(boundary)
-            route.pending_identity = identity
+            route.pending_identity = identity.copy()
         } else {
             route.error = Val(boundary)
-            route.error_identity = identity
+            route.error_identity = identity.copy()
         }
         guard.value.routes[last] = route
         self.copy()
@@ -441,7 +441,7 @@ App: struct {
             route.form = name.copy()
             guard.value.routes[last] = route
         }
-        guard.value.actions.push(AppAction{name: name, kind: kind, handler: Val(reply), preload: false})
+        guard.value.actions.push(AppAction{name: name.copy(), kind: kind.copy(), handler: Val(reply), preload: false})
         self.copy()
     }
 
@@ -453,8 +453,8 @@ App: struct {
         if last < 0 { panic("app loader `{identity}` has no preceding route") }
         ^route: guard.value.routes[last].copy()
         route.loader = Val(app_handler(handler))
-        route.loader_identity = identity
-        route.loader_data_type = data_type
+        route.loader_identity = identity.copy()
+        route.loader_data_type = data_type.copy()
         route.preload = preload
         dependency: route.identity.copy()
         guard.value.routes[last] = route
@@ -470,9 +470,9 @@ App: struct {
         ^security: [String]{}
         if policy != "" { security.push(policy.copy()) }
         mounted: app_handler(handler)
-        app_service_add(self, AppService{path: app_trim_slashes(prefix), at: at, remote: None, signed_in: false, hook: None, mounted: Val(mounted.copy()), upload: None})
+        app_service_add(self, AppService{path: app_trim_slashes(prefix), at: at.copy(), remote: None, signed_in: false, hook: None, mounted: Val(mounted.copy()), upload: None})
         ^guard: self.__state.guard_edit()
-        guard.value.mounts.push(AppMount{prefix: prefix, handler: mounted, effects: effects, security: security})
+        guard.value.mounts.push(AppMount{prefix: prefix.copy(), handler: mounted, effects: effects, security: security})
         self.copy()
     }
 
@@ -485,9 +485,9 @@ App: struct {
     // is cached `.Public` also answers GET `path`
     // (`app_remote_get_response`).
     __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
-        endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: reply, kept: Shared{[String:AppKeptReply]{}}}
+        endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: reply.copy(), kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
-        app_service_add(self, AppService{path: path.copy(), at: at, remote: Val(endpoint), signed_in: false, hook: None, mounted: None, upload: None})
+        app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: false, hook: None, mounted: None, upload: None})
         self.copy()
     }
 
@@ -497,7 +497,7 @@ App: struct {
     __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
-        app_service_add(self, AppService{path: path.copy(), at: at, remote: Val(endpoint), signed_in: true, hook: None, mounted: None, upload: None})
+        app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: true, hook: None, mounted: None, upload: None})
         self.copy()
     }
 
@@ -516,7 +516,7 @@ App: struct {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         upload: AppUpload{service: service.copy(), at: upload_at, signed_in: signed_in, check: check, files: files}
         app_traced(self, path, app_endpoint_method(path))
-        app_service_add(self, AppService{path: path.copy(), at: at, remote: Val(endpoint), signed_in: signed_in, hook: None, mounted: None, upload: Val(upload)})
+        app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: signed_in, hook: None, mounted: None, upload: Val(upload)})
         self.copy()
     }
 
@@ -530,7 +530,7 @@ App: struct {
         if params != "" { names = params.split(",").to_list() }
         hook: AppWebhook{signature: signature, params: names, key: key, answer: answer}
         app_traced(self, path, "")
-        app_service_add(self, AppService{path: path.copy(), at: at, remote: None, signed_in: false, hook: Val(hook), mounted: None, upload: None})
+        app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: None, signed_in: false, hook: Val(hook), mounted: None, upload: None})
         self.copy()
     }
 
@@ -759,7 +759,7 @@ App: struct {
         }
         ^guard: self.__state.guard_edit()
         settled: guard.value.navigation.settled.copy()
-        guard.value.navigation = AppNavigation{path: path, request: Val(pick.request), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
+        guard.value.navigation = AppNavigation{path: path.copy(), request: Val(pick.request), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
     }
 
     // Settles the navigation in flight as the server answers its page: the
@@ -1003,7 +1003,7 @@ priv app_settings_failures: fn(errors: [FieldError]) -> String {
 
 priv app_mode: fn(app: App, mode: String) -> App {
     ^guard: app.__state.guard_edit()
-    guard.value.mode = mode
+    guard.value.mode = mode.copy()
     guard.value.explicit_mode = true
     app.copy()
 }
@@ -1102,7 +1102,7 @@ priv C_APP_DEFAULT_PORT: 8080
 // `JET_APP_PORT` that holds no port stops with E2809 instead of falling back.
 #Builtin.Role(.AppPortEnv) priv __app_port: fn(requested: Int?, at: SourceLocation) -> AppPort {
     asked: if requested == .Val(port) { "serve(port: {port})" } else { "" }
-    raw: sys_rt.env_value("JET_APP_PORT") ?? return AppPort{port: requested ?? C_APP_DEFAULT_PORT, source: if asked == "" { "the default, with no JET_APP_PORT and no serve port" } else { asked }}
+    raw: sys_rt.env_value("JET_APP_PORT") ?? return AppPort{port: requested.copy() ?? C_APP_DEFAULT_PORT, source: if asked == "" { "the default, with no JET_APP_PORT and no serve port" } else { asked }}
     // The value only shows in E2809, with any bytes that are not UTF-8 as U+FFFD.
     text: String.from_bytes_lossy(raw)
     // 0 is outside 1..65535, so text that is not a port stops below instead of falling back.
@@ -1262,11 +1262,11 @@ priv app_page_response: fn(app: App, path: String, request: HTTPRequest) -[Net, 
 // when either fails.
 priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded: __AppReply?) -[Net, FS.Read, State]> HTTPResponse {
     path: route.path
-    ^call: __AppCall{request: request, data: ""}
+    ^call: __AppCall{request: request.copy(), data: ""}
     table: app_table(app)
     if loaded == .Val(reply) {
         if reply == {
-            .JSON(text) -> call.data = text
+            .JSON(text) -> call.data = text.copy()
             .Rejected(message) -> return app_boundary(table, 400, route.error, "Route error", message, call)
             .Failed(failure) -> {
                 public_msg: failure.display()
@@ -1324,7 +1324,7 @@ priv app_asset_links: fn(app: App, body: String) -[FS.Read]> String {
 
 priv app_not_found_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     state: app_state(app)
-    app_boundary(app_table(app), 404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request, data: ""})
+    app_boundary(app_table(app), 404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request.copy(), data: ""})
 }
 
 priv app_navigation: fn(app: App) -> AppNavigation {
@@ -1341,7 +1341,7 @@ priv app_response_text: fn(answered: HTTPResponse) -[Net, State]> String {
 priv app_navigation_answer: fn(app: App, moving: AppNavigation, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     if moving.screen == .Val(screen) { return app_screen_response(app, screen, request) }
     row: moving.route ?? return app_not_found_response(app, request)
-    ^loaded: moving.loaded
+    ^loaded: moving.loaded.copy()
     if loaded == None && row.loader == .Val(loader) {
         loaded = Val(loader.run(__AppCall{request: request.copy(), data: ""}))
     }
@@ -1714,7 +1714,7 @@ priv install_icons: fn(install: calls.AppInstall, data: [U8]) -> [InstallIcon] {
 priv install_icon: fn(digest: String, size: Int, fill: Int?) -> InstallIcon {
     made: if fill == .Val(color) { "{C_IMAGE_ENCODER} maskable {color}" } else { "{C_IMAGE_ENCODER} icon" }
     key: image_key(digest, size, .PNG, 0, made)
-    InstallIcon{size: size, fill: fill, path: "{C_APP_ICONS}{key.slice(0, 16)}.{size}.png"}
+    InstallIcon{size: size, fill: fill.copy(), path: "{C_APP_ICONS}{key.slice(0, 16)}.{size}.png"}
 }
 
 // The PNG of `icon` made from the image `data`: the image scaled by area
@@ -1729,7 +1729,7 @@ priv install_icon_bytes: fn(data: [U8], icon: InstallIcon) -> [U8] ImageError! {
     width: install_icon_side(decoded.width, box, longest)
     height: install_icon_side(decoded.height, box, longest)
     scaled: codec.resize(decoded, width, height, .Area, C_IMAGE_LIMITS) !! return Err(err)
-    shade: icon.fill ?? 0
+    shade: icon.fill.copy() ?? 0
     opaque: if icon.fill == None { 0 } else { 255 }
     back: [Int]{(shade >> 16) & 255, (shade >> 8) & 255, shade & 255, opaque}
     left: (icon.size - width) /% 2
@@ -2503,16 +2503,16 @@ priv image_response: fn(bytes: [U8], format: ImageFormat) -> HTTPResponse {
 // The boundary's page, or a page of `title` and `message` without one; a
 // boundary that fails itself shows both messages.
 priv app_boundary: fn(table: HTTPMux, status: Int, boundary: AppHandler?, title: String, message: String, call: __AppCall) -[Net, FS.Read, State]> HTTPResponse {
-    handler: boundary ?? return app_html(status, WebPage{title: title, body: message}, "")
+    handler: boundary.copy() ?? return app_html(status, WebPage{title: title.copy(), body: message.copy()}, "")
     if handler.run(call) == {
         .Page(rendered) -> app_html(status, rendered, "")
-        .Rejected(failure) -> app_html(status, WebPage{title: title, body: "{message}\n{failure}"}, "")
+        .Rejected(failure) -> app_html(status, WebPage{title: title.copy(), body: "{message}\n{failure}"}, "")
         .Failed(failure) -> {
             public_msg: failure.display()
             _: table.respond_error(call.request, 500, failure)
-            app_html(status, WebPage{title: title, body: "{message}\n{public_msg}"}, "")
+            app_html(status, WebPage{title: title.copy(), body: "{message}\n{public_msg}"}, "")
         }
-        .JSON(_) -> app_html(status, WebPage{title: title, body: message}, "")
+        .JSON(_) -> app_html(status, WebPage{title: title.copy(), body: message.copy()}, "")
     }
 }
 
@@ -2541,7 +2541,7 @@ priv app_head_tags: fn(title: String, head: calls.Head?, url: String, image: Str
     shown: if head == .Val(given) { given.title.copy() } else { title.copy() }
     tags.push("<title>{app_html_attr(shown)}</title>")
     if !indexed { tags.push("<meta name=\"robots\" content=\"noindex\">") }
-    given: head ?? return tags.join("")
+    given: head.copy() ?? return tags.join("")
     if given.description == .Val(text) { tags.push(app_meta("name", "description", text)) }
     if given.canonical { tags.push("<link rel=\"canonical\" href=\"{app_html_attr(url)}\">") }
     tags.push(app_meta("property", "og:type", "website"))
@@ -2733,7 +2733,7 @@ priv app_session_account: fn(request: HTTPRequest) -> auth.AccountID? {
 // up (`auth.session_validate`) at the second the request was read.
 priv app_session_named: fn(request: HTTPRequest, cookie: String) -> auth.AccountID? {
     bearer: request.header("authorization") ?? ""
-    id: if bearer.starts_with("Bearer ") { bearer.slice(7, bearer.len()).trim() } else { cookie }
+    id: if bearer.starts_with("Bearer ") { bearer.slice(7, bearer.len()).trim() } else { cookie.copy() }
     session: auth.session_validate(id, request.__received * 1000) !! return None
     Val(auth.AccountID.from_string(auth.session_user(session)))
 }
@@ -2753,7 +2753,7 @@ priv app_session_cookie: fn(request: HTTPRequest) -> String {
 priv app_cookie_session: fn(request: HTTPRequest) -> String {
     loop part in (request.header("cookie") ?? "").split(";").to_list() {
         pair: part.trim()
-        if pair.starts_with("jet_session=") { return pair.slice(12, pair.len()) }
+        if pair.starts_with("jet_session=") { return pair.copy().slice(12, pair.len()) }
     }
     ""
 }
@@ -2837,7 +2837,7 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     ^account: ""
     if calls.maybe_caller() == .Val(who) { account = who.raw() }
     asked: if key == "" { calls.CallRequest?{None} } else { Val(calls.CallRequest{account: account, key: key, at: request.__received}) }
-    ^text: query ?? ""
+    ^text: query.copy() ?? ""
     if query == None {
         text = request.text() !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments can't be read: {err:Debug}"}}))
     }
@@ -2888,7 +2888,7 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
 // whole seconds. A failed run's reply is kept by no one.
 priv app_remote_reply: fn(policy: calls.CachePolicy?, request: HTTPRequest, reply: String, age_ns: Int?) -> HTTPResponse {
     answered: app_json(200, reply)
-    kept: policy ?? return answered
+    kept: policy.copy() ?? return answered
     if kept == .Public(max_age) && !app_reply_failed(reply) {
         etag: "\"{http_server.static_hash(reply.bytes())}\""
         ^fields: core.http.headers_set(core.http.headers(), "etag", etag)
@@ -3058,7 +3058,7 @@ priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, re
 // each blob that a run kept and then rolled back. A call that failed once
 // `keep` refused the file's media is answered 415 with its error.
 priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
-    staged: request.__spooled ?? {
+    staged: request.__spooled.copy() ?? {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload was not staged"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3123,9 +3123,9 @@ priv app_upload_spool: fn(held: Shared<AppUploadEndpoint>) -> HTTPSpool {
     drops: held.copy()
     HTTPSpool{
         open: fn() { app_upload_step(opens, calls.FileJob{step: .Open}) },
-        write: fn(name: String, piece: [U8]) { app_upload_step(writes, calls.FileJob{step: .Write{name: name, piece: piece}}) != None },
+        write: fn(name: String, piece: [U8]) { app_upload_step(writes, calls.FileJob{step: .Write{name: name.copy(), piece: piece.copy()}}) != None },
         abandon: fn(name: String) {
-            _: app_upload_step(drops, calls.FileJob{step: .Abandon(name)})
+            _: app_upload_step(drops, calls.FileJob{step: .Abandon(name.copy())})
         },
     }
 }
@@ -3161,7 +3161,7 @@ priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest
 
 priv app_blob_served: fn(upload: AppUpload, id: String) -[Net, FS.Read]> HTTPResponse {
     missing: app_json(404, app_error_json("no blob `{id}` is here for this caller"))
-    served: upload.files(calls.FileJob{step: .Serve(id)}) !! return missing
+    served: upload.files(calls.FileJob{step: .Serve(id.copy())}) !! return missing
     if served.status != 200 { return missing }
     ^fields: web_http.headers_set(web_http.headers(), "content-type", served.media)
     fields = web_http.headers_set(fields, "content-disposition", "attachment")
@@ -3440,13 +3440,13 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
 // event's `id`. Empty when the delivery has none, which then runs every time
 // it comes.
 priv app_webhook_delivery: fn(signature: Signature, github: String?, event: Dyn) -> String {
-    if signature == .GitHub { return github ?? "" }
+    if signature == .GitHub { return github.copy() ?? "" }
     if event == {
         .Object(fields) -> {
             loop field in fields {
                 if field.key != "id" { skip }
                 if field.value == {
-                    .Text(id) -> return id
+                    .Text(id) -> return id.copy()
                     .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return ""
                 }
             }
@@ -3478,7 +3478,7 @@ priv AppTraced: struct {
 
 priv app_traced: fn(app: App, pattern: String, method: String) {
     ^guard: app.__state.guard_edit()
-    guard.value.traced.push(AppTraced{pattern: pattern, method: method})
+    guard.value.traced.push(AppTraced{pattern: pattern.copy(), method: method.copy()})
 }
 
 // One `#App.Every` method of a mounted service, waiting for a server to
@@ -3666,7 +3666,7 @@ priv app_trace_install: fn(app: App, settings: AppTraceSettings, epoch_ns: Int) 
             }
         }
     }
-    export: AppTraceExport{settings: settings, rows: rows, epoch_ns: epoch_ns, queue: Shared{AppTraceQueue{spans: [TraceSpan]{}, first: 0, count: 0, dropped: 0, ids: 0}}}
+    export: AppTraceExport{settings: settings.copy(), rows: rows, epoch_ns: epoch_ns, queue: Shared{AppTraceQueue{spans: [TraceSpan]{}, first: 0, count: 0, dropped: 0, ids: 0}}}
     held: export.copy()
     http_server.layer_add(table, fn(next: HTTPHandler) { app_trace_handler(held, next) })
     export
@@ -4073,7 +4073,7 @@ OpenAPIError: struct {
     }
 }
 
-priv openapi_fault: fn(message: String) -> OpenAPIError { OpenAPIError{message: message} }
+priv openapi_fault: fn(message: String) -> OpenAPIError { OpenAPIError{message: message.copy()} }
 
 priv OpenAPIParameter: struct {
     // Index into openapi_locations(): path, query, header, cookie.
@@ -4207,7 +4207,7 @@ priv openapi_pattern: fn(pattern: String) -> OpenAPIPattern OpenAPIError! {
 
 priv openapi_object: fn(value: Dyn) -> [{key: String, value: Dyn}] OpenAPIError! {
     if value == {
-        .Object(members) -> return Ok(members)
+        .Object(members) -> return Ok(members.copy())
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Err(openapi_fault("OpenAPI route contract must be an object"))
     }
 }
@@ -4221,7 +4221,7 @@ priv openapi_is_object: fn(value: Dyn) -> Bool {
 
 priv openapi_member: fn(fields: [{key: String, value: Dyn}], name: String) -> Dyn? {
     loop pair in fields {
-        if pair.key == name { return Val(pair.value) }
+        if pair.key == name { return Val(pair.value.copy()) }
     }
     None
 }
@@ -4587,7 +4587,7 @@ priv openapi_document: fn(inputs: [OpenAPIRoute], title: String, version: String
         ^parameter_keys: [String]{}
         ^declared: [String]{}
         loop parameter in route.parameters {
-            location: openapi_locations()[parameter.location]
+            location: openapi_locations()[parameter.location].copy()
             parameter_key: "{location}:{parameter.name}"
             if parameter_keys.contains(parameter_key) {
                 schema_errors.push("parameter: duplicate {location} parameter `{parameter.name}`")
@@ -4758,7 +4758,7 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     ^fields: web_http.headers()
     if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", sent) }
     ^request: web_http.server_request("POST", "/hooks/{project}", web_http.body_text(body), fields)
-    request.__params = [web_http.Header]{web_http.Header{name: "project", value: project}}
+    request.__params = [web_http.Header]{web_http.Header{name: "project", value: project.copy()}}
     app_webhook_response(hook, request).status
 }
 
@@ -4890,7 +4890,7 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
 // to its assignee, opening the task. The run rolls back, as one that failed.
 priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     call: calls.transactions.begin() ?? panic("the test runs in no call")
-    calls.transactions.deliver(call, calls.CallDelivery{id: key, at: 0})
+    calls.transactions.deliver(call, calls.CallDelivery{id: key.copy(), at: 0})
     loop id in order {
         to: if id == 9 { "acct_ben" } else { "acct_ann" }
         calls.App.__notify(auth.AccountID.from_string(to), "Due today", "Task {id}", "/tasks/{id}")
@@ -5057,7 +5057,7 @@ priv app_session_test: fn(table: HTTPMux, step: String, at: Int, body: String) -
 }
 
 priv app_trace_test_span: fn(name: String) -> TraceSpan {
-    TraceSpan{trace_id: "", span_id: "", parent_span_id: "", name: name, kind: .Server, start_ns: 0, end_ns: 0, attributes: [LogField]{}, status: log.SpanStatus.Unset}
+    TraceSpan{trace_id: "", span_id: "", parent_span_id: "", name: name.copy(), kind: .Server, start_ns: 0, end_ns: 0, attributes: [LogField]{}, status: log.SpanStatus.Unset}
 }
 
 // The names of the spans one take gives, in order.

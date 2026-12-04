@@ -238,7 +238,7 @@ push_web_request: fn<R: RNG>(to: PushSubscription, sender: PushKeyPair, contact:
     headers: [PushHeader]{
         PushHeader{name: "authorization", value: authorization},
         PushHeader{name: "ttl", value: "{PUSH_WEB_TTL_SECONDS}"},
-        PushHeader{name: "topic", value: key},
+        PushHeader{name: "topic", value: key.copy()},
         PushHeader{name: "urgency", value: "normal"},
         PushHeader{name: "content-encoding", value: "aes128gcm"},
         PushHeader{name: "content-type", value: "application/octet-stream"},
@@ -265,10 +265,10 @@ push_apns_request: fn(origin: String, device_token: String, topic: String, provi
         url: "{origin}/3/device/{device_token}",
         headers: [PushHeader]{
             PushHeader{name: "authorization", value: "bearer {provider_token}"},
-            PushHeader{name: "apns-topic", value: topic},
+            PushHeader{name: "apns-topic", value: topic.copy()},
             PushHeader{name: "apns-push-type", value: "alert"},
             PushHeader{name: "apns-priority", value: "10"},
-            PushHeader{name: "apns-collapse-id", value: key},
+            PushHeader{name: "apns-collapse-id", value: key.copy()},
             PushHeader{name: "content-type", value: "application/json"},
         },
         body: "{{\"aps\":{{\"alert\":{alert}}},\"open\":{push_json_text(open)}}}".bytes(),
@@ -287,7 +287,7 @@ push_fcm_token_request: fn<R: RNG>(client_email: String, token_uri: String, now:
     signing_input: "{base64.encode_url("{{\"alg\":\"RS256\",\"typ\":\"JWT\"}}".bytes())}.{base64.encode_url(claims.bytes())}"
     signature: pk.pk_sign(^parsed, .SHA256, hashes.hash(.SHA256, signing_input.bytes()), pk.PK_SIGNATURE_MAX_SIZE, ^rng) !! return Err(push_fail("the assertion's signature failed"))
     body: "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={signing_input}.{base64.encode_url(signature)}"
-    Ok(PushRequest{url: token_uri, headers: [PushHeader]{PushHeader{name: "content-type", value: "application/x-www-form-urlencoded"}}, body: body.bytes()})
+    Ok(PushRequest{url: token_uri.copy(), headers: [PushHeader]{PushHeader{name: "content-type", value: "application/x-www-form-urlencoded"}}, body: body.bytes()})
 }
 
 /// The FCM HTTP v1 request of a notification to the device `device_token`
@@ -404,7 +404,7 @@ PUSH_FCM_ORIGIN: "https://fcm.googleapis.com"
 push_key_text: fn(held: String) -> String {
     text: held.trim()
     if text.starts_with("-----BEGIN") || text.starts_with("{{") { return text.copy() }
-    bytes: base64.decode(text) !! base64.decode_url(text) !! return text.copy()
+    bytes: base64.decode(text.copy()) !! base64.decode_url(text.copy()) !! return text.copy()
     String.from_bytes(bytes) !! text.copy()
 }
 
@@ -563,7 +563,7 @@ push_now: fn() -> Int {
 }
 
 priv push_failed: fn(reason: String) -> PushOutcome {
-    PushOutcome{reason: reason, gone: false}
+    PushOutcome{reason: reason.copy(), gone: false}
 }
 
 // A copy of the services set up, so no request is sent under their lock.
@@ -649,7 +649,7 @@ priv push_post: fn(request: PushRequest) -[Net, Time, Rand, Env.Read, FS.Read, S
     out.__with_body_value(http.body_bytes(request.body.copy())).send()!
 }
 
-priv push_fail: fn(reason: String) -> PushError { PushError{reason: reason} }
+priv push_fail: fn(reason: String) -> PushError { PushError{reason: reason.copy()} }
 
 // P-256.
 priv push_group: fn() -> ecp.EcpGroup PushError! {

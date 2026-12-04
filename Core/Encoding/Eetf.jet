@@ -56,7 +56,7 @@ Atom: struct {
         if scalar_count(name) > 255 {
             return Err(etf_error(.Limit, 0, "", "an atom has at most 255 characters"))
         }
-        Ok(Atom{name: name})
+        Ok(Atom{name: name.copy()})
     }
 
     /// An Atom encodes as a one-entry object under a private key the ETF writer
@@ -208,7 +208,7 @@ decode: fn<T: Decode>(bytes: [U8], layout: TermLayout{.Map}, strings: StringEnco
 /// (encode("hi", strings: .UTF8ByteList) !! [U8]{}) == [U8]{131, 107, 0, 2, 104, 105} // => true
 /// ```
 encode: fn<T: Encode>(value: T, layout: TermLayout{.Map}, strings: StringEncoding{.UTF8Binary}, byte_arrays: ByteEncoding{.Binary}, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
-    ^writer: TermWriter{out: [U8]{U8{131}}, layout: layout, strings: strings, byte_arrays: byte_arrays, limits: limits}
+    ^writer: TermWriter{out: [U8]{U8{131}}, layout: layout, strings: strings, byte_arrays: byte_arrays, limits: limits.copy()}
     writer.term(value.encode(), "$", 1) !! return Err(err)
     if limits.max_total_bytes == Val(total) && writer.out.len() > total {
         return Err(etf_error(.Limit, 0, "", "max_total_bytes {total} exceeded by the ETF output"))
@@ -217,7 +217,7 @@ encode: fn<T: Encode>(value: T, layout: TermLayout{.Map}, strings: StringEncodin
 }
 
 priv etf_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
-    EncodingError{format: .ETF, kind: kind, byte_offset: offset, line: None, column: None, path: path, reason: reason, cause: None}
+    EncodingError{format: .ETF, kind: kind, byte_offset: offset, line: None, column: None, path: path.copy(), reason: reason.copy(), cause: None}
 }
 
 priv u32_at: fn(bytes: [U8], at: Int) -> Int {
@@ -262,14 +262,14 @@ priv read: fn(bytes: [U8], view: Bool, layout: TermLayout, strings: StringEncodi
         if inflated.len() != size {
             return Err(etf_error(.Syntax, 2, "$", "the compressed term declares {size} inflated bytes but inflates to {inflated.len()}"))
         }
-        ^reader: TermReader{bytes: inflated, at: 0, compressed_at: 1, limits: limits, view: view, layout: layout, strings: strings}
+        ^reader: TermReader{bytes: inflated, at: 0, compressed_at: 1, limits: limits.copy(), view: view, layout: layout, strings: strings}
         tree: reader.term("$", 1) !! return Err(err)
         if reader.at != reader.bytes.len() {
             return Err(reader.fail(.Syntax, "$", "trailing bytes after the compressed term"))
         }
         return Ok(tree)
     }
-    ^reader: TermReader{bytes: bytes, at: 1, compressed_at: -1, limits: limits, view: view, layout: layout, strings: strings}
+    ^reader: TermReader{bytes: bytes.copy(), at: 1, compressed_at: -1, limits: limits.copy(), view: view, layout: layout, strings: strings}
     tree: reader.term("$", 1) !! return Err(err)
     if reader.at != reader.bytes.len() {
         return Err(reader.fail(.Syntax, "", "trailing bytes after the term"))

@@ -109,18 +109,18 @@ WebTable: struct<T> {
 // key function is given.
 new: fn<T>(name: String, rows: [T]) -> WebTable<T> {
     ^keyed: [WebTableRow<T>]{}
-    loop i in 0..<rows.len() { keyed.push(WebTableRow<T>{key: "{i}", value: rows[i]}) }
-    WebTable<T>{name: name, columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
+    loop i in 0..<rows.len() { keyed.push(WebTableRow<T>{key: "{i}", value: rows[i].copy()}) }
+    WebTable<T>{name: name.copy(), columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
 }
 
 new_keyed: fn<T, E>(name: String, rows: [T], key_fn: fn(T) -> String E!) -> WebTable<T> E! {
     ^keyed: [WebTableRow<T>]{}
-    loop row in rows { keyed.push(WebTableRow<T>{key: key_fn(row)!, value: row}) }
-    WebTable<T>{name: name, columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
+    loop row in rows { keyed.push(WebTableRow<T>{key: key_fn(row)!, value: row.copy()}) }
+    WebTable<T>{name: name.copy(), columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
 }
 
 column: fn<T>(#ColumnOf name: String, label: String, project: ^^fn(T) -> String) -> WebTableColumn<T> {
-    WebTableColumn<T>{name: name, label: label, project: project.move()}
+    WebTableColumn<T>{name: name.copy(), label: label.copy(), project: project.move()}
 }
 
 // A table holds its columns' projection functions, which Jet cannot
@@ -133,7 +133,7 @@ with_server_page: fn<T>(table: ^WebTable<T>, fetch: ^^fn(WebTableState) -> WebTa
     table.state.page_mode = WebTablePageMode.Server
 }
 
-state: fn<T>(table: WebTable<T>) -> WebTableState { table.state }
+state: fn<T>(table: WebTable<T>) -> WebTableState { table.state.copy() }
 
 facts: fn<T>(table: WebTable<T>) -> String {
     "{{\"rows\":{table.rows.len()},\"page\":{table.state.page_index},\"page_size\":{table.state.page_size}}}"
@@ -141,7 +141,7 @@ facts: fn<T>(table: WebTable<T>) -> String {
 
 keys: fn<T>(table: WebTable<T>) -> [String] WebTableError! {
     ^out: [String]{}
-    loop row in table.rows { out.push(row.key) }
+    loop row in table.rows { out.push(row.key.copy()) }
     Ok(out)
 }
 
@@ -173,8 +173,8 @@ page_state: fn<T>(table: WebTable<T>) -> WebTablePage<T> WebTableError! {
     ^visible: [T]{}
     ^keys: [String]{}
     loop i in start..<finish {
-        visible.push(rows[i].value)
-        keys.push(rows[i].key)
+        visible.push(rows[i].value.copy())
+        keys.push(rows[i].key.copy())
     }
     Ok(WebTablePage<T>{rows: visible, row_keys: keys, page_index: table.state.page_index, page_size: table.state.page_size, total_rows: rows.len(), page_count: (rows.len() + table.state.page_size - 1) /% table.state.page_size})
 }
@@ -191,8 +191,8 @@ sort: fn<T, E>(rows: [T], descending: Bool, key_fn: fn(T) -> String E!) -> [T] E
             if descending { swap = a < b }
             if swap {
                 tmp: out[j]
-                out[j] = out[j + 1]
-                out[j + 1] = tmp
+                out[j] = out[j + 1].copy()
+                out[j + 1] = tmp.copy()
             }
         }
     }
@@ -218,19 +218,19 @@ page: fn<T>(rows: [T], index: Int, size: Int) -> WebTablePage<T> WebTableError! 
     ^out: [T]{}
     ^keys: [String]{}
     loop i in start..<finish {
-        out.push(rows[i])
+        out.push(rows[i].copy())
         keys.push("{i}")
     }
     Ok(WebTablePage<T>{rows: out, row_keys: keys, page_index: index, page_size: size, total_rows: rows.len(), page_count: (rows.len() + size - 1) /% size})
 }
 
 sort_by: fn<T>(table: ^WebTable<T>, name: String, direction: WebTableSortDirection) {
-    table.state.sort = WebTableSort{column: name, descending: direction == WebTableSortDirection.Descending}
+    table.state.sort = WebTableSort{column: name.copy(), descending: direction == WebTableSortDirection.Descending}
     table.state.page_index = 0
 }
 
 filter_by: fn<T>(table: ^WebTable<T>, name: String, value: String) {
-    table.state.filter = WebTableFilter{column: name, value: value}
+    table.state.filter = WebTableFilter{column: name.copy(), value: value.copy()}
     table.state.page_index = 0
 }
 
@@ -243,7 +243,7 @@ paginate: fn<T>(table: ^WebTable<T>, index: Int, size: Int) {
 set_rows: fn<T>(table: ^WebTable<T>, rows: [T]) WebTableError! {
     if rows.len() > C_MAX_TABLE_ROWS { return Err(WebTableError.Invalid) }
     ^keyed: [WebTableRow<T>]{}
-    loop i in 0..<rows.len() { keyed.push(WebTableRow<T>{key: "{i}", value: rows[i]}) }
+    loop i in 0..<rows.len() { keyed.push(WebTableRow<T>{key: "{i}", value: rows[i].copy()}) }
     table.rows = keyed
     table.state.page_index = 0
     table.state.selected = [String]{}
@@ -271,19 +271,19 @@ toggle_selection: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
 
 focus: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
     if !has_key<T>(table.rows, key) { return Err(WebTableError.NotFound) }
-    table.state.focus = key
+    table.state.focus = key.copy()
 }
 
 clear_focus: fn<T>(table: ^WebTable<T>) { table.state.focus = "" }
 
 focused_key: fn<T>(table: WebTable<T>) -> String? {
     if table.state.focus.len() == 0 { return None }
-    Val(table.state.focus)
+    Val(table.state.focus.copy())
 }
 
 clear_selection: fn<T>(table: ^WebTable<T>) { table.state.selected = [String]{} }
 
-selected_keys: fn<T>(table: WebTable<T>) -> [String] { table.state.selected }
+selected_keys: fn<T>(table: WebTable<T>) -> [String] { table.state.selected.copy() }
 
 selected_rows: fn<T>(table: WebTable<T>) -> [WebTableRow<T>] WebTableError! {
     ^out: [WebTableRow<T>]{}
@@ -308,14 +308,14 @@ insert_row: fn<T>(table: ^WebTable<T>, row: T) -> String WebTableError! {
         if !has_key<T>(table.rows, key) { break }
         key = "{table.rows.len() + 1}"
     }
-    table.rows.push(WebTableRow<T>{key: key, value: row})
+    table.rows.push(WebTableRow<T>{key: key.copy(), value: row.copy()})
     Ok(key)
 }
 
 replace_row: fn<T>(table: ^WebTable<T>, key: String, row: T) WebTableError! {
     loop i in 0..<table.rows.len() {
         if table.rows[i].key == key {
-            table.rows[i] = WebTableRow<T>{key: key, value: row}
+            table.rows[i] = WebTableRow<T>{key: key.copy(), value: row.copy()}
             return Ok()
         }
     }
@@ -337,10 +337,10 @@ remove_row: fn<T>(table: ^WebTable<T>, key: String) -> T WebTableError! {
     if table.rows.len() == 0 { return Err(WebTableError.NotFound) }
     ^remaining: [WebTableRow<T>]{}
     ^found: false
-    ^removed: table.rows[0].value
+    ^removed: table.rows[0].value.copy()
     loop row in table.rows {
         if row.key == key {
-            removed = row.value
+            removed = row.value.copy()
             found = true
         } else { remaining.push(row.copy()) }
     }
@@ -399,7 +399,7 @@ visible_rows: fn<T>(table: WebTable<T>, plan: WebVirtualPlan) -> [WebTableRow<T>
     if end - start > C_MAX_TABLE_PAGE_SIZE { end = start + C_MAX_TABLE_PAGE_SIZE }
     if end > projected.len() { end = projected.len() }
     ^out: [WebTableRow<T>]{}
-    loop i in start..<end { out.push(projected[i]) }
+    loop i in start..<end { out.push(projected[i].copy()) }
     Ok(out)
 }
 
@@ -422,8 +422,8 @@ priv projected_rows: fn<T>(table: WebTable<T>) -> [WebTableRow<T>] {
                 if table.state.sort.descending { swap = left < right }
                 if swap {
                     temp: rows[j]
-                    rows[j] = rows[j + 1]
-                    rows[j + 1] = temp
+                    rows[j] = rows[j + 1].copy()
+                    rows[j + 1] = temp.copy()
                 }
             }
         }
