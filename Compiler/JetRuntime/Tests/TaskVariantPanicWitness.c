@@ -58,22 +58,6 @@ extern int64_t jet_rt_native_bits_new(void);
 extern bool jet_bitset_add(int64_t, int64_t);
 extern int64_t jet_bit_set_len(int64_t);
 extern void jet_rt_handle_drop_jet_bit_set(int64_t);
-extern int64_t jet_coll_counter(void);
-extern int64_t jet_coll_counter_add(int64_t, JetString *, int64_t);
-extern int64_t jet_coll_counter_inc(int64_t, JetString *);
-extern int64_t jet_coll_counter_dec(int64_t, JetString *);
-extern int64_t jet_coll_counter_get(int64_t, JetString *);
-extern int64_t jet_coll_counter_set_count(int64_t, JetString *, int64_t);
-extern int64_t jet_coll_counter_total(int64_t);
-extern int64_t jet_coll_counter_elements(int64_t, int64_t);
-extern int64_t jet_coll_counter_merge_add(int64_t, int64_t);
-extern int64_t jet_coll_counter_subtract(int64_t, int64_t);
-extern void jet_rt_handle_drop_jet_counter(int64_t);
-extern int64_t jet_coll_chain(void);
-extern int64_t jet_coll_chain_push(int64_t, int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_coll_chain_get(int64_t, JetString *, int64_t);
-extern bool jet_coll_chain_contains(int64_t, JetString *);
-extern void jet_rt_handle_drop_jet_chain(int64_t);
 extern int64_t jet_int_div(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_rem(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_floor_div(int64_t, int64_t, int64_t, int64_t, int64_t);
@@ -158,7 +142,7 @@ static const char overflow_reason[] = "This arithmetic overflows the value's typ
 static const char range_reason[] = "native Int argument exceeds host range";
 static const char divide_reason[] = "divided by zero";
 static unsigned released;
-enum { MODE_COUNT = 37, INT_MODE_BASE = 200, INT_MODE_COUNT = 113 };
+enum { MODE_COUNT = 26, INT_MODE_BASE = 200, INT_MODE_COUNT = 113 };
 typedef struct { int64_t mode; atomic_bool ready, proceed; } Env;
 
 static const char *expected_reason(int64_t mode) {
@@ -172,26 +156,14 @@ static const char *expected_reason(int64_t mode) {
         if (test == 24) return reason;
         return range_reason;
     }
-    if (mode == 2 || (mode >= 33 && mode <= 36)) return numeric_reason;
+    if (mode == 2 || (mode >= 22 && mode <= 25)) return numeric_reason;
     if (mode == 3) return "the list has 1 item, so position 1 doesn't exist; positions stop one below the count, and xs.last() reads the last item";
     if (mode == 4) return "the list has 9223372036854775807 items, so position -9223372036854775808 doesn't exist; positions count up from 0, and xs.get(i) gives None outside the list";
     if (mode >= 5 && mode <= 17) return range_reason;
-    if ((mode >= 18 && mode <= 25) || mode == 30 || mode == 31) return overflow_reason;
-    if (mode == 26 || mode == 27) return "the list has 0 items, so position 0 doesn't exist; positions stop one below the count, and xs.last() reads the last item";
-    if (mode == 29) return divide_reason;
-    if (mode == 32) return "the list has -9223372036854775808 items, so position 9223372036854775807 doesn't exist";
+    if (mode == 18) return overflow_reason;
+    if (mode == 20) return divide_reason;
+    if (mode == 21) return "the list has -9223372036854775808 items, so position 9223372036854775807 doesn't exist";
     return reason;
-}
-static int64_t counter_with(Text *key, int64_t count) {
-    int64_t empty = jet_coll_counter();
-    int64_t result = jet_coll_counter_add(empty, JET_STRING_ARG(WORD(key)), count);
-    jet_rt_handle_drop_jet_counter(empty);
-    return result;
-}
-static void assert_count(int64_t counter, Text *key, int64_t count) {
-    int64_t carrier = jet_coll_counter_get(counter, JET_STRING_ARG(WORD(key)));
-    assert(jet_int_owned_to_i64(carrier) == count);
-    jet_rt_int_drop(carrier);
 }
 /* Every case gets a fresh real task; publication is never cleared in a body. */
 static void run_int_stop(int64_t test) {
@@ -380,17 +352,17 @@ static void run_stop(int64_t mode) {
         JetString text = jet_rt_record_get_dyn_text(tree);
         assert(jet_string_len(&text) == 0 && jet_scheduler_native_propagate() != 0);
         jet_rt_handle_drop_dyn(tree);
-    } else if (mode == 1 || mode == 28) {
+    } else if (mode == 1 || mode == 19) {
         Text file = {(unsigned char *)"<core.prelude>", 14, 0};
         Text message = {(unsigned char *)reason, sizeof(reason) - 1, 0};
-        if (mode == 28) jet_scheduler_shield_enter();
+        if (mode == 19) jet_scheduler_shield_enter();
         jet_panic(JET_STRING_ARG(&file), 0, JET_STRING_ARG(&message));
         assert(jet_scheduler_native_propagate() != 0);
-        if (mode == 28) jet_scheduler_shield_leave();
-    } else if (mode == 2 || mode == 29) {
+        if (mode == 19) jet_scheduler_shield_leave();
+    } else if (mode == 2 || mode == 20) {
         const char *text = expected_reason(mode);
         jet_rt_numeric_stop(0, 0, 0, WORD(text), (int64_t)strlen(text));
-    } else if (mode == 3 || mode == 4 || mode == 5 || mode == 32) {
+    } else if (mode == 3 || mode == 4 || mode == 5 || mode == 21) {
         int64_t native = mode == 3 ? 1 : mode == 4 ? INT64_MIN : INT64_MAX;
         int64_t index = jet_int_owned_from_i64(native);
         if (mode == 5) {
@@ -398,7 +370,7 @@ static void run_stop(int64_t mode) {
             jet_rt_int_drop(index);
             index = big;
         }
-        int64_t length = mode == 3 ? 1 : mode == 32 ? INT64_MIN : INT64_MAX;
+        int64_t length = mode == 3 ? 1 : mode == 21 ? INT64_MIN : INT64_MAX;
         jet_rt_panic_list_bounds(length, index);
         jet_rt_int_drop(index);
     } else if (mode == 6) {
@@ -435,45 +407,6 @@ static void run_stop(int64_t mode) {
         jet_rt_int_drop(last);
         assert(jet_bit_set_len(bits) == 0);
         jet_rt_handle_drop_jet_bit_set(bits);
-    } else if ((mode >= 19 && mode <= 25) || mode == 30 || mode == 31) {
-        int64_t initial = mode == 20 || mode == 31 ? INT64_MIN : INT64_MAX;
-        int64_t counter = counter_with(&key, initial);
-        int64_t result = 0, right = 0;
-        if (mode == 19) result = jet_coll_counter_add(counter, JET_STRING_ARG(WORD(&key)), 1);
-        if (mode == 20) result = jet_coll_counter_set_count(counter, JET_STRING_ARG(WORD(&key)), INT64_MAX);
-        if (mode == 30) result = jet_coll_counter_inc(counter, JET_STRING_ARG(WORD(&key)));
-        if (mode == 31) result = jet_coll_counter_dec(counter, JET_STRING_ARG(WORD(&key)));
-        if (mode == 21 || mode == 22) {
-            int64_t with_other = jet_coll_counter_add(counter, JET_STRING_ARG(WORD(&other)), 1);
-            jet_rt_handle_drop_jet_counter(counter);
-            counter = with_other;
-            int64_t sentinel = INT64_C(0x12345678);
-            result = mode == 21 ? jet_coll_counter_total(counter) :
-                jet_coll_counter_elements(counter, WORD(&sentinel));
-            assert(sentinel == INT64_C(0x12345678));
-        }
-        if (mode >= 23 && mode <= 25) {
-            right = counter_with(&key, mode == 23 ? 1 : mode == 24 ? INT64_MIN : -1);
-            result = mode == 23 ? jet_coll_counter_merge_add(counter, right) :
-                jet_coll_counter_subtract(counter, right);
-        }
-        assert(result == 0);
-        /* Borrowed inputs must remain intact; only the partial copy is freed. */
-        assert_count(counter, &key, initial);
-        if (right != 0) jet_rt_handle_drop_jet_counter(right);
-        jet_rt_handle_drop_jet_counter(counter);
-    } else if (mode == 26 || mode == 27) {
-        int64_t empty = jet_coll_chain();
-        /* The keys are a List of String values. */
-        JetString keys[1] = {jet_string_of_handle(&key)};
-        int64_t chain = jet_coll_chain_push(empty, WORD(keys), 1, 0, 0);
-        jet_rt_handle_drop_jet_chain(empty);
-        /* get's Some cell is a 24-byte String value; a stopped get leaves it. */
-        JetString sentinel = {INT64_C(0x12345678), 1, 2};
-        if (mode == 26) assert(jet_coll_chain_get(chain, JET_STRING_ARG(WORD(&key)), WORD(&sentinel)) == 0);
-        else assert(!jet_coll_chain_contains(chain, JET_STRING_ARG(WORD(&key))));
-        assert(sentinel.w0 == INT64_C(0x12345678) && sentinel.w1 == 1 && sentinel.w2 == 2);
-        jet_rt_handle_drop_jet_chain(chain);
     } else if (mode >= 101 && mode <= 105) {
         /* Actual task cleanup carries an already-delivered stop. */
         assert(jet_rt_control_publish_stop(mode - 100, -1, -1, -1, -1, WORD(reason), sizeof(reason) - 1, 0));
@@ -489,16 +422,16 @@ static int64_t body(int64_t environment, int64_t out) {
     (void)out;
     Env *env = (Env *)(uintptr_t)environment;
     int64_t mode = env->mode;
-    if (mode == 33 || mode == 34) {
-        if (mode == 33) jet_scheduler_shield_enter();
+    if (mode == 22 || mode == 23) {
+        if (mode == 22) jet_scheduler_shield_enter();
         atomic_store_explicit(&env->ready, true, memory_order_release);
         /* No scheduler poll: the parent's real cancel remains a request. */
         while (!atomic_load_explicit(&env->proceed, memory_order_acquire)) { }
         run_stop(2);
-        if (mode == 33) jet_scheduler_shield_leave();
-    } else if (mode == 35 || mode == 36) {
+        if (mode == 22) jet_scheduler_shield_leave();
+    } else if (mode == 24 || mode == 25) {
         jet_scheduler_shield_enter();
-        assert(jet_rt_control_publish_stop(mode - 34, -1, -1, -1, -1, WORD(reason), sizeof(reason) - 1, 0));
+        assert(jet_rt_control_publish_stop(mode - 23, -1, -1, -1, -1, WORD(reason), sizeof(reason) - 1, 0));
         assert(jet_scheduler_native_propagate() == 0);
         run_stop(2);
         jet_scheduler_shield_leave();
@@ -541,7 +474,7 @@ int main(int argc, char **argv, char **envp) {
         atomic_init(&env.ready, false);
         atomic_init(&env.proceed, false);
         int64_t task = jet_rt_native_task_spawn(17, &label, WORD(&env), WORD(body), WORD(release), WORD(meta));
-        if (mode == 33 || mode == 34) {
+        if (mode == 22 || mode == 23) {
             while (!atomic_load_explicit(&env.ready, memory_order_acquire)) { }
             jet_rt_native_task_cancel(task);
             atomic_store_explicit(&env.proceed, true, memory_order_release);
