@@ -421,20 +421,21 @@ sema_copy_named_is_core: fn(name: String) -> Bool {
     core_type_modules(name).len() > 0
 }
 
-// A scalar whose copy is its move: the copy writes the same bits and owes no
-// clone, drop, reference count or allocation. `Int` is not one: it may box,
-// so its copy clones (`Int(lo..hi)` likewise, through its base). A raw `Ptr`
-// copies the address; `Unit` and `Never` hold nothing; `IOOperation` is a
-// payload-free runtime enum, one word.
+// A scalar kept without a written copy: the copy writes the same bits and
+// owes no clone, drop or allocation. `Int` is one: an inline Int is its bits,
+// and a heap Int is the one counted value, whose reuse counts its shared
+// limbs instead of copying them (`Int(lo..hi)` likewise, through its base).
+// A raw `Ptr` copies the address; `Unit` and `Never` hold nothing;
+// `IOOperation` is a payload-free runtime enum, one word.
 sema_copy_copyable_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, ty) == {
-        .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never -> true
+        .Int | .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never -> true
         .Quantity(base, _) -> sema_copy_copyable_scalar(type_table, type_delta, base)
         .InlineRange(base, _, _) -> sema_copy_copyable_scalar(type_table, type_delta, base)
         .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) { false } else { sema_copy_copyable_scalar(type_table, type_delta, inner) }
         .Apply(name, args) -> name == "Ptr" && args.len() == 1
         .Named(name) -> name == "Unit" || name == "IOOperation"
-        .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
+        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
     }
 }
 
