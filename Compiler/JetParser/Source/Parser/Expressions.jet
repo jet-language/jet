@@ -202,6 +202,8 @@ use {
     ]
 }
 
+// The deepest expression nesting the parser reads, one level per expression
+// form; sema enforces the same limit over every source form.
 MAX_EXPRESSION_DEPTH: 256
 
 ParsedExpr: struct {
@@ -329,15 +331,15 @@ parser_parse_expression_dispatch_atom: fn(state: ^JetParserState, depth: Int) ->
 // blocks and string holes start a depth of their own.
 parser_parse_expression_restricted: fn(state: ^JetParserState, minimum: Int, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
     if minimum > 1 || stop_before_comparison {
-        return parser_parse_operators(^state, minimum, depth, allow_struct_lit, stop_before_comparison)
+        return parser_parse_operators(^state, minimum, allow_struct_lit, stop_before_comparison)
     }
     level: parser_token_depth(^state, state.position)
     owners: state.pipe_owner_depths.len()
     if owners > 0 && state.pipe_owner_depths[owners - 1] == level {
-        return parser_parse_operators(^state, minimum, depth, allow_struct_lit, stop_before_comparison)
+        return parser_parse_operators(^state, minimum, allow_struct_lit, stop_before_comparison)
     }
     state.pipe_owner_depths.push(level)
-    ^left: parser_parse_operators(^state, minimum, depth, allow_struct_lit, stop_before_comparison)
+    ^left: parser_parse_operators(^state, minimum, allow_struct_lit, stop_before_comparison)
     if parser_current_kind(^state) == TOKEN_PIPE_GT {
         left = parser_parse_pipe(^state, left, depth + 1, allow_struct_lit)
     }
@@ -459,14 +461,23 @@ parser_pipe_value_touches: fn(kind: Int) -> Bool {
     kind == TOKEN_LT || kind == TOKEN_GT || kind == TOKEN_LE || kind == TOKEN_GE || kind == TOKEN_SHL || kind == TOKEN_SHR || kind == TOKEN_COMPARE || kind == TOKEN_LT_GT
 }
 
-parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
-    if depth > MAX_EXPRESSION_DEPTH {
+// One expression level. Past the shared source nesting limit this reports
+// E1403 and reads nothing beneath it. `depth` bounds the helper recursion
+// inside one level (a type, a pattern), so each level starts it again.
+parser_parse_operators: fn(state: ^JetParserState, minimum: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
+    if state.expression_levels >= MAX_EXPRESSION_DEPTH {
         span: parser_current(^state).span
-        parser_add_fatal_code(^state, "E1403", span, "this expression is nested too deeply", "recursive expression parsing is bounded against adversarial nesting", "reduce the nesting depth")
+        parser_add_fatal_code(^state, "E1403", span, "this code nests {state.expression_levels + 1} levels deep; the limit is {MAX_EXPRESSION_DEPTH}", "each nested source form needs one compiler checking frame, and the parser and sema enforce the same published limit", "pull inner parts out into named bindings or helper functions")
         unit_id: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], span, unit_id), span: span}
     }
+    state.expression_levels += 1
+    parsed: parser_parse_operator_level(^state, minimum, 0, allow_struct_lit, stop_before_comparison)
+    state.expression_levels -= 1
+    parsed
+}
 
+parser_parse_operator_level: fn(state: ^JetParserState, minimum: Int, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
     // `^` and `^^` open a call mark on a receiver
     // (parser_parse_receiver_mark).
     ^left: if {
@@ -483,7 +494,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
         if operator == TOKEN_LT_GT {
             stray: parser_bump(^state)
             parser_add_error(^state, stray.span, "something unexpected appeared after this value, found `<>`", "after a value, an expression continues only with an operator: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `&&`, `||`, `??`, `!!` or `|>`", "write the operator you mean, such as `!=` for not equal")
-            ^_: parser_parse_operators(^state, minimum, depth + 1, allow_struct_lit, stop_before_comparison)
+            ^_: parser_parse_operators(^state, minimum, allow_struct_lit, stop_before_comparison)
             break
         }
         // `~=` updates by exclusive-or, so in an `if` or `loop` header it is
@@ -1660,6 +1671,7 @@ parser_parse_interpolation: fn(state: ^JetParserState, part: StringPart, depth: 
         statement_start: -1,
         allow_environment_reads: state.allow_environment_reads,
         derive_template_depth: state.derive_template_depth,
+        expression_levels: state.expression_levels,
         // A hole inside a pipe step reads that step's `<>`.
         pipe_step_names: state.pipe_step_names.copy(),
         pipe_step_reads: state.pipe_step_reads.copy(),
