@@ -1,6 +1,7 @@
 // XML's public boundary. Tree/event/lexical policy lives in one private Core
 // engine reused from origin/port/compiler@3aab69fde; every tier calls this API.
 use {
+    core: core
     core.encoding.[Dyn, EncodingCause, EncodingError, EncodingErrorKind, EncodingLimits, Format, FormatError]
     core.prelude.[min, max]
     mem: core.mem
@@ -11,6 +12,15 @@ use {
     core.prelude.[Transient]
 }
 
+/// An XML parse, render or lookup failure: its reason kind, where it
+/// happened when known, the node path, and the detail.
+///
+/// ```jet
+/// error: XMLError{kind: .MismatchedTag, byte_offset: None, line: Val(1), column: Val(7), path: "/r", reason: "expected </r>"}
+/// "{error}" // => Invalid XML data.
+/// "{error:Debug}" // => xml error [MismatchedTag] at 1:7 (/r): expected </r>
+/// parse("<r></x>") == .Err(_) // => true
+/// ```
 #Error
 XMLError: struct {
     kind: XMLReason,
@@ -21,6 +31,12 @@ XMLError: struct {
     reason: String,
 
     impl Display {
+        /// One fixed sentence per kind group.
+        ///
+        /// ```jet
+        /// XMLError{kind: .Limit, byte_offset: None, line: None, column: None, path: "", reason: ""}.display() // => XML input exceeded size or depth limit.
+        /// XMLError{kind: .Entity, byte_offset: None, line: None, column: None, path: "", reason: ""}.display() // => Invalid XML data.
+        /// ```
         display: fn(self) -> String {
             if self.kind == {
                 .InvalidEncoding -> "Invalid XML text encoding."
@@ -32,6 +48,12 @@ XMLError: struct {
     }
 
     impl Debug {
+        /// The kind, the line and column (else the byte offset), the path
+        /// when set, and the reason.
+        ///
+        /// ```jet
+        /// XMLError{kind: .Shape, byte_offset: Val(4), line: None, column: None, path: "", reason: "no root"}.debug() // => xml error [Shape] at byte 4: no root
+        /// ```
         debug: fn(self) -> String {
             ^loc: ""
             if self.line == .Val(ln) && self.column == .Val(col) {
@@ -46,6 +68,9 @@ XMLError: struct {
 
     // The same document fails the same way, and a limit is a resource stop.
     impl Transient {
+        /// ```jet
+        /// XMLError{kind: .Limit, byte_offset: None, line: None, column: None, path: "", reason: ""}.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self.kind == {
                 .InvalidEncoding | .Malformed | .MismatchedTag | .InvalidName | .Namespace | .DuplicateAttribute | .Entity | .EntityCycle | .Limit | .Canonicalization | .Shape | .Unsupported -> false
@@ -85,6 +110,14 @@ XMLLimits: struct {
     max_entity_depth: Int,
     max_entity_replacement_bytes: Int,
 
+    /// The default document bounds: depth 256, a million nodes, 1024
+    /// attributes per element, 16 MiB of text, 32 levels of entity nesting.
+    ///
+    /// ```jet
+    /// limits: XMLLimits.safe()
+    /// limits.max_depth // => 256
+    /// limits.max_entity_depth // => 32
+    /// ```
     safe: fn() -> XMLLimits {
         XMLLimits{
             max_depth: 256,
@@ -109,6 +142,13 @@ XMLParseOptions: struct {
     entities: XMLEntityPolicy,
     limits: XMLLimits,
 
+    /// Entity references preserved as written, under `XMLLimits.safe()`.
+    ///
+    /// ```jet
+    /// options: XMLParseOptions.safe()
+    /// options.entities == .Preserve // => true
+    /// options.limits.max_nodes // => 1000000
+    /// ```
     safe: fn() -> XMLParseOptions {
         XMLParseOptions{entities: .Preserve, limits: XMLLimits.safe()}
     }
@@ -130,6 +170,12 @@ XMLRenderOptions: struct {
     encoding: XMLEncoding,
     lexical: XMLLexicalPolicy,
 
+    /// UTF-8 output that keeps valid source lexical forms.
+    ///
+    /// ```jet
+    /// options: XMLRenderOptions.safe()
+    /// options.encoding == .UTF8 && options.lexical == .PreserveValid // => true
+    /// ```
     safe: fn() -> XMLRenderOptions {
         XMLRenderOptions{encoding: .UTF8, lexical: .PreserveValid}
     }
@@ -145,10 +191,23 @@ XMLCanonical: struct {
     comments: Bool,
     inclusive_prefixes: [String],
 
+    /// Inclusive Canonical XML 1.1 without comments.
+    ///
+    /// ```jet
+    /// tree: parse("<r b=\"2\" a=\"1\"><x/><!--c--></r>") !! panic("{err}")
+    /// canonical(tree, XMLCanonical.inclusive11()) !! "" // => <r a="1" b="2"><x></x></r>
+    /// ```
     inclusive11: fn() -> XMLCanonical {
         XMLCanonical{mode: .Inclusive11, comments: false, inclusive_prefixes: [String]{}}
     }
 
+    /// Exclusive Canonical XML 1.0 without comments: only the namespaces an
+    /// element uses are rendered on it.
+    ///
+    /// ```jet
+    /// tree: parse("<r xmlns:u=\"urn:u\"><x/></r>") !! panic("{err}")
+    /// canonical(tree, XMLCanonical.exclusive10()) !! "" // => <r><x></x></r>
+    /// ```
     exclusive10: fn() -> XMLCanonical {
         XMLCanonical{mode: .Exclusive10, comments: false, inclusive_prefixes: [String]{}}
     }
@@ -162,10 +221,26 @@ priv check_xml_syntax: fn(text: String) -> Bool {
     xml_syntax.check_well_formed(text)
 }
 
+/// The document tree of `text` under `options`: entity policy and limits.
+///
+/// ```jet
+/// tree: parse_with("<r><a/></r>", XMLParseOptions.safe()) !! panic("{err}")
+/// to_string(tree) !! "" // => <r><a/></r>
+/// strict: XMLParseOptions{entities: .Reject, limits: XMLLimits.safe()}
+/// parse_with("<!DOCTYPE r [<!ENTITY e \"x\">]><r>&e;</r>", strict) == .Err(_) // => true
+/// ```
 parse_with: fn(text: String, options: XMLParseOptions) -> Dyn XMLError! {
     kernel.parse_document_with(text, kernel.parse_options(options)) !! return Err(kernel.public_error(err))
 }
 
+/// The document tree of encoded bytes: UTF-8 with or without a BOM, or
+/// UTF-16 with its BOM.
+///
+/// ```jet
+/// tree: parse_bytes("<r>ok</r>".bytes()) !! panic("{err}")
+/// to_string(tree) !! "" // => <r>ok</r>
+/// parse_bytes([U8]{60, 255}) == .Err(_) // => true
+/// ```
 parse_bytes: fn(bytes: [U8], options: XMLParseOptions{XMLParseOptions.safe()}) -> Dyn XMLError! {
     kernel.parse_document_bytes_with(bytes, kernel.parse_options(options)) !! return Err(kernel.public_error(err))
 }
@@ -209,22 +284,62 @@ Codec: struct {
     }
 }
 
+/// The encoded bytes of a document tree; `options` picks the encoding and
+/// lexical policy.
+///
+/// ```jet
+/// tree: parse("<r>ok</r>") !! panic("{err}")
+/// (to_bytes(tree) !! [U8]{}) == "<r>ok</r>".bytes() // => true
+/// bom: to_bytes(tree, XMLRenderOptions{encoding: .UTF8BOM, lexical: .PreserveValid}) !! [U8]{}
+/// bom[0] // => 239
+/// ```
 to_bytes: fn(tree: Dyn, options: XMLRenderOptions{XMLRenderOptions.safe()}) -> [U8] XMLError! {
     kernel.render_document_bytes(tree, kernel.render_encoding(options.encoding), kernel.lexical_policy(options.lexical)) !! return Err(kernel.public_error(err))
 }
 
+/// The canonical form of a document tree: sorted attributes, expanded empty
+/// elements, normalized whitespace in tags.
+///
+/// ```jet
+/// tree: parse("<r b=\"2\" a=\"1\"><x/></r>") !! panic("{err}")
+/// canonical(tree, XMLCanonical{mode: .Inclusive11, comments: false, inclusive_prefixes: [String]{}}) !! "" // => <r a="1" b="2"><x></x></r>
+/// ```
 canonical: fn(tree: Dyn, options: XMLCanonical) -> String XMLError! {
     kernel.canonical_document(tree, kernel.canonical_options(options)) !! return Err(kernel.public_error(err))
 }
 
+/// The root element of a document tree.
+///
+/// ```jet
+/// tree: parse("<?xml version=\"1.0\"?><catalog/>") !! panic("{err}")
+/// top: root(tree) !! panic("{err}")
+/// (expanded_name(top) !! panic("{err}")).local // => catalog
+/// ```
 root: fn(tree: Dyn) -> Dyn XMLError! {
     kernel.document_root(tree) !! return Err(kernel.public_error(err))
 }
 
+/// An element's or attribute's name: as written, its prefix, its local part
+/// and its namespace URI.
+///
+/// ```jet
+/// top: root(parse("<u:r xmlns:u=\"urn:u\"/>") !! panic("{err}")) !! panic("{err}")
+/// name: expanded_name(top) !! panic("{err}")
+/// name.raw // => u:r
+/// name.local // => r
+/// name.namespace_uri == Val("urn:u") // => true
+/// ```
 expanded_name: fn(node: Dyn) -> {raw: String, prefix: String?, local: String, namespace_uri: String?} XMLError! {
     kernel.expanded_name_parts(node) !! return Err(kernel.public_error(err))
 }
 
+/// An element's attribute value by name, or None when it has none.
+///
+/// ```jet
+/// top: root(parse("<book id=\"7\"/>") !! panic("{err}")) !! panic("{err}")
+/// (attribute(top, "id") !! None) ?? "missing" // => 7
+/// (attribute(top, "lang") !! None) ?? "missing" // => missing
+/// ```
 attribute: fn(element: Dyn, selector: String) -> String? XMLError! {
     if kernel.lookup_attribute(element, selector) == {
         .Val(value) -> Val(value)
@@ -235,16 +350,39 @@ attribute: fn(element: Dyn, selector: String) -> String? XMLError! {
     }
 }
 
+/// An element's child nodes in document order.
+///
+/// ```jet
+/// top: root(parse("<catalog><book/>text<book/></catalog>") !! panic("{err}")) !! panic("{err}")
+/// children: content(top) !! panic("{err}")
+/// children.len() // => 3
+/// (expanded_name(children[2]) !! panic("{err}")).local // => book
+/// ```
 content: fn(element: Dyn) -> [Dyn] XMLError! {
     kernel.element_content(element) !! return Err(kernel.public_error(err))
 }
 
+/// A typed value from an XML document: the root element's children and
+/// attributes are its fields, `$text` its text.
+///
+/// ```jet
+/// item: decode<Dyn>("<item><id>7</id></item>") !! Dyn.Null
+/// "{item}".starts_with("{{\"id\":\"7\",") // => true
+/// decode<Dyn>("<item>") == .Err(_) // => true
+/// ```
 decode: fn<T: Decode>(text: String, options: XMLParseOptions{XMLParseOptions.safe()}) -> T [FieldError]! {
     document: parse_with(text, options) !! return Err(kernel.field_error(err))
     projected: kernel.project_document_for_decode(document) !! return Err(kernel.field_error(kernel.public_error(err)))
     projected.decode<T>() !! return Err(err)
 }
 
+/// A typed value from an encoded XML document, as `decode` reads text.
+///
+/// ```jet
+/// item: decode_bytes<Dyn>("<item><id>7</id></item>".bytes()) !! Dyn.Null
+/// "{item}".starts_with("{{\"id\":\"7\",") // => true
+/// decode_bytes<Dyn>([U8]{60}) == .Err(_) // => true
+/// ```
 decode_bytes: fn<T: Decode>(bytes: [U8], options: XMLParseOptions{XMLParseOptions.safe()}) -> T [FieldError]! {
     document: parse_bytes(bytes, options) !! return Err(kernel.field_error(err))
     projected: kernel.project_document_for_decode(document) !! return Err(kernel.field_error(kernel.public_error(err)))
@@ -267,6 +405,16 @@ XMLReader: struct<R: Reader> {
         Err(error)
     }
 
+    /// The next event, or None after the last; the first error repeats.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("xml-next")
+    /// core.files.write("{root}/a.xml", "<a>hi</a>") !! panic("{err}")
+    /// input: core.files.open("{root}/a.xml") !! panic("{err}")
+    /// ^events: reader(input) !! panic("{err}")
+    /// first: events.next() !! panic("{err}")
+    /// "{first ?? Dyn.Null}".contains("\"document_start\"") // => true
+    /// ```
     next: fn(^self) -[IO, Time.Wait]> Dyn? EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
         loop {
@@ -349,6 +497,20 @@ XMLReader: struct<R: Reader> {
     }
 }
 
+/// A bounded XML event reader over the consumed byte source `input`.
+///
+/// ```jet
+/// root: core.testing.temp_dir("xml-reader")
+/// core.files.write("{root}/a.xml", "<a>hi</a>") !! panic("{err}")
+/// input: core.files.open("{root}/a.xml") !! panic("{err}")
+/// ^events: reader(input) !! panic("{err}")
+/// ^count: 0
+/// loop {
+///     _: (events.next() !! panic("{err}")) ?? break
+///     count += 1
+/// }
+/// count // => 5
+/// ```
 reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits{EncodingLimits.safe()}, xml: XMLParseOptions{XMLParseOptions.safe()}) -> XMLReader<R> EncodingError! {
     stream.validate_limits(limits) !! {
         ^error: err
@@ -385,6 +547,22 @@ XMLWriter: struct<W: Writer> {
         Err(error)
     }
 
+    /// Render `event` and write its bytes to the sink.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("xml-write")
+    /// core.files.write("{root}/a.xml", "<a>hi</a>") !! panic("{err}")
+    /// input: core.files.open("{root}/a.xml") !! panic("{err}")
+    /// ^events: reader(input) !! panic("{err}")
+    /// out: core.files.create("{root}/b.xml") !! panic("{err}")
+    /// ^sink: writer(out) !! panic("{err}")
+    /// loop {
+    ///     event: (events.next() !! panic("{err}")) ?? break
+    ///     sink.write(event) !! panic("{err}")
+    /// }
+    /// sink.finish() !! panic("{err}")
+    /// core.files.read("{root}/b.xml") !! "" // => <a>hi</a>
+    /// ```
     write: fn(^self, event: Dyn) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
@@ -420,11 +598,33 @@ XMLWriter: struct<W: Writer> {
         self.total = next_total
     }
 
+    /// Push the bytes written so far to the sink.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("xml-flush")
+    /// core.files.write("{root}/a.xml", "<a>hi</a>") !! panic("{err}")
+    /// input: core.files.open("{root}/a.xml") !! panic("{err}")
+    /// ^events: reader(input) !! panic("{err}")
+    /// out: core.files.create("{root}/b.xml") !! panic("{err}")
+    /// ^sink: writer(out) !! panic("{err}")
+    /// sink.write((events.next() !! panic("{err}")) ?? Dyn.Null) !! panic("{err}")
+    /// sink.write((events.next() !! panic("{err}")) ?? Dyn.Null) !! panic("{err}")
+    /// sink.flush() !! panic("{err}")
+    /// core.files.read("{root}/b.xml") !! "" // => <a>
+    /// ```
     flush: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
         self.output.flush() !! return self.fail(io_error(self.total, stream.io_cause(err)))!
     }
 
+    /// Flush and end the output; refused before the document's end event.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("xml-finish")
+    /// out: core.files.create("{root}/b.xml") !! panic("{err}")
+    /// ^sink: writer(out) !! panic("{err}")
+    /// sink.finish() == .Err(_) // => true
+    /// ```
     finish: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
@@ -438,6 +638,22 @@ XMLWriter: struct<W: Writer> {
     }
 }
 
+/// A bounded XML event writer over the consumed byte sink `output`.
+///
+/// ```jet
+/// root: core.testing.temp_dir("xml-writer")
+/// core.files.write("{root}/a.xml", "<a x=\"1\">hi</a>") !! panic("{err}")
+/// input: core.files.open("{root}/a.xml") !! panic("{err}")
+/// ^events: reader(input) !! panic("{err}")
+/// out: core.files.create("{root}/b.xml") !! panic("{err}")
+/// ^sink: writer(out) !! panic("{err}")
+/// loop {
+///     event: (events.next() !! panic("{err}")) ?? break
+///     sink.write(event) !! panic("{err}")
+/// }
+/// sink.finish() !! panic("{err}")
+/// core.files.read("{root}/b.xml") !! "" // => <a x="1">hi</a>
+/// ```
 writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, xml: XMLRenderOptions{XMLRenderOptions.safe()}) -> XMLWriter<W> EncodingError! {
     stream.validate_limits(limits) !! {
         ^error: err

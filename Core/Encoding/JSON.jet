@@ -70,6 +70,12 @@ parse: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn 
 /// Strict JSON → `Dyn`, except that a repeated object name keeps the later
 /// value at the first name's position. Caller `limits` default to
 /// `EncodingLimits.safe()`.
+///
+/// ```jet
+/// tree: parse_allow_duplicates("{{\"a\":1,\"b\":0,\"a\":2}}") !! panic("{err}")
+/// (to_string(tree) !! "") == "{{\"a\":2,\"b\":0}}" // => true
+/// parse("{{\"a\":1,\"a\":2}}") == .Err(_) // => true
+/// ```
 parse_allow_duplicates: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
     parse_json(text, true, limits)!
 }
@@ -77,6 +83,13 @@ parse_allow_duplicates: fn(text: String, limits: EncodingLimits{EncodingLimits.s
 /// Strict JSON → `Dyn`, as `parse`: a string stays `Dyn.Text` even when its
 /// text spells a number or a boolean. Pure (`-[]>`): neither reads the wall
 /// clock nor writes stderr.
+///
+/// ```jet
+/// tree: decode("{{\"port\":\"8080\",\"debug\":true}}") !! panic("{err}")
+/// at<String>(tree, "port") !! "" // => 8080
+/// at<Bool>(tree, "debug") !! false // => true
+/// decode("[1,]") == .Err(_) // => true
+/// ```
 decode: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
     parse_json(text, false, limits)!
 }
@@ -132,18 +145,36 @@ decode: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn
 }
 
 /// Python-compatible spelling for JSON parsing.
+///
+/// ```jet
+/// at<Int>(loads("{{\"n\":3}}") !! panic("{err}"), "n") !! 0 // => 3
+/// loads("nope") == .Err(_) // => true
+/// ```
 loads: fn(text: String) -> Dyn EncodingError! { parse(text)! }
 
 /// Python-compatible file-shaped spelling for JSON parsing.
+///
+/// ```jet
+/// (at<[String]>(load("[\"a\",\"b\"]") !! panic("{err}"), "") !! [String]{}) == [String]{"a", "b"} // => true
+/// ```
 load: fn(text: String) -> Dyn EncodingError! { parse(text)! }
 
 /// Compact JSON text. Object keys keep insertion order.
 to_string: fn<T: Encode>(value: T) -> String EncodingError! { render_json(value.encode(), false)! }
 
 /// Python-compatible spelling for compact JSON serialization.
+///
+/// ```jet
+/// dumps(Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Text("x")})) !! "" // => [1,"x"]
+/// dumps(Dyn.Float(math.NAN)) == .Err(_) // => true
+/// ```
 dumps: fn(value: Dyn) -> String EncodingError! { render_json(value, false)! }
 
 /// Python-compatible file-shaped spelling for JSON serialization.
+///
+/// ```jet
+/// dump(Dyn.Bool(true)) !! "" // => true
+/// ```
 dump: fn(value: Dyn) -> String EncodingError! { render_json(value, false)! }
 
 /// JSON as a `Format`: UTF-8 text, read as `parse` reads it and written
@@ -184,6 +215,11 @@ Codec: struct {
 }
 
 /// Two-space indented JSON text.
+///
+/// ```jet
+/// text: to_string_pretty(Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Int(2)})) !! panic("{err}")
+/// text == "[\n  1,\n  2\n]" // => true
+/// ```
 to_string_pretty: fn<T: Encode>(value: T) -> String EncodingError! {
     render_json(value.encode(), true)!
 }
@@ -193,6 +229,12 @@ to_string_pretty: fn<T: Encode>(value: T) -> String EncodingError! {
 /// spelling, `-0.0` as `0`. Rejects NaN and infinities, an `Int` that binary64
 /// cannot hold exactly, and repeated keys, naming the failing value's JSON
 /// Pointer. Nesting is bounded by `EncodingLimits.safe().max_depth`.
+///
+/// ```jet
+/// tree: parse("{{\"b\": 1.50, \"a\": [true, null]}}") !! panic("{err}")
+/// (canonical(tree) !! "") == "{{\"a\":[true,null],\"b\":1.5}}" // => true
+/// canonical(Dyn.Float(math.INFINITY)) == .Err(_) // => true
+/// ```
 canonical: fn(value: Dyn) -> String EncodingError! {
     ^out: [U8]{}
     ^path: [String]{}
@@ -228,6 +270,16 @@ stringify: fn<T: Encode>(value: T, indent: Int{0}) -> String {
 /// pull engine owns framing, limits and sticky errors; text already in memory
 /// uses `parse` and `events`. A repeated key in one object is a sticky
 /// `Syntax` error.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("json-reader")
+/// core.files.write("{dir}/doc.json", "[\"x\", 7]") !! panic("{err}")
+/// ^source: reader(core.files.open("{dir}/doc.json") !! panic("{err}")) !! panic("{err}")
+/// first: source.next() !! panic("{err}")
+/// second: source.next() !! panic("{err}")
+/// first == .Val(.ArrayStart) // => true
+/// second == .Val(.Text("x")) // => true
+/// ```
 reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits{EncodingLimits.safe()}) -> JSONReader<R> EncodingError! {
     source: stream.json_reader<R>(input, limits, false) !! return Err(err)
     Ok(JSONReader<R>{input: source.move()})
@@ -235,30 +287,127 @@ reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits{EncodingLimits.safe()})
 
 /// The duplicate-permitting reader reports each key occurrence as its own
 /// `Key` event.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("json-reader-dupes")
+/// core.files.write("{dir}/doc.json", "{{\"a\":1,\"a\":2}}") !! panic("{err}")
+/// ^source: reader_allow_duplicates(core.files.open("{dir}/doc.json") !! panic("{err}")) !! panic("{err}")
+/// ^keys: 0
+/// loop {
+///     event: source.next() !! panic("{err}")
+///     if event == .None { break }
+///     if event == .Key(_) { keys += 1 }
+/// }
+/// keys // => 2
+/// ```
 reader_allow_duplicates: fn<R: Reader>(input: ^^R, limits: EncodingLimits{EncodingLimits.safe()}) -> JSONReader<R> EncodingError! {
     source: stream.json_reader<R>(input, limits, true) !! return Err(err)
     Ok(JSONReader<R>{input: source.move()})
 }
 
+/// The events of one JSON document, pulled from a byte source (`reader`).
+///
+/// ```jet
+/// dir: core.testing.temp_dir("json-reader-next")
+/// core.files.write("{dir}/doc.json", "null") !! panic("{err}")
+/// ^source: reader(core.files.open("{dir}/doc.json") !! panic("{err}")) !! panic("{err}")
+/// first: source.next() !! panic("{err}")
+/// last: source.next() !! panic("{err}")
+/// first == .Val(.Null) // => true
+/// last == .None // => true
+/// ```
 JSONReader: struct<R: Reader> {
     input: stream.JSONPull<R>,
 
+    /// The next event, or None once the document has ended.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("json-next")
+    /// core.files.write("{dir}/doc.json", "[]") !! panic("{err}")
+    /// ^source: reader(core.files.open("{dir}/doc.json") !! panic("{err}")) !! panic("{err}")
+    /// open: source.next() !! panic("{err}")
+    /// close: source.next() !! panic("{err}")
+    /// end: source.next() !! panic("{err}")
+    /// open == .Val(.ArrayStart) && close == .Val(.ArrayEnd) && end == .None // => true
+    /// ```
     next: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! { self.input.next()! }
 }
 
 /// Bounded event output to a consumed byte sink: a `files.FileWriter.move()`,
 /// a socket, or any other `Writer`. The source push engine owns framing,
 /// canonicalization, limits and sticky errors.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("json-writer-type")
+/// ^sink: writer(core.files.create("{dir}/out.json") !! panic("{err}")) !! panic("{err}")
+/// sink.write(DataEvent.Text("hi")) !! panic("{err}")
+/// sink.finish() !! panic("{err}")
+/// written: core.files.read("{dir}/out.json") !! ""
+/// written == "\"hi\"" // => true
+/// ```
 JSONWriter: struct<W: Writer> {
     output: stream.JSONPush<W>,
 
+    /// Writes one event; a structural mistake or a limit is a sticky error.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("json-write")
+    /// ^sink: writer(core.files.create("{dir}/out.json") !! panic("{err}")) !! panic("{err}")
+    /// sink.write(DataEvent.ObjectStart) !! panic("{err}")
+    /// sink.write(DataEvent.Key("n")) !! panic("{err}")
+    /// sink.write(DataEvent.Int(1)) !! panic("{err}")
+    /// sink.write(DataEvent.ObjectEnd) !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// written: core.files.read("{dir}/out.json") !! ""
+    /// written == "{{\"n\":1}}" // => true
+    /// ```
     write: fn(^self, event: ^^DataEvent) -[IO]> EncodingError! { self.output.write(event)! }
 
+    /// Pushes buffered bytes to the sink without ending the document.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("json-flush")
+    /// ^sink: writer(core.files.create("{dir}/out.json") !! panic("{err}")) !! panic("{err}")
+    /// sink.write(DataEvent.Bool(false)) !! panic("{err}")
+    /// sink.flush() !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// written: core.files.read("{dir}/out.json") !! ""
+    /// written // => false
+    /// ```
     flush: fn(^self) -[IO]> EncodingError! { self.output.flush()! }
 
+    /// Ends the document; a write after it is an error.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("json-finish")
+    /// ^sink: writer(core.files.create("{dir}/out.json") !! panic("{err}")) !! panic("{err}")
+    /// sink.write(DataEvent.Null) !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// again_failed: if sink.write(DataEvent.Null) == {
+    ///     .Ok(_) -> false
+    ///     .Err(_) -> true
+    /// }
+    /// again_failed // => true
+    /// ```
     finish: fn(^self) -[IO]> EncodingError! { self.output.finish()! }
 }
 
+/// A bounded push writer over a consumed byte sink; `canonical` writes RFC
+/// 8785 canonical JSON.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("json-writer")
+/// ^sink: writer(core.files.create("{dir}/out.json") !! panic("{err}"), canonical: true) !! panic("{err}")
+/// sink.write(DataEvent.ObjectStart) !! panic("{err}")
+/// sink.write(DataEvent.Key("b")) !! panic("{err}")
+/// sink.write(DataEvent.Int(2)) !! panic("{err}")
+/// sink.write(DataEvent.Key("a")) !! panic("{err}")
+/// sink.write(DataEvent.Int(1)) !! panic("{err}")
+/// sink.write(DataEvent.ObjectEnd) !! panic("{err}")
+/// sink.finish() !! panic("{err}")
+/// written: core.files.read("{dir}/out.json") !! ""
+/// written == "{{\"a\":1,\"b\":2}}" // => true
+/// ```
 writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, canonical: Bool{false}) -> JSONWriter<W> EncodingError! {
     output: stream.json_writer<W>(target, limits, canonical) !! return Err(err)
     Ok(JSONWriter<W>{output: output.move()})
@@ -271,6 +420,13 @@ writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}
 /// fails with the pointer prefix through the failing step. The walk borrows
 /// each ancestor; only the selected subtree is returned as an owned value.
 /// A pointer may have at most `EncodingLimits.safe().max_depth` steps.
+///
+/// ```jet
+/// tree: parse("{{\"a\": [10, 20], \"x/y\": 1}}") !! panic("{err}")
+/// dumps(pointer(tree, "/a/1") !! panic("{err}")) !! "" // => 20
+/// dumps(pointer(tree, "/x~1y") !! panic("{err}")) !! "" // => 1
+/// pointer(tree, "/a/9") == .Err(_) // => true
+/// ```
 pointer: fn(tree: Dyn, path: String) -> Dyn EncodingError! {
     segments: pointer_segments(path)!
     if segments.len() > safe_limits().max_depth {
@@ -321,6 +477,12 @@ priv at_path: fn(path: String, inner: String) -> String {
 
 /// RFC 6902 JSON Patch under `EncodingLimits.safe()`.
 /// See `patch_with_limits`.
+///
+/// ```jet
+/// doc: parse("{{\"a\": 1}}") !! panic("{err}")
+/// ops: parse("[{{\"op\": \"add\", \"path\": \"/b\", \"value\": 2}}, {{\"op\": \"remove\", \"path\": \"/a\"}}]") !! panic("{err}")
+/// (dumps(patch(doc, ops) !! panic("{err}")) !! "") == "{{\"b\":2}}" // => true
+/// ```
 patch: fn(doc: Dyn, ops: Dyn) -> Dyn EncodingError! { patch_with_limits(doc, ops, safe_limits())! }
 
 /// Apply an RFC 6902 operation array (`add`, `remove`, `replace`, `move`,
@@ -333,6 +495,14 @@ patch: fn(doc: Dyn, ops: Dyn) -> Dyn EncodingError! { patch_with_limits(doc, ops
 /// path and the result's nesting, `max_expansion_bytes` bounds the bytes that
 /// `copy` duplicates across the patch, and `max_total_bytes` (when set) bounds
 /// the compact size of the result.
+///
+/// ```jet
+/// doc: parse("{{\"a\": 1}}") !! panic("{err}")
+/// replace: parse("[{{\"op\": \"replace\", \"path\": \"/a\", \"value\": 5}}]") !! panic("{err}")
+/// failing: parse("[{{\"op\": \"test\", \"path\": \"/a\", \"value\": 2}}]") !! panic("{err}")
+/// (dumps(patch_with_limits(doc, replace, EncodingLimits.safe()) !! panic("{err}")) !! "") == "{{\"a\":5}}" // => true
+/// patch_with_limits(doc, failing, EncodingLimits.safe()) == .Err(_) // => true
+/// ```
 patch_with_limits: fn(doc: Dyn, ops: Dyn, limits: EncodingLimits) -> Dyn EncodingError! {
     if limits.max_depth < 1 || limits.max_item_bytes < 1 || limits.max_expansion_bytes < 0 {
         return Err(value_error(EncodingErrorKind.Limit, "", "EncodingLimits.max_depth and max_item_bytes must be positive and max_expansion_bytes nonnegative"))
@@ -374,6 +544,12 @@ patch_with_limits: fn(doc: Dyn, ops: Dyn, limits: EncodingLimits) -> Dyn Encodin
 }
 
 /// Convert a parsed tree to the canonical streaming event sequence.
+///
+/// ```jet
+/// list: events(parse("[1, true]") !! panic("{err}"))
+/// list.len() // => 4
+/// list[0] == .ArrayStart && list[2] == .Bool(true) && list[3] == .ArrayEnd // => true
+/// ```
 events: fn(value: Dyn) -> [DataEvent] { append_events(value) }
 
 // The caller's limits are checked first. With `max_total_bytes` set it bounds
@@ -1428,6 +1604,12 @@ priv dyn_exact_equal: fn(left: Dyn, right: Dyn) -> Bool {
 ///   a non-object `target` as `{}`), deleting members mapped to `null` and
 ///   replacing arrays whole.
 /// - `target` is never mutated and remains unchanged on failure.
+///
+/// ```jet
+/// target: parse("{{\"a\": 1, \"b\": {{\"c\": 2, \"d\": 3}}}}") !! panic("{err}")
+/// change: parse("{{\"a\": null, \"b\": {{\"c\": 9}}}}") !! panic("{err}")
+/// (dumps(merge_patch(target, change) !! panic("{err}")) !! "") == "{{\"b\":{{\"c\":9,\"d\":3}}}}" // => true
+/// ```
 merge_patch: fn(target: Dyn, patch_doc: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
     transform_validate_limits(limits) !! return Err(err)
     check_finite_and_depth(target, 0, limits.max_depth, "") !! return Err(err)
@@ -1505,6 +1687,14 @@ priv merge_patch_step: fn(target: Dyn, patch_doc: Dyn, depth: Int, max_depth: In
 ///   `Unsupported`.
 /// - Nesting depth, visited node count, and compact patch size are bounded by
 ///   `limits`.
+///
+/// ```jet
+/// before: parse("{{\"a\": 1, \"b\": 2}}") !! panic("{err}")
+/// after: parse("{{\"a\": 1, \"b\": 3, \"c\": 4}}") !! panic("{err}")
+/// ops: diff(before, after) !! panic("{err}")
+/// (dumps(ops) !! "") == "[{{\"op\":\"replace\",\"path\":\"/b\",\"value\":3}},{{\"op\":\"add\",\"path\":\"/c\",\"value\":4}}]" // => true
+/// (dumps(patch(before, ops) !! panic("{err}")) !! "") == (dumps(after) !! "") // => true
+/// ```
 diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
     transform_validate_limits(limits) !! return Err(err)
     check_finite_and_depth(before, 0, limits.max_depth, "") !! return Err(err)
@@ -1598,6 +1788,13 @@ priv diff_collect: fn(before: Dyn, after: Dyn, path: String, ops: ^[Dyn], visite
 /// target object member that must be created or changed to `null` (including
 /// inside a newly added or replacing object) cannot be represented and fails
 /// with `EncodingErrorKind.Unsupported` naming that member's JSON Pointer path.
+///
+/// ```jet
+/// before: parse("{{\"a\": 1, \"b\": 2}}") !! panic("{err}")
+/// after: parse("{{\"a\": 1, \"c\": 3}}") !! panic("{err}")
+/// (dumps(merge_diff(before, after) !! panic("{err}")) !! "") == "{{\"b\":null,\"c\":3}}" // => true
+/// merge_diff(before, parse("{{\"a\": null}}") !! panic("{err}")) == .Err(_) // => true
+/// ```
 merge_diff: fn(before: Dyn, after: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
     transform_validate_limits(limits) !! return Err(err)
     check_finite_and_depth(before, 0, limits.max_depth, "") !! return Err(err)
@@ -1752,12 +1949,23 @@ priv select_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
 /// without a JSON text round trip. Empty, duplicate, overlapping, and unknown
 /// paths are handled cleanly; stepping into an array is refused as
 /// `Unsupported`.
+///
+/// ```jet
+/// tree: parse("{{\"name\": \"Ada\", \"address\": {{\"city\": \"Oslo\", \"zip\": \"0150\"}}, \"age\": 36}}") !! panic("{err}")
+/// picked: select(tree, [String]{"name", "address.city"}) !! panic("{err}")
+/// (dumps(picked) !! "") == "{{\"name\":\"Ada\",\"address\":{{\"city\":\"Oslo\"}}}}" // => true
+/// ```
 select: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
     select_dyn(value.encode(), fields)!
 }
 
 /// Serialize only the selected runtime field paths of `value` directly to
 /// compact JSON without a JSON text round trip.
+///
+/// ```jet
+/// tree: parse("{{\"id\": 7, \"secret\": \"x\"}}") !! panic("{err}")
+/// (to_string_selected(tree, [String]{"id"}) !! "") == "{{\"id\":7}}" // => true
+/// ```
 to_string_selected: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
     selected: select_dyn(value.encode(), fields) !! return Err(err)
     render_json(selected, false)!
@@ -1774,6 +1982,13 @@ to_string_selected: fn<T: Encode>(value: T, fields: [String]) -> String Encoding
 /// - Unknown fields follow `T`'s `Decode` policy (`#Codable(unknown: .Deny)`
 ///   rejects them; default ignores them).
 /// - Validation blocks and custom `impl T.Decode` retain full precedence.
+///
+/// ```jet
+/// current: parse("{{\"name\": \"Ada\", \"age\": 36}}") !! panic("{err}")
+/// updated: update<Dyn>(current, parse("{{\"age\": 37}}") !! panic("{err}")) !! panic("update")
+/// at<Int>(updated, "age") !! 0 // => 37
+/// at<String>(updated, "name") !! "" // => Ada
+/// ```
 update: fn<T: [Encode, Decode]>(current: T, patch_doc: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
     merged: merge_patch(current.encode(), patch_doc, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: err.reason}})
     decoded: merged.decode<T>() !! return Err(err)
@@ -1828,6 +2043,12 @@ priv to_string_excluding_dyn: fn(tree: Dyn, fields: [String]) -> String Encoding
 /// remain absent. Empty, duplicate, unknown, and all-field exclusions are
 /// handled cleanly. Fails with `Unsupported` if `value.encode()` is not an
 /// object.
+///
+/// ```jet
+/// tree: parse("{{\"id\": 7, \"token\": \"x\", \"name\": \"a\"}}") !! panic("{err}")
+/// (dumps(exclude(tree, [String]{"token"}) !! panic("{err}")) !! "") == "{{\"id\":7,\"name\":\"a\"}}" // => true
+/// exclude(Dyn.Int(1), [String]{"x"}) == .Err(_) // => true
+/// ```
 exclude: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
     exclude_dyn(value.encode(), fields)!
 }
@@ -1837,6 +2058,11 @@ exclude: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
 ///
 /// Keeps exact numbers (`Dyn.Number`, `Int`) and custom or renamed field
 /// meaning directly during serialization.
+///
+/// ```jet
+/// tree: parse("{{\"id\": 7, \"token\": \"x\"}}") !! panic("{err}")
+/// (to_string_excluding(tree, [String]{"token"}) !! "") == "{{\"id\":7}}" // => true
+/// ```
 to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
     to_string_excluding_dyn(value.encode(), fields)!
 }

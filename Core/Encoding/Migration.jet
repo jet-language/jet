@@ -57,20 +57,56 @@ Migration: struct {
         Slot: DSLSlot,
         Shape: SchemaMigrationPlan,
 
+        /// The plan of a literal's raw body: its record, then one step per
+        /// line or `;`; an unknown verb is an error at the word.
+        ///
+        /// ```jet
+        /// result: Migration.parse("record Account\nrename name -> full_name; remove nickname")
+        /// result.errors.len() // => 0
+        /// plan: result.shape ?? SchemaMigrationPlan{record: "", steps: [SchemaMigrationStep]{}}
+        /// plan.record // => Account
+        /// plan.steps.len() // => 2
+        /// plan.steps[0].to // => full_name
+        /// Migration.parse("record Account\nfrobnicate x").errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SchemaMigrationPlan, DSLSlot> {
             migration_parse(raw)
         }
 
+        /// The semantic tokens of a literal's raw body, for editor
+        /// highlighting.
+        ///
+        /// ```jet
+        /// tokens: Migration.highlight("record Account\nremove nickname")
+        /// tokens.len() > 0 // => true
+        /// tokens[0].kind // => 0
+        /// ```
         highlight: fn(raw: String) -[]> [DSLToken] {
             migration_parse(raw).tokens
         }
 
+        /// The migration over a parsed plan.
+        ///
+        /// ```jet
+        /// built: Migration{ record Order; remove note }
+        /// built.plan.record // => Order
+        /// built.plan.steps[0].verb // => remove
+        /// ```
         build: fn(shape: SchemaMigrationPlan, _holes: [String]) -[]> Migration { Migration{plan: shape} }
     }
 
     impl ExpandItems {
         Data: SchemaMigrationPlan,
 
+        /// One helper function per `add` default and `change` converter; a
+        /// rename or remove writes none.
+        ///
+        /// ```jet
+        /// added: Migration{ record Order; add note: String = "" }
+        /// added.expand_items("OrderHistory").source.starts_with("priv migrate_order_note_0: fn() -> String Never!") // => true
+        /// moved: Migration{ record Order; rename a -> b }
+        /// moved.expand_items("OrderHistory").source == "" // => true
+        /// ```
         expand_items: fn(self, name: String) -[]> ExpandItemsResult {
             ^out: MigrationOut{parts: [String]{}, at: 0, copied: [DSLSpan]{}, copied_from: [DSLSpan]{}}
             loop step in self.plan.steps {
@@ -89,6 +125,12 @@ Migration: struct {
             ExpandItemsResult{source: out.parts.join(""), errors: [DSLError]{}, copied: out.copied, copied_from: out.copied_from}
         }
 
+        /// The plan, bound as the binding's comptime data.
+        ///
+        /// ```jet
+        /// built: Migration{ record Order; remove note }
+        /// built.expand_data().steps.len() // => 1
+        /// ```
         expand_data: fn(self) -[]> SchemaMigrationPlan {
             self.plan
         }

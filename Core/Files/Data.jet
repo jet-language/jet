@@ -26,6 +26,19 @@ use {
 
 /// Read a local file loader's file as its payload; `core.data.snapshot` then
 /// parses and commits it. A failed read is recorded in the loader status.
+///
+/// ```jet
+/// root: core.testing.temp_dir("data-read")
+/// files.write("{root}/rows.json", "[1, 2]") !! panic("{err}")
+/// ^loader: core.data.file<[Int]>("{root}/rows.json", "json", DataLimits.safe()) !! panic("{err}")
+/// read(^loader) !! panic("{err}")
+/// ^missing: core.data.file<[Int]>("{root}/none.json", "json", DataLimits.safe()) !! panic("{err}")
+/// failed: read(^missing) == .Err(_)
+/// loader.payload == Val("[1, 2]".bytes()) // => true
+/// loader.status.buffered_bytes // => 6
+/// failed // => true
+/// missing.status.error != "" // => true
+/// ```
 read: fn<T>(loader: ^DataLoader<T>) -[FS.Read]> DataError! {
     core.data.__read_file<T>(^loader, fn(path) { Ok(files.read_bytes(path) !! return Err("{err:Debug}")) })!
 }
@@ -51,6 +64,17 @@ priv JSONRowSource: struct {
 // Typed CSV rows over a consumed file. The stream pulls one record at a time:
 // the first record names the fields, and every later record must carry exactly
 // that many. A row failure carries its 1-based data row and stays latched.
+///
+/// ```jet
+/// root: core.testing.temp_dir("data-csv-reader")
+/// files.write("{root}/t.csv", "team,minutes\nCore,4\nTools,5\n") !! panic("{err}")
+/// source: files.open("{root}/t.csv") !! panic("{err}")
+/// ^rows: csv_reader<[String: String]>(source, DataLimits.safe()) !! panic("{err}")
+/// got: core.data.stream.collect(^rows) !! panic("{err}")
+/// got.len() // => 2
+/// got[1]["team"] // => Tools
+/// got[1]["minutes"] // => 5
+/// ```
 csv_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO, State.Replace]> DataStream<T> DataError! {
     core.data.data_limits_check(limits) !! return Err(err)
     records: csv_codec.reader<FileReader>(reader, limits.encoding) !! return Err(data_from_encoding("csv_reader", None, err))
@@ -127,6 +151,16 @@ priv data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) 
 // Typed rows of one top-level JSON array over a consumed file. Numbers keep
 // their typed lexemes, each array element folds to one tree under the reader's
 // allocation budget, and a failure stays latched.
+///
+/// ```jet
+/// root: core.testing.temp_dir("data-json-reader")
+/// files.write("{root}/t.json", `[{"team": "Core"}, {"team": "Tools"}]`) !! panic("{err}")
+/// source: files.open("{root}/t.json") !! panic("{err}")
+/// ^rows: json_reader<[String: String]>(source, DataLimits.safe()) !! panic("{err}")
+/// got: core.data.stream.collect(^rows) !! panic("{err}")
+/// got.len() // => 2
+/// got[0]["team"] // => Core
+/// ```
 json_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO, State.Replace]> DataStream<T> DataError! {
     core.data.data_limits_check(limits) !! return Err(err)
     ^parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) !! return Err(data_from_encoding("json_reader", None, err))
@@ -187,6 +221,15 @@ priv json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataErr
 }
 
 /// Native facts and live, explicitly opted-in bridge availability.
+///
+/// ```jet
+/// rows: status()
+/// rows.len() // => 9
+/// rows[0].step // => core.data.csv
+/// rows[0].path // => native
+/// rows[6].step // => py.*
+/// rows[6].path // => unavailable
+/// ```
 status: fn() -[FS, Env]> [DataStatus] {
     ^rows: [DataStatus]{}
     native_steps: [String]{"core.data.csv", "core.data.stats", "core.data.query", "core.data.stream", "core.data.schema", "core.data.json"}
@@ -198,6 +241,21 @@ status: fn() -[FS, Env]> [DataStatus] {
     rows
 }
 
+/// Fail unless the named bridge (`py`, `r` or `gpu`, with aliases) is
+/// available; an unknown name is an InvalidArgument error.
+///
+/// ```jet
+/// unknown: if require_bridge("cobol") == {
+///     .Err(failure) -> failure.kind == DataErrorKind.InvalidArgument
+///     .Ok(_) -> false
+/// }
+/// closed: if require_bridge("python") == {
+///     .Err(failure) -> failure.kind == DataErrorKind.Bridge
+///     .Ok(_) -> false
+/// }
+/// unknown // => true
+/// closed // => true
+/// ```
 require_bridge: fn(provider: String) -[FS, Env]> DataError! {
     step: bridge_provider(provider) ?? return Err(core.data.data_error(DataErrorKind.InvalidArgument, "unknown data bridge provider `{provider}`; expected py, r, or gpu", "require_bridge"))
     facts: bridge_status(step)

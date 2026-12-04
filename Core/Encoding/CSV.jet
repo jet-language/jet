@@ -60,6 +60,15 @@ CSVRow: struct {
 /// returns only data records; `skip_blank` drops records with no field
 /// content. Every `CSVRow.line` is the one-based physical line where that
 /// record opens.
+///
+/// ```jet
+/// table: rows("name,note\nAda,\"says \"\"hi\"\"\"\n\nBo,x\n", header: true) !! panic("{err}")
+/// table.len() // => 2
+/// table[0].fields[1] // => says "hi"
+/// table[1].line // => 4
+/// (rows("a;b", delimiter: ";") !! panic("{err}"))[0].fields.len() // => 2
+/// rows("a", delimiter: "\"") == .Err(_) // => true
+/// ```
 rows: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: Bool{true}) -> [CSVRow] EncodingError! {
     delimiter_bytes: delimiter.bytes()
     if delimiter.len() != 1 || delimiter_bytes[0] == (U8{34}) || delimiter_bytes[0] == (U8{10}) || delimiter_bytes[0] == (U8{13}) {
@@ -75,6 +84,13 @@ rows: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: 
 /// previous scope is restored before returning.
 // Each record streams into its row through the scanner's `__DecodeSource`:
 // no record tree is built, and its cells are read from the input's bytes.
+///
+/// ```jet
+/// people: decode<Dyn>("name,age\nAda,36\nBo,7\n") !! panic("decode")
+/// people.len() // => 2
+/// json.at<String>(people[1], "name") !! "" // => Bo
+/// decode<Dyn>("a,b\n1\n") == .Err(_) // => true
+/// ```
 decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
     ^csv: TypedCSV.new(text)
     if csv.next() { csv.header = csv.fields() }
@@ -130,15 +146,29 @@ priv ragged_reason: fn(record: Int, cells: Int, columns: Int) -> String {
 // Whole-value typed CSV keeps the streaming reader's record and error
 // contract but no streaming EncodingLimits: the shipped whole-value decoder
 // is unbounded.
+/// A whole-value typed CSV failure: displays a fixed sentence, and its
+/// debug text carries the reason.
+///
+/// ```jet
+/// error: TypedCSVError{reason: "bare CR"}
+/// "{error}" // => Invalid CSV data.
+/// "{error:Debug}" // => csv decode error: bare CR
+/// ```
 #Error
 TypedCSVError: struct {
     reason: String,
 
     impl Display {
+        /// ```jet
+        /// TypedCSVError{reason: "x"}.display() // => Invalid CSV data.
+        /// ```
         display: fn(self) -> String { "Invalid CSV data." }
     }
 
     impl Debug {
+        /// ```jet
+        /// TypedCSVError{reason: "x"}.debug() // => csv decode error: x
+        /// ```
         debug: fn(self) -> String { "csv decode error: {self.reason}" }
     }
 }
@@ -438,6 +468,12 @@ priv TypedCSV: struct {
 }
 
 // Every record of `text` as its fields' text.
+///
+/// ```jet
+/// records: typed_records("a,\"b,c\"\r\nd,e") !! panic("{err}")
+/// records == [[String]]{[String]{"a", "b,c"}, [String]{"d", "e"}} // => true
+/// typed_records("a\rb") == .Err(_) // => true
+/// ```
 typed_records: fn(text: String) -> [[String]] TypedCSVError! {
     ^csv: TypedCSV.new(text)
     ^records: [[String]]{}
@@ -838,11 +874,27 @@ priv encode_field: fn(field: String, formulas: CSVFormulas) -> String {
     String.from_bytes(out) !! field
 }
 
+/// One data record of a headed table: the header's names and the record's
+/// values, position for position (`dict_rows`).
+///
+/// ```jet
+/// row: DictRow{fields: [String]{"id"}, values: [String]{"7"}}
+/// dict_get_or(row, "id", "") // => 7
+/// ```
 DictRow: struct {
     fields: [String],
     values: [String],
 }
 
+/// The data records of comma-separated `text` whose first record is the
+/// header; a record whose cell count differs from the header's fails.
+///
+/// ```jet
+/// table: dict_rows("id,name\n1,Ada\n2,Bo\n") !! panic("{err}")
+/// table.len() // => 2
+/// dict_get_or(table[1], "name", "") // => Bo
+/// dict_rows("id,name\n1\n") == .Err(_) // => true
+/// ```
 dict_rows: fn(text: String) -> [DictRow] EncodingError! {
     physical: parse_rows_with(text, [U8]{44}, false, true)!
     if physical.len() == 0 { return Ok([DictRow]{}) }
@@ -858,6 +910,13 @@ dict_rows: fn(text: String) -> [DictRow] EncodingError! {
     Ok(out)
 }
 
+/// The value under the header name `key`, or None when no column has it.
+///
+/// ```jet
+/// row: DictRow{fields: [String]{"id", "name"}, values: [String]{"1", "Ada"}}
+/// dict_get(row, "name") == Val("Ada") // => true
+/// dict_get(row, "age") == None // => true
+/// ```
 dict_get: fn(row: DictRow, key: String) -> String? {
     ^i: 0
     loop i < row.fields.len() {
@@ -867,10 +926,26 @@ dict_get: fn(row: DictRow, key: String) -> String? {
     None
 }
 
+/// The value under `key`, or `fallback` when no column has it.
+///
+/// ```jet
+/// row: DictRow{fields: [String]{"id"}, values: [String]{"1"}}
+/// dict_get_or(row, "id", "?") // => 1
+/// dict_get_or(row, "age", "?") // => ?
+/// ```
 dict_get_or: fn(row: DictRow, key: String, fallback: String) -> String {
     dict_get(row, key) ?? fallback
 }
 
+/// The header (from the first row) and every row's values as CSV text, one
+/// LF-terminated record each; `formulas` says how a cell that opens a
+/// spreadsheet formula is written.
+///
+/// ```jet
+/// table: dict_rows("id,name\n1,\"A,da\"\n") !! panic("{err}")
+/// write_dict(table) == "id,name\n1,\"A,da\"\n" // => true
+/// write_dict([DictRow]{}) == "" // => true
+/// ```
 write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
     if rows.len() == 0 { return "" }
     ^out: "{encode_row(rows[0].fields, formulas)}\n"
@@ -878,6 +953,12 @@ write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> St
     out
 }
 
+/// The header names of `rows`, empty when there are no rows.
+///
+/// ```jet
+/// fieldnames(dict_rows("id,name\n1,Ada\n") !! panic("{err}")) == [String]{"id", "name"} // => true
+/// fieldnames([DictRow]{}).len() // => 0
+/// ```
 fieldnames: fn(rows: [DictRow]) -> [String] {
     if rows.len() == 0 { return [String]{} }
     rows[0].fields
@@ -902,6 +983,15 @@ priv csv_limits: fn(limits: EncodingLimits) EncodingError! {
 
 // A bounded record writer to any byte sink (a FileWriter, a socket, or any
 // other `Writer`). Each record goes to it in one write, its CRLF in another.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("csv-writer-type")
+/// ^sink: writer(core.files.create("{dir}/out.csv") !! panic("{err}")) !! panic("{err}")
+/// sink.write([String]{"a", "b"}) !! panic("{err}")
+/// sink.finish() !! panic("{err}")
+/// written: core.files.read("{dir}/out.csv") !! ""
+/// written == "a,b\r\n" // => true
+/// ```
 CSVWriter: struct<W: Writer> {
     output: W,
     limits: EncodingLimits,
@@ -1007,6 +1097,18 @@ CSVWriter: struct<W: Writer> {
         self.record_index += 1
     }
 
+    /// Writes one record, quoting a field that holds a comma, quote or line
+    /// ending; an error is sticky.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("csv-write")
+    /// ^sink: writer(core.files.create("{dir}/out.csv") !! panic("{err}")) !! panic("{err}")
+    /// sink.write([String]{"x", "y,\"z\""}) !! panic("{err}")
+    /// sink.write([String]{"=1+1"}) !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// written: core.files.read("{dir}/out.csv") !! ""
+    /// written == "x,\"y,\"\"z\"\"\"\r\n'=1+1\r\n" // => true
+    /// ```
     write: fn(^self, row: ^^[String]) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error) }
         self.write_inner(row) !! {
@@ -1016,6 +1118,16 @@ CSVWriter: struct<W: Writer> {
     }
 
     // A held CRLF is written first, so a flushed file ends on a whole record.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("csv-flush")
+    /// ^sink: writer(core.files.create("{dir}/out.csv") !! panic("{err}")) !! panic("{err}")
+    /// sink.write([String]{"a"}) !! panic("{err}")
+    /// sink.flush() !! panic("{err}")
+    /// flushed: core.files.read("{dir}/out.csv") !! ""
+    /// sink.finish() !! panic("{err}")
+    /// flushed == "a\r\n" // => true
+    /// ```
     flush: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error) }
         self.close_record() !! {
@@ -1029,6 +1141,18 @@ CSVWriter: struct<W: Writer> {
         }
     }
 
+    /// Flushes and ends the stream; a write after it is an error.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("csv-finish")
+    /// ^sink: writer(core.files.create("{dir}/out.csv") !! panic("{err}")) !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// again_failed: if sink.write([String]{"a"}) == {
+    ///     .Ok(_) -> false
+    ///     .Err(_) -> true
+    /// }
+    /// again_failed // => true
+    /// ```
     finish: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) { return Err(error) }
         if self.finished {
@@ -1039,6 +1163,17 @@ CSVWriter: struct<W: Writer> {
     }
 }
 
+/// A bounded CSV record writer over a consumed byte sink; `formulas: .Keep`
+/// writes formula-opening cells as they are.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("csv-writer")
+/// ^sink: writer(core.files.create("{dir}/out.csv") !! panic("{err}"), formulas: .Keep) !! panic("{err}")
+/// sink.write([String]{"=1+1"}) !! panic("{err}")
+/// sink.finish() !! panic("{err}")
+/// written: core.files.read("{dir}/out.csv") !! ""
+/// written == "=1+1\r\n" // => true
+/// ```
 writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, formulas: CSVFormulas{CSVFormulas.Escape}) -> CSVWriter<W> EncodingError! {
     csv_limits(limits) !! return Err(err)
     Ok(CSVWriter<W>{output: target.move(), limits: limits, terminal: None, total: 0, record_index: 0, finished: false, pending_crlf: false, buffer: [U8]{}, formulas: formulas})
@@ -1051,6 +1186,14 @@ priv csv_row: fn(line: Int, fields: ^^[String]) -> CSVRow {
 
 // A bounded record reader over any byte source (a FileReader, a socket, or
 // any other `Reader`), read `buffer_bytes` at a time.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("csv-reader-type")
+/// core.files.write("{dir}/in.csv", "a,b\n") !! panic("{err}")
+/// ^source: reader(core.files.open("{dir}/in.csv") !! panic("{err}")) !! panic("{err}")
+/// row: source.next() !! panic("{err}")
+/// (row ?? CSVRow{line: 0, fields: [String]{}}).fields == [String]{"a", "b"} // => true
+/// ```
 CSVReader: struct<R: Reader> {
     input: R,
     limits: EncodingLimits,
@@ -1566,6 +1709,17 @@ CSVReader: struct<R: Reader> {
         }
     }
 
+    /// The next record, or None at the end; an error is sticky.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("csv-next")
+    /// core.files.write("{dir}/in.csv", "x,\"y\nz\"\r\n") !! panic("{err}")
+    /// ^source: reader(core.files.open("{dir}/in.csv") !! panic("{err}")) !! panic("{err}")
+    /// first: source.next() !! panic("{err}")
+    /// end: source.next() !! panic("{err}")
+    /// (first ?? CSVRow{line: 0, fields: [String]{}}).fields == [String]{"x", "y\nz"} // => true
+    /// end == None // => true
+    /// ```
     next: fn(^self) -[IO]> CSVRow? EncodingError! {
         if self.buffered < self.plain_end {
             if self.__next_plain_row() == .Val(row) { return Ok(Val(row)) }
@@ -1626,6 +1780,17 @@ priv csv_plain_fields: fn(buffer: [U8], chunk: String, pos: ^Int, delim: U8, wid
     }
 }
 
+/// A bounded CSV record reader over a consumed byte source. `delimiter` is
+/// one character other than a quote or a line ending; `header: true` skips
+/// the first record; `skip_blank` drops records with no field content.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("csv-reader")
+/// core.files.write("{dir}/in.csv", "h1;h2\n\n1;2\n") !! panic("{err}")
+/// ^source: reader(core.files.open("{dir}/in.csv") !! panic("{err}"), delimiter: ";", header: true, skip_blank: true) !! panic("{err}")
+/// row: source.next() !! panic("{err}")
+/// (row ?? CSVRow{line: 0, fields: [String]{}}).fields == [String]{"1", "2"} // => true
+/// ```
 reader: fn<R: Reader>(source: ^^R, limits: EncodingLimits{EncodingLimits.safe()}, delimiter: String{","}, header: Bool{false}, skip_blank: Bool{false}) -> CSVReader<R> EncodingError! {
     csv_limits(limits) !! return Err(err)
     raw: delimiter.bytes()

@@ -39,6 +39,12 @@ FieldChecks: struct<T> {
     errors: [FieldError],
 
     /// Starts the checks on `value`, with no failures yet.
+    ///
+    /// ```jet
+    /// checks: FieldChecks.over(ValidationError{fields: [FieldError]{}})
+    /// checks.errors.len() // => 0
+    /// (checks.finish() !! ValidationError{fields: [FieldError]{FieldError{path: "", reason: ""}}}).fields.len() // => 0
+    /// ```
     over: fn(value: T) -> FieldChecks<T> {
         // copy: the builder owns the checked value; the caller keeps its own
         FieldChecks<T>{value: value.copy(), errors: [FieldError]{}}
@@ -47,6 +53,14 @@ FieldChecks: struct<T> {
     /// `FieldChecks<T>.check`: records `reason` against field `at` when
     /// `holds` is false, and returns the checks for the next `.check` or
     /// `.finish()`. The chain starts at `FieldChecks.over(value)`.
+    ///
+    /// ```jet
+    /// value: ValidationError{fields: [FieldError]{}}
+    /// checks: FieldChecks.over(value).check(value.fields.len() > 0, at: .fields, reason: "empty").check(true, at: .fields, reason: "never")
+    /// checks.errors.len() // => 1
+    /// checks.errors[0].path // => fields
+    /// checks.errors[0].reason // => empty
+    /// ```
     check: fn<F>(^^self, holds: Bool, at: KeyPath<T, F>, reason: String) -> FieldChecks<T> {
         if holds { return self }
         ^errors: self.errors
@@ -56,6 +70,17 @@ FieldChecks: struct<T> {
 
     /// The value when every check held; otherwise every failure, in order,
     /// as one `ValidationError`.
+    ///
+    /// ```jet
+    /// value: ValidationError{fields: [FieldError]{}}
+    /// failed: if FieldChecks.over(value).check(false, at: .fields, reason: "empty").finish() == {
+    ///     .Ok(_) -> 0
+    ///     .Err(error) -> error.fields.len()
+    /// }
+    /// failed // => 1
+    /// kept: FieldChecks.over(value).check(true, at: .fields, reason: "").finish() !! ValidationError{fields: [FieldError]{FieldError{path: "", reason: ""}}}
+    /// kept.fields.len() // => 0
+    /// ```
     finish: fn(^^self) -> T ValidationError! {
         if !self.errors.is_empty() { return Err(ValidationError{fields: self.errors}) }
         self.value

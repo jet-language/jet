@@ -46,6 +46,12 @@ ByteEncoding: enum {
 Atom: struct {
     name: String,
 
+    /// An atom named `name`; a name over 255 characters is a `Limit` error.
+    ///
+    /// ```jet
+    /// (Atom.new("ok") !! panic("{err}")).name // => ok
+    /// Atom.new("a".repeat(256)) == .Err(_) // => true
+    /// ```
     new: fn(name: String) -> Atom EncodingError! {
         if scalar_count(name) > 255 {
             return Err(etf_error(.Limit, 0, "", "an atom has at most 255 characters"))
@@ -56,6 +62,9 @@ Atom: struct {
     /// An Atom encodes as a one-entry object under a private key the ETF writer
     /// alone turns into an atom; other codecs see that object.
     impl Encode {
+        /// ```jet
+        /// json.dumps(Atom{name: "ok"}.encode()) !! "" // => {"$etf_atom":"ok"}
+        /// ```
         encode: fn(self) -> Dyn {
             stream.object_from_entries([{key: String, value: Dyn}]{{key: ATOM_KEY, value: Dyn.Text(self.name.copy())}})
         }
@@ -64,6 +73,11 @@ Atom: struct {
     /// An Atom reads any atom, including `true`, `false` and `nil`, which other
     /// targets see as Bool and null.
     impl Decode {
+        /// ```jet
+        /// (Dyn.Text("ok").decode<Atom>() !! Atom{name: ""}).name // => ok
+        /// (Dyn.Null.decode<Atom>() !! Atom{name: ""}).name // => nil
+        /// Dyn.Int(1).decode<Atom>() == .Err(_) // => true
+        /// ```
         decode: fn(tree: Dyn) -> Atom [FieldError]! {
             if tree == .Text(name) { return atom_field(name)! }
             if tree == .Bool(value) { return Ok(Atom{name: if value { "true" } else { "false" }}) }
@@ -121,6 +135,12 @@ priv scalar_count: fn(text: String) -> Int {
 /// Limits: the input and the JSON output are charged to `max_total_bytes`,
 /// nesting to `max_depth`, and each atom, binary, byte list, bignum and a
 /// compressed term's declared and inflated size to `max_item_bytes`.
+///
+/// ```jet
+/// count: [U8]{131, 116, 0, 0, 0, 1, 109, 0, 0, 0, 5, 99, 111, 117, 110, 116, 97, 2}
+/// to_json(count) !! "" // => {"count":2}
+/// to_json([U8]{131, 97, 2, 0}) == .Err(_) // => true
+/// ```
 to_json: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> String EncodingError! {
     tree: read(bytes, true, .Map, .UTF8Binary, limits) !! return Err(err)
     text: json.dumps(tree) !! return Err(err)
@@ -146,6 +166,13 @@ to_json: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Strin
 /// - the native identities, improper lists and unaligned bitstrings are
 ///   Unsupported, as in `to_json`, and so is a non-finite float.
 /// Errors carry the wire path; limits are charged as `to_json` charges them.
+///
+/// ```jet
+/// decode<Int>([U8]{131, 97, 2}) !! 0 // => 2
+/// count: [U8]{131, 116, 0, 0, 0, 1, 109, 0, 0, 0, 5, 99, 111, 117, 110, 116, 97, 2}
+/// (decode<[String: Int]>(count) !! [String: Int]{})["count"] // => 2
+/// decode<String>([U8]{131, 97, 2}) == .Err(_) // => true
+/// ```
 decode: fn<T: Decode>(bytes: [U8], layout: TermLayout{.Map}, strings: StringEncoding{.UTF8Binary}, byte_arrays: ByteEncoding{.Binary}, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
     tree: read(bytes, false, layout, strings, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: "{err.kind:Debug}: {err.reason}"}})
     previous: rt.etf_strings_enter(if strings == .UTF8Binary { 1 } else { 2 })
@@ -174,6 +201,12 @@ decode: fn<T: Decode>(bytes: [U8], layout: TermLayout{.Map}, strings: StringEnco
 ///   most 255 characters.
 /// The output is charged to `max_total_bytes`, nesting to `max_depth` and
 /// each payload to `max_item_bytes`.
+///
+/// ```jet
+/// (encode(2) !! [U8]{}) == [U8]{131, 97, 2} // => true
+/// (encode("hi") !! [U8]{}) == [U8]{131, 109, 0, 0, 0, 2, 104, 105} // => true
+/// (encode("hi", strings: .UTF8ByteList) !! [U8]{}) == [U8]{131, 107, 0, 2, 104, 105} // => true
+/// ```
 encode: fn<T: Encode>(value: T, layout: TermLayout{.Map}, strings: StringEncoding{.UTF8Binary}, byte_arrays: ByteEncoding{.Binary}, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
     ^writer: TermWriter{out: [U8]{U8{131}}, layout: layout, strings: strings, byte_arrays: byte_arrays, limits: limits}
     writer.term(value.encode(), "$", 1) !! return Err(err)

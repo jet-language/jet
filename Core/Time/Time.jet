@@ -27,17 +27,41 @@ Stopwatch: struct {
     start_ns: Int,
 
     /// Whole milliseconds since `start()`.
+    ///
+    /// ```jet
+    /// start().elapsed_millis() >= 0 // => true
+    /// ```
     elapsed_millis: fn(self) -[Time]> Int { duration_as_ms(elapsed(self)) }
 }
 
 /// The offset of `zone` from UTC in seconds at the Unix epoch. Numeric and UTC
 /// zones have exactly one offset.
+///
+/// ```jet
+/// utcoffset(utc()) // => 0
+/// utcoffset(zone("+05:30") !! panic("{err}")) // => 19800
+/// ```
 utcoffset: fn(zone: Zone) -> Int { zoned(from_unix_seconds(0), zone).offset_seconds() }
 
+/// The UTC civil time `seconds` after the Unix epoch (C `gmtime`).
+///
+/// ```jet
+/// gmtime(86400) // => 1970-01-02 00:00:00 UTC
+/// ```
 gmtime: fn(seconds: Int) -> DateTime { from_unix_seconds(seconds) }
 
+/// The UTC time `seconds` after the Unix epoch in `asctime` form.
+///
+/// ```jet
+/// ctime(0) // => Thu Jan 01 00:00:00 1970
+/// ```
 ctime: fn(seconds: Int) -> String { asctime(gmtime(seconds)) }
 
+/// `dt` as `Www Mmm DD HH:MM:SS YYYY` (C `asctime`, with a zero-padded day).
+///
+/// ```jet
+/// asctime(datetime(2024, 3, 5, 13, 45, 30)) // => Tue Mar 05 13:45:30 2024
+/// ```
 asctime: fn(dt: DateTime) -> String {
     days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -45,12 +69,25 @@ asctime: fn(dt: DateTime) -> String {
     "{days[date.weekday()]} {months[date.month() - 1]} {pad2(date.day(), 2)} {pad2(dt.hour(), 2)}:{pad2(dt.minute(), 2)}:{pad2(dt.second(), 2)} {date.year()}"
 }
 
+/// A stopwatch started now on the host monotonic clock.
+///
+/// ```jet
+/// watch: start()
+/// elapsed(watch).ns >= 0 // => true
+/// ```
 start: fn() -[Time]> Stopwatch {
     rt.reject_uncontrolled("clock")
     Stopwatch{start_ns: rt.host_monotonic_ns()}
 }
 
 // Waiting is the `Time.Wait` leaf, so sleeping needs no clock grant.
+/// Waits at least `duration`; a zero or negative one still yields once.
+///
+/// ```jet
+/// before: instant()
+/// sleep(duration_ms(2))
+/// instant().difference(before).ns >= 2000000 // => true
+/// ```
 sleep: fn(duration: Duration) -[Time.Wait]> {
     // Even a zero or negative delay is a deadline/cancellation wait boundary.
     // The shared scheduler clamps the delay and owns pre/post wait checks.
@@ -66,6 +103,10 @@ sleep: fn(duration: Duration) -[Time.Wait]> {
 
 /// Wall-clock time as Unix nanoseconds. `time.instant()` is the monotonic
 /// point for measuring; this is the timestamp for stamps, nonces, and expiry.
+///
+/// ```jet
+/// unix_ns() >= 0 // => true
+/// ```
 unix_ns: fn() -[Time]> Int {
     now_utc().to_unix_ns() !! panic("the wall clock is outside the Unix nanosecond range")
 }
@@ -79,20 +120,45 @@ priv ClockState: enum {
     System(started_ns: Int, offset_ms: Int),
 }
 
+/// A millisecond clock: a manual one moves only when told, a system one
+/// follows the host monotonic clock.
 Clock: struct {
     state: Shared<ClockState>,
 
+    /// A manual clock reading `seed` milliseconds until a call moves it.
+    ///
+    /// ```jet
+    /// Clock.new(100).now() // => 100
+    /// ```
     new: fn(seed: Int) -> Clock { Clock{state: Shared{ClockState.Manual(seed)}} }
 
+    /// A clock that follows the host monotonic clock, starting at 0 ms.
+    ///
+    /// ```jet
+    /// Clock.system().now() >= 0 // => true
+    /// ```
     system: fn() -[Time]> Clock {
         Clock{state: Shared{ClockState.System{started_ns: rt.clock_mono_ns(), offset_ms: 0}}}
     }
 
+    /// The current reading in milliseconds.
+    ///
+    /// ```jet
+    /// clock: Clock.new(5)
+    /// clock.now() // => 5
+    /// ```
     now: fn(self) -> Int {
         guard: self.state.guard_read()
         clock_state_now(guard.value)
     }
 
+    /// Sets a manual clock to `value`; a system clock never moves backward.
+    ///
+    /// ```jet
+    /// ^clock: Clock.new(5)
+    /// clock.set(40)
+    /// clock.now() // => 40
+    /// ```
     set: fn(^self, value: Int) {
         ^guard: self.state.guard_edit()
         if guard.value == {
@@ -106,17 +172,36 @@ Clock: struct {
         }
     }
 
+    /// Moves the clock `millis` forward, saturating, and returns the new reading.
+    ///
+    /// ```jet
+    /// ^clock: Clock.new(100)
+    /// clock.tick(25) // => 125
+    /// ```
     tick: fn(^self, millis: Int) -> Int {
         next: saturating_add_ns(self.now(), millis)
         self.set(next)
         self.now()
     }
 
+    /// Sets the clock to `to_ms` and returns the new reading.
+    ///
+    /// ```jet
+    /// ^clock: Clock.new(100)
+    /// clock.advance(10) // => 10
+    /// ```
     advance: fn(^self, to_ms: Int) -> Int {
         self.set(to_ms)
         self.now()
     }
 
+    /// Moves the clock forward by `duration`'s whole milliseconds without
+    /// sleeping and returns the new reading.
+    ///
+    /// ```jet
+    /// ^clock: Clock.new(100)
+    /// clock.wait(duration_ms(250)) // => 350
+    /// ```
     wait: fn(^self, duration: Duration) -> Int {
         next: saturating_add_ns(self.now(), duration_whole_ms(duration))
         self.set(next)
@@ -143,6 +228,12 @@ Clock: struct {
 
     impl Equatable {
         // Equality compares stored timelines, never an effectful host sample.
+        /// Whether both clocks hold the same stored timeline.
+        ///
+        /// ```jet
+        /// Clock.new(4).equal(Clock.new(4)) // => true
+        /// Clock.new(4).equal(Clock.new(5)) // => false
+        /// ```
         equal: fn(self, rhs: Clock) -> Bool {
             left: self.state.guard_read()
             right: rhs.state.guard_read()
@@ -161,10 +252,21 @@ Clock: struct {
 
     // A Clock renders its current reading, never its shared state cell.
     impl Display {
+        /// The current reading as `Clock { now: N }`.
+        ///
+        /// ```jet
+        /// Clock.new(5).display() // => Clock { now: 5 }
+        /// ```
         display: fn(self) -> String { self.__show() }
     }
 
     impl Debug {
+        /// The same text as `display`.
+        ///
+        /// ```jet
+        /// clock: Clock.new(5)
+        /// clock.debug() // => Clock { now: 5 }
+        /// ```
         debug: fn(^^self) -> String { self.__show() }
     }
 }
@@ -225,23 +327,60 @@ ExpiringValue: struct<T> {
     value: T,
     deadline_ms: Int,
 
+    /// Wraps `value` with a deadline `ttl` after `clock`'s reading.
+    ///
+    /// ```jet
+    /// cached: ExpiringValue.new("fresh", duration_ms(5), Clock.new(100))
+    /// cached.expires_at_ms() // => 105
+    /// ```
     new: fn<T>(value: T, ttl: Duration, clock: Clock) -> ExpiringValue<T> {
         ExpiringValue<T>{value: value, deadline_ms: __expiry_deadline(clock.now(), ttl)}
     }
 
+    /// The payload while `clock` reads at or before the deadline, else `Expired`.
+    ///
+    /// ```jet
+    /// ^clock: Clock.new(100)
+    /// cached: ExpiringValue.new("fresh", duration_ms(5), clock)
+    /// on_time: cached.get(clock) !! "gone"
+    /// clock.tick(6)
+    /// on_time // => fresh
+    /// cached.get(clock) !! "gone" // => gone
+    /// ```
     get: fn(self, clock: Clock) -> T Expired! {
         if clock.now() > self.deadline_ms { return Err(Expired{}) }
         Ok(self.value.copy())
     }
 
+    /// Whether `clock` reads at or before the deadline.
+    ///
+    /// ```jet
+    /// ^clock: Clock.new(100)
+    /// cached: ExpiringValue.new(7, duration_ms(5), clock)
+    /// on_time: cached.is_valid(clock)
+    /// clock.tick(6)
+    /// on_time // => true
+    /// cached.is_valid(clock) // => false
+    /// ```
     is_valid: fn(self, clock: Clock) -> Bool { clock.now() <= self.deadline_ms }
 
+    /// The deadline in the clock's milliseconds.
+    ///
+    /// ```jet
+    /// ExpiringValue.new(7, duration_seconds(1), Clock.new(100)).expires_at_ms() // => 1100
+    /// ```
     expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
     __show: fn(self) -> String { "Expiring(deadline={self.deadline_ms})" }
 
     // An ExpiringValue shows its deadline, never its payload.
     impl Display {
+        /// The deadline, never the payload.
+        ///
+        /// ```jet
+        /// held: ExpiringValue.new("secret", duration_ms(5), Clock.new(100))
+        /// held.display() // => Expiring(deadline=105)
+        /// ```
         display: fn(self) -> String { self.__show() }
     }
 }
@@ -366,12 +505,24 @@ priv saturating_scale_ns: fn(value: Int, scale: Int) -> Int {
 }
 
 /// Gregorian leap years, including year zero and negative years.
+///
+/// ```jet
+/// is_leap_year(2024) // => true
+/// is_leap_year(1900) // => false
+/// is_leap_year(2000) // => true
+/// ```
 is_leap_year: fn(year: Int) -> Bool {
     (year %% 4 == 0 && year %% 100 != 0) || year %% 400 == 0
 }
 
 /// Number of days in a Gregorian month. Unrecognized months retain the
 /// civil carrier's 30-day result; constructors constrain months separately.
+///
+/// ```jet
+/// days_in_month(2024, 2) // => 29
+/// days_in_month(2023, 2) // => 28
+/// days_in_month(2024, 13) // => 30
+/// ```
 days_in_month: fn(year: Int, month: Int) -> Int {
     if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
         return 31
@@ -384,18 +535,39 @@ days_in_month: fn(year: Int, month: Int) -> Int {
 }
 
 /// Weekday index with Sunday as 0.
+///
+/// ```jet
+/// weekday(new(2024, 3, 17)) // => 0
+/// weekday(new(2024, 3, 15)) // => 5
+/// ```
 weekday: fn(date: LocalDate) -> Int { date.weekday() }
 
+/// `date` as `YYYY-MM-DD`.
+///
+/// ```jet
+/// isoformat_date(new(2024, 3, 5)) // => 2024-03-05
+/// ```
 isoformat_date: fn(date: LocalDate) -> String {
     "{pad2(date.year(), 4)}-{pad2(date.month(), 2)}-{pad2(date.day(), 2)}"
 }
 
+/// `t` as `HH:MM:SS`, plus nine fraction digits when it has nanoseconds.
+///
+/// ```jet
+/// isoformat_time(local_time(9, 5, 7)) // => 09:05:07
+/// isoformat_time(local_time(9, 5, 7).add_duration(duration_ms(250))) // => 09:05:07.250000000
+/// ```
 isoformat_time: fn(t: LocalTime) -> String {
     base: "{pad2(t.hour(), 2)}:{pad2(t.minute(), 2)}:{pad2(t.second(), 2)}"
     if t.nanosecond() == 0 { return base }
     "{base}.{pad2(t.nanosecond(), 9)}"
 }
 
+/// `dt` as `YYYY-MM-DDTHH:MM:SS`, without a zone suffix.
+///
+/// ```jet
+/// isoformat(datetime(2024, 3, 15, 13, 45, 30)) // => 2024-03-15T13:45:30
+/// ```
 isoformat: fn(dt: DateTime) -> String {
     "{isoformat_date(dt.date())}T{isoformat_time(dt.time())}"
 }
@@ -403,38 +575,103 @@ isoformat: fn(dt: DateTime) -> String {
 // Format a UTC DateTime through the canonical single-pass percent-code engine
 // shared by strftime, Date/LocalTime/DateTime/ZonedDateTime.format,
 // format_checked, and parse_format.
+/// `dt` in UTC, formatted by the strftime-style `format`.
+///
+/// ```jet
+/// strftime("%Y-%m-%d %H:%M", datetime(2024, 3, 15, 13, 45, 30)) // => 2024-03-15 13:45
+/// strftime("%A %d %B", datetime(2024, 3, 15, 13, 45, 30)) // => Friday 15 March
+/// ```
 strftime: fn(format: String, dt: DateTime) -> String {
     civil_format_canonical(format, Val(dt.date()), Val(dt.time()), Val({name: "UTC", offset: 0}))
 }
 
+/// `dt` as whole seconds since the Unix epoch.
+///
+/// ```jet
+/// unix_seconds(datetime(2024, 3, 15, 13, 45, 30)) // => 1710510330
+/// ```
 unix_seconds: fn(dt: DateTime) -> Int { dt.to_timestamp() }
 
+/// `dt` as whole milliseconds since the Unix epoch.
+///
+/// ```jet
+/// unix_ms(datetime(1970, 1, 1, 0, 0, 1)) // => 1000
+/// ```
 unix_ms: fn(dt: DateTime) -> Int { dt.to_unix_ms() }
 
+/// `date` moved by `days`; a negative count goes back.
+///
+/// ```jet
+/// add_days(new(2024, 2, 28), 2) // => 2024-03-01
+/// add_days(new(2024, 3, 1), -1) // => 2024-02-29
+/// ```
 add_days: fn(date: LocalDate, days: Int) -> LocalDate { date.add_days(days) }
 
+/// `dt` moved by `duration`.
+///
+/// ```jet
+/// add_duration(datetime(2024, 3, 15, 23, 0, 0), duration_hours(2)) // => 2024-03-16 01:00:00 UTC
+/// ```
 add_duration: fn(dt: DateTime, duration: Duration) -> DateTime { dt.plus_duration(duration) }
 
+/// The span from `earlier` to `later`; negative when `later` comes first.
+///
+/// ```jet
+/// since(datetime(2024, 3, 15, 13, 0, 0), datetime(2024, 3, 15, 12, 30, 0)).ns // => 1800000000000
+/// since(datetime(2024, 3, 15, 12, 30, 0), datetime(2024, 3, 15, 13, 0, 0)).ns // => -1800000000000
+/// ```
 since: fn(later: DateTime, earlier: DateTime) -> Duration { later.difference(earlier) }
 
+/// A span of `seconds`, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_seconds(90).ns // => 90000000000
+/// ```
 duration_seconds: fn(seconds: Int) -> Duration {
     duration_ns(saturating_scale_ns(seconds, 1000000000))
 }
 
+/// A span of `ms` milliseconds, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_ms(1500).ns // => 1500000000
+/// ```
 duration_ms: fn(ms: Int) -> Duration { duration_ns(saturating_scale_ns(ms, 1000000)) }
 
 /// `Duration` is the compiler-owned nanosecond quantity, so it is built
 /// through its checked constructor; every Int is a valid nanosecond count.
+///
+/// ```jet
+/// duration_ns(42).ns // => 42
+/// ```
 duration_ns: fn(ns: Int) -> Duration {
     Duration.nanoseconds(ns) !! panic("every Int is a nanosecond Duration")
 }
 
+/// The whole seconds in `d`, rounded toward negative infinity.
+///
+/// ```jet
+/// duration_as_seconds(duration_ms(2500)) // => 2
+/// duration_as_seconds(duration_ms(-2500)) // => -3
+/// ```
 duration_as_seconds: fn(d: Duration) -> Int { d.ns /% 1000000000 }
 
+/// The span since `watch` started.
+///
+/// ```jet
+/// elapsed(start()).ns >= 0 // => true
+/// ```
 elapsed: fn(watch: Stopwatch) -[Time]> Duration {
     duration_ns(saturating_sub_ns(rt.host_monotonic_ns(), watch.start_ns))
 }
 
+/// -1, 0 or 1 as `a` is before, on or after `b`.
+///
+/// ```jet
+/// compare_date(new(2024, 3, 1), new(2024, 3, 15)) // => -1
+/// compare_date(new(2024, 3, 15), new(2024, 3, 15)) // => 0
+/// compare_date(new(2024, 3, 15), new(2024, 3, 1)) // => 1
+/// ```
 compare_date: fn(a: LocalDate, b: LocalDate) -> Int {
     days: a.diff_days(b)
     if days < 0 { return -1 }
@@ -442,6 +679,12 @@ compare_date: fn(a: LocalDate, b: LocalDate) -> Int {
     0
 }
 
+/// Whether `a` and `b` are the same day.
+///
+/// ```jet
+/// date_equals(new(2024, 3, 15), new(2024, 3, 15)) // => true
+/// date_equals(new(2024, 3, 15), new(2024, 3, 16)) // => false
+/// ```
 date_equals: fn(a: LocalDate, b: LocalDate) -> Bool { a == b }
 
 priv pad2: fn(n: Int, width: Int) -> String {
@@ -450,82 +693,222 @@ priv pad2: fn(n: Int, width: Int) -> String {
     s
 }
 
+/// The UTC instant at `date` and wall time `t`.
+///
+/// ```jet
+/// combine(new(2024, 3, 15), local_time(13, 45, 30)) // => 2024-03-15 13:45:30 UTC
+/// ```
 combine: fn(date: LocalDate, t: LocalTime) -> DateTime {
     datetime(date.year(), date.month(), date.day(), t.hour(), t.minute(), t.second()).add_nanoseconds(t.nanosecond())
 }
 
+/// The calendar day of `dt`.
+///
+/// ```jet
+/// date_of(datetime(2024, 3, 15, 13, 45, 30)) // => 2024-03-15
+/// ```
 date_of: fn(dt: DateTime) -> LocalDate { dt.date() }
 
+/// The time of day of `dt`.
+///
+/// ```jet
+/// time_of(datetime(2024, 3, 15, 13, 45, 30)) // => 13:45:30
+/// ```
 time_of: fn(dt: DateTime) -> LocalTime { dt.time() }
 
+/// `dt` moved to `date`, keeping its time of day.
+///
+/// ```jet
+/// replace_date(datetime(2024, 3, 15, 13, 45, 30), new(2025, 1, 2)) // => 2025-01-02 13:45:30 UTC
+/// ```
 replace_date: fn(dt: DateTime, date: LocalDate) -> DateTime { combine(date, dt.time()) }
 
+/// `dt` at time of day `t`, keeping its date.
+///
+/// ```jet
+/// replace_time(datetime(2024, 3, 15, 13, 45, 30), local_time(8, 0, 0)) // => 2024-03-15 08:00:00 UTC
+/// ```
 replace_time: fn(dt: DateTime, t: LocalTime) -> DateTime { combine(dt.date(), t) }
 
+/// The ISO weekday, Monday 1 through Sunday 7.
+///
+/// ```jet
+/// isoweekday(new(2024, 3, 11)) // => 1
+/// isoweekday(new(2024, 3, 17)) // => 7
+/// ```
 isoweekday: fn(date: LocalDate) -> Int { date.iso_weekday() }
 
+/// The weekday, Sunday 0 through Saturday 6.
+///
+/// ```jet
+/// weekday_sun0(new(2024, 3, 17)) // => 0
+/// weekday_sun0(new(2024, 3, 16)) // => 6
+/// ```
 weekday_sun0: fn(date: LocalDate) -> Int { date.weekday() }
 
+/// A span of `minutes`, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_minutes(2).ns // => 120000000000
+/// ```
 duration_minutes: fn(minutes: Int) -> Duration {
     duration_ns(saturating_scale_ns(minutes, 60000000000))
 }
 
+/// A span of `hours`, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_hours(1).ns // => 3600000000000
+/// ```
 duration_hours: fn(hours: Int) -> Duration {
     duration_ns(saturating_scale_ns(hours, 3600000000000))
 }
 
+/// A span of `days` of 24 hours, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_days(1).ns // => 86400000000000
+/// ```
 duration_days: fn(days: Int) -> Duration {
     duration_ns(saturating_scale_ns(days, 86400000000000))
 }
 
+/// The whole milliseconds in `d`, rounded toward negative infinity.
+///
+/// ```jet
+/// duration_as_ms(duration_seconds(2)) // => 2000
+/// duration_as_ms(duration_ns(-1)) // => -1
+/// ```
 duration_as_ms: fn(d: Duration) -> Int { d.ns /% 1000000 }
 
+/// The whole minutes in `d`, rounded toward negative infinity.
+///
+/// ```jet
+/// duration_as_minutes(duration_seconds(150)) // => 2
+/// ```
 duration_as_minutes: fn(d: Duration) -> Int { d.ns /% 60000000000 }
 
+/// The whole hours in `d`, rounded toward negative infinity.
+///
+/// ```jet
+/// duration_as_hours(duration_days(2)) // => 48
+/// ```
 duration_as_hours: fn(d: Duration) -> Int { d.ns /% 3600000000000 }
 
+/// `dt` moved by `seconds`.
+///
+/// ```jet
+/// add_seconds(datetime(2024, 3, 15, 13, 45, 30), 30) // => 2024-03-15 13:46:00 UTC
+/// ```
 add_seconds: fn(dt: DateTime, seconds: Int) -> DateTime {
     add_duration(dt, duration_seconds(seconds))
 }
 
+/// `dt` moved by `minutes`.
+///
+/// ```jet
+/// add_minutes(datetime(2024, 3, 15, 13, 45, 30), 20) // => 2024-03-15 14:05:30 UTC
+/// ```
 add_minutes: fn(dt: DateTime, minutes: Int) -> DateTime {
     add_duration(dt, duration_minutes(minutes))
 }
 
+/// `dt` moved by `hours`.
+///
+/// ```jet
+/// add_hours(datetime(2024, 3, 15, 13, 45, 30), 11) // => 2024-03-16 00:45:30 UTC
+/// ```
 add_hours: fn(dt: DateTime, hours: Int) -> DateTime {
     add_duration(dt, duration_hours(hours))
 }
 
+/// Midnight UTC at the start of `date`.
+///
+/// ```jet
+/// start_of_day(new(2024, 3, 15)) // => 2024-03-15 00:00:00 UTC
+/// ```
 start_of_day: fn(date: LocalDate) -> DateTime {
     datetime(date.year(), date.month(), date.day(), 0, 0, 0)
 }
 
+/// The last nanosecond of `date` in UTC.
+///
+/// ```jet
+/// last: end_of_day(new(2024, 3, 15))
+/// last // => 2024-03-15 23:59:59 UTC
+/// last.nanosecond() // => 999999999
+/// ```
 end_of_day: fn(date: LocalDate) -> DateTime {
     datetime(date.year(), date.month(), date.day(), 23, 59, 59).add_nanoseconds(999999999)
 }
 
+/// Whether `a` is an earlier day than `b`.
+///
+/// ```jet
+/// date_before(new(2024, 3, 1), new(2024, 3, 15)) // => true
+/// date_before(new(2024, 3, 15), new(2024, 3, 15)) // => false
+/// ```
 date_before: fn(a: LocalDate, b: LocalDate) -> Bool { a < b }
 
+/// Whether `a` is a later day than `b`.
+///
+/// ```jet
+/// date_after(new(2024, 3, 15), new(2024, 3, 1)) // => true
+/// ```
 date_after: fn(a: LocalDate, b: LocalDate) -> Bool { a > b }
 
+/// Whether `dt` lies from `start` through `end`, both ends included.
+///
+/// ```jet
+/// start: datetime(2024, 3, 15, 9, 0, 0)
+/// end: datetime(2024, 3, 15, 17, 0, 0)
+/// between(datetime(2024, 3, 15, 17, 0, 0), start, end) // => true
+/// between(datetime(2024, 3, 15, 17, 0, 1), start, end) // => false
+/// ```
 between: fn(dt: DateTime, start: DateTime, end: DateTime) -> Bool {
     dt >= start && dt <= end
 }
 
+/// The empty span.
+///
+/// ```jet
+/// duration_zero().ns // => 0
+/// ```
 duration_zero: fn() -> Duration { duration_ns(0) }
 
+/// Whether `d` is the empty span.
+///
+/// ```jet
+/// duration_is_zero(duration_zero()) // => true
+/// duration_is_zero(duration_ns(1)) // => false
+/// ```
 duration_is_zero: fn(d: Duration) -> Bool { d.ns == 0 }
 
+/// The span's magnitude; the most negative span saturates to the largest.
+///
+/// ```jet
+/// duration_abs(duration_ms(-5)).ns // => 5000000
+/// ```
 duration_abs: fn(d: Duration) -> Duration {
     if d.ns == time_int_min() { return duration_ns(time_int_max()) }
     if d.ns < 0 { return duration_ns(0 - d.ns) }
     d.copy()
 }
 
+/// `a + b`, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_add(duration_seconds(1), duration_ms(500)).ns // => 1500000000
+/// ```
 duration_add: fn(a: Duration, b: Duration) -> Duration {
     duration_ns(saturating_add_ns(a.ns, b.ns))
 }
 
+/// `a - b`, saturating at the Int nanosecond range.
+///
+/// ```jet
+/// duration_sub(duration_seconds(1), duration_ms(1500)).ns // => -500000000
+/// ```
 duration_sub: fn(a: Duration, b: Duration) -> Duration {
     duration_ns(saturating_sub_ns(a.ns, b.ns))
 }
@@ -624,29 +1007,75 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int {
     assert_eq(__duration_round(duration_ns(time_int_max()), "week", 1, "expand").ns, time_int_max())
 }
 
+/// The earlier of two days.
+///
+/// ```jet
+/// min_date(new(2024, 3, 15), new(2024, 1, 2)) // => 2024-01-02
+/// ```
 min_date: fn(a: LocalDate, b: LocalDate) -> LocalDate {
     if a <= b { return a.copy() }
     b.copy()
 }
 
+/// The later of two days.
+///
+/// ```jet
+/// max_date(new(2024, 3, 15), new(2024, 1, 2)) // => 2024-03-15
+/// ```
 max_date: fn(a: LocalDate, b: LocalDate) -> LocalDate {
     if a >= b { return a.copy() }
     b.copy()
 }
 
+/// The days from `a` to `b`; negative when `b` comes first.
+///
+/// ```jet
+/// days_between(new(2024, 1, 1), new(2024, 3, 1)) // => 60
+/// days_between(new(2024, 3, 1), new(2024, 1, 1)) // => -60
+/// ```
 days_between: fn(a: LocalDate, b: LocalDate) -> Int { b.diff_days(a) }
 
 // Compatibility spellings shared by Python-style date/time surfaces.
+/// `duration_hours` under Python's `timedelta` spelling.
+///
+/// ```jet
+/// fromhours(2).ns // => 7200000000000
+/// ```
 fromhours: fn(hours: Int) -> Duration { duration_hours(hours) }
 
+/// `date_before` under its short name.
+///
+/// ```jet
+/// before(new(2024, 3, 1), new(2024, 3, 15)) // => true
+/// ```
 before: fn(a: LocalDate, b: LocalDate) -> Bool { date_before(a, b) }
 
+/// `date_after` under its short name.
+///
+/// ```jet
+/// after(new(2024, 3, 1), new(2024, 3, 15)) // => false
+/// ```
 after: fn(a: LocalDate, b: LocalDate) -> Bool { date_after(a, b) }
 
+/// `weekday` under its short name: Sunday 0 through Saturday 6.
+///
+/// ```jet
+/// dayofweek(new(2024, 3, 15)) // => 5
+/// ```
 dayofweek: fn(date: LocalDate) -> Int { weekday(date) }
 
+/// `date_of` under its short name.
+///
+/// ```jet
+/// todate(datetime(2024, 3, 15, 13, 45, 30)) // => 2024-03-15
+/// ```
 todate: fn(dt: DateTime) -> LocalDate { date_of(dt) }
 
+/// `time_of` under its short name.
+///
+/// ```jet
+/// totime(datetime(2024, 3, 15, 13, 45, 30)) // => 13:45:30
+/// ```
 totime: fn(dt: DateTime) -> LocalTime { time_of(dt) }
 
 #Test("Gregorian predicates preserve signed years and month defaults") {
@@ -666,6 +1095,15 @@ totime: fn(dt: DateTime) -> LocalTime { time_of(dt) }
 TimeError: struct {
     reason: String,
 
+    /// An error carrying the rejected value's `reason`; it displays a fixed
+    /// message and debugs as the reason.
+    ///
+    /// ```jet
+    /// err: TimeError.new("month 13 is out of range")
+    /// err.display() // => Invalid date or time value.
+    /// err.debug() // => month 13 is out of range
+    /// err.transient() // => false
+    /// ```
     new: fn(reason: String) -> TimeError { TimeError{reason: reason} }
 
     impl Display {
@@ -686,54 +1124,158 @@ TimeError: struct {
     assert(!TimeError.new("month 13 is out of range").transient())
 }
 
+/// A proleptic Gregorian calendar day with no time or zone.
 LocalDate: struct {
     date_y: Int,
     date_m: Int,
     date_d: Int,
 
+    /// The year; it may be zero or negative.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).year() // => 2024
+    /// ```
     year: fn(self) -> Int { self.date_y }
 
+    /// The month, 1 through 12.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).month() // => 3
+    /// ```
     month: fn(self) -> Int { self.date_m }
 
+    /// The day of the month, from 1.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).day() // => 15
+    /// ```
     day: fn(self) -> Int { self.date_d }
 
+    /// `YYYY-MM-DD`, with a `-` before a negative year.
+    ///
+    /// ```jet
+    /// new(2024, 3, 5).to_string() // => 2024-03-05
+    /// new(-44, 3, 15).to_string() // => -0044-03-15
+    /// ```
     to_string: fn(self) -> String {
         "{civil_year(self.date_y)}-{pad2(self.date_m, 2)}-{pad2(self.date_d, 2)}"
     }
 
+    /// The weekday, Sunday 0 through Saturday 6.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).weekday() // => 5
+    /// new(2024, 3, 17).weekday() // => 0
+    /// ```
     weekday: fn(self) -> Int { civil_mod(civil_day(self) + 1, 7) }
 
+    /// The ISO weekday, Monday 1 through Sunday 7.
+    ///
+    /// ```jet
+    /// new(2024, 3, 17).iso_weekday() // => 7
+    /// ```
     iso_weekday: fn(self) -> Int { civil_mod(civil_day(self), 7) + 1 }
 
+    /// The day's position in its year, from 1.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).day_of_year() // => 75
+    /// new(2023, 12, 31).day_of_year() // => 365
+    /// ```
     day_of_year: fn(self) -> Int { civil_day(self) - civil_day(new(self.date_y, 1, 1)) + 1 }
 
+    /// The quarter, 1 through 4.
+    ///
+    /// ```jet
+    /// new(2024, 3, 31).quarter_of_year() // => 1
+    /// new(2024, 4, 1).quarter_of_year() // => 2
+    /// ```
     quarter_of_year: fn(self) -> Int { (self.date_m - 1) /% 3 + 1 }
 
+    /// The number of days in this date's month.
+    ///
+    /// ```jet
+    /// new(2024, 2, 10).days_in_month() // => 29
+    /// ```
     days_in_month: fn(self) -> Int { days_in_month(self.date_y, self.date_m) }
 
+    /// Whether this date's year is a leap year.
+    ///
+    /// ```jet
+    /// new(2024, 7, 1).is_leap_year() // => true
+    /// new(2023, 7, 1).is_leap_year() // => false
+    /// ```
     is_leap_year: fn(self) -> Bool { is_leap_year(self.date_y) }
 
+    /// The date `new(year, month, day)` builds: fields clamp into range.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).replace(2023, 2, 30) // => 2023-02-28
+    /// ```
     replace: fn(self, year: Int, month: Int, day: Int) -> LocalDate { new(year, month, day) }
 
+    /// The date `days` later; a negative count goes back.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).add_days(20) // => 2024-04-04
+    /// new(2024, 3, 1).add_days(-1) // => 2024-02-29
+    /// ```
     add_days: fn(self, days: Int) -> LocalDate { civil_from_day(civil_day(self) + days) }
 
+    /// The date `months` later, its day clamped to the target month's length.
+    ///
+    /// ```jet
+    /// new(2024, 1, 31).add_months(1) // => 2024-02-29
+    /// new(2024, 3, 15).add_months(-3) // => 2023-12-15
+    /// ```
     add_months: fn(self, months: Int) -> LocalDate {
         total: self.date_m - 1 + months
         new(self.date_y + civil_floor(total, 12), civil_mod(total, 12) + 1, self.date_d)
     }
 
+    /// The days from `other` to this date; negative when this date comes first.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).diff_days(new(2024, 3, 1)) // => 14
+    /// new(2024, 3, 1).diff_days(new(2024, 3, 15)) // => -14
+    /// ```
     diff_days: fn(self, other: LocalDate) -> Int { civil_day(self) - civil_day(other) }
 
+    /// The date moved by the period's years and months (day clamped), then
+    /// its days.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).add_period(period(1, 1, 1)) // => 2025-04-16
+    /// new(2024, 1, 31).add_period(period_months(1)) // => 2024-02-29
+    /// ```
     add_period: fn(self, value: Period) -> LocalDate {
         self.add_months(saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)).add_days(value.days_value)
     }
 
+    /// The date moved back by the period.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).subtract_period(period(0, 1, 5)) // => 2024-02-10
+    /// ```
     subtract_period: fn(self, value: Period) -> LocalDate {
         self.add_period(value.negated())
     }
 
+    /// The ISO 8601 week-numbering year, which differs from the calendar year
+    /// near January 1.
+    ///
+    /// ```jet
+    /// new(2021, 1, 1).iso_week_year() // => 2020
+    /// new(2024, 12, 30).iso_week_year() // => 2025
+    /// ```
     iso_week_year: fn(self) -> Int { self.add_days(4 - self.iso_weekday()).date_y }
 
+    /// The ISO 8601 week number, 1 through 53.
+    ///
+    /// ```jet
+    /// new(2021, 1, 1).iso_week() // => 53
+    /// new(2024, 3, 15).iso_week() // => 11
+    /// ```
     iso_week: fn(self) -> Int {
         thursday: self.add_days(4 - self.iso_weekday())
         january: new(thursday.date_y, 1, 4)
@@ -741,12 +1283,28 @@ LocalDate: struct {
         civil_floor(thursday.add_days(1 - thursday.iso_weekday()).diff_days(first), 7) + 1
     }
 
+    /// The first day of the date's `"year"` or `"month"`; any other unit keeps
+    /// the date.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).truncate("month") // => 2024-03-01
+    /// new(2024, 3, 15).truncate("year") // => 2024-01-01
+    /// new(2024, 3, 15).truncate("day") // => 2024-03-15
+    /// ```
     truncate: fn(self, unit: String) -> LocalDate {
         if unit == "year" { return new(self.date_y, 1, 1) }
         if unit == "month" { return new(self.date_y, self.date_m, 1) }
         self.copy()
     }
 
+    /// A date from new fields. `overflow` `"constrain"` (or `"clamp"`) clamps
+    /// them into range; `"reject"` fails on a field outside it.
+    ///
+    /// ```jet
+    /// day: new(2024, 3, 15)
+    /// day.with(2023, 2, 30) !! panic("{err}") // => 2023-02-28
+    /// day.with(2023, 2, 30, overflow: "reject") == .Err(_) // => true
+    /// ```
     with: fn(self, year: Int, month: Int, day: Int, overflow: String{"constrain"}) -> LocalDate TimeError! {
         if overflow == "constrain" || overflow == "clamp" { return Ok(new(year, month, day)) }
         if overflow == "reject" {
@@ -758,46 +1316,111 @@ LocalDate: struct {
         Err(TimeError.new("invalid overflow policy: {overflow}"))
     }
 
+    /// The span from this date to `other` in whole days, rounded to
+    /// `increment` `smallest_unit`s by `rounding_mode`.
+    ///
+    /// ```jet
+    /// duration_as_hours(new(2024, 3, 1).until(new(2024, 3, 15))) // => 336
+    /// duration_as_hours(new(2024, 3, 1).until(new(2024, 3, 15), smallest_unit: "week")) // => 336
+    /// ```
     until: fn(self, other: LocalDate, largest_unit: String{"day"}, smallest_unit: String{"day"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         duration_ns(civil_i64(civil_round(other.diff_days(self) * 86400000000000, smallest_unit, increment, rounding_mode)))
     }
 
+    /// The span from `other` to this date: `other.until(self)`.
+    ///
+    /// ```jet
+    /// duration_as_hours(new(2024, 3, 15).since(new(2024, 3, 1))) // => 336
+    /// ```
     since: fn(self, other: LocalDate, largest_unit: String{"day"}, smallest_unit: String{"day"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
+    /// The date formatted by strftime-style `pattern`; a time or zone code
+    /// stays as written.
+    ///
+    /// ```jet
+    /// new(2024, 3, 15).format("%d/%m/%Y") // => 15/03/2024
+    /// new(2024, 3, 15).format("%a %e %b at %H") // => Fri 15 Mar at %H
+    /// ```
     format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, Val(self), None, None)
     }
 
+    /// `format`, failing on a code a date cannot fill.
+    ///
+    /// ```jet
+    /// day: new(2024, 3, 15)
+    /// day.format_checked("%d %b %Y") !! err.message // => 15 Mar 2024
+    /// day.format_checked("%H:%M") !! err.message // => Jet.InvalidTimeFormat: format token `%H` requires a time
+    /// ```
     format_checked: fn(self, pattern: String) -> String TextError! {
         civil_format_checked_canonical(pattern, Val(self), None, None)!
     }
 
+    /// The date `text` holds under strftime-style `pattern`.
+    ///
+    /// ```jet
+    /// LocalDate.parse_format("15/03/2024", "%d/%m/%Y") !! panic("{err}") // => 2024-03-15
+    /// LocalDate.parse_format("2024-075", "%Y-%j") !! panic("{err}") // => 2024-03-15
+    /// LocalDate.parse_format("31/02/2024", "%d/%m/%Y") == .Err(_) // => true
+    /// ```
     parse_format: fn(text: String, pattern: String) -> LocalDate TimeError! {
         civil_parse_date_format(text, pattern)!
     }
 
     impl Equatable {
+        /// Whether both are the same day.
+        ///
+        /// ```jet
+        /// new(2024, 3, 15).equal(new(2024, 3, 15)) // => true
+        /// new(2024, 3, 15) == new(2024, 3, 16) // => false
+        /// ```
         equal: fn(self, rhs: LocalDate) -> Bool {
             self.date_y == rhs.date_y && self.date_m == rhs.date_m && self.date_d == rhs.date_d
         }
     }
 
     impl Comparable {
+        /// Calendar order.
+        ///
+        /// ```jet
+        /// new(2024, 3, 15).compare(new(2024, 4, 1)) == Ordering.Less // => true
+        /// new(2024, 3, 15) > new(2023, 12, 31) // => true
+        /// ```
         compare: fn(self, rhs: LocalDate) -> Ordering {
             civil_order(civil_day(self), civil_day(rhs))
         }
     }
 
     impl Display {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// new(2024, 3, 15).display() // => 2024-03-15
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// day: new(2024, 3, 15)
+        /// day.debug() // => 2024-03-15
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
+    /// The length of `value` from this date in `unit` (`"day"`, `"week"`,
+    /// `"month"` or `"year"`) as a Float; 0.0 for another unit.
+    ///
+    /// ```jet
+    /// day: new(2024, 1, 15)
+    /// day.period_total(period_months(1), "day") // => 31.0
+    /// day.period_total(period(0, 1, 7), "week") // => 5.428571428571429
+    /// day.period_total(period_years(1), "month") // => 12.0
+    /// ```
     period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
         months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
@@ -818,10 +1441,21 @@ LocalDate: struct {
     }
 
     impl Encode {
+        /// The date as `Dyn.Text` holding `YYYY-MM-DD`.
+        ///
+        /// ```jet
+        /// new(2024, 3, 5).encode() == Dyn.Text("2024-03-05") // => true
+        /// ```
         encode: fn(self) -> Dyn { Dyn.Text(civil_codec_date_text(self)) }
     }
 
     impl Decode {
+        /// The date a `YYYY-MM-DD` text node holds.
+        ///
+        /// ```jet
+        /// LocalDate.decode(Dyn.Text("2024-03-05")) !! new(1, 1, 1) // => 2024-03-05
+        /// LocalDate.decode(Dyn.Text("2024-02-30")) !! new(1, 1, 1) // => 0001-01-01
+        /// ```
         decode: fn(tree: Dyn) -> LocalDate [FieldError]! {
             text: tree.decode<String>()!
             if civil_parse_date(text, false, false) == {
@@ -831,98 +1465,254 @@ LocalDate: struct {
         }
     }
 
+    /// The current UTC date: `today()`.
+    ///
+    /// ```jet
+    /// seen: Shared<String>{""}
+    /// core.testing.world(fn(world) {
+    ///     _: world.advance(duration_days(3))
+    ///     ^slot: seen.guard_edit()
+    ///     slot.value = "{LocalDate.today()}"
+    /// })
+    /// seen.guard_read().value // => 1970-01-04
+    /// ```
     today: fn() -[Time]> LocalDate { today() }
 }
 
+/// A wall-clock time of day with nanoseconds and no date or zone.
 LocalTime: struct {
     hour_value: Int,
     minute_value: Int,
     second_value: Int,
     nanos: Int,
 
+    /// The hour, 0 through 23.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).hour() // => 13
+    /// ```
     hour: fn(self) -> Int { self.hour_value }
 
+    /// The minute, 0 through 59.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).minute() // => 45
+    /// ```
     minute: fn(self) -> Int { self.minute_value }
 
+    /// The second, 0 through 59.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).second() // => 30
+    /// ```
     second: fn(self) -> Int { self.second_value }
 
+    /// The whole milliseconds of the second's fraction.
+    ///
+    /// ```jet
+    /// t: parse_time("13:45:30.123456789") !! panic("{err}")
+    /// t.millisecond() // => 123
+    /// ```
     millisecond: fn(self) -> Int { self.nanos /% 1000000 }
 
+    /// The whole microseconds of the second's fraction.
+    ///
+    /// ```jet
+    /// t: parse_time("13:45:30.123456789") !! panic("{err}")
+    /// t.microsecond() // => 123456
+    /// ```
     microsecond: fn(self) -> Int { self.nanos /% 1000 }
 
+    /// The nanoseconds of the second's fraction.
+    ///
+    /// ```jet
+    /// t: parse_time("13:45:30.123456789") !! panic("{err}")
+    /// t.nanosecond() // => 123456789
+    /// ```
     nanosecond: fn(self) -> Int { self.nanos }
 
+    /// `HH:MM:SS`, plus nine fraction digits when it has nanoseconds.
+    ///
+    /// ```jet
+    /// local_time(9, 5, 7).to_string() // => 09:05:07
+    /// (parse_time("09:05:07.5") !! panic("{err}")).to_string() // => 09:05:07.500000000
+    /// ```
     to_string: fn(self) -> String { isoformat_time(self) }
 
+    /// The time `value` later, wrapping past midnight.
+    ///
+    /// ```jet
+    /// local_time(23, 30, 0).add_duration(duration_hours(1)) // => 00:30:00
+    /// ```
     add_duration: fn(self, value: Duration) -> LocalTime {
         civil_time_from_ns(civil_time_ns(self) + value.ns)
     }
 
+    /// The time `value` earlier, wrapping past midnight.
+    ///
+    /// ```jet
+    /// local_time(0, 15, 0).subtract_duration(duration_minutes(30)) // => 23:45:00
+    /// ```
     subtract_duration: fn(self, value: Duration) -> LocalTime {
         civil_time_from_ns(civil_time_ns(self) + civil_negated(value.ns))
     }
 
+    /// The time rounded to `increment` `unit`s by `rounding_mode`
+    /// (`"half_expand"` rounds a tie away from zero).
+    ///
+    /// ```jet
+    /// t: local_time(13, 45, 30)
+    /// t.round("minute") // => 13:46:00
+    /// t.round("hour") // => 14:00:00
+    /// t.round("minute", 15) // => 13:45:00
+    /// t.round("minute", rounding_mode: "half_even") // => 13:46:00
+    /// ```
     round: fn(self, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> LocalTime {
         civil_time_from_ns(civil_round(civil_time_ns(self), unit, increment, rounding_mode))
     }
 
+    /// The time cut down to a multiple of `increment` `unit`s.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).truncate("hour") // => 13:00:00
+    /// local_time(13, 52, 30).truncate("minute", 15) // => 13:45:00
+    /// ```
     truncate: fn(self, unit: String, increment: Int{1}) -> LocalTime {
         self.round(unit, increment, "trunc")
     }
 
+    /// The time rounded down to a multiple of `increment` `unit`s.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).floor("minute", 10) // => 13:40:00
+    /// ```
     floor: fn(self, unit: String, increment: Int{1}) -> LocalTime {
         self.round(unit, increment, "floor")
     }
 
+    /// The time rounded up to a multiple of `increment` `unit`s.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).ceil("hour") // => 14:00:00
+    /// local_time(13, 45, 30).ceil("minute", 10) // => 13:50:00
+    /// ```
     ceil: fn(self, unit: String, increment: Int{1}) -> LocalTime {
         self.round(unit, increment, "ceil")
     }
 
+    /// The span from this time to `other` on the same day, rounded to
+    /// `increment` `smallest_unit`s by `rounding_mode`.
+    ///
+    /// ```jet
+    /// open: local_time(9, 0, 0)
+    /// close: local_time(17, 30, 0)
+    /// duration_as_minutes(open.until(close)) // => 510
+    /// duration_as_hours(open.until(close, smallest_unit: "hour")) // => 8
+    /// ```
     until: fn(self, other: LocalTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         duration_ns(civil_i64(civil_round(civil_time_ns(other) - civil_time_ns(self), smallest_unit, increment, rounding_mode)))
     }
 
+    /// The span from `other` to this time: `other.until(self)`.
+    ///
+    /// ```jet
+    /// duration_as_minutes(local_time(17, 30, 0).since(local_time(9, 0, 0))) // => 510
+    /// ```
     since: fn(self, other: LocalTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
+    /// The time formatted by strftime-style `pattern`; a date or zone code
+    /// stays as written.
+    ///
+    /// ```jet
+    /// local_time(13, 45, 30).format("%I:%M %p") // => 01:45 PM
+    /// local_time(13, 45, 30).format("%Y %H") // => %Y 13
+    /// ```
     format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, None, Val(self), None)
     }
 
+    /// `format`, failing on a code a time cannot fill.
+    ///
+    /// ```jet
+    /// t: local_time(13, 45, 30)
+    /// t.format_checked("%H:%M") !! err.message // => 13:45
+    /// t.format_checked("%Y") !! err.message // => Jet.InvalidTimeFormat: format token `%Y` requires a date
+    /// ```
     format_checked: fn(self, pattern: String) -> String TextError! {
         civil_format_checked_canonical(pattern, None, Val(self), None)!
     }
 
+    /// The time `text` holds under strftime-style `pattern`.
+    ///
+    /// ```jet
+    /// LocalTime.parse_format("01:45 PM", "%I:%M %p") !! panic("{err}") // => 13:45:00
+    /// LocalTime.parse_format("25:00", "%H:%M") == .Err(_) // => true
+    /// ```
     parse_format: fn(text: String, pattern: String) -> LocalTime TimeError! {
         civil_parse_time_format(text, pattern)!
     }
 
     impl Equatable {
+        /// Whether both are the same time of day to the nanosecond.
+        ///
+        /// ```jet
+        /// local_time(9, 0, 0).equal(local_time(9, 0, 0)) // => true
+        /// local_time(9, 0, 0) == local_time(9, 0, 1) // => false
+        /// ```
         equal: fn(self, rhs: LocalTime) -> Bool { civil_time_ns(self) == civil_time_ns(rhs) }
     }
 
     impl Comparable {
+        /// Order within the day.
+        ///
+        /// ```jet
+        /// local_time(9, 0, 0).compare(local_time(17, 0, 0)) == Ordering.Less // => true
+        /// local_time(9, 0, 0) > local_time(8, 59, 59) // => true
+        /// ```
         compare: fn(self, rhs: LocalTime) -> Ordering {
             civil_order(civil_time_ns(self), civil_time_ns(rhs))
         }
     }
 
     impl Display {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// local_time(9, 5, 7).display() // => 09:05:07
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// t: local_time(9, 5, 7)
+        /// t.debug() // => 09:05:07
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
     impl Encode {
+        /// The time as `Dyn.Text` holding `HH:MM:SS`, without a fraction.
+        ///
+        /// ```jet
+        /// local_time(9, 5, 7).encode() == Dyn.Text("09:05:07") // => true
+        /// ```
         encode: fn(self) -> Dyn {
             Dyn.Text("{pad2(self.hour(), 2)}:{pad2(self.minute(), 2)}:{pad2(civil_clamp(self.second(), 0, 59), 2)}")
         }
     }
 
     impl Decode {
+        /// The time an `HH:MM:SS` text node holds.
+        ///
+        /// ```jet
+        /// LocalTime.decode(Dyn.Text("09:05:07")) !! local_time(0, 0, 0) // => 09:05:07
+        /// LocalTime.decode(Dyn.Text("25:00:00")) !! local_time(0, 0, 0) // => 00:00:00
+        /// ```
         decode: fn(tree: Dyn) -> LocalTime [FieldError]! {
             text: tree.decode<String>()!
             if civil_time_parts(text, false) == {
@@ -938,21 +1728,52 @@ LocalTime: struct {
     }
 }
 
+/// A UTC instant with nanoseconds; a leap second reads as second 60.
 DateTime: struct {
     priv secs: Int,
     priv nanos: Int,
     priv leap_second: Bool,
 
+    /// The UTC calendar day.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).date() // => 2024-03-15
+    /// ```
     date: fn(self) -> LocalDate { civil_from_day(719162 + civil_floor(self.secs, 86400)) }
 
+    /// The UTC year.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).year() // => 2024
+    /// ```
     year: fn(self) -> Int { self.date().date_y }
 
+    /// The UTC month, 1 through 12.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).month() // => 3
+    /// ```
     month: fn(self) -> Int { self.date().date_m }
 
+    /// The UTC day of the month.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).day() // => 15
+    /// ```
     day: fn(self) -> Int { self.date().date_d }
 
+    /// The UTC weekday, Sunday 0 through Saturday 6.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).weekday() // => 5
+    /// ```
     weekday: fn(self) -> Int { self.date().weekday() }
 
+    /// The UTC time of day.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).time() // => 13:45:30
+    /// ```
     time: fn(self) -> LocalTime {
         seconds: civil_mod(self.secs, 86400)
         ^t: civil_time(seconds /% 3600, (seconds /% 60) %% 60, seconds %% 60, self.nanos)
@@ -960,111 +1781,291 @@ DateTime: struct {
         t
     }
 
+    /// The UTC hour, 0 through 23.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).hour() // => 13
+    /// ```
     hour: fn(self) -> Int { civil_mod(self.secs, 86400) /% 3600 }
 
+    /// The UTC minute, 0 through 59.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).minute() // => 45
+    /// ```
     minute: fn(self) -> Int { civil_mod(civil_floor(self.secs, 60), 60) }
 
+    /// The UTC second, 0 through 59, or 60 during a leap second.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).second() // => 30
+    /// (parse_rfc3339("2016-12-31T23:59:60Z") !! panic("{err}")).second() // => 60
+    /// ```
     second: fn(self) -> Int {
         if self.leap_second { return 60 }
         civil_mod(self.secs, 60)
     }
 
+    /// The whole milliseconds of the second's fraction.
+    ///
+    /// ```jet
+    /// at: parse_rfc3339("2024-03-15T13:45:30.123456789Z") !! panic("{err}")
+    /// at.millisecond() // => 123
+    /// ```
     millisecond: fn(self) -> Int { self.nanos /% 1000000 }
 
+    /// The whole microseconds of the second's fraction.
+    ///
+    /// ```jet
+    /// at: parse_rfc3339("2024-03-15T13:45:30.123456789Z") !! panic("{err}")
+    /// at.microsecond() // => 123456
+    /// ```
     microsecond: fn(self) -> Int { self.nanos /% 1000 }
 
+    /// The nanoseconds of the second's fraction.
+    ///
+    /// ```jet
+    /// (parse_rfc3339("2024-03-15T13:45:30.123456789Z") !! panic("{err}")).nanosecond() // => 123456789
+    /// ```
     nanosecond: fn(self) -> Int { self.nanos }
 
+    /// Whole seconds since the Unix epoch; a leap second counts as the
+    /// second after it.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).to_timestamp() // => 1710510330
+    /// (parse_rfc3339("2016-12-31T23:59:60Z") !! panic("{err}")).to_timestamp() // => 1483228800
+    /// ```
     to_timestamp: fn(self) -> Int {
         if self.leap_second { return civil_i64(self.secs + 1) }
         self.secs
     }
 
+    /// Whole seconds since the Unix epoch, rounded toward negative infinity.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).to_unix_s() // => 1710510330
+    /// datetime(1969, 12, 31, 23, 59, 59).to_unix_s() // => -1
+    /// ```
     to_unix_s: fn(self) -> Int {
         civil_i64(civil_floor(civil_datetime_ns(self), 1000000000))
     }
 
+    /// Whole milliseconds since the Unix epoch.
+    ///
+    /// ```jet
+    /// at: parse_rfc3339("2024-03-15T13:45:30.123456789Z") !! panic("{err}")
+    /// at.to_unix_ms() // => 1710510330123
+    /// ```
     to_unix_ms: fn(self) -> Int { civil_i64(civil_floor(civil_datetime_ns(self), 1000000)) }
 
+    /// Whole microseconds since the Unix epoch, failing outside the Int range.
+    ///
+    /// ```jet
+    /// at: parse_rfc3339("2024-03-15T13:45:30.123456789Z") !! panic("{err}")
+    /// at.to_unix_us() !! 0 // => 1710510330123456
+    /// ```
     to_unix_us: fn(self) -> Int RangeError! {
         civil_checked_epoch(civil_floor(civil_datetime_ns(self), 1000), "microseconds")!
     }
 
+    /// Nanoseconds since the Unix epoch, failing outside the Int range.
+    ///
+    /// ```jet
+    /// (parse_rfc3339("2024-03-15T13:45:30.123456789Z") !! panic("{err}")).to_unix_ns() !! 0 // => 1710510330123456789
+    /// datetime(9999, 1, 1, 0, 0, 0).to_unix_ns() !! 0 // => 0
+    /// ```
     to_unix_ns: fn(self) -> Int RangeError! {
         civil_checked_epoch(civil_datetime_ns(self), "nanoseconds")!
     }
 
+    /// `YYYY-MM-DD HH:MM:SS UTC`, without the fraction.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 5, 9, 5, 7).to_string() // => 2024-03-05 09:05:07 UTC
+    /// ```
     to_string: fn(self) -> String {
         "{self.date().to_string()} {pad2(self.hour(), 2)}:{pad2(self.minute(), 2)}:{pad2(self.second(), 2)} UTC"
     }
 
+    /// RFC 3339 text in UTC (`Z`), with nine fraction digits when the
+    /// instant has nanoseconds.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).format_rfc3339() // => 2024-03-15T13:45:30Z
+    /// (parse_rfc3339("2024-03-15T15:45:30.5+02:00") !! panic("{err}")).format_rfc3339() // => 2024-03-15T13:45:30.500000000Z
+    /// ```
     format_rfc3339: fn(self) -> String {
         "{self.date().to_string()}T{self.time().to_string()}Z"
     }
 
+    /// The instant formatted by strftime-style `pattern`, in UTC.
+    ///
+    /// ```jet
+    /// dt: datetime(2024, 3, 15, 13, 45, 30)
+    /// dt.format("%Y-%m-%dT%H:%M:%S%z") // => 2024-03-15T13:45:30+0000
+    /// dt.format("%c") // => Fri Mar 15 13:45:30 2024
+    /// ```
     format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, Val(self.date()), Val(self.time()), Val({name: "UTC", offset: 0}))
     }
 
+    /// `format`, failing on a code the pattern does not know.
+    ///
+    /// ```jet
+    /// dt: datetime(2024, 3, 15, 13, 45, 30)
+    /// dt.format_checked("%d %b %Y %H:%M %Z") !! err.message // => 15 Mar 2024 13:45 UTC
+    /// dt.format_checked("%Q") == .Err(_) // => true
+    /// ```
     format_checked: fn(self, pattern: String) -> String TextError! {
         civil_format_checked_canonical(pattern, Val(self.date()), Val(self.time()), Val({name: "UTC", offset: 0}))!
     }
 
+    /// The UTC instant `text` holds under strftime-style `pattern`; an
+    /// offset code shifts it to UTC.
+    ///
+    /// ```jet
+    /// DateTime.parse_format("15/03/2024 13:45 +0100", "%d/%m/%Y %H:%M %z") !! panic("{err}") // => 2024-03-15 12:45:00 UTC
+    /// ```
     parse_format: fn(text: String, pattern: String) -> DateTime TimeError! {
         civil_parse_datetime_format(text, pattern)!
     }
 
+    /// The instant `value` nanoseconds later.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).add_nanoseconds(1500000000).format_rfc3339() // => 2024-03-15T13:45:31.500000000Z
+    /// ```
     add_nanoseconds: fn(self, value: Int) -> DateTime {
         if value == 0 { return self.copy() }
         civil_datetime_from_ns(civil_datetime_ns(self) + value)
     }
 
+    /// The instant `value` later.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).plus_duration(duration_hours(11)) // => 2024-03-16 00:45:30 UTC
+    /// ```
     plus_duration: fn(self, value: Duration) -> DateTime { self.add_nanoseconds(value.ns) }
 
+    /// The instant `value` earlier.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).subtract_duration(duration_days(15)) // => 2024-02-29 13:45:30 UTC
+    /// ```
     subtract_duration: fn(self, value: Duration) -> DateTime {
         self.add_nanoseconds(civil_negated(value.ns))
     }
 
+    /// The span from `other` to this instant.
+    ///
+    /// ```jet
+    /// duration_as_seconds(datetime(2024, 3, 15, 13, 45, 30).difference(datetime(2024, 3, 15, 12, 0, 0))) // => 6330
+    /// ```
     difference: fn(self, other: DateTime) -> Duration {
         duration_ns(civil_i64(civil_datetime_ns(self) - civil_datetime_ns(other)))
     }
 
+    /// The instant moved by a calendar period, keeping the time of day; the
+    /// day clamps to the target month.
+    ///
+    /// ```jet
+    /// datetime(2024, 1, 31, 8, 0, 0).add_period(period_months(1)) // => 2024-02-29 08:00:00 UTC
+    /// ```
     add_period: fn(self, value: Period) -> DateTime {
         d: self.date().add_period(value)
         __datetime_literal(d.date_y, d.date_m, d.date_d, self.hour(), self.minute(), self.second(), self.nanos)
     }
 
+    /// The instant moved back by a calendar period.
+    ///
+    /// ```jet
+    /// datetime(2024, 2, 29, 8, 0, 0).subtract_period(period_years(1)) // => 2023-02-28 08:00:00 UTC
+    /// ```
     subtract_period: fn(self, value: Period) -> DateTime { self.add_period(value.negated()) }
 
+    /// The instant rounded to `increment` `unit`s since the epoch by
+    /// `rounding_mode`.
+    ///
+    /// ```jet
+    /// dt: datetime(2024, 3, 15, 13, 45, 30)
+    /// dt.round("hour") // => 2024-03-15 14:00:00 UTC
+    /// dt.round("minute", 15) // => 2024-03-15 13:45:00 UTC
+    /// dt.round("day") // => 2024-03-16 00:00:00 UTC
+    /// ```
     round: fn(self, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> DateTime {
         total: civil_round_instant(civil_datetime_ns(self), unit, increment, rounding_mode)
         civil_timestamp(civil_i64(civil_floor(total, 1000000000)), civil_mod(total, 1000000000), false)
     }
 
+    /// The instant cut down to a multiple of `increment` `unit`s.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).truncate("hour") // => 2024-03-15 13:00:00 UTC
+    /// datetime(2024, 3, 15, 13, 45, 30).truncate("day") // => 2024-03-15 00:00:00 UTC
+    /// ```
     truncate: fn(self, unit: String, increment: Int{1}) -> DateTime {
         self.round(unit, increment, "trunc")
     }
 
+    /// The instant rounded down to a multiple of `increment` `unit`s.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).floor("minute", 10) // => 2024-03-15 13:40:00 UTC
+    /// ```
     floor: fn(self, unit: String, increment: Int{1}) -> DateTime {
         self.round(unit, increment, "floor")
     }
 
+    /// The instant rounded up to a multiple of `increment` `unit`s.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).ceil("hour") // => 2024-03-15 14:00:00 UTC
+    /// ```
     ceil: fn(self, unit: String, increment: Int{1}) -> DateTime {
         self.round(unit, increment, "ceil")
     }
 
+    /// The span from this instant to `other`, rounded to `increment`
+    /// `smallest_unit`s by `rounding_mode`.
+    ///
+    /// ```jet
+    /// open: datetime(2024, 3, 15, 9, 0, 0)
+    /// close: datetime(2024, 3, 15, 17, 30, 0)
+    /// duration_as_minutes(open.until(close)) // => 510
+    /// duration_as_hours(open.until(close, smallest_unit: "hour")) // => 8
+    /// ```
     until: fn(self, other: DateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         duration_ns(civil_i64(civil_round(civil_datetime_ns(other) - civil_datetime_ns(self), smallest_unit, increment, rounding_mode)))
     }
 
+    /// The span from `other` to this instant: `other.until(self)`.
+    ///
+    /// ```jet
+    /// duration_as_minutes(datetime(2024, 3, 15, 17, 30, 0).since(datetime(2024, 3, 15, 9, 0, 0))) // => 510
+    /// ```
     since: fn(self, other: DateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
+    /// The instant at new civil fields, keeping the nanoseconds; the fields
+    /// clamp into range.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).replace(2025, 1, 2, 8, 0, 0) // => 2025-01-02 08:00:00 UTC
+    /// ```
     replace: fn(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime {
         __datetime_literal(year, month, day, hour, minute, second, self.nanos)
     }
 
+    /// The instant at new civil fields. `overflow` `"constrain"` clamps them;
+    /// `"reject"` fails on a field outside its range.
+    ///
+    /// ```jet
+    /// dt: datetime(2024, 3, 15, 13, 45, 30)
+    /// dt.with(2023, 2, 30, 8, 0, 0) !! panic("{err}") // => 2023-02-28 08:00:00 UTC
+    /// dt.with(2024, 3, 15, 25, 0, 0, overflow: "reject") == .Err(_) // => true
+    /// ```
     with: fn(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, overflow: String{"constrain"}) -> DateTime TimeError! {
         date: self.date().with(year, month, day, overflow)!
         valid_second: (second >= 0 && second <= 59) || (hour == 23 && minute == 59 && second == 60)
@@ -1074,21 +2075,43 @@ DateTime: struct {
         Ok(__datetime_literal(date.date_y, date.date_m, date.date_d, hour, minute, second, self.nanos))
     }
 
+    /// The same instant read in zone `value`.
+    ///
+    /// ```jet
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(zone("+02:00") !! panic("{err}")) // => 2024-03-15 15:45:30 +02:00 (+02:00)
+    /// ```
     in_zone: fn(self, value: Zone) -> ZonedDateTime {
         ZonedDateTime{instant: self, zone_value: value}
     }
 
-    // This instant in the host's zone (`host_zone`), as a clock on the wall
-    // shows it: JavaScript's `toLocaleTimeString`, Go's `time.Now()`.
+    /// This instant in the host's zone (`host_zone`), as a clock on the wall
+    /// shows it: JavaScript's `toLocaleTimeString`, Go's `time.Now()`.
+    ///
+    /// ```jet
+    /// dt: datetime(2024, 3, 15, 13, 45, 30)
+    /// dt.in_host_zone().to_datetime() == dt // => true
+    /// ```
     in_host_zone: fn(self) -[Env, FS.Read]> ZonedDateTime { self.in_zone(host_zone()) }
 
     impl Equatable {
+        /// Whether both are the same instant, leap second included.
+        ///
+        /// ```jet
+        /// datetime(2024, 3, 15, 13, 45, 30).equal(from_unix_seconds(1710510330)) // => true
+        /// datetime(2024, 3, 15, 13, 45, 30) == datetime(2024, 3, 15, 13, 45, 31) // => false
+        /// ```
         equal: fn(self, rhs: DateTime) -> Bool {
             self.secs == rhs.secs && self.nanos == rhs.nanos && self.leap_second == rhs.leap_second
         }
     }
 
     impl Comparable {
+        /// Order in time; a leap second sorts after the second before it.
+        ///
+        /// ```jet
+        /// datetime(2024, 3, 15, 9, 0, 0).compare(datetime(2024, 3, 15, 17, 0, 0)) == Ordering.Less // => true
+        /// datetime(2024, 3, 16, 0, 0, 0) > datetime(2024, 3, 15, 23, 59, 59) // => true
+        /// ```
         compare: fn(self, rhs: DateTime) -> Ordering {
             if self.secs != rhs.secs { return civil_order(self.secs, rhs.secs) }
             if self.leap_second != rhs.leap_second {
@@ -1100,13 +2123,34 @@ DateTime: struct {
     }
 
     impl Display {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// datetime(2024, 3, 15, 13, 45, 30).display() // => 2024-03-15 13:45:30 UTC
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// dt: datetime(2024, 3, 15, 13, 45, 30)
+        /// dt.debug() // => 2024-03-15 13:45:30 UTC
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
+    /// The length of `value` from this instant in `unit` as a Float:
+    /// `"month"` and `"year"` count calendar months, other units count
+    /// elapsed time; 0.0 for an unknown unit.
+    ///
+    /// ```jet
+    /// dt: datetime(2024, 1, 15, 0, 0, 0)
+    /// dt.period_total(period_days(1), "hour") // => 24.0
+    /// dt.period_total(period_months(1), "month") // => 1.0
+    /// dt.period_total(period_days(1), "fortnight") // => 0.0
+    /// ```
     period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
         months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
@@ -1125,6 +2169,11 @@ DateTime: struct {
     }
 
     impl Encode {
+        /// The instant as `Dyn.Text` holding RFC 3339 UTC text.
+        ///
+        /// ```jet
+        /// datetime(2024, 3, 15, 13, 45, 30).encode() == Dyn.Text("2024-03-15T13:45:30Z") // => true
+        /// ```
         encode: fn(self) -> Dyn {
             date: civil_codec_date_from_day(719162 + civil_floor(self.secs, 86400))
             fraction: if self.nanos == 0 { "" } else { ".{pad2(self.nanos, 9)}" }
@@ -1134,6 +2183,12 @@ DateTime: struct {
     }
 
     impl Decode {
+        /// The instant an RFC 3339 text node holds.
+        ///
+        /// ```jet
+        /// DateTime.decode(Dyn.Text("2024-03-15T13:45:30Z")) !! from_timestamp(0) // => 2024-03-15 13:45:30 UTC
+        /// DateTime.decode(Dyn.Int(3)) !! from_timestamp(0) // => 1970-01-01 00:00:00 UTC
+        /// ```
         decode: fn(tree: Dyn) -> DateTime [FieldError]! {
             text: tree.decode<String>()!
             if civil_codec_datetime(text) == {
@@ -1176,6 +2231,13 @@ impl DateTime.DSL {
     Slot: DSLSlot,
     Shape: String,
 
+    /// The literal hook: `raw` must be one complete RFC 3339 instant with no
+    /// interpolation; anything else is a compile-time error.
+    ///
+    /// ```jet
+    /// DateTime.parse("2024-02-29T13:04:05Z").errors.len() // => 0
+    /// DateTime.parse("2023-02-29T13:04:05Z").errors.len() // => 1
+    /// ```
     parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
         split: DSLSpan.split_holes(raw, false, false, false, false)
         tokens: datetime_dsl_tokens(raw)
@@ -1200,6 +2262,16 @@ impl DateTime.DSL {
         DSLParseResult{shape: Val(trimmed), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
     }
 
+    /// The literal hook that builds the instant `parse` checked.
+    ///
+    /// ```jet
+    /// ^built: from_timestamp(0)
+    /// #Unsafe("a doc example calls the literal hook directly") {
+    ///     built = DateTime.build("2024-02-29T13:04:05+01:00", [String]{})
+    /// }
+    /// built // => 2024-02-29 12:04:05 UTC
+    /// DateTime{2024-02-29T13:04:05Z} // => 2024-02-29 13:04:05 UTC
+    /// ```
     build: fn(shape: String, _holes: [String]) -[]> DateTime {
         datetime_from_rfc3339_parts(shape) !! panic("a checked DateTime literal became invalid")
     }
@@ -1233,45 +2305,106 @@ priv datetime_dsl_tokens: fn(raw: String) -[]> [DSLToken] {
     tokens
 }
 
+/// A calendar span in years, months and days, applied field by field.
 Period: struct {
     years_value: Int,
     months_value: Int,
     days_value: Int,
 
+    /// The years field.
+    ///
+    /// ```jet
+    /// period(1, 2, 3).years() // => 1
+    /// ```
     years: fn(self) -> Int { self.years_value }
 
+    /// The months field.
+    ///
+    /// ```jet
+    /// period(1, 2, 3).months() // => 2
+    /// ```
     months: fn(self) -> Int { self.months_value }
 
+    /// The days field.
+    ///
+    /// ```jet
+    /// period(1, 2, 3).days() // => 3
+    /// ```
     days: fn(self) -> Int { self.days_value }
 
+    /// `P{years}Y{months}M{days}D`.
+    ///
+    /// ```jet
+    /// period(1, 2, 3).to_string() // => P1Y2M3D
+    /// period(0, -1, 0).to_string() // => P0Y-1M0D
+    /// ```
     to_string: fn(self) -> String {
         "P{self.years_value}Y{self.months_value}M{self.days_value}D"
     }
 
+    /// The sign of the first nonzero field: 1, -1, or 0 for an empty period.
+    ///
+    /// ```jet
+    /// period(0, -1, 5).sign() // => -1
+    /// period(0, 0, 0).sign() // => 0
+    /// ```
     sign: fn(self) -> Int {
         if self.years_value != 0 { return civil_sign(self.years_value) }
         if self.months_value != 0 { return civil_sign(self.months_value) }
         civil_sign(self.days_value)
     }
 
+    /// Whether every field is zero.
+    ///
+    /// ```jet
+    /// period(0, 0, 0).is_zero() // => true
+    /// period_days(1).is_zero() // => false
+    /// ```
     is_zero: fn(self) -> Bool {
         self.years_value == 0 && self.months_value == 0 && self.days_value == 0
     }
 
+    /// Every field made nonnegative.
+    ///
+    /// ```jet
+    /// period(0, -1, 5).abs() // => P0Y1M5D
+    /// ```
     abs: fn(self) -> Period {
         period(civil_abs(self.years_value), civil_abs(self.months_value), civil_abs(self.days_value))
     }
 
+    /// Every field negated.
+    ///
+    /// ```jet
+    /// period(1, 2, 3).negated() // => P-1Y-2M-3D
+    /// ```
     negated: fn(self) -> Period {
         period(civil_negated(self.years_value), civil_negated(self.months_value), civil_negated(self.days_value))
     }
 
+    /// The field-by-field sum, with no carrying between fields.
+    ///
+    /// ```jet
+    /// period(1, 11, 20).add(period(0, 2, 15)) // => P1Y13M35D
+    /// ```
     add: fn(self, other: Period) -> Period {
         period(saturating_add_ns(self.years_value, other.years_value), saturating_add_ns(self.months_value, other.months_value), saturating_add_ns(self.days_value, other.days_value))
     }
 
+    /// The field-by-field difference.
+    ///
+    /// ```jet
+    /// period(1, 2, 3).sub(period(0, 3, 1)) // => P1Y-1M2D
+    /// ```
     sub: fn(self, other: Period) -> Period { self.add(other.negated()) }
 
+    /// The period's length in `unit` measured from `anchor`, as the anchor's
+    /// `period_total` gives it.
+    ///
+    /// ```jet
+    /// period_months(1).total_in("day", new(2024, 2, 1)) // => 29.0
+    /// period_days(1).total_in("minute", datetime(2024, 2, 1, 0, 0, 0)) // => 1440.0
+    /// ```
     total_in: fn(self, unit: String, anchor: DateTime | LocalDate) -> Float {
         if anchor == {
             .LocalDate(date) -> date.period_total(self, unit)
@@ -1280,14 +2413,32 @@ Period: struct {
     }
 
     impl Display {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// period(1, 2, 3).display() // => P1Y2M3D
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// span: period(1, 2, 3)
+        /// span.debug() // => P1Y2M3D
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
     impl Equatable {
+        /// Whether every field matches; `period_months(12)` is not
+        /// `period_years(1)`.
+        ///
+        /// ```jet
+        /// period(1, 2, 3).equal(period(1, 2, 3)) // => true
+        /// period_months(12) == period_years(1) // => false
+        /// ```
         equal: fn(self, rhs: Period) -> Bool {
             self.years_value == rhs.years_value && self.months_value == rhs.months_value && self.days_value == rhs.days_value
         }
@@ -1351,14 +2502,34 @@ priv ZoneData: struct {
 
 // Zone tables never change after construction; plain borrowed reads do not
 // acquire scheduler permits or add Time / Time.Wait to civil operations.
+/// A time zone: UTC, a fixed offset, or an IANA zone's offset table.
 Zone: struct {
     name_value: String,
     data: ZoneData,
 
+    /// The zone's name: `UTC`, a `±HH:MM` offset, or the IANA name.
+    ///
+    /// ```jet
+    /// (zone("Europe/Amsterdam") !! panic("{err}")).name() // => Europe/Amsterdam
+    /// (zone("+05:30") !! panic("{err}")).name() // => +05:30
+    /// ```
     name: fn(self) -> String { self.name_value.copy() }
 
+    /// `name`.
+    ///
+    /// ```jet
+    /// utc().to_string() // => UTC
+    /// ```
     to_string: fn(self) -> String { self.name() }
 
+    /// The Unix second of the zone's first offset change after `utc_seconds`,
+    /// or None when its offset never changes again.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// ams.next_transition(datetime(2024, 3, 15, 0, 0, 0).to_timestamp()) ?? 0 // => 1711846800
+    /// utc().next_transition(0) == None // => true
+    /// ```
     next_transition: fn(self, utc_seconds: Int) -> Int? {
         loop transition in self.data.transitions {
             if transition.at > utc_seconds { return Val(transition.at) }
@@ -1377,6 +2548,14 @@ Zone: struct {
         soonest
     }
 
+    /// The Unix second of the zone's last offset change before `utc_seconds`,
+    /// or None.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// ams.previous_transition(datetime(2024, 3, 15, 0, 0, 0).to_timestamp()) ?? 0 // => 1698541200
+    /// utc().previous_transition(0) == None // => true
+    /// ```
     previous_transition: fn(self, utc_seconds: Int) -> Int? {
         if self.data.rule == .Val(rule) {
             year: civil_rule_year(utc_seconds, rule.standard.offset)
@@ -1398,10 +2577,25 @@ Zone: struct {
         None
     }
 
+    /// The first instant of `date` in this zone.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// ams.start_of_day(new(2024, 3, 31)) // => 2024-03-31 00:00:00 Europe/Amsterdam (+01:00)
+    /// ```
     start_of_day: fn(self, date: LocalDate) -> ZonedDateTime {
         zoned(from_timestamp(civil_local_compatible(self, date, local_time(0, 0, 0))), self)
     }
 
+    /// The whole hours `date` lasts in this zone: 23 or 25 on a daylight
+    /// saving change.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// ams.hours_in_day(new(2024, 3, 31)) // => 23
+    /// ams.hours_in_day(new(2024, 10, 27)) // => 25
+    /// ams.hours_in_day(new(2024, 3, 15)) // => 24
+    /// ```
     hours_in_day: fn(self, date: LocalDate) -> Int {
         first: civil_local_compatible(self, date, local_time(0, 0, 0))
         last: civil_local_compatible(self, date.add_days(1), local_time(0, 0, 0))
@@ -1409,92 +2603,264 @@ Zone: struct {
     }
 
     impl Display {
+        /// `name`.
+        ///
+        /// ```jet
+        /// amsterdam: zone("Europe/Amsterdam") !! panic("{err}")
+        /// amsterdam.display() // => Europe/Amsterdam
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `name`.
+        ///
+        /// ```jet
+        /// here: utc()
+        /// here.debug() // => UTC
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 }
 
+/// A UTC instant read in a zone.
 ZonedDateTime: struct {
     instant: DateTime,
     zone_value: Zone,
 
+    /// The local calendar day.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 23, 30, 0).in_zone(ams).date() // => 2024-03-16
+    /// ```
     date: fn(self) -> LocalDate { civil_zoned_parts(self).date }
 
+    /// The local time of day.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).time() // => 14:45:30
+    /// ```
     time: fn(self) -> LocalTime { civil_zoned_parts(self).time }
 
+    /// The zone's offset from UTC at this instant, in seconds.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 12, 0, 0).in_zone(ams).offset_seconds() // => 3600
+    /// datetime(2024, 7, 15, 12, 0, 0).in_zone(ams).offset_seconds() // => 7200
+    /// ```
     offset_seconds: fn(self) -> Int { civil_zoned_parts(self).offset }
 
+    /// Whether the zone keeps daylight saving time at this instant.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 12, 0, 0).in_zone(ams).is_dst() // => false
+    /// datetime(2024, 7, 15, 12, 0, 0).in_zone(ams).is_dst() // => true
+    /// ```
     is_dst: fn(self) -> Bool {
         civil_zone_info(self.zone_value, self.instant.to_timestamp()).is_dst
     }
 
+    /// The UTC instant.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).to_datetime() // => 2024-03-15 13:45:30 UTC
+    /// ```
     to_datetime: fn(self) -> DateTime { self.instant }
 
+    /// The zone.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).zone() // => Europe/Amsterdam
+    /// ```
     zone: fn(self) -> Zone { self.zone_value }
 
+    /// The instant `value` of elapsed time later, read in the same zone.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// at: zoned_local(new(2024, 3, 30), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// at.add_duration(duration_hours(24)) // => 2024-03-31 13:00:00 Europe/Amsterdam (+02:00)
+    /// ```
     add_duration: fn(self, value: Duration) -> ZonedDateTime {
         zoned(self.instant.plus_duration(value), self.zone_value)
     }
 
+    /// The instant `value` of elapsed time earlier, read in the same zone.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// at: zoned_local(new(2024, 3, 15), local_time(14, 45, 30), ams) !! panic("{err}")
+    /// at.subtract_duration(duration_hours(15)) // => 2024-03-14 23:45:30 Europe/Amsterdam (+01:00)
+    /// ```
     subtract_duration: fn(self, value: Duration) -> ZonedDateTime {
         zoned(self.instant.subtract_duration(value), self.zone_value)
     }
 
+    /// The same wall-clock time a calendar period later; across a daylight
+    /// saving change the offset follows the zone.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// at: zoned_local(new(2024, 3, 30), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// at.add_period(period_days(1)) // => 2024-03-31 12:00:00 Europe/Amsterdam (+02:00)
+    /// ```
     add_period: fn(self, value: Period) -> ZonedDateTime {
         date: self.date().add_period(value)
         t: self.time()
         zoned_local(date, t, self.zone_value, "compatible") !! zoned(from_timestamp(civil_local_compatible(self.zone_value, date, t)), self.zone_value)
     }
 
+    /// The same wall-clock time a calendar period earlier.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// at: zoned_local(new(2024, 4, 15), local_time(9, 0, 0), ams) !! panic("{err}")
+    /// at.subtract_period(period_months(1)) // => 2024-03-15 09:00:00 Europe/Amsterdam (+01:00)
+    /// ```
     subtract_period: fn(self, value: Period) -> ZonedDateTime {
         self.add_period(value.negated())
     }
 
+    /// The same local day at time `t`; `disambiguation` settles a time that
+    /// a daylight saving change skips or repeats.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// at: zoned_local(new(2024, 3, 31), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// at.with_time(local_time(9, 0, 0)) !! panic("{err}") // => 2024-03-31 09:00:00 Europe/Amsterdam (+02:00)
+    /// at.with_time(local_time(2, 30, 0), "reject") == .Err(_) // => true
+    /// ```
     with_time: fn(self, t: LocalTime, disambiguation: String{"compatible"}) -> ZonedDateTime TimeError! {
         zoned_local(self.date(), t, self.zone_value, disambiguation)!
     }
 
+    /// The same instant read in `zone`.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).with_zone(utc()) // => 2024-03-15 13:45:30 UTC (+00:00)
+    /// ```
     with_zone: fn(self, zone: Zone) -> ZonedDateTime { zoned(self.instant, zone) }
 
+    /// The elapsed time from this instant to `other`, rounded to
+    /// `increment` `smallest_unit`s by `rounding_mode`.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// start: zoned_local(new(2024, 3, 30), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// end: zoned_local(new(2024, 3, 31), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// duration_as_hours(start.until(end)) // => 23
+    /// ```
     until: fn(self, other: ZonedDateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         self.instant.until(other.instant, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
+    /// The elapsed time from `other` to this instant: `other.until(self)`.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// start: zoned_local(new(2024, 10, 26), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// end: zoned_local(new(2024, 10, 27), local_time(12, 0, 0), ams) !! panic("{err}")
+    /// duration_as_hours(end.since(start)) // => 25
+    /// ```
     since: fn(self, other: ZonedDateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
+    /// The Unix second of the zone's next offset change, or None.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 0, 0, 0).in_zone(ams).next_transition() ?? 0 // => 1711846800
+    /// ```
     next_transition: fn(self) -> Int? {
         self.zone_value.next_transition(self.instant.to_timestamp())
     }
 
+    /// The Unix second of the zone's previous offset change, or None.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 0, 0, 0).in_zone(ams).previous_transition() ?? 0 // => 1698541200
+    /// ```
     previous_transition: fn(self) -> Int? {
         self.zone_value.previous_transition(self.instant.to_timestamp())
     }
 
+    /// The first instant of the local day.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).start_of_day() // => 2024-03-15 00:00:00 Europe/Amsterdam (+01:00)
+    /// ```
     start_of_day: fn(self) -> ZonedDateTime { self.zone_value.start_of_day(self.date()) }
 
+    /// The whole hours the local day lasts.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 31, 12, 0, 0).in_zone(ams).hours_in_day() // => 23
+    /// ```
     hours_in_day: fn(self) -> Int { self.zone_value.hours_in_day(self.date()) }
 
+    /// The local date and time formatted by strftime-style `pattern`.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).format("%Y-%m-%d %H:%M %z") // => 2024-03-15 14:45 +0100
+    /// ```
     format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, Val(self.date()), Val(self.time()), Val({name: self.zone_value.name(), offset: self.offset_seconds()}))
     }
 
+    /// `format`, failing on a code the pattern does not know.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// at: datetime(2024, 3, 15, 13, 45, 30).in_zone(ams)
+    /// at.format_checked("%H:%M %z") !! err.message // => 14:45 +0100
+    /// at.format_checked("%Q") == .Err(_) // => true
+    /// ```
     format_checked: fn(self, pattern: String) -> String TextError! {
         civil_format_checked_canonical(pattern, Val(self.date()), Val(self.time()), Val({name: self.zone_value.name(), offset: self.offset_seconds()}))!
     }
 
+    /// The zoned instant `text` holds under strftime-style `pattern`, which
+    /// must name the zone with `%Z`; a `%z` offset, when present, fixes the
+    /// instant.
+    ///
+    /// ```jet
+    /// ZonedDateTime.parse_format("2024-03-15 14:45 Europe/Amsterdam", "%Y-%m-%d %H:%M %Z") !! panic("{err}") // => 2024-03-15 14:45:00 Europe/Amsterdam (+01:00)
+    /// ZonedDateTime.parse_format("2024-03-15 14:45 +0100", "%Y-%m-%d %H:%M %z") == .Err(_) // => true
+    /// ```
     parse_format: fn(text: String, pattern: String) -[Env, FS.Read]> ZonedDateTime TimeError! {
         civil_parse_zoned_format(text, pattern)!
     }
 
+    /// `YYYY-MM-DD HH:MM:SS Zone (±HH:MM)` in local time.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).to_string() // => 2024-03-15 14:45:30 Europe/Amsterdam (+01:00)
+    /// ```
     to_string: fn(self) -> String {
         "{self.date().to_string()} {self.time().to_string()} {self.zone_value.name()} ({civil_offset(self.offset_seconds())})"
     }
 
+    /// RFC 9557 text: the RFC 3339 local time and offset, then the zone name
+    /// in brackets.
+    ///
+    /// ```jet
+    /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).format_rfc9557() // => 2024-03-15T14:45:30+01:00[Europe/Amsterdam]
+    /// datetime(2024, 3, 15, 13, 45, 30).in_zone(utc()).format_rfc9557() // => 2024-03-15T13:45:30Z[UTC]
+    /// ```
     format_rfc9557: fn(self) -> String {
         parts: civil_zoned_parts(self)
         ^fraction: ""
@@ -1504,26 +2870,59 @@ ZonedDateTime: struct {
     }
 
     impl Equatable {
+        /// Whether both are the same instant in the same zone.
+        ///
+        /// ```jet
+        /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+        /// at: datetime(2024, 3, 15, 13, 45, 30).in_zone(ams)
+        /// at.equal(datetime(2024, 3, 15, 13, 45, 30).in_zone(ams)) // => true
+        /// at == at.with_zone(utc()) // => false
+        /// ```
         equal: fn(self, rhs: ZonedDateTime) -> Bool {
             self.instant == rhs.instant && self.zone_value.name_value == rhs.zone_value.name_value
         }
     }
 
     impl Comparable {
+        /// Order of the UTC instants, whatever the zones.
+        ///
+        /// ```jet
+        /// ams: zone("Europe/Amsterdam") !! panic("{err}")
+        /// at: datetime(2024, 3, 15, 13, 45, 30).in_zone(ams)
+        /// at.compare(at.with_zone(utc())) == Ordering.Equal // => true
+        /// at < at.add_duration(duration_seconds(1)) // => true
+        /// ```
         compare: fn(self, rhs: ZonedDateTime) -> Ordering { self.instant.compare(rhs.instant) }
     }
 
     impl Display {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// datetime(2024, 3, 15, 13, 45, 30).in_zone(utc()).display() // => 2024-03-15 13:45:30 UTC (+00:00)
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// at: datetime(2024, 3, 15, 13, 45, 30).in_zone(utc())
+        /// at.debug() // => 2024-03-15 13:45:30 UTC (+00:00)
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
     // A ZonedDateTime encodes as the Dyn.DateTime payload, which every data
     // format writes as RFC 3339 text and Decode below reads back.
     impl Encode {
+        /// The `Dyn.DateTime` payload.
+        ///
+        /// ```jet
+        /// at: datetime(2024, 3, 15, 13, 45, 30).in_zone(utc())
+        /// at.encode() == Dyn.DateTime(at) // => true
+        /// ```
         encode: fn(self) -> Dyn { Dyn.DateTime(self.copy()) }
     }
 
@@ -1531,6 +2930,12 @@ ZonedDateTime: struct {
     // Dyn.parse_datetime reads it (Foundation DynDateTime.parse_rfc3339): the
     // instant at its fixed offset, in the zone that offset names.
     impl Decode {
+        /// A `Dyn.DateTime` payload, or RFC 3339 text read at its offset.
+        ///
+        /// ```jet
+        /// ZonedDateTime.decode(Dyn.Text("2024-03-15T14:45:30+01:00")) !! zoned(from_timestamp(0), utc()) // => 2024-03-15 14:45:30 +01:00 (+01:00)
+        /// ZonedDateTime.decode(Dyn.Int(3)) !! zoned(from_timestamp(0), utc()) // => 1970-01-01 00:00:00 UTC (+00:00)
+        /// ```
         decode: fn(tree: Dyn) -> ZonedDateTime [FieldError]! {
             if tree == {
                 .DateTime(value) -> Ok(value.copy())
@@ -1559,42 +2964,118 @@ priv time_dyn_kind: fn(tree: Dyn) -> String {
     }
 }
 
+/// A point on the monotonic clock, for measuring elapsed time.
 Instant: struct {
     start_ns: Int,
 
+    /// The monotonic time since this instant.
+    ///
+    /// ```jet
+    /// seen: Shared<Int>{0}
+    /// core.testing.world(fn(world) {
+    ///     mark: instant()
+    ///     _: world.advance(duration_ms(1500))
+    ///     ^slot: seen.guard_edit()
+    ///     slot.value = duration_as_ms(mark.elapsed())
+    /// })
+    /// seen.guard_read().value // => 1500
+    /// ```
     elapsed: fn(self) -[Time]> Duration {
         duration_ns(saturating_sub_ns(civil_monotonic_ns(), self.start_ns))
     }
 
+    /// The whole milliseconds since this instant.
+    ///
+    /// ```jet
+    /// seen: Shared<Int>{0}
+    /// core.testing.world(fn(world) {
+    ///     mark: instant()
+    ///     _: world.advance(duration_ms(250))
+    ///     ^slot: seen.guard_edit()
+    ///     slot.value = mark.elapsed_millis()
+    /// })
+    /// seen.guard_read().value // => 250
+    /// ```
     elapsed_millis: fn(self) -[Time]> Int { self.elapsed().ns /% 1000000 }
 
+    /// The instant `value` later.
+    ///
+    /// ```jet
+    /// mark: instant()
+    /// duration_as_ms(mark.plus_duration(duration_ms(250)).difference(mark)) // => 250
+    /// ```
     plus_duration: fn(self, value: Duration) -> Instant {
         Instant{start_ns: saturating_add_ns(self.start_ns, value.ns)}
     }
 
+    /// The instant `value` earlier.
+    ///
+    /// ```jet
+    /// mark: instant()
+    /// duration_as_ms(mark.difference(mark.minus_duration(duration_ms(250)))) // => 250
+    /// ```
     minus_duration: fn(self, value: Duration) -> Instant {
         Instant{start_ns: saturating_sub_ns(self.start_ns, value.ns)}
     }
 
+    /// The span from `other` to this instant; negative when this one is
+    /// earlier.
+    ///
+    /// ```jet
+    /// mark: instant()
+    /// later: mark.plus_duration(duration_seconds(3))
+    /// duration_as_seconds(later.difference(mark)) // => 3
+    /// duration_as_seconds(mark.difference(later)) // => -3
+    /// ```
     difference: fn(self, other: Instant) -> Duration {
         duration_ns(saturating_sub_ns(self.start_ns, other.start_ns))
     }
 
+    /// The fixed text `Instant`: a monotonic reading has no calendar meaning.
+    ///
+    /// ```jet
+    /// instant().to_string() // => Instant
+    /// ```
     to_string: fn(self) -> String { "Instant" }
 
     impl Equatable {
+        /// Whether both are the same monotonic reading.
+        ///
+        /// ```jet
+        /// mark: instant()
+        /// mark.equal(mark.plus_duration(duration_zero())) // => true
+        /// mark == mark.plus_duration(duration_ns(1)) // => false
+        /// ```
         equal: fn(self, rhs: Instant) -> Bool { self.start_ns == rhs.start_ns }
     }
 
     impl Comparable {
+        /// Monotonic order.
+        ///
+        /// ```jet
+        /// mark: instant()
+        /// mark.compare(mark.plus_duration(duration_ms(1))) == Ordering.Less // => true
+        /// mark > mark.minus_duration(duration_ms(1)) // => true
+        /// ```
         compare: fn(self, rhs: Instant) -> Ordering { civil_order(self.start_ns, rhs.start_ns) }
     }
 
     impl Display {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// instant().display() // => Instant
+        /// ```
         display: fn(self) -> String { self.to_string() }
     }
 
     impl Debug {
+        /// `to_string`.
+        ///
+        /// ```jet
+        /// mark: instant()
+        /// mark.debug() // => Instant
+        /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
@@ -1660,6 +3141,14 @@ priv civil_signed_pad: fn(value: Int, width: Int) -> String {
     pad2(value, width)
 }
 
+/// The calendar date `year-month-day`; the month clamps to 1 through 12 and
+/// the day to the month's length.
+///
+/// ```jet
+/// new(2024, 3, 15) // => 2024-03-15
+/// new(2023, 2, 31) // => 2023-02-28
+/// new(2024, 13, 0) // => 2024-12-01
+/// ```
 new: fn(year: Int, month: Int, day: Int) -> LocalDate {
     m: civil_clamp(month, 1, 12)
     LocalDate{date_y: year, date_m: m, date_d: civil_clamp(day, 1, days_in_month(year, m))}
@@ -1691,10 +3180,21 @@ priv civil_from_day: fn(day: Int) -> LocalDate {
     new(year, month, remaining + 1)
 }
 
+/// The time of day `hour:minute:second`; each field clamps into range.
+///
+/// ```jet
+/// local_time(9, 5, 7) // => 09:05:07
+/// local_time(24, 60, 61) // => 23:59:59
+/// ```
 local_time: fn(hour: Int, minute: Int, second: Int) -> LocalTime {
     civil_time(hour, minute, second, 0)
 }
 
+/// `local_time`.
+///
+/// ```jet
+/// time(13, 45, 30) // => 13:45:30
+/// ```
 time: fn(hour: Int, minute: Int, second: Int) -> LocalTime {
     local_time(hour, minute, second)
 }
@@ -1713,14 +3213,34 @@ priv civil_time_from_ns: fn(value: Int) -> LocalTime {
     civil_time(seconds /% 3600, (seconds /% 60) %% 60, seconds %% 60, total %% 1000000000)
 }
 
+/// A period of `years`, `months` and `days`; fields may be negative.
+///
+/// ```jet
+/// period(1, 2, 3) // => P1Y2M3D
+/// ```
 period: fn(years: Int, months: Int, days: Int) -> Period {
     Period{years_value: years, months_value: months, days_value: days}
 }
 
+/// A period of `days` days.
+///
+/// ```jet
+/// period_days(10) // => P0Y0M10D
+/// ```
 period_days: fn(days: Int) -> Period { period(0, 0, days) }
 
+/// A period of `months` months.
+///
+/// ```jet
+/// period_months(-2) // => P0Y-2M0D
+/// ```
 period_months: fn(months: Int) -> Period { period(0, months, 0) }
 
+/// A period of `years` years.
+///
+/// ```jet
+/// period_years(5) // => P5Y0M0D
+/// ```
 period_years: fn(years: Int) -> Period { period(years, 0, 0) }
 
 priv civil_unit_ns: fn(unit: String) -> Int? {
@@ -1787,22 +3307,59 @@ priv __datetime_literal: fn(year: Int, month: Int, day: Int, hour: Int, minute: 
     civil_timestamp(civil_utc(new(year, month, day), local_time(hour, minute, second)), nanosecond, hour == 23 && minute == 59 && second == 60)
 }
 
+/// The UTC instant at the given civil fields; they clamp into range, and
+/// 23:59:60 names a leap second.
+///
+/// ```jet
+/// datetime(2024, 3, 15, 13, 45, 30) // => 2024-03-15 13:45:30 UTC
+/// datetime(2016, 12, 31, 23, 59, 60).second() // => 60
+/// ```
 datetime: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime {
     __datetime_literal(year, month, day, hour, minute, second, 0)
 }
 
+/// The UTC instant `seconds` after the Unix epoch.
+///
+/// ```jet
+/// from_timestamp(1710510330) // => 2024-03-15 13:45:30 UTC
+/// from_timestamp(-1) // => 1969-12-31 23:59:59 UTC
+/// ```
 from_timestamp: fn(seconds: Int) -> DateTime { civil_timestamp(seconds, 0, false) }
 
+/// The UTC instant at Unix time `seconds`.
+///
+/// ```jet
+/// from_unix_seconds(0) // => 1970-01-01 00:00:00 UTC
+/// from_unix_seconds(1710510330) // => 2024-03-15 13:45:30 UTC
+/// ```
 from_unix_seconds: fn(seconds: Int) -> DateTime { civil_unix_parts(seconds, 0) }
 
+/// The UTC instant at Unix time `value` milliseconds; a negative value
+/// counts back from the epoch.
+///
+/// ```jet
+/// from_unix_ms(1710510330250).format_rfc3339() // => 2024-03-15T13:45:30.250000000Z
+/// from_unix_ms(-1).format_rfc3339() // => 1969-12-31T23:59:59.999000000Z
+/// ```
 from_unix_ms: fn(value: Int) -> DateTime {
     civil_unix_parts(civil_floor(value, 1000), civil_mod(value, 1000) * 1000000)
 }
 
+/// The UTC instant at Unix time `value` microseconds.
+///
+/// ```jet
+/// from_unix_microseconds(1710510330000001).format_rfc3339() // => 2024-03-15T13:45:30.000001000Z
+/// ```
 from_unix_microseconds: fn(value: Int) -> DateTime {
     civil_unix_parts(civil_floor(value, 1000000), civil_mod(value, 1000000) * 1000)
 }
 
+/// The UTC instant at Unix time `value` nanoseconds.
+///
+/// ```jet
+/// from_unix_nanoseconds(1710510330123456789).format_rfc3339() // => 2024-03-15T13:45:30.123456789Z
+/// from_unix_nanoseconds(0) // => 1970-01-01 00:00:00 UTC
+/// ```
 from_unix_nanoseconds: fn(value: Int) -> DateTime {
     // A timestamp after the last leap second (2017) and within packed small Int
     // (below 2^61 - 1, year 2043) is positive and avoids BigInt and leap lookup.
@@ -1907,6 +3464,14 @@ priv civil_split: fn(value: String, separator: String) -> {head: String, tail: S
     Val({head: pair.before, tail: pair.after})
 }
 
+/// The date in strict `YYYY-MM-DD` text; a leading `-` marks a negative
+/// year, and a field out of range fails rather than clamping.
+///
+/// ```jet
+/// parse("2024-03-15") !! panic("{err}") // => 2024-03-15
+/// parse("-0044-03-15") !! panic("{err}") // => -0044-03-15
+/// parse("2023-02-29") == .Err(_) // => true
+/// ```
 parse: fn(value: String) -> LocalDate TimeError! { civil_parse_date(value, true, true)! }
 
 priv civil_parse_date: fn(value: String, signed_year: Bool, require_fields: Bool) -> LocalDate TimeError! {
@@ -1940,11 +3505,25 @@ priv civil_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate? {
     None
 }
 
+/// The date of ISO 8601 week `week` (1 through 53) and weekday `weekday`
+/// (Monday 1) of ISO week-numbering year `year`.
+///
+/// ```jet
+/// from_iso_week(2024, 11, 5) !! panic("{err}") // => 2024-03-15
+/// from_iso_week(2020, 53, 5) !! panic("{err}") // => 2021-01-01
+/// from_iso_week(2021, 53, 1) == .Err(_) // => true
+/// ```
 from_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate TimeError! {
     date: civil_iso_week(year, week, weekday) ?? return Err(TimeError{reason: "ISO week date out of range: {year}-W{civil_signed_pad(week, 2)}-{weekday}"})
     Ok(date)
 }
 
+/// The date in ISO 8601 week-date text `YYYY-Www-D`.
+///
+/// ```jet
+/// parse_iso_week_date("2024-W11-5") !! panic("{err}") // => 2024-03-15
+/// parse_iso_week_date("2024-W11") == .Err(_) // => true
+/// ```
 parse_iso_week_date: fn(value: String) -> LocalDate TimeError! {
     parts: civil_split(value, "-W") ?? return Err(TimeError{reason: "invalid ISO week date: {value}"})
     rest: civil_split(parts.tail, "-") ?? return Err(TimeError{reason: "invalid ISO week date: {value}"})
@@ -1990,6 +3569,14 @@ priv civil_time_parts: fn(value: String, fractions: Bool) -> CivilTimeParts Time
     Ok(CivilTimeParts{hour: hour, minute: minute, second: second, nanos: nanos})
 }
 
+/// The time in `HH:MM:SS` text with an optional fraction of up to nine
+/// digits; a field out of range fails.
+///
+/// ```jet
+/// parse_time("13:45:30") !! panic("{err}") // => 13:45:30
+/// parse_time("13:45:30.25") !! panic("{err}") // => 13:45:30.250000000
+/// parse_time("24:00:00") == .Err(_) // => true
+/// ```
 parse_time: fn(value: String) -> LocalTime TimeError! {
     parts: civil_time_parts(value, true)!
     if parts.hour < 0 || parts.hour > 23 || parts.minute < 0 || parts.minute > 59 || parts.second < 0 || parts.second > 59 {
@@ -2078,6 +3665,16 @@ priv civil_rfc3339_fixed: fn(value: String) -> DateTime {
 // civil_rfc3339_fixed's miss: no DateTime it accepts has negative nanos.
 priv civil_rfc3339_miss: fn() -> DateTime { DateTime{secs: 0, nanos: -1, leap_second: false} }
 
+/// The UTC instant RFC 3339 text names: `YYYY-MM-DDTHH:MM:SS`, an optional
+/// fraction, then `Z` or a `±HH:MM` offset. A leap second must be in UTC on
+/// a day that had one.
+///
+/// ```jet
+/// parse_rfc3339("2024-03-15T15:45:30+02:00") !! panic("{err}") // => 2024-03-15 13:45:30 UTC
+/// parse_rfc3339("2016-12-31T23:59:60Z") !! panic("{err}") // => 2016-12-31 23:59:60 UTC
+/// parse_rfc3339("2024-03-15 13:45:30Z") == .Err(_) // => true
+/// parse_rfc3339("2024-03-15T23:59:60Z") == .Err(_) // => true
+/// ```
 parse_rfc3339: fn(value: String) -> DateTime TimeError! {
     fixed: civil_rfc3339_fixed(value)
     if fixed.nanos >= 0 { return Ok(fixed) }
@@ -2129,6 +3726,12 @@ priv civil_parse_offset: fn(value: String) -> Int TimeError! {
     Ok(offset)
 }
 
+/// The UTC zone: offset zero, no daylight saving.
+///
+/// ```jet
+/// utc() // => UTC
+/// zoned(datetime(2024, 3, 15, 13, 45, 30), utc()).offset_seconds() // => 0
+/// ```
 utc: fn() -> Zone {
     data: ZoneData{transitions: [ZoneTransition]{}, infos: [ZoneInfo]{ZoneInfo{offset: 0, is_dst: false}}}
     Zone{name_value: "UTC", data: data}
@@ -2140,6 +3743,17 @@ priv civil_fixed_zone: fn(offset: Int) -> Zone {
     Zone{name_value: civil_offset(offset), data: ZoneData{transitions: [ZoneTransition]{}, infos: [ZoneInfo]{ZoneInfo{offset: offset, is_dst: false}}}}
 }
 
+/// The zone `name` names: `UTC`, a fixed `±HH:MM` offset, or an IANA zone
+/// from `JET_TZDB_DIR` or `TZDIR` when set, else the bundled database, else
+/// the host's. An unknown or path-escaping name fails.
+///
+/// ```jet
+/// zone("Europe/Amsterdam") !! panic("{err}") // => Europe/Amsterdam
+/// zone("-03:30") !! panic("{err}") // => -03:30
+/// zone("Etc/UTC") !! panic("{err}") // => UTC
+/// zone("No/Such_Zone") == .Err(_) // => true
+/// zone("../etc/passwd") == .Err(_) // => true
+/// ```
 zone: fn(name: String) -[Env, FS.Read]> Zone TimeError! {
     if name == "UTC" || name == "Etc/UTC" || name == "Z" { return Ok(utc()) }
     if name.starts_with("+") || name.starts_with("-") {
@@ -2174,10 +3788,19 @@ zone: fn(name: String) -[Env, FS.Read]> Zone TimeError! {
     Err(TimeError{reason: "unknown IANA time zone: {name}; set JET_TZDB_DIR or TZDIR to an IANA TZif database"})
 }
 
-// The host's time zone, by the rule glibc, Go and JavaScript follow: `TZ`
-// without a leading `:` (a zone name or the path of a TZif file), else the
-// zone file /etc/localtime (named "Local", as Go names it), else UTC. An empty
-// `TZ`, or one that does not load, is UTC.
+/// The host's time zone, by the rule glibc, Go and JavaScript follow: `TZ`
+/// without a leading `:` (a zone name or the path of a TZif file), else the
+/// zone file /etc/localtime (named "Local", as Go names it), else UTC. An empty
+/// `TZ`, or one that does not load, is UTC.
+///
+/// ```jet
+/// ^amsterdam: ""
+/// ^blank: ""
+/// #Context(env: {TZ: "Europe/Amsterdam"}) { amsterdam = host_zone().name() }
+/// #Context(env: {TZ: ""}) { blank = host_zone().name() }
+/// amsterdam // => Europe/Amsterdam
+/// blank // => UTC
+/// ```
 host_zone: fn() -[Env, FS.Read]> Zone { civil_host_zone(rt.zone_env("TZ")) }
 
 priv civil_host_zone: fn(tz: String?) -[Env, FS.Read]> Zone {
@@ -2565,10 +4188,28 @@ priv civil_local_compatible: fn(value: Zone, date: LocalDate, t: LocalTime) -> I
     civil_local_utc(value, date, t, "compatible") !! saturating_sub_ns(civil_utc(date, t), civil_zone_info(value, civil_utc(date, t)).offset)
 }
 
+/// The UTC instant `value` read in `zone`.
+///
+/// ```jet
+/// ams: zone("Europe/Amsterdam") !! panic("{err}")
+/// zoned(datetime(2024, 7, 1, 10, 0, 0), ams) // => 2024-07-01 12:00:00 Europe/Amsterdam (+02:00)
+/// ```
 zoned: fn(value: DateTime, zone: Zone) -> ZonedDateTime {
     ZonedDateTime{instant: value, zone_value: zone}
 }
 
+/// The instant a wall-clock `date` and `t` name in `zone`. For a time a
+/// daylight saving change skips or repeats, `disambiguation` picks:
+/// `"compatible"` (later for a gap, earlier for an overlap), `"earlier"`,
+/// `"later"`, or `"reject"`, which fails.
+///
+/// ```jet
+/// ams: zone("Europe/Amsterdam") !! panic("{err}")
+/// zoned_local(new(2024, 3, 15), local_time(9, 0, 0), ams) !! panic("{err}") // => 2024-03-15 09:00:00 Europe/Amsterdam (+01:00)
+/// zoned_local(new(2024, 3, 31), local_time(2, 30, 0), ams) !! panic("{err}") // => 2024-03-31 03:30:00 Europe/Amsterdam (+02:00)
+/// zoned_local(new(2024, 10, 27), local_time(2, 30, 0), ams, "later") !! panic("{err}") // => 2024-10-27 02:30:00 Europe/Amsterdam (+01:00)
+/// zoned_local(new(2024, 3, 31), local_time(2, 30, 0), ams, "reject") == .Err(_) // => true
+/// ```
 zoned_local: fn(date: LocalDate, t: LocalTime, zone: Zone, disambiguation: String{"compatible"}) -> ZonedDateTime TimeError! {
     seconds: civil_local_utc(zone, date, t, disambiguation)!
     Ok(zoned(civil_timestamp(seconds, t.nanos, false), zone))
@@ -2583,6 +4224,15 @@ priv civil_zoned_parts: fn(value: ZonedDateTime) -> {date: LocalDate, time: Loca
     parts
 }
 
+/// The zoned instant RFC 9557 text names: an RFC 3339 date-time with its
+/// offset, then the zone in brackets. The offset must be the zone's at that
+/// instant.
+///
+/// ```jet
+/// parse_zoned("2024-03-15T14:45:30+01:00[Europe/Amsterdam]") !! panic("{err}") // => 2024-03-15 14:45:30 Europe/Amsterdam (+01:00)
+/// parse_zoned("2024-03-15T14:45:30+02:00[Europe/Amsterdam]") == .Err(_) // => true
+/// parse_zoned("2024-03-15T14:45:30+01:00") == .Err(_) // => true
+/// ```
 parse_zoned: fn(value: String) -[Env, FS.Read]> ZonedDateTime TimeError! {
     raw: value.bytes()
     if raw.len() == 0 || raw[raw.len() - 1] != (U8{93}) {
@@ -3234,6 +4884,18 @@ priv civil_parse_zoned_format: fn(text: String, pattern: String) -[Env, FS.Read]
 }
 
 // Clock selection belongs beside the civil values; providers expose samples.
+/// The current UTC wall-clock time: a deterministic world's clock inside
+/// `testing.world`, else the host's.
+///
+/// ```jet
+/// seen: Shared<String>{""}
+/// core.testing.world(fn(world) {
+///     _: world.advance(duration_seconds(90))
+///     ^slot: seen.guard_edit()
+///     slot.value = "{now_utc()}"
+/// })
+/// seen.guard_read().value // => 1970-01-01 00:01:30 UTC
+/// ```
 now_utc: fn() -[Time]> DateTime {
     if rt.world_wall_ms() == .Val(millis) {
         return civil_timestamp(civil_floor(millis, 1000), civil_mod(millis, 1000) * 1000000, false)
@@ -3246,8 +4908,30 @@ now_utc: fn() -[Time]> DateTime {
     civil_timestamp(sample.epoch_seconds, sample.fraction_ns, false)
 }
 
+/// `now_utc`.
+///
+/// ```jet
+/// seen: Shared<String>{""}
+/// core.testing.world(fn(world) {
+///     _: world.advance(duration_hours(5))
+///     ^slot: seen.guard_edit()
+///     slot.value = "{now()}"
+/// })
+/// seen.guard_read().value // => 1970-01-01 05:00:00 UTC
+/// ```
 now: fn() -[Time]> DateTime { now_utc() }
 
+/// The current UTC date.
+///
+/// ```jet
+/// seen: Shared<String>{""}
+/// core.testing.world(fn(world) {
+///     _: world.advance(duration_days(40))
+///     ^slot: seen.guard_edit()
+///     slot.value = "{today()}"
+/// })
+/// seen.guard_read().value // => 1970-02-10
+/// ```
 today: fn() -[Time]> LocalDate { now_utc().date() }
 
 priv civil_monotonic_ns: fn() -[Time]> Int {
@@ -3256,8 +4940,29 @@ priv civil_monotonic_ns: fn() -[Time]> Int {
     civil_i64(rt.host_monotonic_ns())
 }
 
+/// The current monotonic-clock reading, for measuring elapsed time; a
+/// deterministic world's monotonic clock inside `testing.world`.
+///
+/// ```jet
+/// seen: Shared<Int>{0}
+/// core.testing.world(fn(world) {
+///     first: instant()
+///     _: world.advance(duration_ms(40))
+///     ^slot: seen.guard_edit()
+///     slot.value = duration_as_ms(instant().difference(first))
+/// })
+/// seen.guard_read().value // => 40
+/// ```
 instant: fn() -[Time]> Instant { Instant{start_ns: civil_monotonic_ns()} }
 
+/// Waits until the monotonic clock reaches `deadline`; a past deadline
+/// still yields once.
+///
+/// ```jet
+/// deadline: instant().plus_duration(duration_ms(2))
+/// sleep_until(deadline)
+/// instant() >= deadline // => true
+/// ```
 sleep_until: fn(deadline: Instant) -[Time]> {
     remaining: saturating_sub_ns(deadline.start_ns, civil_monotonic_ns())
     sleep(duration_ns(remaining))

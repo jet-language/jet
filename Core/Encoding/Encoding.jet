@@ -96,6 +96,12 @@ EncodingFormat: enum {
     CBOR,
     ETF,
 
+    /// The format's name as written in error text.
+    ///
+    /// ```jet
+    /// EncodingFormat.JSONL.as_str() // => JSONL
+    /// EncodingFormat.ETF.as_str() // => ETF
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .JSON -> "JSON"
@@ -140,10 +146,19 @@ EncodingCause: struct {
     message: String,
 
     impl Display {
+        /// ```jet
+        /// EncodingCause{kind: "NotFound", os_code: Val(2), message: "gone"}.display() // => I/O error during encoding.
+        /// ```
         display: fn(self) -> String { "I/O error during encoding." }
     }
 
     impl Debug {
+        /// The cause's kind, its OS code when known, and its message.
+        ///
+        /// ```jet
+        /// EncodingCause{kind: "NotFound", os_code: Val(2), message: "gone"}.debug() // => encoding cause (NotFound, os_code=2): gone
+        /// EncodingCause{kind: "Closed", os_code: None, message: "eof"}.debug() // => encoding cause (Closed): eof
+        /// ```
         debug: fn(self) -> String {
             if self.os_code == .Val(code) { return "encoding cause ({self.kind}, os_code={code}): {self.message}" }
             "encoding cause ({self.kind}): {self.message}"
@@ -166,6 +181,14 @@ priv encoding_error_text: fn(format: String, kind: String, byte_offset: Int, lin
     "{out}: {reason}"
 }
 
+/// A codec failure: its format and kind, where in the input it happened, the
+/// value path, the reason, and the OS cause of a failed read or write.
+///
+/// ```jet
+/// error: EncodingError.new(.JSON, .Syntax, 3, Val(1), Val(4), "$.a", "expected a value")
+/// "{error}" // => Invalid encoded syntax.
+/// "{error:Debug}" // => JSON Syntax at byte 3, line 1, column 4, path $.a: expected a value
+/// ```
 #[Error, Equatable]
 EncodingError: struct {
     format: EncodingFormat,
@@ -178,6 +201,12 @@ EncodingError: struct {
     cause: EncodingCause?,
 
     impl Display {
+        /// One fixed sentence per kind.
+        ///
+        /// ```jet
+        /// EncodingError.new(.CSV, .Limit, 0, None, None, "", "big").display() // => Input exceeds size limits.
+        /// EncodingError.new(.CSV, .State, 0, None, None, "", "done").display() // => Invalid encoder state.
+        /// ```
         display: fn(self) -> String {
             if self.kind == {
                 .Syntax -> "Invalid encoded syntax."
@@ -191,12 +220,20 @@ EncodingError: struct {
     }
 
     impl Debug {
+        /// `display_text`.
+        ///
+        /// ```jet
+        /// EncodingError.new(.CBOR, .Truncated, 9, None, None, "", "ended early").debug() // => CBOR Truncated at byte 9: ended early
+        /// ```
         debug: fn(self) -> String { self.display_text() }
     }
 
     // The same input fails the same way, a limit is a resource stop, and
     // `IO` groups every reader and writer failure, so none may clear.
     impl Transient {
+        /// ```jet
+        /// EncodingError.new(.JSON, .IO, 0, None, None, "", "closed").transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self.kind == {
                 .Syntax | .Truncated | .Unsupported | .Limit | .IO | .State -> false
@@ -204,16 +241,41 @@ EncodingError: struct {
         }
     }
 
+    /// An error with no OS cause.
+    ///
+    /// ```jet
+    /// error: EncodingError.new(.TOML, .Unsupported, 2, None, None, "", "no dates")
+    /// error.kind == .Unsupported && error.cause() == None // => true
+    /// ```
     new: fn(format: EncodingFormat, kind: EncodingErrorKind, byte_offset: Int, line: Int?, column: Int?, path: String, reason: String) -> EncodingError {
         EncodingError{format: format, kind: kind, byte_offset: byte_offset, line: line, column: column, path: path, reason: reason, cause: None}
     }
 
+    /// The same error carrying `cause`.
+    ///
+    /// ```jet
+    /// cause: EncodingCause{kind: "BrokenPipe", os_code: Val(32), message: "pipe"}
+    /// error: EncodingError.new(.JSONL, .IO, 0, None, None, "", "write failed").with_cause(cause)
+    /// error.cause() == Val((cause)) // => true
+    /// error.reason // => write failed
+    /// ```
     with_cause: fn(self, cause: EncodingCause) -> EncodingError {
         EncodingError{format: self.format, kind: self.kind, byte_offset: self.byte_offset, line: self.line, column: self.column, path: self.path.copy(), reason: self.reason.copy(), cause: Val(cause)}
     }
 
+    /// The OS cause of a failed read or write, if any.
+    ///
+    /// ```jet
+    /// EncodingError.new(.JSON, .Syntax, 0, None, None, "", "bad").cause() == None // => true
+    /// ```
     cause: fn(self) -> EncodingCause? { self.cause.copy() }
 
+    /// The format, kind, byte offset, then line, column and path when set,
+    /// and the reason, as one line.
+    ///
+    /// ```jet
+    /// EncodingError.new(.YAML, .Syntax, 12, Val(2), None, "", "tab indent").display_text() // => YAML Syntax at byte 12, line 2: tab indent
+    /// ```
     display_text: fn(self) -> String {
         encoding_error_text(self.format.as_str(), encoding_kind_name(self.kind), self.byte_offset, self.line, self.column, self.path, self.reason)
     }
@@ -234,6 +296,14 @@ EncodingLimits: struct {
     max_expansion_depth: Int,
     max_expansion_bytes: Int,
 
+    /// The default streaming bounds: 64 KiB reads, depth 256, 16 MiB per
+    /// item, no total cap, 32 levels and 8 MiB of expansion.
+    ///
+    /// ```jet
+    /// limits: EncodingLimits.safe()
+    /// limits.buffer_bytes // => 65536
+    /// limits.max_total_bytes == None // => true
+    /// ```
     safe: fn() -> EncodingLimits {
         EncodingLimits{buffer_bytes: 65536, max_depth: 256, max_item_bytes: 16777216, max_total_bytes: None, max_expansion_depth: 32, max_expansion_bytes: 8388608}
     }
@@ -274,22 +344,44 @@ FormatError: struct {
 }
 
 /// Error returned by the root hexadecimal decoder.
+///
+/// ```jet
+/// error: HexError.new("odd digit count")
+/// "{error}" // => Invalid hexadecimal input.
+/// "{error:Debug}" // => odd digit count
+/// ```
 #Error
 HexError: struct {
     reason: String,
 
     impl Display {
+        /// ```jet
+        /// HexError{reason: "x"}.display() // => Invalid hexadecimal input.
+        /// ```
         display: fn(self) -> String { "Invalid hexadecimal input." }
     }
 
     impl Debug {
+        /// The reason.
+        ///
+        /// ```jet
+        /// HexError{reason: "bad digit"}.debug() // => bad digit
+        /// ```
         debug: fn(self) -> String { self.reason.copy() }
     }
 
+    /// An error with `reason`.
+    ///
+    /// ```jet
+    /// HexError.new("odd").reason // => odd
+    /// ```
     new: fn(reason: String) -> HexError { HexError{reason: reason} }
 
     // The same text never decodes on a second try.
     impl Transient {
+        /// ```jet
+        /// HexError.new("odd").transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -299,12 +391,22 @@ HexError: struct {
 }
 
 /// Convert one nibble to lowercase ASCII. Callers must pass `0..15`.
+///
+/// ```jet
+/// hex_nibble(9) // => 57
+/// hex_nibble(11) == U8{98} // => true
+/// ```
 hex_nibble: fn(n: Int) -> U8 {
     if n < 10 { return (U8{48 + n}) }
     (U8{87 + n})
 }
 
 /// Hex alphabet lookup. Accepts `0-9A-Fa-f`. Other bytes are absent.
+///
+/// ```jet
+/// hex_value(U8{70}) == Val(15) // => true
+/// hex_value(U8{103}) == None // => true
+/// ```
 hex_value: fn(b: U8) -> Int? {
     n: Int{b}
     if n >= 48 && n <= 57 { return Val(n - 48) }
@@ -314,6 +416,10 @@ hex_value: fn(b: U8) -> Int? {
 }
 
 /// Lowercase hex of `bytes`. Allocates `2 * bytes.len()` ASCII bytes.
+///
+/// ```jet
+/// bytes_to_hex([U8]{0, 171, 255}) // => 00abff
+/// ```
 bytes_to_hex: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     loop b in bytes {
@@ -325,6 +431,12 @@ bytes_to_hex: fn(bytes: [U8]) -> String {
 }
 
 /// Decode a hex string into bytes. Whitespace is rejected; length must be even.
+///
+/// ```jet
+/// (hex_to_bytes("00aBff") !! [U8]{}) == [U8]{0, 171, 255} // => true
+/// hex_to_bytes("abc") == .Err(_) // => true
+/// hex_to_bytes("zz") == .Err(_) // => true
+/// ```
 hex_to_bytes: fn(text: String) -> [U8] HexError! {
     raw: text.bytes()
     if raw.len() %% 2 != 0 {
@@ -369,6 +481,12 @@ Decode: trait {
 
 // An F32: a Float decode inside the F32 range.
 impl F32.Decode {
+    /// A Float tree inside the F32 range.
+    ///
+    /// ```jet
+    /// Dyn.Float(1.5).decode<F32>() == .Ok(_) // => true
+    /// Dyn.Float(1.0e300).decode<F32>() == .Err(_) // => true
+    /// ```
     decode: fn(tree: Dyn) -> F32 [FieldError]! {
         value: tree.decode<Float>() !! return Err(err)
         single: F32.from_float(value) !! return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
@@ -378,11 +496,21 @@ impl F32.Decode {
 
 // A Dyn decodes as its own copy.
 impl Dyn.Decode {
+    /// A copy of the tree.
+    ///
+    /// ```jet
+    /// (Dyn.Int(3).decode<Dyn>() !! Dyn.Null) == Dyn.Int(3) // => true
+    /// ```
     decode: fn(tree: Dyn) -> Dyn [FieldError]! { Ok(tree.copy()) }
 }
 
 // A Dyn encodes as its own copy.
 impl Dyn.Encode {
+    /// A copy of the tree.
+    ///
+    /// ```jet
+    /// Dyn.Text("a").encode() == Dyn.Text("a") // => true
+    /// ```
     encode: fn(self) -> Dyn { self.copy() }
 }
 
@@ -793,6 +921,11 @@ priv __dyn_kind: fn(tree: Dyn) -> String {
 
 /// 32-bit wrap used by hashes and CBOR integer codecs. Jet `Int` is exact; mask
 /// after arithmetic to get machine-word wrapping without a second integer type.
+///
+/// ```jet
+/// wrap32(4294967296 + 5) // => 5
+/// wrap32(-1) // => 4294967295
+/// ```
 wrap32: fn(n: Int) -> Int { n & 4294967295 }
 
 #Test("every Dyn variant has one decode kind in Core and in the runtime scalar decodes") {
