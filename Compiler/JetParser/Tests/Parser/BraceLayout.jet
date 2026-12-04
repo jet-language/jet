@@ -5,17 +5,18 @@
 // member with a code body takes no comma. The formatter writes the comma after
 // every data member of a multi-line body and keeps a one-line body of data on
 // one line.
-use jet_foundation.[Program]
+use jet_foundation.[ParseResult, ast_name_text]
 
-brace_layout_trait_shape: fn(program: Program) -> String {
-    loop item in program.items {
+brace_layout_trait_shape: fn(parsed: ParseResult) -> String {
+    names_table: parsed.names
+    loop item in parsed.program.items {
         if item == .Trait(value) {
             ^names: [String]{}
-            loop assoc in value.assoc_types { names.push("type {assoc.name}") }
-            loop constant in value.constants { names.push("const {constant.name}") }
+            loop assoc in value.assoc_types { names.push("type {ast_name_text(names_table, assoc.name)}") }
+            loop constant in value.constants { names.push("const {ast_name_text(names_table, constant.name)}") }
             loop method in value.methods {
                 body: if method.default_body == None { "bare" } else { "body" }
-                names.push("{method.name} {body}")
+                names.push("{ast_name_text(names_table, method.name)} {body}")
             }
             return names.join(", ")
         }
@@ -23,13 +24,14 @@ brace_layout_trait_shape: fn(program: Program) -> String {
     panic("expected a trait")
 }
 
-brace_layout_impl_shape: fn(program: Program) -> String {
-    loop item in program.items {
+brace_layout_impl_shape: fn(parsed: ParseResult) -> String {
+    names_table: parsed.names
+    loop item in parsed.program.items {
         if item == .Impl(value) {
             ^names: [String]{}
-            loop assoc in value.assoc_type_impls { names.push("type {assoc.name}") }
-            loop constant in value.constants { names.push("const {constant.name}") }
-            loop method in value.methods { names.push(method.name) }
+            loop assoc in value.assoc_type_impls { names.push("type {ast_name_text(names_table, assoc.name)}") }
+            loop constant in value.constants { names.push("const {ast_name_text(names_table, constant.name)}") }
+            loop method in value.methods { names.push(ast_name_text(names_table, method.name)) }
             return names.join(", ")
         }
     }
@@ -51,7 +53,7 @@ brace_layout_missing_comma: fn(source: String, member: String, what: String) {
 }
 
 #Test("trait data members end at a comma on many lines") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `Shape: trait {
     Unit: type,
     limit: Int,
@@ -66,7 +68,7 @@ brace_layout_missing_comma: fn(source: String, member: String, what: String) {
 }
 
 #Test("trait data members end at a comma on one line") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `Shape: trait { Unit: type, area: fn(self) -> Int, name: fn(self) -> String }
 `,
     )
@@ -74,7 +76,7 @@ brace_layout_missing_comma: fn(source: String, member: String, what: String) {
 }
 
 #Test("impl associated types and constants end at a comma") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `impl Square.Shape {
     Unit: Int,
     limit: 4,
@@ -96,7 +98,7 @@ brace_layout_missing_comma: fn(source: String, member: String, what: String) {
 }
 
 #Test("marker, fact and effect settings end at a comma") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `Inline: struct {
     mode: Int,
 
@@ -120,11 +122,11 @@ run: fn() {}
 `,
     )
     ^shape: [String]{}
-    loop item in program.items {
+    loop item in program.program.items {
         if item == .Struct(value) {
             if value.marker == .Val(declaration) { shape.push("marker {declaration.params.len()}") }
             if value.effect_impl == .Val(declared) && declared.parent == .Val(parent) {
-                shape.push("parent {parent.name}")
+                shape.push("parent {ast_name_text(program.names, parent.name)}")
             }
         }
         if item == .FactDecl(fact) { shape.push("fact {fact.params.len()}") }
@@ -307,14 +309,14 @@ run: fn() {}
 }
 
 #Test("a comma ends a function-typed field before the next member") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `Holder: struct {
     callback: fn() -> Int,
     value: fn(self) -> Int { 1 }
 }
 `,
     )
-    program.items[0] == .Struct(holder) ?? panic("struct")
+    program.program.items[0] == .Struct(holder) ?? panic("struct")
     assert_eq(holder.fields.len(), 1)
     assert_eq(holder.methods.len(), 1)
 }

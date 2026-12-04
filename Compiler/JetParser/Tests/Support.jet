@@ -1,19 +1,22 @@
 // Assertions shared by the crate-test port. Use source-aware entry points so
 // diagnostic spans and safe edits see the authored bytes, not synthetic tokens.
 use {
-    jet_foundation.[ASTTables, Binding, Diagnostic, Func, ParseResult, Program, TaskForm, ast_stmt_kind, ast_stmt_val, task_form_method]
+    jet_foundation.[ASTTables, Binding, Diagnostic, Func, Name, ParseResult, Program, TaskForm, ast_name_text, ast_stmt_kind, ast_stmt_val, task_form_method]
     jet_parser.[jet_format_source, parse_source]
 }
 
 parser_test_result: fn(source: String) -> ParseResult { parse_source(source.bytes()) }
 
-parser_test_program: fn(source: String) -> Program {
+// A clean parse: its program and the name table its `Name`s resolve against.
+parser_test_parsed: fn(source: String) -> ParseResult {
     parsed: parser_test_result(source)
     loop diagnostic in parsed.diagnostics {
         assert(diagnostic.severity != 1, "unexpected {diagnostic.code}: {diagnostic.what}")
     }
-    parsed.program
+    parsed
 }
+
+parser_test_program: fn(source: String) -> Program { parser_test_parsed(source).program }
 
 parser_test_errors: fn(source: String) -> [Diagnostic] {
     parsed: parser_test_result(source)
@@ -44,9 +47,9 @@ parser_test_stable: fn(source: String) -> String {
     formatted
 }
 
-parser_test_function: fn(program: Program, name: String) -> Func {
-    loop item in program.items {
-        if item == .Func(function) && function.name == name { return function }
+parser_test_function: fn(parsed: ParseResult, name: String) -> Func {
+    loop item in parsed.program.items {
+        if item == .Func(function) && ast_name_text(parsed.names, function.name) == name { return function }
     }
     panic("expected function {name}")
 }
@@ -58,7 +61,7 @@ parser_test_binding: fn(tables: ASTTables, function: Func) -> Binding {
     panic("expected value binding")
 }
 
-parser_test_task_name: fn(form: TaskForm) -> String { task_form_method(form) }
+parser_test_task_name: fn(form: TaskForm) -> Name { task_form_method(form) }
 
 parser_test_find: fn(source: String, needle: String) -> Int {
     source.find(needle) ?? panic("expected `{needle}` in source")

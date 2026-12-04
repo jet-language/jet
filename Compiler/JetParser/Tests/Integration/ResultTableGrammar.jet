@@ -1,21 +1,21 @@
 use {
-    jet_foundation.[ASTTables, ExprNode, Func, Program, Type, UnOp, ast_expr_bool, ast_expr_ident, ast_expr_if, ast_expr_kind, ast_expr_try, ast_expr_unary, ast_stmt_kind, ast_stmt_val]
+    jet_foundation.[ASTTables, ExprNode, Func, NameTable, ParseResult, Type, UnOp, ast_expr_bool, ast_expr_ident, ast_expr_if, ast_expr_kind, ast_expr_try, ast_expr_unary, ast_name_text, ast_stmt_kind, ast_stmt_val, type_is_failure_inferred_mark]
     jet_lexer.[lex]
     jet_parser.[parse_tokens]
 }
 
-result_table_function: fn(program: Program, name: String) -> Func? {
-    loop item in program.items {
-        if item == .Func(function) && function.name == name { return Val(function) }
+result_table_function: fn(parsed: ParseResult, name: String) -> Func? {
+    loop item in parsed.program.items {
+        if item == .Func(function) && ast_name_text(parsed.names, function.name) == name { return Val(function) }
     }
     None
 }
 
-result_table_binding: fn(tables: ASTTables, function: Func, name: String) -> ExprNode? {
+result_table_binding: fn(tables: ASTTables, names: NameTable, function: Func, name: String) -> ExprNode? {
     loop stmt in function.body {
         if ast_stmt_kind(tables, stmt) == .Val {
             binding: ast_stmt_val(tables, stmt).binding
-            if binding.name == name { return Val(binding.init) }
+            if ast_name_text(names, binding.name) == name { return Val(binding.init) }
         }
     }
     None
@@ -27,7 +27,7 @@ result_table_binding: fn(tables: ASTTables, function: Func, name: String) -> Exp
     assert(lexed.diagnostics.is_empty(), "lexer diagnostics must be empty")
     parsed: parse_tokens(lexed.tokens, lexed.tables)
     assert(parsed.diagnostics.is_empty(), "neighboring forms should parse")
-    optional: result_table_function(parsed.program, "optional") ?? panic("optional")
+    optional: result_table_function(parsed, "optional") ?? panic("optional")
     assert(
         if optional.return_type == {
             .Val(.Option(inner)) -> if inner == {
@@ -37,25 +37,23 @@ result_table_binding: fn(tables: ASTTables, function: Func, name: String) -> Exp
             .Val(_) | .None -> false
         },
     )
-    fallible: result_table_function(parsed.program, "fallible") ?? panic("fallible")
+    // A written `Err!` on a Jet body leaves its errors for the compiler to infer.
+    fallible: result_table_function(parsed, "fallible") ?? panic("fallible")
     assert(
         if fallible.return_type == {
-            .Val(.Result(_, err)) -> if err == {
-                .Named(name) -> name == "Err"
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
-            }
+            .Val(.Result(_, err)) -> type_is_failure_inferred_mark(err)
             .Val(_) | .None -> false
         },
     )
-    run: result_table_function(parsed.program, "run") ?? panic("run")
+    run: result_table_function(parsed, "run") ?? panic("run")
     tables: parsed.program.tables
-    propagated: result_table_binding(tables, run, "propagated") ?? panic("propagated")
-    assert(ast_expr_kind(tables, propagated) == .Ident && ast_expr_ident(tables, propagated).name == "value")
-    noted: result_table_binding(tables, run, "noted") ?? panic("noted")
+    propagated: result_table_binding(tables, parsed.names, run, "propagated") ?? panic("propagated")
+    assert(ast_expr_kind(tables, propagated) == .Ident && ast_name_text(parsed.names, ast_expr_ident(tables, propagated).name) == "value")
+    noted: result_table_binding(tables, parsed.names, run, "noted") ?? panic("noted")
     assert(ast_expr_kind(tables, noted) == .Try && ast_expr_try(tables, noted).context != None)
-    chained: result_table_binding(tables, run, "chained") ?? panic("chained")
+    chained: result_table_binding(tables, parsed.names, run, "chained") ?? panic("chained")
     assert(ast_expr_kind(tables, chained) == .OptField)
-    negated: result_table_binding(tables, run, "negated") ?? panic("negated")
+    negated: result_table_binding(tables, parsed.names, run, "negated") ?? panic("negated")
     assert(
         if ast_expr_kind(tables, negated) == .Unary {
             negation: ast_expr_unary(tables, negated)
@@ -63,7 +61,7 @@ result_table_binding: fn(tables: ASTTables, function: Func, name: String) -> Exp
         } else { false },
     )
     // #6281: the two-way Result split is an ordinary pattern table.
-    handled: result_table_binding(tables, run, "handled") ?? panic("handled")
+    handled: result_table_binding(tables, parsed.names, run, "handled") ?? panic("handled")
     if ast_expr_kind(tables, handled) != .If { panic("handled must stay an exhaustive if expression") }
     table: ast_expr_if(tables, handled)
     assert(ast_expr_kind(tables, table.cond) == .PatternTest, "the success arm tests a pattern")
@@ -74,7 +72,7 @@ result_table_binding: fn(tables: ASTTables, function: Func, name: String) -> Exp
     failure_arm: ast_expr_if(tables, table.else_value)
     assert(ast_expr_kind(tables, failure_arm.cond) == .PatternTest, "the failure arm tests a pattern")
     if ast_expr_kind(tables, failure_arm.then_value) != .Ident { panic("the failure value") }
-    assert_eq(ast_expr_ident(tables, failure_arm.then_value).name, "error")
+    assert_eq(ast_name_text(parsed.names, ast_expr_ident(tables, failure_arm.then_value).name), "error")
 }
 
 result_table_is_pointer_to: fn(ty: Type, element: String) -> Bool {
@@ -93,7 +91,7 @@ result_table_is_pointer_to: fn(ty: Type, element: String) -> Bool {
     assert(lexed.diagnostics.is_empty(), "lexer diagnostics must be empty")
     parsed: parse_tokens(lexed.tokens, lexed.tables)
     assert(parsed.diagnostics.is_empty(), "pointer types should parse")
-    from_addr: result_table_function(parsed.program, "from_addr") ?? panic("from_addr")
+    from_addr: result_table_function(parsed, "from_addr") ?? panic("from_addr")
     assert(
         if from_addr.return_type == {
             .Val(.Result(ok, err)) -> result_table_is_pointer_to(ok, "T") && err == Type.Never
@@ -101,7 +99,7 @@ result_table_is_pointer_to: fn(ty: Type, element: String) -> Bool {
         },
         "`*T Never!` must be a `Never!` contract over `*T`",
     )
-    either: result_table_function(parsed.program, "either") ?? panic("either")
+    either: result_table_function(parsed, "either") ?? panic("either")
     assert(
         if either.params[0].ty == {
             .Union(members) -> {

@@ -1,6 +1,6 @@
 use {
     jet_parser.[parse_generated_source]
-    jet_foundation.[ASTTables, ExprNode, StmtNode, UnitFamilyDef, ast_expr_enum_lit, ast_expr_kind, ast_expr_lambda, ast_stmt_expr, ast_stmt_kind]
+    jet_foundation.[ASTTables, ExprNode, StmtNode, UnitFamilyDef, ast_expr_enum_lit, ast_expr_kind, ast_expr_lambda, ast_name_text, ast_stmt_expr, ast_stmt_kind]
     // The standard unit catalog as the compiler embeds it (JetSema's generated
     // prelude source).
     jet_sema.[SEMA_PRELUDE_UNITS_SOURCE]
@@ -13,15 +13,15 @@ callable_body_value: fn(tables: ASTTables, statement: StmtNode) -> ExprNode {
 }
 
 #Test("lambda_callable_interface_parses_only_parameters_and_effects") {
-    parsed: parser_test_program(
+    parsed: parser_test_parsed(
         `run: fn() {
     f: fn(n: Int) -[IO]> { print(n) }
 }
 `,
     )
-    initializer: parser_test_binding(parsed.tables, parser_test_function(parsed, "run")).init
-    if ast_expr_kind(parsed.tables, initializer) != .Lambda { panic("stored lambda") }
-    lambda: ast_expr_lambda(parsed.tables, initializer).lambda
+    initializer: parser_test_binding(parsed.program.tables, parser_test_function(parsed, "run")).init
+    if ast_expr_kind(parsed.program.tables, initializer) != .Lambda { panic("stored lambda") }
+    lambda: ast_expr_lambda(parsed.program.tables, initializer).lambda
     effects: lambda.effects ?? panic("lambda effect row")
     ^names: [String]{}
     loop entry in effects { names.push(entry.name) }
@@ -50,13 +50,13 @@ callable_body_value: fn(tables: ASTTables, statement: StmtNode) -> ExprNode {
 }
 
 #Test("braced_one_expression_bodies_keep_leading_dot_and_todo_values") {
-    parsed: parser_test_program(
+    parsed: parser_test_parsed(
         `ok: fn() -> Int Err! { .Ok(1) }
 hole: fn() -> Int { #Todo }
 run: fn() {}
 `,
     )
-    tables: parsed.tables
+    tables: parsed.program.tables
     ok: parser_test_function(parsed, "ok").body
     hole: parser_test_function(parsed, "hole").body
     assert_eq(ok.len(), 1)
@@ -101,34 +101,35 @@ run: fn() {
     loop family in families {
         ^names: [String]{}
         loop member in family.members {
-            assert(!names.contains(member.name))
-            names.push(member.name)
+            member_name: ast_name_text(parsed.names, member.name)
+            assert(!names.contains(member_name))
+            names.push(member_name.copy())
             assert(member.scale.numerator != 0)
-            if member.name == "degree" {
+            if member_name == "degree" {
                 degree = if member.scale_provenance == {
                     .SymbolicPi(_, _) -> true
                     .Rational | .Conventional(_, _) | .Measured(_, _, _) -> false
                 }
             }
-            if member.name == "dalton" {
+            if member_name == "dalton" {
                 dalton = if member.scale_provenance == {
                     .Measured(_, _, _) -> true
                     .Rational | .SymbolicPi(_, _) | .Conventional(_, _) -> false
                 }
             }
-            if member.name == "mmHg" {
+            if member_name == "mmHg" {
                 mmhg = if member.scale_provenance == {
                     .Conventional(_, _) -> true
                     .Rational | .SymbolicPi(_, _) | .Measured(_, _, _) -> false
                 }
             }
-            if member.name == "square_kilometer" {
+            if member_name == "square_kilometer" {
                 square = member.scale.numerator == 1000000 && member.scale.denominator == 1
             }
-            if member.name == "cubic_kilometer" {
+            if member_name == "cubic_kilometer" {
                 cubic = member.scale.numerator == 1000000000 && member.scale.denominator == 1
             }
-            assert(member.name != "kilosquare_meter" && member.name != "kilocubic_meter")
+            assert(member_name != "kilosquare_meter" && member_name != "kilocubic_meter")
         }
     }
     assert(degree && dalton && mmhg && square && cubic)
@@ -149,26 +150,26 @@ else -> return cp
 
 #Test("statement_guard_tables_do_not_reparse_as_tail_values") {
     table: parser_test_statement_guard_tree(10)
-    parsed: parser_test_program("mapping: fn(cp: I64) -> I64 {{\n{table}}}\n")
+    parsed: parser_test_parsed("mapping: fn(cp: I64) -> I64 {{\n{table}}}\n")
     body: parser_test_function(parsed, "mapping").body
     assert_eq(body.len(), 1)
-    assert(ast_stmt_kind(parsed.tables, body[0]) == .Switch)
+    assert(ast_stmt_kind(parsed.program.tables, body[0]) == .Switch)
     _: parser_test_diagnostic(parser_test_errors(`run: fn() { value: if { true -> return 1 else -> 2 } }`), "E0003")
 }
 
 #Test("statement_guard_tables_in_value_and_fallback_blocks_parse_once") {
     table: parser_test_statement_guard_tree(8)
-    parsed: parser_test_program("mapping: fn(cp: I64) -> I64 {{\nvalue: if true {{\n{table}cp\n}} else {{ cp }}\nother: None ?? {{\n{table}cp\n}}\nvalue\n}}\n")
-    _: parser_test_binding(parsed.tables, parser_test_function(parsed, "mapping"))
+    parsed: parser_test_parsed("mapping: fn(cp: I64) -> I64 {{\nvalue: if true {{\n{table}cp\n}} else {{ cp }}\nother: None ?? {{\n{table}cp\n}}\nvalue\n}}\n")
+    _: parser_test_binding(parsed.program.tables, parser_test_function(parsed, "mapping"))
 }
 
 #Test("braced_control_arms_remain_value_branches") {
-    parsed: parser_test_program(
+    parsed: parser_test_parsed(
         `mapping: fn(cp: I64) -> I64 {
     if { (cp < I64{0}) -> { return cp } else -> cp }
 }
 `,
     )
     body: parser_test_function(parsed, "mapping").body
-    assert(ast_expr_kind(parsed.tables, callable_body_value(parsed.tables, body[body.len() - 1])) == .If)
+    assert(ast_expr_kind(parsed.program.tables, callable_body_value(parsed.program.tables, body[body.len() - 1])) == .If)
 }

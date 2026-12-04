@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[BinOp, DiagnosticFixApplicability, TaskForm, Type, ast_expr_binary, ast_expr_kind, ast_expr_method_call, ast_stmt_kind, ast_stmt_task_group, ast_stmt_val, ast_view_owned]
+    jet_foundation.[BinOp, DiagnosticFixApplicability, TaskForm, Type, ast_expr_binary, ast_expr_kind, ast_expr_method_call, ast_name_text, ast_stmt_kind, ast_stmt_task_group, ast_stmt_val, ast_view_owned]
     jet_lexer.[TOKEN_BLOCK_COMMENT, TOKEN_LINE_COMMENT, Token, lex]
     jet_parser.[jfmt_check_parse_accepts, parse_tokens, parser_prepare_tokens]
 }
@@ -22,9 +22,9 @@ use {
 }
 
 #Test("suffix_failure_contracts_cover_nested_type_positions") {
-    parsed: parser_test_program("Holder: struct {{\noptional: Int?,\nunit: IOError!,\nunion: Int (DbError | TimeoutError)!,\ncallback: fn(Int? IOError!) IOError!,\nimpossible: Never!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Int? (DbError | TimeoutError)! {{ value }}\nsave: fn() IOError! {{}}\nrun: fn() {{}}\n")
-    holder: loop item in parsed.items {
-        if item == .Struct(def) && def.name == "Holder" {
+    parsed: parser_test_parsed("Holder: struct {{\noptional: Int?,\nunit: IOError!,\nunion: Int (DbError | TimeoutError)!,\ncallback: fn(Int? IOError!) IOError!,\nimpossible: Never!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Int? (DbError | TimeoutError)! {{ value }}\nsave: fn() IOError! {{}}\nrun: fn() {{}}\n")
+    holder: loop item in parsed.program.items {
+        if item == .Struct(def) && ast_name_text(parsed.names, def.name) == "Holder" {
             break def
         }
     } ?? panic("Holder")
@@ -78,14 +78,14 @@ use {
 }
 
 #Test("built_in_marker_accepts_positional_string_argument") {
-    parsed: parser_test_program("#CLI\nServeArgs: struct {{\n#Doc(\"port\") port: Int{{3000}},\n}}\nrun: fn(args: ServeArgs) {{}}\n")
-    field: loop item in parsed.items {
+    parsed: parser_test_parsed("#CLI\nServeArgs: struct {{\n#Doc(\"port\") port: Int{{3000}},\n}}\nrun: fn(args: ServeArgs) {{}}\n")
+    field: loop item in parsed.program.items {
         if item == .Struct(def) && !def.fields.is_empty() {
             break def.fields[0]
         }
     } ?? panic("ServeArgs.port")
     assert(field.serde_markers.len() == 1)
-    assert(field.serde_markers[0].name == "Doc")
+    assert(ast_name_text(parsed.names, field.serde_markers[0].name) == "Doc")
     assert(field.serde_markers[0].arg_labels[0] == None)
 }
 
@@ -146,7 +146,7 @@ use {
     )
     ^names: [String]{}
     loop item in checked.program.items {
-        if item == .Func(func) { names.push(func.name) }
+        if item == .Func(func) { names.push(ast_name_text(checked.names, func.name)) }
     }
     assert(names.contains("run"))
     second: lex("Host: struct {{}}\nimpl Host {{ foo: fn(self) -> Int }}\nbar: fn() {{}}\n".bytes())
@@ -161,7 +161,7 @@ use {
     )
     assert(
         loop item in recovered.program.items {
-            if item == .Func(func) && func.name == "bar" {
+            if item == .Func(func) && ast_name_text(recovered.names, func.name) == "bar" {
                 break true
             }
         } ?? false,
@@ -169,9 +169,9 @@ use {
 }
 
 #Test("spaced_minus_is_subtraction") {
-    parsed: parser_test_program("run: fn() {{ d: 5 - 3 }}")
-    tables: parsed.tables
-    func: loop item in parsed.items {
+    parsed: parser_test_parsed("run: fn() {{ d: 5 - 3 }}")
+    tables: parsed.program.tables
+    func: loop item in parsed.program.items {
         if item == .Func(f) {
             break f
         }
@@ -186,8 +186,8 @@ use {
 
 #Test("marker_template_type_holes_stay_in_the_template_ast") {
     // The retired `~self.value` is spelled `.copy()`.
-    parsed: parser_test_program("\nTypeName: struct {{\n    impl Marker {{\n        expand: fn(self, target: Target) {{\n            param: target.type_params[0].name\n            get_value: fn(self) -> @param {{ self.value.copy() }}\n            type_name: fn(self) -> String {{ target.name }}\n        }}\n    }}\n}}\n")
-    declaration: loop item in parsed.items {
+    parsed: parser_test_parsed("\nTypeName: struct {{\n    impl Marker {{\n        expand: fn(self, target: Target) {{\n            param: target.type_params[0].name\n            get_value: fn(self) -> @param {{ self.value.copy() }}\n            type_name: fn(self) -> String {{ target.name }}\n        }}\n    }}\n}}\n")
+    declaration: loop item in parsed.program.items {
         if item == .MarkerDecl(d) {
             break d
         }
@@ -195,7 +195,7 @@ use {
     body: declaration.body ?? panic("marker template")
     function: loop body_item in body {
         if body_item == .Item(item) {
-            if item == .Func(f) && f.name == "get_value" {
+            if item == .Func(f) && ast_name_text(parsed.names, f.name) == "get_value" {
                 break f
             }
         }
@@ -221,8 +221,8 @@ use {
 }
 
 #Test("root_template_loop_parses_closed_type_list_and_declarations") {
-    parsed: parser_test_program("\n#loop T in [Point] {{\n    impl T {{\n        generated: fn(self) -> String {{ \"generated\" }}\n    }}\n    #Test(\"generated\") {{\n        .measure {{\n            assert(true)\n        }}\n    }}\n}}\n")
-    loop_item: loop item in parsed.items {
+    parsed: parser_test_parsed("\n#loop T in [Point] {{\n    impl T {{\n        generated: fn(self) -> String {{ \"generated\" }}\n    }}\n    #Test(\"generated\") {{\n        .measure {{\n            assert(true)\n        }}\n    }}\n}}\n")
+    loop_item: loop item in parsed.program.items {
         if item == .TemplateLoop(value) {
             break value
         }
@@ -249,10 +249,10 @@ use {
 }
 
 #Test("task_keyword_callable_body_parses_as_spawn") {
-    parsed: parser_test_program("run: fn() {{\n    task.group g {{\n        h: task work()\n    }}\n}}\n")
-    tables: parsed.tables
-    run: loop item in parsed.items {
-        if item == .Func(f) && f.name == "run" {
+    parsed: parser_test_parsed("run: fn() {{\n    task.group g {{\n        h: task work()\n    }}\n}}\n")
+    tables: parsed.program.tables
+    run: loop item in parsed.program.items {
+        if item == .Func(f) && ast_name_text(parsed.names, f.name) == "run" {
             break f
         }
     } ?? panic("run")

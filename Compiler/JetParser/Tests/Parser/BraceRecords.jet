@@ -4,7 +4,7 @@
 // is the record result when a body, a contract or another result part
 // follows it, or when each member's type starts as a type does; otherwise it
 // stays the body.
-use jet_foundation.[Func, ast_expr_kind, ast_stmt_expr, ast_stmt_kind]
+use jet_foundation.[Func, ast_expr_kind, ast_name_text, ast_stmt_expr, ast_stmt_kind]
 
 brace_records_result_names: fn(function: Func) -> String {
     if function.return_type == .Val(.Tuple(fields)) {
@@ -18,7 +18,7 @@ brace_records_result_names: fn(function: Func) -> String {
 }
 
 #Test("brace_record_types_parse_in_every_type_position") {
-    program: parser_test_program(
+    parsed: parser_test_parsed(
         `Bounds: {min: Int, max: Int}
 
 Span: struct {
@@ -48,11 +48,11 @@ run: fn() {
 }
 `,
     )
-    assert_eq(brace_records_result_names(parser_test_function(program, "bounds")), "min,max")
-    assert_eq(brace_records_result_names(parser_test_function(program, "read")), "size,ok")
+    assert_eq(brace_records_result_names(parser_test_function(parsed, "bounds")), "min,max")
+    assert_eq(brace_records_result_names(parser_test_function(parsed, "read")), "size,ok")
     ^alias: false
-    loop item in program.items {
-        if item == .TypeAlias(value) && value.name == "Bounds" && value.target == .Tuple(_) {
+    loop item in parsed.program.items {
+        if item == .TypeAlias(value) && ast_name_text(parsed.names, value.name) == "Bounds" && value.target == .Tuple(_) {
             alias = true
         }
     }
@@ -60,8 +60,8 @@ run: fn() {
 }
 
 #Test("a_body_after_an_effect_row_stays_a_body") {
-    program: parser_test_program("count: fn() -> Int {{ 3 }}\nrun: fn() -[IO]> {{ total: count() }}\n")
-    run: parser_test_function(program, "run")
+    parsed: parser_test_parsed("count: fn() -> Int {{ 3 }}\nrun: fn() -[IO]> {{ total: count() }}\n")
+    run: parser_test_function(parsed, "run")
     assert(run.return_type == None, "the braces after the row are the body")
     assert(run.body.len() == 1, "the body keeps its binding")
 }
@@ -76,7 +76,7 @@ run: fn() {
 }
 
 #Test("a_record_value_stands_where_a_block_may") {
-    program: parser_test_program(
+    parsed: parser_test_parsed(
         `pick: fn(flag: Bool, key: String, rows: [Int], size: {h: Int, w: Int}?) -> {a: Int, b: Int} {
     named: if key == {
         "x" -> {a: 1, b: 2}
@@ -91,7 +91,8 @@ run: fn() {
 }
 `,
     )
-    pick: parser_test_function(program, "pick")
+    program: parsed.program
+    pick: parser_test_function(parsed, "pick")
     assert_eq(pick.body.len(), 7)
     if ast_stmt_kind(program.tables, pick.body[6]) != .Expr { panic("the record on its own line ends the body as a value") }
     assert(ast_expr_kind(program.tables, ast_stmt_expr(program.tables, pick.body[6]).expr) == .StructLit, "the last line is the record value")

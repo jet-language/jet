@@ -1,27 +1,27 @@
 // #6542: `use { … }` blocks and `alias: path` rows.
-use jet_foundation.[ImportDecl, Program]
+use jet_foundation.[ImportDecl, NameTable, ParseResult, ast_name_text, name_empty]
 
-use_test_import: fn(program: Program, index: Int) -> ImportDecl {
-    assert(index < program.imports.len(), "expected import {index}")
-    program.imports[index]
+use_test_import: fn(parsed: ParseResult, index: Int) -> ImportDecl {
+    assert(index < parsed.program.imports.len(), "expected import {index}")
+    parsed.program.imports[index]
 }
 
-use_test_module: fn(import: ImportDecl) -> String {
-    if import.kind == .Module(name, _) { return name }
+use_test_module: fn(names: NameTable, import: ImportDecl) -> String {
+    if import.kind == .Module(name, _) { return ast_name_text(names, name) }
     panic("expected a module import")
 }
 
-use_test_member: fn(import: ImportDecl) -> String {
+use_test_member: fn(names: NameTable, import: ImportDecl) -> String {
     if import.kind == .Unqualified(module_alias, _, items, _, _) {
         assert_eq(items.len(), 1)
-        local: items[0].alias ?? items[0].original
-        return "{module_alias}.[{items[0].original} as {local}]"
+        local: if items[0].alias == name_empty() { items[0].original } else { items[0].alias }
+        return "{ast_name_text(names, module_alias)}.[{ast_name_text(names, items[0].original)} as {ast_name_text(names, local)}]"
     }
     panic("expected a member import")
 }
 
 #Test("a use block reads one import per row in source order") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `use {
     core.files
     fs: core.files
@@ -34,25 +34,26 @@ use_test_member: fn(import: ImportDecl) -> String {
 run: fn() {}
 `,
     )
-    assert_eq(program.imports.len(), 6)
-    assert_eq(use_test_member(use_test_import(program, 0)), "core.[files as files]")
-    assert_eq(use_test_module(use_test_import(program, 1)), "core.files")
-    assert_eq(use_test_import(program, 1).alias, "fs")
-    assert_eq(use_test_module(use_test_import(program, 2)), "c.math")
-    assert_eq(use_test_import(program, 2).alias, "m")
-    if use_test_import(program, 3).kind == .File(path, _) { assert_eq(path, "./helper") } else {
+    names: program.names
+    assert_eq(program.program.imports.len(), 6)
+    assert_eq(use_test_member(names, use_test_import(program, 0)), "core.[files as files]")
+    assert_eq(use_test_module(names, use_test_import(program, 1)), "core.files")
+    assert_eq(ast_name_text(names, use_test_import(program, 1).alias), "fs")
+    assert_eq(use_test_module(names, use_test_import(program, 2)), "c.math")
+    assert_eq(ast_name_text(names, use_test_import(program, 2).alias), "m")
+    if use_test_import(program, 3).kind == .File(path, _) { assert_eq(ast_name_text(names, path), "./helper") } else {
         panic("expected a file import")
     }
-    assert_eq(use_test_import(program, 3).alias, "helper")
+    assert_eq(ast_name_text(names, use_test_import(program, 3).alias), "helper")
     if use_test_import(program, 4).kind == .Unqualified(module_alias, _, items, _, _) {
-        assert_eq(module_alias, "core.math")
+        assert_eq(ast_name_text(names, module_alias), "core.math")
         assert_eq(items.len(), 2)
     } else { panic("expected a member list") }
-    assert_eq(use_test_module(use_test_import(program, 5)), "pkg")
+    assert_eq(use_test_module(names, use_test_import(program, 5)), "pkg")
 }
 
 #Test("alias rows bind a module, a member path, a file or a package") {
-    program: parser_test_program(
+    program: parser_test_parsed(
         `use plot: js.plotly
 use biggest: core.math.max
 use h: "./helper"
@@ -61,13 +62,14 @@ use p: pkg
 run: fn() {}
 `,
     )
-    assert_eq(use_test_module(use_test_import(program, 0)), "js.plotly")
-    assert_eq(use_test_import(program, 0).alias, "plot")
-    assert_eq(use_test_module(use_test_import(program, 1)), "core.math.max")
-    assert_eq(use_test_import(program, 1).alias, "biggest")
-    assert_eq(use_test_import(program, 2).alias, "h")
-    assert_eq(use_test_module(use_test_import(program, 3)), "pkg")
-    assert_eq(use_test_import(program, 3).alias, "p")
+    names: program.names
+    assert_eq(use_test_module(names, use_test_import(program, 0)), "js.plotly")
+    assert_eq(ast_name_text(names, use_test_import(program, 0).alias), "plot")
+    assert_eq(use_test_module(names, use_test_import(program, 1)), "core.math.max")
+    assert_eq(ast_name_text(names, use_test_import(program, 1).alias), "biggest")
+    assert_eq(ast_name_text(names, use_test_import(program, 2).alias), "h")
+    assert_eq(use_test_module(names, use_test_import(program, 3)), "pkg")
+    assert_eq(ast_name_text(names, use_test_import(program, 3).alias), "p")
 }
 
 #Test("several use blocks, re-export declarations and an inline module block all parse") {
