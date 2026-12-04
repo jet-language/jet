@@ -629,7 +629,7 @@ and `UnixStream`; `finish(...)` on `TLSStream`, `DTLSSession`, `DTLSListener`,
 and `WsConn`) so resource ownership comes solely from `impl Close` declarations,
 identical to any user-declared `Close` type.
 
-### Read-only file mappings (`core.files`)
+### File mappings (`core.files`)
 
 `core.files.map(path)` returns a native `MappedFile` whose borrowed byte views
 (`window`, `window_len`, `lines`, and `View<U8>` slices of `bytes`) read the
@@ -643,6 +643,22 @@ clone, read-lease, or copy isolation, `core.files` provides `#Unsafe`
 external writes live and requires every caller to vouch inside `#Unsafe("…")`
 that no external writer modifies or truncates the file while the mapping or
 any view into it is live.
+
+A writable mapping is `#Unsafe`
+`map_write(path: Path | String) -[FS.Read, FS.Write]> MappedWrite IOError!`, a
+shared writable mapping (`MAP_SHARED`) of an existing file at the length it has
+when mapped. `write_at(offset, bytes)` and `map[i] = byte` store into the
+file's pages at once; `sync()` makes the stores durable (`msync`). A store
+outside the length is an `IOError` from `write_at` and a stop from an index
+store; the map never grows or shrinks the file. Reading `map[i]` copies one
+byte out, so no view of bytes a store changes leaves the map. While the map
+lives every other map of the file (by any path, in this or another process)
+is refused, and so is this process's writer of its path; closing or dropping
+the map releases the file. A host that cannot share a writable mapping of a
+file (a web page) reports `IOError.Unsupported`. Every caller vouches inside
+`#Unsafe("…")` that no other process truncates or replaces the file while the
+map lives: a store or read past a truncated end faults with `SIGBUS`, which
+the fault report names.
 
 ### Database crash consistency and storage model
 

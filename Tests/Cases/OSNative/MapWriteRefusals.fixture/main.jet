@@ -1,0 +1,52 @@
+// A writable map (`#Unsafe files.map_write`) holds its file's exclusive
+// lock: another process's shared lock of the file, a map of it through a
+// hard link and a second writable map are refused until the map closes, and
+// so is this process's writer of its path. A write by another process lands
+// in the mapped pages at once (the mapping is shared).
+use {
+    files: core.files
+    process: core.process
+}
+
+// The cause an IOError names, without the path it also names.
+reason: fn(error: IOError) -> String {
+    if error == .Other(context) { return context.cause ?? "" }
+    "{error}"
+}
+
+// `flock -n -s` exits 1 when another holder's exclusive lock refuses it.
+shared_lock_status: fn() -[Exec, Time.Wait]> Int {
+    process.call(process.cmd(["flock", "-n", "-s", "data.bin", "true"])) !! -1
+}
+
+run: fn() {
+    files.write("data.bin", "abcd")!
+    files.hard_link("data.bin", "hard.bin")!
+    #Unsafe("this test is the only process that resizes data.bin, and it never does") {
+        ^page: files.map_write("data.bin")!
+        print("another process's shared lock while mapped: {shared_lock_status()}")
+        if files.map("hard.bin") == {
+            .Ok(_) -> { print("map through a hard link: opened") }
+            .Err(error) -> print("map through a hard link: {reason(error)}")
+        }
+        if files.map_write("hard.bin") == {
+            .Ok(other) -> {
+                other.close()
+                print("second writable map: opened")
+            }
+            .Err(error) -> print("second writable map: {reason(error)}")
+        }
+        if files.append_all("data.bin", "!") == {
+            .Ok(_) -> { print("writer: wrote") }
+            .Err(error) -> print("writer: {reason(error)}")
+        }
+        status: process.call(process.cmd(["sh", "-c", "printf Z | dd of=data.bin conv=notrunc status=none"]))!
+        print("external write status: {status}, first mapped byte: {page[0]}")
+        page[3] = U8{33}
+        page.sync()!
+        page.close()
+    }
+    print("another process's shared lock after close: {shared_lock_status()}")
+    text: files.read("hard.bin")!
+    print("file through the hard link: {text}")
+}

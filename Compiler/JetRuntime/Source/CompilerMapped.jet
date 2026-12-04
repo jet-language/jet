@@ -1,6 +1,6 @@
 // One process registry of canonical path keys and live mapping counts, guarded
 // by the runtime mutex. Map80: reserved0, FD72 owner8, registry node16,
-// read-only mapped pointer24, length32, kind40 (1 Clone, 2 Held, 3 Copy),
+// mapped pointer24, length32, kind40 (1 Clone, 2 Held, 3 Copy, 4 Write),
 // lease slot48 (0 unless the map holds a lease), owned String value original
 // path56. The registry lease is held until AFTER unmap/unlock/close. Empty
 // maps hold the same descriptor and lease.
@@ -16,6 +16,19 @@
 // into the temp file and maps the copy over the same address before it lets
 // the writer in, and the map then reports Copy. A file the lease cannot hold
 // is copied into the temp file at map time (Copy).
+//
+// A writable map (`#Unsafe files.map_write`, kind Write) maps the file itself
+// shared and writable, so a store reaches the file's pages at once. It holds
+// an exclusive lock (flock LOCK_EX|LOCK_NB) on its own descriptor, where
+// every other map holds a shared one: a writable map is refused while any
+// map of the file is live, and every map is refused while a writable one is.
+// A flock belongs to one open of the file, so two opens in one process
+// conflict too, and two paths that name one file (a link, a bind mount)
+// conflict by the file, not by the spelling. Its registry node counts it as
+// writable, so this process's writers of the path are refused while it lives.
+// The program vouches inside `#Unsafe` that no other process truncates the
+// file: a store or read past a truncated end faults with SIGBUS, which the
+// fault report names (Fault.jet).
 ^compiler_mapped_root: I64{0}
 
 // The kinds a map reports through `MappedFile.kind()`.
@@ -24,6 +37,9 @@ MAPPED_CLONE: I64{1}
 MAPPED_HELD: I64{2}
 
 MAPPED_COPY: I64{3}
+
+// A writable map's kind, which no `MappedFile` reports.
+MAPPED_WRITE: I64{4}
 
 // Map80's field offsets and size.
 MAPPED_FILE: I64{8}
@@ -100,8 +116,11 @@ compiler_mapped_key_into: fn(out: I64, path: I64) {
     jet_rt_free(scratch, I64{48}, I64{8})
 }
 
-// Registry Node40: next0, owned String value key8, live count32. Only the
-// root lock reads it.
+// Registry Node48: next0, owned String value key8, live count32, writable
+// count40 (the live maps that are writable). Only the root lock reads it.
+MAPPED_NODE_BYTES: I64{48}
+
+// The node of the key value at `key`, or 0.
 compiler_mapped_find: fn(key: I64) -> I64 {
     ^node: rt_text_word(wrapping(compiler_mapped_root + I64{8}))
     loop node != (I64{0}) {
@@ -112,30 +131,35 @@ compiler_mapped_find: fn(key: I64) -> I64 {
 }
 
 // Counts one more map of the key value at `key`, which it consumes: moved
-// into a new node, or dropped when the key has one. Returns the node.
-compiler_mapped_register: fn(key: I64) -> I64 {
+// into a new node, or dropped when the key has one. A `writable` map counts
+// as writable too. Returns the node.
+compiler_mapped_register: fn(key: I64, writable: Bool) -> I64 {
     root: compiler_mapped_root
     sync_mutex_lock(root)
     ^node: compiler_mapped_find(key)
     known: node != I64{0}
     if !known {
-        node = jet_rt_alloc(I64{40}, I64{8})
+        node = jet_rt_alloc(MAPPED_NODE_BYTES, I64{8})
         rt_text_store(node, rt_text_word(wrapping(root + I64{8})))
         rt_text_bytes_copy(wrapping(node + I64{8}), key, RT_TEXT_VALUE_BYTES)
         rt_text_store(wrapping(node + I64{32}), I64{0})
+        rt_text_store(wrapping(node + I64{40}), I64{0})
         rt_text_store(wrapping(root + I64{8}), node)
     }
     rt_text_store(wrapping(node + I64{32}), rt_text_word(wrapping(node + I64{32})) + I64{1})
+    if writable { rt_text_store(wrapping(node + I64{40}), rt_text_word(wrapping(node + I64{40})) + I64{1}) }
     sync_mutex_unlock(root)
     if known { jet_rt_string_drop(key) }
     node
 }
 
-// Counts one map of `node` fewer, unlinking and freeing it with the last.
-compiler_mapped_unregister: fn(node: I64) {
+// Counts one map of `node` fewer (a `writable` one as writable too),
+// unlinking and freeing it with the last.
+compiler_mapped_unregister: fn(node: I64, writable: Bool) {
     root: compiler_mapped_root
     sync_mutex_lock(root)
     count: rt_text_word(wrapping(node + I64{32}))
+    if writable { rt_text_store(wrapping(node + I64{40}), rt_text_word(wrapping(node + I64{40})) - I64{1}) }
     ^last: false
     if (count > I64{1}) { rt_text_store(wrapping(node + I64{32}), count - I64{1}) } else {
         ^link: root + I64{8}
@@ -146,21 +170,26 @@ compiler_mapped_unregister: fn(node: I64) {
     sync_mutex_unlock(root)
     if last {
         jet_rt_string_drop(wrapping(node + I64{8}))
-        jet_rt_free(node, I64{40}, I64{8})
+        jet_rt_free(node, MAPPED_NODE_BYTES, I64{8})
     }
 }
 
+// A writer of `path` while a map of it is live: its IOError through `some`
+// and 1, else 0. A writable map's write would race the writer's; a read-only
+// map's would change bytes a safe view lends.
 #Export(c) jet_std_files_writer_refusal: fn(path: I64, some: I64) -> I64 {
     key: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     compiler_mapped_key_into(key, path)
     root: compiler_mapped_root
     sync_mutex_lock(root)
-    live: compiler_mapped_find(key) != I64{0}
+    node: compiler_mapped_find(key)
+    writable: node != I64{0} && rt_text_word(wrapping(node + I64{40})) != I64{0}
     sync_mutex_unlock(root)
     jet_rt_string_drop(key)
     jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
-    if !live { return I64{0} }
-    ^_: host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("file is mapped read-only"), some)
+    if (node == I64{0}) { return I64{0} }
+    cause: if writable { rt_static_text("file is mapped for writing") } else { rt_static_text("file is mapped read-only") }
+    ^_: host_io_other(HOST_IO_OP_WRITE, path, cause, some)
     I64{1}
 }
 
@@ -183,10 +212,12 @@ compiler_mapped_unregister: fn(node: I64) {
         return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_static_text("mapped file is too large for a byte view"), error)
     }
     ^locked: false
+    ^lock_failed: false
     if (failure == I64{0}) {
         jet_fd_lock_raw(file, I64{5}, errno)
         failure = if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
         locked = failure == I64{0}
+        lock_failed = !locked
     }
     ^pointer: I64{1}
     ^key: I64{0}
@@ -244,9 +275,9 @@ compiler_mapped_unregister: fn(node: I64) {
             jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
         }
         jet_rt_free(scratch, I64{160}, I64{8})
-        return compiler_fs_errno(HOST_IO_OP_READ, path, -failure, error)
+        return compiler_mapped_read_errno(path, -failure, lock_failed, error)
     }
-    node: compiler_mapped_register(key)
+    node: compiler_mapped_register(key, false)
     jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
     map: jet_rt_alloc(MAPPED_BYTES, I64{8})
     rt_text_store(map, I64{0})
@@ -284,10 +315,12 @@ compiler_mapped_unregister: fn(node: I64) {
         return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_static_text("mapped file is too large for a byte view"), error)
     }
     ^locked: false
+    ^lock_failed: false
     if (failure == I64{0}) {
         jet_fd_lock_raw(file, I64{5}, errno)
         failure = if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
         locked = failure == I64{0}
+        lock_failed = !locked
     }
     ^pointer: I64{1}
     ^key: I64{0}
@@ -310,9 +343,9 @@ compiler_mapped_unregister: fn(node: I64) {
             jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
         }
         jet_rt_free(scratch, I64{160}, I64{8})
-        return compiler_fs_errno(HOST_IO_OP_READ, path, -failure, error)
+        return compiler_mapped_read_errno(path, -failure, lock_failed, error)
     }
-    node: compiler_mapped_register(key)
+    node: compiler_mapped_register(key, false)
     jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
     map: jet_rt_alloc(MAPPED_BYTES, I64{8})
     rt_text_store(map, I64{0})
@@ -326,6 +359,92 @@ compiler_mapped_unregister: fn(node: I64) {
     jet_rt_free(scratch, I64{160}, I64{8})
     rt_text_store(output, map)
     I64{1}
+}
+
+// The writable shared mapping of `path` (`#Unsafe files.map_write`): a Write
+// map through `output` and 1, else its IOError through `error` and 0. The
+// map neither creates nor sizes the file, so it maps the file's length when
+// it opens. Another live map of the file refuses it, as every map is refused
+// while it lives (the exclusive flock); a host that cannot lock or share a
+// writable mapping of the file answers Unsupported (compiler_mapped_write_errno).
+#Export(c) jet_std_files_map_write: fn(path: I64, output: I64, error: I64) -> I64 {
+    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
+    scratch: jet_rt_alloc(I64{160}, I64{8})
+    errno: wrapping(scratch + I64{128})
+    file: jet_fd_open_raw(path, I64{3}, I64{0}, errno)
+    if (file == I64{0}) {
+        code: rt_text_word(wrapping(errno + I64{8}))
+        jet_rt_free(scratch, I64{160}, I64{8})
+        return compiler_mapped_write_errno(path, code, false, error)
+    }
+    jet_fd_stat_raw(file, scratch, errno)
+    ^failure: if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
+    length: rt_text_word(wrapping(scratch + I64{56}))
+    if (failure == I64{0} && length < I64{0}) {
+        jet_fd_drop_raw(file)
+        jet_rt_free(scratch, I64{160}, I64{8})
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, path, I64{0}, rt_static_text("mapped file is too large for a byte view"), error)
+    }
+    ^locked: false
+    ^lock_failed: false
+    if (failure == I64{0}) {
+        jet_fd_lock_raw(file, I64{6}, errno)
+        failure = if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
+        locked = failure == I64{0}
+        lock_failed = !locked
+    }
+    ^pointer: I64{1}
+    if (failure == I64{0} && length != I64{0}) {
+        pointer = compiler_mapped_mmap_writable(jet_fd_number_raw(file), length)
+        if (pointer < I64{0} && pointer >= I64{-4095}) { failure = pointer }
+    }
+    if (failure < I64{0}) {
+        if locked { jet_fd_lock_raw(file, I64{8}, errno) }
+        jet_fd_drop_raw(file)
+        jet_rt_free(scratch, I64{160}, I64{8})
+        return compiler_mapped_write_errno(path, -failure, lock_failed, error)
+    }
+    key: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    compiler_mapped_key_into(key, path)
+    node: compiler_mapped_register(key, true)
+    jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
+    map: jet_rt_alloc(MAPPED_BYTES, I64{8})
+    rt_text_store(map, I64{0})
+    rt_text_store(wrapping(map + MAPPED_FILE), file)
+    rt_text_store(wrapping(map + MAPPED_NODE), node)
+    rt_text_store(wrapping(map + MAPPED_POINTER), pointer)
+    rt_text_store(wrapping(map + MAPPED_LENGTH), length)
+    rt_text_store(wrapping(map + MAPPED_KIND), MAPPED_WRITE)
+    rt_text_store(wrapping(map + MAPPED_SLOT), I64{0})
+    jet_rt_string_clone_into(wrapping(map + MAPPED_PATH), path)
+    jet_rt_free(scratch, I64{160}, I64{8})
+    rt_text_store(output, map)
+    I64{1}
+}
+
+// A writable map's failure with OS error `code`. The exclusive flock held
+// elsewhere (`at_lock`, EWOULDBLOCK) is another live map or lock of the file.
+// ENOSYS, EOPNOTSUPP and ENODEV are a host that cannot lock the file or share
+// a writable mapping of it (a web page's host has neither). Else
+// compiler_fs_errno.
+compiler_mapped_write_errno: fn(path: I64, code: I64, at_lock: Bool, error: I64) -> I64 {
+    if (at_lock && code == I64{11}) {
+        return compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_WRITE, path, code, rt_static_text("file is already mapped or locked"), error)
+    }
+    if (code == I64{38} || code == I64{95} || code == I64{19}) {
+        return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, path, code, rt_static_text("this host cannot map a file for writing"), error)
+    }
+    compiler_fs_errno(HOST_IO_OP_WRITE, path, code, error)
+}
+
+// A read-only map's failure with OS error `code`: the exclusive flock held
+// elsewhere (`at_lock`, EWOULDBLOCK) is a live writable map of the file or
+// another exclusive lock of it. Else compiler_fs_errno.
+compiler_mapped_read_errno: fn(path: I64, code: I64, at_lock: Bool, error: I64) -> I64 {
+    if (at_lock && code == I64{11}) {
+        return compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_READ, path, code, rt_static_text("file is mapped for writing or locked"), error)
+    }
+    compiler_fs_errno(HOST_IO_OP_READ, path, code, error)
 }
 
 #Export(c) jet_rt_handle_drop_jet_mapped_file: fn(map: I64) {
@@ -349,7 +468,7 @@ compiler_mapped_unregister: fn(node: I64) {
     jet_fd_lock_raw(file, I64{8}, scratch)
     jet_rt_free(scratch, I64{32}, I64{8})
     jet_fd_drop_raw(file)
-    compiler_mapped_unregister(rt_text_word(wrapping(map + MAPPED_NODE)))
+    compiler_mapped_unregister(rt_text_word(wrapping(map + MAPPED_NODE)), rt_text_word(wrapping(map + MAPPED_KIND)) == MAPPED_WRITE)
     jet_rt_string_drop(wrapping(map + MAPPED_PATH))
     jet_rt_free(map, MAPPED_BYTES, I64{8})
 }
@@ -376,6 +495,19 @@ compiler_mapped_mmap_flags: fn(fd: I64, length: I64, flags: I64) -> I64 {
     ^pointer: I64{0}
     #Unsafe("the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them") {
         pointer = os_map_untracked_i64(I64{0}, length, I64{1}, flags, fd, I64{0})
+    }
+    if (pointer >= I64{0} || pointer < I64{-4095}) {
+        jet_rt_sentry_register_allocation(pointer, compiler_mapped_pages(length))
+    }
+    pointer
+}
+
+// mmap of `length` shared writable bytes of descriptor `fd` from its start
+// (PROT_READ|PROT_WRITE, MAP_SHARED), as compiler_mapped_mmap_flags.
+compiler_mapped_mmap_writable: fn(fd: I64, length: I64) -> I64 {
+    ^pointer: I64{0}
+    #Unsafe("the descriptor is this map's own, open for reading and writing under its exclusive lock; mmap creates exactly length shared writable bytes; the map owner alone unmaps them") {
+        pointer = os_map_untracked_i64(I64{0}, length, I64{3}, I64{1}, fd, I64{0})
     }
     if (pointer >= I64{0} || pointer < I64{-4095}) {
         jet_rt_sentry_register_allocation(pointer, compiler_mapped_pages(length))
@@ -723,9 +855,45 @@ compiler_mapped_place: fn(fd: I64, to: I64, slot: I64) -> Bool {
     I64{1}
 }
 
+// Stores the `length` bytes of list data `data_value` into a writable map
+// at `offset` (a lent exact-Int carrier, read saturated): 1, else an
+// IOError through `error` and 0 when they are not all inside the map or the
+// map is not writable. The store reaches the file's pages, and every other
+// mapping of them, at once; `jet_std_fs_map_sync` makes it durable.
+#Export(c) jet_std_fs_map_write_at: fn(map: I64, offset_int: I64, data_value: I64, length: I64, error: I64) -> I64 {
+    offset: int_saturated(offset_int)
+    path: wrapping(map + MAPPED_PATH)
+    if (rt_text_word(wrapping(map + MAPPED_KIND)) != MAPPED_WRITE) {
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("file is mapped read-only"), error)
+    }
+    total: rt_text_word(wrapping(map + MAPPED_LENGTH))
+    if (offset < I64{0} || offset > total || length > total - offset) {
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, path, I64{0}, rt_static_text("mapped write is outside the file's length"), error)
+    }
+    if (length == I64{0}) { return I64{1} }
+    into: wrapping(rt_text_word(wrapping(map + MAPPED_POINTER)) + offset)
+    if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_bytes_copy(into, data_value, length) } else { net_copy_packed(data_value, length, into) }
+    I64{1}
+}
+
+// msync(MS_SYNC) over a whole writable map: 1 once its stores reached the
+// file's storage, else the IOError through `error` and 0. An empty map has
+// nothing to write and succeeds.
+#Export(c) jet_std_fs_map_sync: fn(map: I64, error: I64) -> I64 {
+    length: rt_text_word(wrapping(map + MAPPED_LENGTH))
+    if (length == I64{0}) { return I64{1} }
+    result: host_call(I64{26}, rt_text_word(wrapping(map + MAPPED_POINTER)), length, I64{4})
+    if (result < I64{0}) {
+        return compiler_fs_errno(HOST_IO_OP_FLUSH, wrapping(map + MAPPED_PATH), -result, error)
+    }
+    I64{1}
+}
+
 // The Map80 fields Core's MappedFile reads in place: the path it was opened
 // with (host_text_lend), and its bytes as a (length, 0, data) header over the
-// read-only mapping. Both lend storage the map owns; a caller copies them out.
+// mapping. Both lend storage the map owns; a caller copies them out. Core's
+// MappedWrite reads a writable map's header only for its length and one
+// byte at a time, so no view of bytes a store changes leaves it.
 #Export(c) jet_rt_handle_field_jet_mapped_file_stored_path: fn(map: I64, out: I64) { host_text_lend(wrapping(map + MAPPED_PATH), out) }
 
 #Export(c) jet_rt_handle_field_jet_mapped_file_bytes: fn(map: I64, out: I64) {

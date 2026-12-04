@@ -427,6 +427,62 @@ priv map_window_error: fn(map: MappedFile, range: String) -> IOError {
     IOError.Other(IOContext{operation: .Read, resource: Val(map.path), os_code: None, cause: Val("mapped window {range} is outside file length {map.bytes.len()}")})
 }
 
+/// A file mapped for writing (`files.map_write`). A store reaches the file's
+/// pages at once, and every other mapping of them; `sync` makes the stores
+/// durable. The map keeps the length the file had when it was mapped, so a
+/// store outside it is an IOError (`write_at`) or a stop (`map[i] = byte`).
+/// Reading `map[i]` copies the byte out: no view of bytes that change under
+/// a store leaves the map. While the map lives every other map of the file
+/// is refused, and so is this process's writer of its path.
+#[!Equatable, !Comparable]
+MappedWrite: struct {
+    priv stored_path: String,
+    path: String -> stored_path,
+    priv mapping: MappedFile,
+
+    /// The number of mapped bytes, and whether there are none.
+    len: fn(self) -> Int { self.mapping.bytes.len() }
+
+    is_empty: fn(self) -> Bool { self.mapping.bytes.len() == 0 }
+
+    /// Store `bytes` at `offset`; an IOError when they are not all inside
+    /// the map, which then stores none of them.
+    write_at: fn(^self, offset: Int, bytes: [U8]) -[FS.Write]> IOError! {
+        total: self.mapping.bytes.len()
+        if offset < 0 || offset > total || bytes.len() > total - offset {
+            return Err(IOError.Other(IOContext{operation: .Write, resource: Val(self.stored_path), os_code: None, cause: Val("mapped write {offset} length {bytes.len()} is outside file length {total}")}))
+        }
+        rt.map_write_at(^self.mapping, offset, bytes)!
+    }
+
+    /// Write every store to the file's storage before returning (msync).
+    sync: fn(self) -[FS.Write]> IOError! { rt.map_sync(self.mapping)! }
+
+    impl Index {
+        Key: Int,
+        Value: U8,
+
+        get: fn(self, k: Int) -> U8? {
+            if k < 0 || k >= self.mapping.bytes.len() { return None }
+            Val(self.mapping.bytes[k])
+        }
+    }
+
+    impl IndexMut {
+        set: fn(^self, k: Int, v: U8) -[FS.Write]> {
+            total: self.mapping.bytes.len()
+            if k < 0 || k >= total { panic("mapped index {k} is outside file length {total}") }
+            rt.map_write_at(^self.mapping, k, [U8]{v}) !! panic("mapped store at {k} failed: {err}")
+        }
+    }
+
+    // The runtime handle's drop unmaps the file and releases its lock after
+    // this close; being `Close` keeps the map to one owner.
+    impl Close {
+        close: fn(^^self) {}
+    }
+}
+
 #[!Equatable, !Comparable]
 TempDir: struct {
     priv stored_path: String,
@@ -1292,6 +1348,25 @@ map_raw: fn(path: Path | String) -[FS.Read]> MappedFile IOError! {
     text: path_text(path)
     files8_preflight("FS.Read", .Read, text)!
     rt.map_shared_raw(text)!
+}
+
+/// Map `path` for writing with a shared writable mapping (`MAP_SHARED`): a
+/// store through the `MappedWrite` reaches the file at once, and `sync`
+/// makes it durable. The file must exist, and the map keeps its length: it
+/// never grows or shrinks the file. While the map lives every other map of
+/// the file is refused, in this process or another, as this map is refused
+/// while another lives; so is this process's writer of `path`. A host that
+/// cannot share a writable mapping of a file (a web page) reports
+/// `IOError.Unsupported`. Another process that truncates the file makes a
+/// store or read past its new end fault with `SIGBUS`, so every caller
+/// vouches for the file inside `#Unsafe`.
+#Unsafe("no other process truncates or replaces the file while this writable shared mapping is live")
+map_write: fn(path: Path | String) -[FS.Read, FS.Write]> MappedWrite IOError! {
+    text: path_text(path)
+    files8_preflight("FS.Write", .Write, text)!
+    file_writer_refusal(text)!
+    mapping: rt.map_write_raw(text)!
+    Ok(MappedWrite{stored_path: text, mapping: mapping})
 }
 
 write: fn(path: Path | String, text: String) -[FS.Write]> IOError! {
