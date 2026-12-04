@@ -19,6 +19,7 @@ LockParseSection: enum {
     WorkspaceOverlay,
     WorkspaceOverlayPackage,
     WorkspaceBuildGrant,
+    Core,
     Semantic,
 
     // Top-level keys before the first header.
@@ -41,6 +42,7 @@ LockParseSection: enum {
             "[[workspace_build_grant]]" -> Val(LockParseSection.WorkspaceBuildGrant)
             "[root]" -> Val(LockParseSection.Root)
             "[build.stamp]" -> Val(LockParseSection.BuildStamp)
+            "[core]" -> Val(LockParseSection.Core)
             "[[semantic_record]]" | "[[semantic_record.rationale]]" | "[[lock_input]]" | "[[source_map]]" -> Val(LockParseSection.Semantic)
             else -> None
         }
@@ -49,7 +51,7 @@ LockParseSection: enum {
     // Sections whose own `version` key is not the lockfile version.
     owns_version_key: fn(self) -> Bool {
         if self == {
-            .Package | .Toolchain | .Browser | .WorkspaceOverlayPackage | .Root | .Semantic -> true
+            .Package | .Toolchain | .Browser | .WorkspaceOverlayPackage | .Root | .Core | .Semantic -> true
             .Preamble | .BuildStamp | .ComptimeInput | .WorkspaceMember | .SourceChannel | .BuildContribution | .WorkspaceOverlay | .WorkspaceBuildGrant -> false
         }
     }
@@ -57,7 +59,7 @@ LockParseSection: enum {
     // Sections that shadow the top-level workspace keys.
     shadows_workspace_keys: fn(self) -> Bool {
         if self == {
-            .Package | .Root | .Semantic -> true
+            .Package | .Root | .Core | .Semantic -> true
             .Preamble | .BuildStamp | .ComptimeInput | .WorkspaceMember | .Toolchain | .Browser | .SourceChannel | .BuildContribution | .WorkspaceOverlay | .WorkspaceOverlayPackage | .WorkspaceBuildGrant -> false
         }
     }
@@ -145,6 +147,7 @@ LockParser: struct {
     source_channels: [LockedSourceChannel],
     build_contributions: [LockedBuildContribution],
     build_stamp: BuildStamp?,
+    core: LockedCore?,
     section: LockParseSection,
     comptime_input: PartialComptimeInput,
     package: PartialPackage,
@@ -180,6 +183,7 @@ LockParser: struct {
             source_channels: [LockedSourceChannel]{},
             build_contributions: [LockedBuildContribution]{},
             build_stamp: None,
+            core: None,
             section: LockParseSection.Preamble,
             comptime_input: PartialComptimeInput{},
             package: PartialPackage{},
@@ -244,6 +248,7 @@ LockParser: struct {
         if self.section == {
             .Preamble | .BuildStamp | .Semantic -> {}
             .Root -> { self.assign_root(key, value)! }
+            .Core -> { self.assign_core(key, value)! }
             .ComptimeInput -> { self.comptime_input.assign(key, value) }
             .BuildContribution -> { self.build_contribution.assign(key, value)! }
             .WorkspaceMember -> { self.workspace_member.assign(key, value) }
@@ -275,6 +280,18 @@ LockParser: struct {
             else -> { return Err(LockError.Invalid("unknown build stamp field `{key}`")) }
         }
         self.build_stamp = Val(stamp)
+    }
+
+    // One `[core]` key: the Core bundle a build used.
+    assign_core: fn(^self, key: String, value: String) LockError! {
+        ^core: self.core ?? LockedCore{version: "", bundle: "", digest: ""}
+        if key == {
+            "version" -> core.version = pkg_lock_unescape(value)
+            "bundle" -> core.bundle = pkg_lock_unescape(value)
+            "digest" -> core.digest = pkg_lock_unescape(value)
+            else -> { return Err(LockError.Invalid("unknown core field `{key}`")) }
+        }
+        self.core = Val(core)
     }
 
     assign_root: fn(^self, key: String, value: String) LockError! {
@@ -339,6 +356,12 @@ LockParser: struct {
                 self.build_grants.push(self.build_grant.finish()!)
                 self.build_grant = PartialWorkspaceBuildGrant{}
             }
+            .Core -> {
+                core: self.core ?? LockedCore{version: "", bundle: "", digest: ""}
+                if core.version == "" || core.bundle == "" || core.digest == "" {
+                    return Err(LockError.Invalid("`[core]` needs `version`, `bundle` and `digest`"))
+                }
+            }
             .Preamble | .Root | .BuildStamp | .Semantic -> {}
         }
         self.section = LockParseSection.Preamble
@@ -359,6 +382,7 @@ LockParser: struct {
             workspace_overlay_policy: policy,
             comptime_inputs: self.comptime_inputs,
             toolchains: self.toolchains,
+            core: self.core,
             browsers: self.browsers,
             source_channels: self.source_channels,
             build_stamp: self.build_stamp,

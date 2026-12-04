@@ -1,0 +1,84 @@
+// Core as a versioned package: the Core bundle a compile builds against, its
+// version (Core/package.jet), the release bundle that ships it, and the
+// digest of its files. A project selects one with the root `core:` field of
+// `package.jet` (jetpack_trust trust_core_pin_check) and its lock records it
+// in a `[core]` section (InspectBuild.jet jet_cli_lock_core). Core is not a
+// package graph node: it never appears among a project's dependencies.
+use {
+    cli_files: core.files
+    jet_foundation.[CoreDeclarationFile, core_declarations_assets, sha256_hex, sha256_hex_of_bytes]
+    jet_pkg_model.[JET_VERSION, LockedCore]
+    jetpack_trust.[trust_pin_identity_preparse]
+}
+
+// Core's manifest, by repository path.
+JET_CLI_CORE_MANIFEST_PATH: "Core/package.jet"
+
+// The bundle name of a Core read from a toolchain source tree rather than
+// built into this jet.
+JET_CLI_CORE_TREE_BUNDLE: "tree"
+
+// The Core built into this jet: its manifest's `version`, the release bundle
+// `jet-<toolchain version>`, and the digest of its manifest, sources and
+// assets (jet_cli_core_digest).
+jet_cli_builtin_core_package: fn() -> LockedCore {
+    LockedCore{
+        version: trust_pin_identity_preparse(JET_CLI_CORE_BUNDLE.manifest).payload_version,
+        bundle: "jet-{JET_VERSION}",
+        digest: jet_cli_core_digest(JET_CLI_CORE_BUNDLE.manifest, JET_CLI_CORE_BUNDLE.sources, JET_CLI_CORE_BUNDLE.assets),
+    }
+}
+
+// The Core a compile of `entry` builds against: the built-in Core, or the
+// Core of the toolchain tree the entry names (jet_cli_named_toolchain) when
+// that tree's Core differs from it (jet_cli_core_tree_matches).
+jet_cli_selected_core: fn(entry: String) -> LockedCore {
+    toolchain: jet_cli_named_toolchain(entry) ?? return jet_cli_builtin_core_package()
+    if jet_cli_core_tree_matches(toolchain) { return jet_cli_builtin_core_package() }
+    jet_cli_tree_core_package(toolchain) ?? jet_cli_builtin_core_package()
+}
+
+// The version of the Core a compile of `entry` builds against, read without
+// hashing its files: what a `core:` pin is checked against.
+jet_cli_selected_core_version: fn(entry: String) -> String {
+    builtin: trust_pin_identity_preparse(JET_CLI_CORE_BUNDLE.manifest).payload_version
+    toolchain: jet_cli_named_toolchain(entry) ?? return builtin
+    manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return builtin
+    version: trust_pin_identity_preparse(manifest).payload_version
+    if version == "" { builtin } else { version }
+}
+
+// The Core of the toolchain tree `toolchain`, or None when a file of it
+// cannot be read.
+jet_cli_tree_core_package: fn(toolchain: String) -> LockedCore? {
+    rows: jet_cli_toolchain_core_rows(toolchain) !! return None
+    manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return None
+    ^sources: [CoreDeclarationFile]{}
+    loop row in rows {
+        text: cli_files.read(jet_cli_authority_path(toolchain, row.path)) !! return None
+        sources.push(CoreDeclarationFile{path: row.path.copy(), text: text})
+    }
+    ^assets: [JetCLICoreAsset]{}
+    loop path in core_declarations_assets(sources) {
+        bytes: cli_files.read_bytes(jet_cli_authority_path(toolchain, path)) !! return None
+        assets.push(JetCLICoreAsset{path: path, bytes: bytes})
+    }
+    Val(LockedCore{version: trust_pin_identity_preparse(manifest).payload_version, bundle: JET_CLI_CORE_TREE_BUNDLE, digest: jet_cli_core_digest(manifest, sources, assets)})
+}
+
+// `sha256:` and the SHA-256 of the bundle listing: one `<path> <sha256>` line
+// per file: the manifest, then the sources in row order, then the assets.
+jet_cli_core_digest: fn(manifest: String, sources: [CoreDeclarationFile], assets: [JetCLICoreAsset]) -> String {
+    ^listing: [String]{"{JET_CLI_CORE_MANIFEST_PATH} {sha256_hex(manifest)}\n"}
+    loop file in sources { listing.push("{file.path} {sha256_hex(file.text)}\n") }
+    loop asset in assets { listing.push("{asset.path} {sha256_hex_of_bytes(asset.bytes)}\n") }
+    "sha256:{sha256_hex(listing.join(""))}"
+}
+
+#Test("the built-in Core is a versioned bundle with a content digest") {
+    built_in: jet_cli_builtin_core_package()
+    assert(built_in.version != "", "Core/package.jet names a version")
+    assert_eq(built_in.bundle, "jet-{JET_VERSION}")
+    assert(built_in.digest.starts_with("sha256:") && built_in.digest.len() == 71, "a sha256 digest: {built_in.digest}")
+    assert_eq(jet_cli_builtin_core_package().digest, built_in.digest)
+}

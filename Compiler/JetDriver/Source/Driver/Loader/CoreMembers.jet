@@ -1,23 +1,26 @@
 // Core import members: the runtime unit row an import path names, the
 // member imports it expands to, and where a member is declared.
-use jet_foundation.[
+use {
+    jet_foundation.[
         NameTable,
         ast_name_text,
         name_empty,
         name_intern,
 
-    CORE_BUILTINS_MODULE,
-    Diagnostic,
-    ImportDecl,
-    ImportKind,
-    Item,
-    Program,
-    Span,
-    core_module_export,
-    core_module_has_member,
-    core_module_has_type,
-    ImportedItem,
-]
+        CORE_BUILTINS_MODULE,
+        Diagnostic,
+        ImportDecl,
+        ImportKind,
+        Item,
+        Program,
+        Span,
+        core_module_export,
+        core_module_has_member,
+        core_module_has_type,
+        ImportedItem,
+    ]
+    jet_sema.[sema_registration_private_module_error]
+}
 
 // The runtime unit row (`core.<area>.runtime.<unit>`) a Core import path names,
 // itself or one member of it (`core.a.runtime.u.f`). The longest unit wins, so
@@ -122,7 +125,7 @@ jet_driver_member_import: fn(ast_names: ^NameTable, declaration: ImportDecl, imp
         owner: name_text.slice(0, name_text.len() - member.len() - 1)
         ^names_member: false
         if parts[0] == "core" {
-            if parts.len() == 2 || jet_driver_core_module_named(request.core_sources, name_text) || jet_driver_core_private_unit(name_text, span) != None {
+            if parts.len() == 2 || jet_driver_core_module_named(request.core_sources, name_text) || jet_driver_core_private_unit(request.core_sources, name_text, span) != None {
                 return None
             }
             names_member = core_module_has_member(owner, member) || core_module_has_type(owner, member)
@@ -268,15 +271,33 @@ jet_driver_runtime_entry_row: fn(core_sources: [JetDriverCoreSource], unit: JetD
     None
 }
 
-// E1001 for a program outside Core that names the Core-private
-// `core.<area>.runtime` namespace, and E1013 for one that names `jet_builtins`.
-jet_driver_core_private_unit: fn(module_name: String, span: Span) -> Diagnostic? {
+// E1013 for a program outside Core that names `jet_builtins`, and E0609 for
+// one that names a Core module whose enclosing Core module declares it
+// `priv` or `priv(package)` (an area's `priv(package) runtime: module`): the
+// ordinary private-module rule. Only a path that names no public Core module,
+// member or type reads an owner's source, so a public import parses nothing.
+jet_driver_core_private_unit: fn(core_sources: [JetDriverCoreSource], module_name: String, span: Span) -> Diagnostic? {
     if module_name == CORE_BUILTINS_MODULE || module_name.starts_with("{CORE_BUILTINS_MODULE}.") {
         return Val(jet_driver_row_diagnostic("E1013", Val(span)))
     }
     parts: module_name.split(".").to_list()
-    if parts.len() < 3 || parts[0] != "core" || parts[2] != "runtime" { return None }
-    public: "core.{parts[1]}"
-    fix: if core_module_export(public) != None { "use the public module `{public}` instead" } else { "use one of: {jet_driver_importable_core_modules()}" }
-    Val(jet_driver_diagnostic("E1001", span, "`{module_name}` is private to Core", "`core.<area>.runtime` units implement the Core library; only Core sources import them", fix))
+    if parts.len() < 3 || parts[0] != "core" || core_module_export(module_name) != None { return None }
+    loop at in 2..<parts.len() {
+        owner: parts[0..<at].join(".")
+        child: parts[at]
+        if core_module_export("{owner}.{child}") != None || core_module_has_member(owner, child) || core_module_has_type(owner, child) { skip }
+        loop row in core_sources {
+            if row.owner != "" || row.module_name != owner { skip }
+            text: row.try_source() ?? skip
+            parsed: jet_driver_parse_user_unit(text, false)
+            loop item in parsed.parsed.program.items {
+                if item == .CodeModule(definition) {
+                    if !definition.is_pub && ast_name_text(parsed.parsed.names, definition.name) == child {
+                        return Val(sema_registration_private_module_error(child, owner, span))
+                    }
+                }
+            }
+        }
+    }
+    None
 }

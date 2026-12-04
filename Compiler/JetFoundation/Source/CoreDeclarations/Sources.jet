@@ -570,6 +570,7 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
             }
         }
     }
+    loop problem in core_decl_runtime_privacy_problems(declared, sources) { problems.push(problem) }
     if declared.formats.len() > 0 {
         if core_decl_source_text(sources, CORE_DECLARATIONS_ENCODING_PATH) == {
             .Val(encoding) -> {
@@ -577,6 +578,35 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
                 if problem != "" { problems.push(problem) }
             }
             None -> problems.push("{CORE_DECLARATIONS_ENCODING_PATH} is not a Core source row")
+        }
+    }
+    problems
+}
+
+// The declaration that keeps a Core area's runtime units inside Core: the
+// area's own source declares its `runtime` namespace `priv(package)`, so an
+// import from outside Core meets the ordinary private-module rule.
+CORE_DECLARATIONS_RUNTIME_PRIVACY: "priv(package) runtime: module"
+
+// Each Core area that holds runtime units and whose own source does not
+// declare CORE_DECLARATIONS_RUNTIME_PRIVACY at top level.
+core_decl_runtime_privacy_problems: fn(declared: CoreDeclarations, sources: [CoreDeclarationFile]) -> [String] {
+    ^problems: [String]{}
+    ^areas: [String]{}
+    loop unit in declared.runtime {
+        segments: unit.module_name.split(".").to_list()
+        if segments.len() < 3 { skip }
+        area: "core.{segments[1]}"
+        if areas.contains(area) { skip }
+        areas.push(area.copy())
+        ^declares: false
+        loop row in declared.source_rows {
+            if row.module_name != area || row.owner != "" { skip }
+            text: core_decl_source_text(sources, row.path) ?? skip
+            if core_decl_source_lines(text).contains(CORE_DECLARATIONS_RUNTIME_PRIVACY) { declares = true }
+        }
+        if !declares {
+            problems.push("Core area `{area}` holds runtime units, so its source must declare `{CORE_DECLARATIONS_RUNTIME_PRIVACY}`")
         }
     }
     problems

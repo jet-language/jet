@@ -483,6 +483,21 @@ pkg_lock_record_toolchain: fn(project_root: String, toolchain: LockedToolchain) 
     }
 }
 
+// Record the Core bundle a build used in the project's existing lock's
+// `[core]` section. A project with no lock gets none: builds never create a
+// lock, and `jet add`/`jet lock` write the first one.
+pkg_lock_record_core: fn(project_root: String, core: LockedCore) -[FS, Env, Exec, Time, Time.Wait]> LockError! {
+    loaded: pkg_lock_load_strict(project_root)!
+    ^lock: loaded ?? return
+    if lock.core == .Val(core) { return }
+    lock.core = Val(core)
+    pkg_lock_ensure_build_stamp(project_root, ^lock)
+    if pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) == {
+        .Ok(_) -> {}
+        .Err(error) -> return Err(LockError.Invalid("could not write `{UNIFIED_LOCK_FILE}`: {error.message()}"))
+    }
+}
+
 // (#1187): upsert a project-locked browser binary by
 // engine.
 pkg_lock_record_browser: fn(project_root: String, browser: LockedBrowser) -[FS, Env, Exec, Time, Time.Wait, IO]> {

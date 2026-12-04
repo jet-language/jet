@@ -78,6 +78,7 @@ use {
         pkg_lock_load,
         pkg_lock_locked_build_contribution_set,
         pkg_lock_record_build_contributions,
+        pkg_lock_record_core,
         pkg_lock_record_effect_rows,
         pkg_lock_record_generated_inputs,
         pkg_lock_sorted_contributions,
@@ -85,6 +86,7 @@ use {
         pkg_manifest_parse,
         pkg_sha256_hex,
     ]
+    jetpack_trust.[trust_core_lock_e1364]
 }
 
 jet_cli_build_report: fn(query: JetDriverBuildQueryResult, subject: String?, json: Bool) -> String {
@@ -1093,6 +1095,29 @@ jet_cli_lock_comptime_inputs: fn(file: String, result: JetDriverCompileResult, l
     if inputs.len() == 0 { return recorded }
     stamp: pkg_lock_build_stamp(root, false) !! return jet_cli_lock_refusal(err, color)
     if pkg_lock_record_generated_inputs(root, inputs, false, stamp) == .Err(error) {
+        return jet_cli_lock_refusal(error, color)
+    }
+    recorded
+}
+
+// After a build's checks pass: record the Core bundle it built against
+// (jet_cli_selected_core) in the `[core]` section of the lock of `file`'s
+// project (pkg_lock_record_core). A `locked` build writes nothing and refuses
+// a Core other than the locked one (E1364). A loose file or a project with no
+// lock records nothing, so only a locked project pays for the bundle digest.
+jet_cli_lock_core: fn(file: String, locked: Bool, color: Bool) -[FS, Env, Exec, Time]> JetDriverVerbOutput {
+    recorded: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? return recorded
+    lock: pkg_lock_load(root) ?? return recorded
+    current: jet_cli_selected_core(file)
+    if lock.core == .Val(pinned) {
+        if pinned == current { return recorded }
+        if locked {
+            return jet_cli_lock_reports([Diagnostic]{trust_core_lock_e1364("{pinned.version} ({pinned.bundle}, {pinned.digest})", "{current.version} ({current.bundle}, {current.digest})")}, color)
+        }
+    }
+    if locked { return recorded }
+    if pkg_lock_record_core(root, current) == .Err(error) {
         return jet_cli_lock_refusal(error, color)
     }
     recorded

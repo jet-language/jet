@@ -17,6 +17,7 @@ use {
         BINARY_NAME,
         FILE_EXT,
         MANIFEST_BLOCK_AUTHORITY,
+        MANIFEST_FIELD_CORE,
         MANIFEST_FIELD_EDITION,
         PACKAGE_FILE,
         TARGET_EXAMPLE,
@@ -381,6 +382,22 @@ pkg_check_toolchain: fn(manifest: Manifest, file: String) ManifestError! {
     )
 }
 
+// Whether `value` is an exact Core version, `MAJOR.MINOR.PATCH` in decimal
+// digits: the one form the root `core:` pin takes, since a toolchain ships
+// exactly one Core.
+pkg_core_pin_is_exact: fn(value: String) -> Bool {
+    parts: value.split(".").to_list()
+    if parts.len() != 3 { return false }
+    loop part in parts {
+        if part == "" { return false }
+        loop byte in part.bytes() {
+            code: Int{byte}
+            if code < 48 || code > 57 { return false }
+        }
+    }
+    true
+}
+
 pkg_is_range_constraint: fn(value: String) -> Bool {
     first: pkg_bytes_code(value.trim().bytes(), 0)
     first == 62 || first == 60 || first == 61 || first == 94 || first == 126 || first == 42
@@ -463,6 +480,9 @@ pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Dia
         .InvalidValue(field, value) -> {
             if field == "runtime" {
                 return pkg_e1215("`runtime` must be `core`, `alloc`, or `hosted`, not `{value}`")
+            }
+            if field == MANIFEST_FIELD_CORE {
+                return pkg_e1215("`{MANIFEST_FIELD_CORE}` must be an exact Core version such as `0.0.1`, not `{value}`")
             }
             pkg_e1215("invalid value for `{field}`: `{value}`")
         }

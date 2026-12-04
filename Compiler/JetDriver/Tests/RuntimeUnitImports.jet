@@ -104,9 +104,12 @@ jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool
     assert_eq(jet_driver_runtime_entry_row([JetDriverCoreSource]{public_row}, unit, row.source()), None)
 }
 
+// The area's own source keeps its runtime namespace private with the
+// ordinary `priv(package)` rule; declared public, the same unit loads.
 #Test("an already loaded runtime unit stays private to Core importers") {
     row: jet_driver_runtime_test_row("core.text.runtime.assets", "Core/Text/Runtime/assets.jet", true)
-    rows: [JetDriverCoreSource]{row}
+    owner: JetDriverCoreSource{module_name: "core.text", alias: "core_text", path: "Core/Text/Text.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("priv(package) runtime: module\n")}
+    rows: [JetDriverCoreSource]{row, owner}
     ^units: [JetDriverSourceUnit]{jet_driver_core_source_unit(row.module_name, row.path, 0, row.source())}
     ^queued: [Bool]{true}
     ^pending: [Int]{}
@@ -115,11 +118,17 @@ jet_driver_runtime_test_row: fn(module_name: String, path: String, runtime: Bool
     denied: jet_driver_core_unit(units, queued, pending, generated, rows, row.module_name, false, "", -1, Span{start: 0, end: 1}, diagnostics)
     assert_eq(denied, None)
     assert_eq(diagnostics.len(), 1)
-    assert_eq(diagnostics[0].code, "E1001")
+    assert_eq(diagnostics[0].code, "E0609")
+    assert_eq(diagnostics[0].what, "`runtime` is private in module `core.text`")
     ^allowed_diagnostics: [Diagnostic]{}
     allowed: jet_driver_core_unit(units, queued, pending, generated, rows, row.module_name, true, "", -1, Span{start: 0, end: 1}, allowed_diagnostics)
     assert_eq(allowed, Val(0))
     assert_eq(allowed_diagnostics.len(), 0)
+    public_owner: JetDriverCoreSource{module_name: "core.text", alias: "core_text", path: "Core/Text/Text.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("runtime: module\n")}
+    ^public_diagnostics: [Diagnostic]{}
+    opened: jet_driver_core_unit(units, queued, pending, generated, [JetDriverCoreSource]{row, public_owner}, row.module_name, false, "", -1, Span{start: 0, end: 1}, public_diagnostics)
+    assert_eq(opened, Val(0))
+    assert_eq(public_diagnostics.len(), 0)
 }
 
 #Test("jet_builtins loads for Core importers and refuses every other program") {

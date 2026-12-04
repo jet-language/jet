@@ -13,6 +13,7 @@ use {
         LockSource,
         LockedBrowser,
         LockedBuildContribution,
+        LockedCore,
         LockedPackage,
         LockedRevision,
         LockedSourceChannel,
@@ -162,10 +163,13 @@ pkg_lock_test_reported: fn(error: LockError) -> Diagnostic {
     lock.toolchains = [LockedToolchain]{LockedToolchain{id: pkg_lock_test_tricky("toolchain-id"), channel: pkg_lock_test_tricky("toolchain-channel"), version: pkg_lock_test_tricky("toolchain-version"), envelope: envelope}}
     lock.browsers = [LockedBrowser]{LockedBrowser{engine: pkg_lock_test_tricky("browser-engine"), version: pkg_lock_test_tricky("browser-version"), binary: pkg_lock_test_tricky("browser-binary"), protocol: pkg_lock_test_tricky("browser-protocol"), size: 42, envelope: envelope, driver: pkg_lock_test_tricky("browser-driver"), driver_size: 7}}
     lock.source_channels = [LockedSourceChannel]{LockedSourceChannel{name: pkg_lock_test_tricky("source-name"), channel: pkg_lock_test_tricky("source-channel"), exact: pkg_lock_test_tricky("source-exact")}}
+    lock.core = Val(LockedCore{version: "0.0.1", bundle: pkg_lock_test_tricky("core-bundle"), digest: "sha256:{pkg_lock_test_nix_digest("c")}"})
 
     first: pkg_lock_write(lock)
     parsed: pkg_lock_parse(first) !! panic("portable Nix closure parses")
     assert_eq(parsed.packages[0].nix_closure, Val(pkg_lock_test_nix_closure(pkg_lock_test_nix_digest("a"))))
+    assert_eq(parsed.core, lock.core)
+    assert(first.contains("\n[core]\nversion = \"0.0.1\"\n"))
     assert(first.bytes().len() <= PKG_MAX_LOCK_BYTES)
     ^current: first
     loop cycle in 1..<33 {
@@ -173,6 +177,16 @@ pkg_lock_test_reported: fn(error: LockError) -> Diagnostic {
         current = pkg_lock_write(loaded)
         assert_eq(current, first)
     }
+}
+
+#Test("a lock's [core] section holds exactly version, bundle and digest") {
+    base: pkg_lock_write(pkg_lock_test_base_lock([LockedPackage]{}, [LockedToolchain]{}))
+    whole: "{base}\n[core]\nversion = \"0.0.1\"\nbundle = \"jet-a0.0.46\"\ndigest = \"sha256:00\"\n"
+    parsed: pkg_lock_parse(whole) !! panic("a complete [core] section parses")
+    assert_eq(parsed.core, Val(LockedCore{version: "0.0.1", bundle: "jet-a0.0.46", digest: "sha256:00"}))
+    assert_eq(parsed.packages.len(), 0)
+    assert(pkg_lock_test_rejects("{base}\n[core]\nversion = \"0.0.1\"\nbundle = \"jet-a0.0.46\"\n"))
+    assert(pkg_lock_test_rejects("{whole}name = \"core\"\n"))
 }
 
 #Test("nix lock requires complete portable closure") {

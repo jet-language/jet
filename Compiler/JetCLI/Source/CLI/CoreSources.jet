@@ -24,9 +24,11 @@ JetCLICoreAsset: struct {
     bytes: [U8],
 }
 
-// The built-in Core sources and the assets they embed, computed in one #run
-// so the Core source tree is read once rather than twice in the same batch.
+// The built-in Core manifest (Core/package.jet), sources and the assets they
+// embed, computed in one #run so the Core source tree is read once rather
+// than twice in the same batch.
 JetCLICoreBundle: struct {
+    manifest: String,
     sources: [CoreDeclarationFile],
     assets: [JetCLICoreAsset],
 }
@@ -34,7 +36,7 @@ JetCLICoreBundle: struct {
 jet_cli_core_bundle_build: fn() -> JetCLICoreBundle {
     sources: [loop row in CORE_SOURCE_OWNED_ROWS { CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")} }]
     assets: [loop path in core_declarations_assets(sources) { JetCLICoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path} }]
-    JetCLICoreBundle{sources: sources, assets: assets}
+    JetCLICoreBundle{manifest: embed_file("toolchain:{JET_CLI_CORE_MANIFEST_PATH}"), sources: sources, assets: assets}
 }
 
 JET_CLI_CORE_BUNDLE: #run jet_cli_core_bundle_build()
@@ -109,12 +111,14 @@ JetCLICoreBodiesRecords: struct {
 
 // Whether the Core of the toolchain tree `toolchain` is the Core built into
 // this jet (JET_CLI_CORE_BUNDLE): its Core rows
-// (jet_cli_toolchain_core_rows), then each row's file and each embedded
-// asset, byte for byte, up to the first difference. A tree that matches
+// (jet_cli_toolchain_core_rows), then its manifest, each row's file and each
+// embedded asset, byte for byte, up to the first difference. A tree that matches
 // costs one read of its Core files, about 20 MB, and no hash.
 jet_cli_core_tree_matches: fn(toolchain: String) -> Bool {
     rows: jet_cli_toolchain_core_rows(toolchain) !! return false
     if rows.len() != CORE_SOURCE_OWNED_ROWS.len() { return false }
+    manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return false
+    if manifest != JET_CLI_CORE_BUNDLE.manifest { return false }
     ^built_in: [String:Int]{}
     loop (index, file) in JET_CLI_CORE_BUNDLE.sources { built_in[file.path] = index }
     loop (index, row) in rows {

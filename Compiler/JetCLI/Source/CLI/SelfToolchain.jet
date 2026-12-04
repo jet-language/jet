@@ -8,7 +8,7 @@ use {
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_USER_ERROR]
     jetpack_foundation.[TOOLCHAIN_EXEC_MARKER_ENV]
-    jetpack_trust.[trust_pin_decide, trust_pin_handoff_line, trust_pin_report]
+    jetpack_trust.[trust_core_pin_check, trust_pin_decide, trust_pin_handoff_line, trust_pin_report]
 }
 
 // The manifest-driven verbs a version-pinned project hands to its pinned `jet`.
@@ -35,8 +35,10 @@ jet_cli_self_toolchain: fn(json: Bool) -[FS, Env]> JetCLIPlan {
 // refusal or the pinned toolchain's own run. The project is the one the verb
 // builds: the package owning `target` (a source file or directory argument)
 // when the verb names one, the working directory's otherwise, so the pin means
-// the same thing whatever directory the verb runs from. `cache` is the
-// command's discovery cache, which its run receipt walks again.
+// the same thing whatever directory the verb runs from. A project this `jet`
+// runs natively whose root `core:` pin names a Core other than the one it
+// compiles with is refused (E1364). `cache` is the command's discovery
+// cache, which its run receipt walks again.
 jet_cli_pinned_toolchain: fn(cache: ^WorkspaceDeclarationCache, raw: [String], target: String?, color: Bool, quiet: Bool) -> JetCLIPlan? {
     start: if target == {
         .Val(path) -> if cli_files.is_dir(path) { path } else { jet_cli_parent(path) ?? "." }
@@ -50,7 +52,10 @@ jet_cli_pinned_toolchain: fn(cache: ^WorkspaceDeclarationCache, raw: [String], t
     root: found ?? return None
     offline: raw.contains("--offline") || raw.contains("--locked")
     if trust_pin_decide(root, JET_VERSION, offline) == {
-        .RunNative -> None
+        .RunNative -> {
+            core_pin: trust_core_pin_check(root, jet_cli_selected_core_version(target ?? start)) ?? return None
+            Val(JetCLIPlan.Refused{report: core_pin, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""})
+        }
         .Report(diagnostic) -> Val(JetCLIPlan.Refused{report: diagnostic, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""})
         .ReExec(binary, channel, version) -> Val(JetCLIPlan.Done{output: jet_cli_pinned_exec(binary, channel, version, raw, quiet)})
     }

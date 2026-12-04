@@ -2750,11 +2750,14 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
     if jet_cli_authority_report(file, source, color, false, authority) == .Val(refusal) {
         return refusal
     }
-    // A locked build refuses a widened dependency effect row before it writes
-    // anything; a plain one records the rows once it has built.
+    // A locked build refuses a widened dependency effect row or a Core other
+    // than the locked one before it writes anything; a plain one records the
+    // rows and the Core once it has built.
     if options.locked {
         checked: jet_cli_lock_effect_rows(file, result, snapshot, true, color, use_json)
         if checked.exit_code != JET_DRIVER_EXIT_OK { return checked }
+        core_checked: jet_cli_lock_core(file, true, color)
+        if core_checked.exit_code != JET_DRIVER_EXIT_OK { return core_checked }
     }
     // The package's moment hooks run on the moments the compile reached
     // before anything is written, and on the executable once it is; a hook
@@ -2810,9 +2813,11 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
         if result.trace_sink == .Val(sink) { sink.begin("cli.lock", "", -1, -1) }
         rows: if options.locked { JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} } else { jet_cli_lock_effect_rows(file, result, snapshot, false, color, use_json) }
         read_inputs: if rows.exit_code != JET_DRIVER_EXIT_OK { JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} } else { jet_cli_lock_comptime_inputs(file, result, options.locked, color) }
+        core_bundle: if options.locked || rows.exit_code != JET_DRIVER_EXIT_OK || read_inputs.exit_code != JET_DRIVER_EXIT_OK { JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} } else { jet_cli_lock_core(file, false, color) }
         if result.trace_sink == .Val(sink) { sink.end("cli.lock", -1) }
         if rows.exit_code != JET_DRIVER_EXIT_OK { return rows }
         if read_inputs.exit_code != JET_DRIVER_EXIT_OK { return read_inputs }
+        if core_bundle.exit_code != JET_DRIVER_EXIT_OK { return core_bundle }
         if use_json { built.stdout = jet_cli_build_effects_json(authority, result, emitted) } else {
             built.stderr = "{log}{rows.stderr}{summary}{built.stderr}"
             built.stdout = "{stripped_jobs}{built.stdout}"
@@ -3430,6 +3435,8 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
     if stopped.move() == .Val(output) { return JetCLIBuilt.Failed{output: output} }
     rows: jet_cli_lock_effect_rows(file, result, snapshot, options.locked, color, json)
     if rows.exit_code != JET_DRIVER_EXIT_OK { return JetCLIBuilt.Failed{output: rows} }
+    core_bundle: jet_cli_lock_core(file, options.locked, color)
+    if core_bundle.exit_code != JET_DRIVER_EXIT_OK { return JetCLIBuilt.Failed{output: core_bundle} }
     jet_cli_write_notice(rows.stderr)
     if verbose {
         jet_cli_write_verbose_lints(file, source, color, json, jet_cli_present_shown(result, snapshot, true))

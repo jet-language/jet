@@ -175,6 +175,43 @@ whose permission has no line at its argument (E-APP-PERMISSION-PURPOSE): a
 literal permission needs its own line, and one chosen at run time needs a line
 for every permission.
 
+## Core version pin
+
+Core is a versioned package that ships inside the toolchain as one
+release-signed bundle. It is not a package graph node: it never appears in
+`deps`, in a `[[package]]` lock record, or in dependency resolution. The
+optional top-level `core:` field of the root `package.jet` pins its version:
+
+```jet
+name: "wordstats"
+version: "0.3.1"
+core: "0.0.1"
+```
+
+The value is an exact `major.minor.patch` version; any other value is E1215.
+Only the root manifest's `core:` selects Core; a dependency's `core:` field is
+ignored. A toolchain whose Core has another version refuses the project's
+`run`, `build`, `test`, `check`, `fill`, and `jobs` with E1364; pin a `jet:`
+toolchain that ships the wanted Core. With no `core:` field the project uses
+the running toolchain's Core.
+
+A build of a project that has a lock records the Core it built against in a
+`[core]` section beside the package records: the Core `version`, the
+`bundle` that shipped it (`jet-<toolchain version>`, or `tree` for a toolchain
+source tree's Core), and the bundle's `digest`, a SHA-256 over its manifest,
+sources, and assets:
+
+```toml
+[core]
+version = "0.0.1"
+bundle = "jet-a0.0.46"
+digest = "sha256:…"
+```
+
+A `--locked` build refuses a Core other than the locked one with E1364.
+`jet inspect structure --core` names the Core package (`Package: core 0.0.1
+(<bundle>, <digest>)`; `core.package` in `--json`).
+
 ## Sandboxed WASM packages
 
 A sandbox is an isolated `wasm32` Component Model module. A native host loads

@@ -5,6 +5,7 @@ use {
     jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileResult, JetDriverSourceDocument, JetDriverVerbOutput, JetDriverCompileMode, jet_driver_present_diagnostics, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
     jet_foundation.[CORE_BOOTSTRAP_STEPS, CORE_MODULE_DECLARATIONS, CORE_ROOT_TYPES, CORE_SOURCE_OWNED_ROWS, CoreModuleTypeExport, StructureFact, StructureFactKind, NameFacts, GateLedger, GateEntry, GateKind, Span, Diagnostic, RegistrationFactRow, REGISTRATION_TABLE, diagnostic_render_all, name_ledger_from_facts]
     jet_sema.[sema_gate_append_structure]
+    cli_files: core.files
 }
 
 jet_cli_structure_kind: fn(kind: StructureFactKind) -> String {
@@ -93,15 +94,19 @@ jet_cli_structure_core_type: fn(entry: CoreModuleTypeExport) -> JetCLIStatusValu
 }
 
 // `jet inspect structure --core`: Core.rows's bootstrap steps, root types and
-// modules (each with its Core.rows line), and the Core sources the compiler
-// loads; `--json` is the machine view Tools/Agent/CoreSurfaceLedger.jet reads.
+// modules (each with its Core.rows line), the Core sources the compiler
+// loads, and the versioned Core package a compile here builds against
+// (jet_cli_selected_core): its version, bundle and digest; `--json` is the
+// machine view Tools/Agent/CoreSurfaceLedger.jet reads.
 jet_cli_structure_core: fn(json: Bool) -> JetDriverVerbOutput {
+    selected: jet_cli_selected_core(cli_files.cwd() !! ".")
     if json {
         bootstrap: [loop step in CORE_BOOTSTRAP_STEPS { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(step.name)), jet_cli_status_field("dependencies", jet_cli_status_texts(step.dependencies))}) }]
         modules: [loop core_module in CORE_MODULE_DECLARATIONS { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("module", jet_cli_status_text(core_module.module_name)), jet_cli_status_field("source_line", jet_cli_status_int(core_module.line)), jet_cli_status_field("members", jet_cli_status_texts(core_module.members)), jet_cli_status_field("type_exports", jet_cli_status_array([loop entry in core_module.type_exports { jet_cli_structure_core_type(entry) }])), jet_cli_status_field("dependencies", jet_cli_status_texts(core_module.dependencies))}) }]
         sources: [loop row in CORE_SOURCE_OWNED_ROWS { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("path", jet_cli_status_text(row.path)), jet_cli_status_field("module", jet_cli_status_text(row.module_name)), jet_cli_status_field("owner", jet_cli_status_text(row.owner)), jet_cli_status_field("runtime", jet_cli_status_bool(row.runtime))}) }]
         calls: [JetCLIStatusValue]{}
-        core: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("bootstrap", jet_cli_status_array(bootstrap)), jet_cli_status_field("root_types", jet_cli_status_texts(CORE_ROOT_TYPES)), jet_cli_status_field("modules", jet_cli_status_array(modules)), jet_cli_status_field("sources", jet_cli_status_array(sources)), jet_cli_status_field("calls", jet_cli_status_array(calls))})
+        core_package: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text("core")), jet_cli_status_field("version", jet_cli_status_text(selected.version)), jet_cli_status_field("bundle", jet_cli_status_text(selected.bundle)), jet_cli_status_field("digest", jet_cli_status_text(selected.digest))})
+        core: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("package", core_package), jet_cli_status_field("bootstrap", jet_cli_status_array(bootstrap)), jet_cli_status_field("root_types", jet_cli_status_texts(CORE_ROOT_TYPES)), jet_cli_status_field("modules", jet_cli_status_array(modules)), jet_cli_status_field("sources", jet_cli_status_array(sources)), jet_cli_status_field("calls", jet_cli_status_array(calls))})
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.structure", true, [JetCLIStatusField]{jet_cli_status_field("core", core)})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     ^output: "Core\nBootstrap:\n"
@@ -124,6 +129,7 @@ jet_cli_structure_core: fn(json: Bool) -> JetDriverVerbOutput {
             }
         }
     }
+    output = "{output}Package: core {selected.version} ({selected.bundle}, {selected.digest})\n"
     JetDriverVerbOutput{stdout: output, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 

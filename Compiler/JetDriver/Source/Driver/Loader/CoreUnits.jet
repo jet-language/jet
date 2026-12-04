@@ -134,9 +134,10 @@ jet_driver_line_starts_ranges: fn(texts: [String], bounds: [Int], at: Int) -> [[
 // it (`core.encoding` owns `Core/Encoding/Stream.jet`), which no import
 // names; a part that owns no member loads through its owner's import of it,
 // or with its owner when the owner never imports it (jet_driver_owned_parts).
-// A runtime unit row answers only a Core importer (`importer_core`): a Core
-// source or the runtime unit entry, which stands for its own unit
-// (`entry_module`/`entry_index`).
+// A Core importer (`importer_core`: a Core source, or the runtime unit entry,
+// which stands for its own unit through `entry_module`/`entry_index`) loads
+// any Core module; any other program meets the ordinary private-module rule
+// (jet_driver_core_private_unit), which keeps the runtime units in Core.
 // A Core module with no source row becomes an empty module; any other
 // `core.*` name is E1001.
 jet_driver_core_unit: fn(
@@ -154,7 +155,7 @@ jet_driver_core_unit: fn(
 ) -> Int? {
     if importer_core && entry_module != "" && module_name == entry_module { return Val(entry_index) }
     if !importer_core {
-        if jet_driver_core_private_unit(module_name, span) == .Val(private) {
+        if jet_driver_core_private_unit(core_sources, module_name, span) == .Val(private) {
             diagnostics.push(private)
             return None
         }
@@ -163,7 +164,7 @@ jet_driver_core_unit: fn(
         if jet_driver_unit_is_embedded(unit) && unit.module_name == module_name { return Val(index) }
     }
     loop (row_index, row) in core_sources {
-        if row.owner != "" || row.module_name != module_name || (row.runtime && !importer_core) {
+        if row.owner != "" || row.module_name != module_name {
             skip
         }
         row_text: row.try_source() ?? {
@@ -197,7 +198,7 @@ jet_driver_core_unit: fn(
         return None
     }
     if core_module_export(module_name) == None {
-        diagnostics.push(jet_driver_unknown_core_module(module_name, span, "use"))
+        diagnostics.push(jet_driver_unknown_core_module(core_sources, module_name, span, "use"))
         return None
     }
     Val(jet_driver_add_core_unit(^source_units, ^queued, ^generated, module_name, "{module_name}.jet", -1, ""))
@@ -277,12 +278,12 @@ jet_driver_owned_parts: fn(ast_names: NameTable, source_units: ^[JetDriverSource
     }
 }
 
-// E1001 for a `core.*` path that names no Core module. The Core-private
-// `core.<area>.runtime` namespace names its public module. A selective
-// `use core.x.[..]` is checked by the checker, whose fix reads "import one
-// of" (`fix_verb`).
-jet_driver_unknown_core_module: fn(module_name: String, span: Span, fix_verb: String) -> Diagnostic {
-    if jet_driver_core_private_unit(module_name, span) == .Val(private) { return private }
+// E1001 for a `core.*` path that names no Core module, or the private-module
+// error for one that names a Core module its owner keeps private. A
+// selective `use core.x.[..]` is checked by the checker, whose fix reads
+// "import one of" (`fix_verb`).
+jet_driver_unknown_core_module: fn(core_sources: [JetDriverCoreSource], module_name: String, span: Span, fix_verb: String) -> Diagnostic {
+    if jet_driver_core_private_unit(core_sources, module_name, span) == .Val(private) { return private }
     jet_driver_diagnostic("E1001", span, "there is no core module `{module_name}`", "`core` is compiler-known in M10, and only the frozen core modules exist", "{fix_verb} one of: {jet_driver_importable_core_modules()}")
 }
 
