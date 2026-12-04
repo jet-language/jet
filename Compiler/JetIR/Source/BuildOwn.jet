@@ -1099,16 +1099,13 @@ ir_copy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
 // type's own Close method) while the Word slot `armed` is nonzero; a move
 // out of the variable clears it. Bit k >= 1 of `armed` is set once the part
 // of the value whose IRMovedPart.bit is k moved out: the scope then closes
-// only the rest (ir_close_partial). `flag`: the Bool type row. `deferred`:
-// a `#Defer { close(x) }` names the variable, so it closes before the scope's other
-// closes (ir_close_deferred).
+// only the rest (ir_close_partial). `flag`: the Bool type row.
 IRClose: struct {
     slot: Int,
     armed: Int,
     glue: Int,
     members_only: Bool,
     flag: Int,
-    deferred: Bool{false},
 }
 
 // One step from a value to a part it holds: the member at byte `offset` of
@@ -1948,46 +1945,4 @@ ir_closes: fn(b: IRBuilder, slot: Int) -> Bool {
         if close.slot == slot { return true }
     }
     false
-}
-
-// `#Defer { close(x) }` names the closing variable in `slot`: it closes before
-// the scope's automatic closes, after the defers that follow it. Its close
-// row moves last, so the deferred rows run latest first.
-ir_close_defer: fn(b: ^IRBuilder, slot: Int) {
-    at: ir_close_index(b, slot)
-    if at < 0 {
-        return
-    }
-    close: b.closes[at]
-    ^kept: [IRClose]{}
-    loop index in 0..<b.closes.len() {
-        if index != at { kept.push(b.closes[index]) }
-    }
-    kept.push(IRClose{slot: close.slot, armed: close.armed, glue: close.glue, members_only: close.members_only, flag: close.flag, deferred: true})
-    b.closes = kept
-}
-
-// Whether a `#Defer { close(x) }` names the closing variable in `slot`.
-ir_close_is_deferred: fn(b: IRBuilder, slot: Int) -> Bool {
-    at: ir_close_index(b, slot)
-    at >= 0 && b.closes[at].deferred
-}
-
-// Runs the deferred closes of the variables among bindings[mark..<top], the
-// latest defer first. An unwind walks one scope's range at a time, so a
-// variable outside the range closes with its own scope, once.
-ir_close_deferred: fn(b: ^IRBuilder, mark: Int, top: Int) {
-    ^index: b.closes.len() - 1
-    loop index >= 0 {
-        close: b.closes[index]
-        index -= 1
-        if !close.deferred { skip }
-        ^bound: false
-        loop at in mark..<top {
-            if b.bindings[at].slot == close.slot && b.bindings[at].indirect < 0 && !ir_binding_is_alias(b, at) {
-                bound = true
-            }
-        }
-        if bound { ir_close_now(^b, close.slot) }
-    }
 }

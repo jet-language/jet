@@ -108,6 +108,7 @@ use jet_foundation.[
     ast_over_stmt_transact,
     ast_over_stmt_unsafe,
     ast_over_stmt_while,
+    ast_visit_statement,
     body_each_if_cond_child,
     body_each_node_kind_child,
     body_each_pattern_child,
@@ -380,13 +381,38 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
     }
 }
 
-// The entry value of every root the block assigns, saved for a rollback to
-// put back. A root whose type neither copies nor clones (a resource, a
+// The outer locals the block changes without assigning them (a `^self`
+// method call, a `^` argument): every write the body checks marks its
+// binding (sema_ownership_note_binding_write) in `written`, the marks of the
+// block alone, so each name the block mentions that resolves, outside the
+// block, to a binding written inside it is a root.
+sema_stmt_transaction_written_roots: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], written: [Int:Bool], scopes: SemaScopeTable, roots: ^[SemaTransactionRoot]) {
+    if written.len() == 0 { return }
+    loop statement in statements {
+        ast_visit_statement(tables, own, statement, fn(expression: ExprNode) {
+            if ast_over_expr_kind(tables, own, expression) != .Ident { return }
+            ident_view: ast_over_expr_ident(tables, own, expression)
+            name: ast_over_name_text(ast_names, own, ident_view.name)
+            index: sema_scope_resolve_index(scopes, name) ?? return
+            if written.get(scopes.bindings[index].symbol.span.start) != None { sema_stmt_transaction_add_root(name, ident_view.span, ^roots) }
+        }, true)
+    }
+}
+
+// Exchanges the body's marks of written bindings with `written`.
+sema_stmt_transaction_swap_written: fn(state: ^SemaOwnershipState, written: ^[Int:Bool]) {
+    held: state.mutated_starts.move()
+    state.mutated_starts = written.move()
+    written = held
+}
+
+// The entry value of every root from `roots[from]` on, saved for a rollback
+// to put back. A root whose type neither copies nor clones (a resource, a
 // `#MoveOnly` value) has no entry value the block can keep beside it: its
 // write is E0784.
-sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [SemaTransactionRoot], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TTransactionSnapshot] {
-    ^snapshots: [TTransactionSnapshot]{}
-    loop root in roots {
+sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [SemaTransactionRoot], from: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, snapshots: ^[TTransactionSnapshot]) {
+    loop at in from..<roots.len() {
+        root: roots[at]
         index: sema_scope_resolve_index(check.scopes, root.name)
         if index == None { skip }
         binding: check.scopes.bindings[index]
@@ -406,7 +432,6 @@ sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [SemaTr
         local.integer_bounds = binding.integer_bounds
         snapshots.push(TTransactionSnapshot{local: local})
     }
-    snapshots
 }
 
 sema_stmt_transaction_stm_local: fn(type_table: Interner, type_delta: ^[InternerDelta], span: Span) -> TLocal {
@@ -828,9 +853,12 @@ sema_stmt_rows_touch_shared: fn(type_delta: [InternerDelta], program: SemaProgra
 }
 
 sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+    ast_names: program.registration_graph.interner.names
     ^roots: [SemaTransactionRoot]{}
-    sema_stmt_transaction_collect_roots(program.registration_graph.interner.names, tables, check.tables_own, body, ^roots)
-    snapshots: sema_stmt_transaction_snapshots(^type_delta, roots, program, environment, ^check)
+    sema_stmt_transaction_collect_roots(ast_names, tables, check.tables_own, body, ^roots)
+    ^snapshots: [TTransactionSnapshot]{}
+    sema_stmt_transaction_snapshots(^type_delta, roots, 0, program, environment, ^check, ^snapshots)
+    assigned: roots.len()
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
     inside_transaction: implicit && check.scopes.transaction_depth > 0
@@ -843,7 +871,13 @@ sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     if tx_entry_pushed {
         check.context.defers.transacts.push(check.state.scope_depth)
     }
+    // The block's own write marks, kept apart from the body's (the function
+    // still sees them all for E0514/E0518).
+    ^written: [Int:Bool]{}
+    sema_stmt_transaction_swap_written(^check.state, ^written)
     nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
+    sema_stmt_transaction_swap_written(^check.state, ^written)
+    loop (start, _) in written { check.state.mutated_starts[start] = true }
     if tx_entry_pushed && check.context.defers.transacts.len() > 0 {
         ^_: check.context.defers.transacts.pop()
     }
@@ -852,6 +886,8 @@ sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     sema_linear_leave_scope(^check)
     if !nested.complete { return None }
     if inside_transaction { return Val(TStmt.Region{body: nested.value, span: span}) }
+    sema_stmt_transaction_written_roots(ast_names, tables, check.tables_own, body, written, check.scopes, ^roots)
+    sema_stmt_transaction_snapshots(^type_delta, roots, assigned, program, environment, ^check, ^snapshots)
     ^stm: TLocal?{None}
     if sema_stmt_tree_statements_touch_shared(type_delta, nested.value, program, environment, check) {
         stm = Val(sema_stmt_transaction_stm_local(program.registration_graph.interner, ^type_delta, span))

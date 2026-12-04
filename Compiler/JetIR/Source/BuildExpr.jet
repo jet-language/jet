@@ -918,7 +918,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
         .TaskGroup(group, args, body, span) -> {
             ir_task_group(^m, p, ^b, group, args.limit, args.stack, body, span)
         }
-        .DeferClose(close, _, span) -> { ir_defer_close(^m, p, ^b, close, span) }
+        .DeferClose(close, _, span) -> { ir_defer_close(^m, p, ^b, statement, close, span) }
         .BreakValue(label, value, span) -> {
             frame: ir_loop_frame(b, label) ?? return ir_fail(^b, span, "break outside a loop")
             if frame.value < 0 {
@@ -3585,11 +3585,12 @@ ir_close_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, inner:
     return -1
 }
 
-// `#Defer { close(x) }`: the resource closes at every exit of its scope, before
-// the scope's automatic closes (ir_close_defer). A variable whose value
-// closes is armed to close there from its binding on, so the defer arms it
-// only when its binding did not.
-ir_defer_close: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, close: Int, span: Span) {
+// `#Defer { close(x) }`: a cleanup entry at the statement's place among the
+// scope's cleanups closes the resource there, latest registered first
+// (ir_defer_run_close). A variable whose value closes is armed to close
+// there from its binding on, so the defer arms it only when its binding did
+// not; the entry disarms it, so its binding's own close skips a closed value.
+ir_defer_close: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, close: Int, span: Span) {
     close_kind: ir_body_node(p, b, close).kind
     inner: if close_kind == .Close(value) { value } else {
         return ir_fail(^b, span, "deferred {ir_expr_kind_name(close_kind)}")
@@ -3607,7 +3608,12 @@ ir_defer_close: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, close: Int, span: 
     if ir_failed(b) {
         return
     }
-    if ir_closes(b, binding.slot) { return ir_close_defer(^b, binding.slot) }
+    if ir_closes(b, binding.slot) {
+        row: b.defer_entries.len()
+        b.defer_entries.push(IRDeferEntry{stmt: statement, target_scope: b.scope_meta.len() - 1, close_slot: binding.slot})
+        b.bindings.push(IRBinding{name: "", slot: -1, cleanup: row})
+        return
+    }
     // Nothing in the value has a Close method: its drop at the scope end
     // is the close (a Core file owner or a handle).
     if !ir_has_drop(m, b, binding.slot) {

@@ -1,0 +1,53 @@
+// `#Transact` snapshots every outer value its block changes, however the block
+// changes it: an assignment, a `^self` method call such as `names.push`, or a
+// `^` argument handed to a function that writes it. Every exit that is not the
+// clean end (a `!`-failure return, a `break`, a panic) puts the entry value back;
+// the clean end keeps the changes.
+#Error
+Fail: enum {
+    Declined,
+}
+
+Seats: struct {
+    count: Int,
+
+    bump: fn(^self) { self.count += 1 }
+}
+
+add: fn(names: ^[String], name: String) {
+    names.push(name.copy())
+}
+
+enroll: fn(names: ^[String], seats: ^Seats, fail: Bool) -> Int Fail! {
+    #Transact {
+        names.push("b")
+        add(^names, "c")
+        seats.bump()
+        if fail { return Err(Fail.Declined) }
+    }
+    Ok(names.len())
+}
+
+run: fn() {
+    ^names: [String]{"a"}
+    ^seats: Seats{count: 0}
+    failed: enroll(^names, ^seats, true) !! -1
+    print("after a failed enroll: {names} count {seats.count} result {failed}")
+    kept: enroll(^names, ^seats, false) !! -1
+    print("after a clean enroll: {names} count {seats.count} result {kept}")
+    ^seen: [Int]{1}
+    loop {
+        #Transact {
+            seen.push(2)
+            break
+        }
+    }
+    print("after a break: {seen}")
+    #Transact { seen.push(3) }
+    print("after a clean end: {seen}")
+    #Defer { print("after a panic: {names}") }
+    #Transact {
+        names.push("d")
+        panic("the card was declined")
+    }
+}

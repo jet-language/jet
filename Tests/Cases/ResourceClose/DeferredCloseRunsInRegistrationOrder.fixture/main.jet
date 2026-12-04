@@ -1,0 +1,77 @@
+// `#Defer { close(x) }` is a cleanup like any other `#Defer`: it runs where it
+// was registered among the block's cleanups and variable closes, the latest
+// registered first, and closes its value exactly once on every exit.
+Res: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.name}") }
+    }
+}
+
+// The close was registered before the print, so it runs after it.
+pair: fn() {
+    a: Res{name: "a"}
+    #Defer { close(a) }
+    #Defer { print("x") }
+    print("body")
+}
+
+// `b` was bound after the close of `a` was registered, so `b` closes first.
+between: fn() {
+    a: Res{name: "a"}
+    #Defer { close(a) }
+    b: Res{name: "b"}
+    #Defer { print("y") }
+    print("body {a.name} {b.name}")
+}
+
+early: fn(stop: Bool) -> String {
+    a: Res{name: "a"}
+    #Defer { close(a) }
+    #Defer { print("x") }
+    if stop { return "returned" }
+    "fell through"
+}
+
+parse: fn(text: String) -> Int Err! {
+    a: Res{name: "a"}
+    #Defer { close(a) }
+    #Defer { print("parse leaves") }
+    if text == "" { return Err("empty") }
+    1
+}
+
+loops: fn() {
+    loop step in [1, 2, 3] {
+        r: Res{name: "r{step}"}
+        #Defer { close(r) }
+        #Defer { print("leave {step}") }
+        if step == 2 { skip }
+        if step == 3 { break }
+        print("step {step}")
+    }
+}
+
+// A close registered in a branch runs as that branch's block ends; the path
+// that skipped it closes the value once, at its own scope's end.
+maybe: fn(close_early: Bool) {
+    a: Res{name: "a"}
+    if close_early {
+        #Defer { close(a) }
+        print("branch")
+    }
+    print("after")
+}
+
+run: fn() {
+    pair()
+    between()
+    print(early(true))
+    print(early(false))
+    print(parse("1") !! 0)
+    print(parse("") !! 0)
+    loops()
+    maybe(true)
+    maybe(false)
+}
