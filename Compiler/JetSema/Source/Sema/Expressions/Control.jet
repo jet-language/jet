@@ -2308,6 +2308,11 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
         if sema_or_fallback_dropped(tables, fallback, span, program, environment, check) == .Val(dropped) { check.diagnostics.push(dropped) }
     }
     route_value: checked_route.value ?? TOrFallback.Value{value: sema_node(program.registration_graph.interner, ^check.context, checked_route.payload, NodeKind.Unit, span)}
+    // The refused copy leaves the recovery typed, as a fallback that
+    // reported an error does: the error stops the build before lowering.
+    if sema_or_fallback_view_copy(^type_delta, subject.ty, checked_route.payload, route_value, if fallible_spelled { "!!" } else { "??" }, program, environment, check) == .Val(refused) {
+        check.diagnostics.push(refused)
+    }
     // A `T? Never!` carrier, or a `T? E!` one under the refused `??`, has two
     // routes, so the recovery removes them one at a time: first its Result
     // route (where `err` is bound and a value fallback is lifted to
@@ -2333,6 +2338,25 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
     }
     result: sema_tree_node(program.registration_graph.interner, type_delta, checked_route.payload, TExprKind.OrFallback{value: subject, fallback: route_value, ambient_err: checked_route.ambient_err}, span)
     sema_expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics)
+}
+
+// E0648: a recovery of a `try_alloc` result whose success stays the allocator
+// view (`result_ty`) while `route` gives a plain value would copy the stored
+// value out of its allocator on success. That allocator is the stored
+// value's one owner, so the copy is refused unless the value is known to
+// hold no resource (two closes) and to copy or clone; a copyable or
+// cloneable value (an Int, a String) is copied. A fallback that is itself an
+// allocator view, or one that leaves, copies nothing.
+sema_or_fallback_view_copy: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, result_ty: TypeID, route: TOrFallback, operator: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+    stored_view: if types_view(program.registration_graph.interner, type_delta, subject_ty) == .Result(ok, _) { ok } else { return None }
+    if !sema_ownership_is_allocator_view(program.registration_graph.interner, type_delta, stored_view) || !sema_ownership_is_allocator_view(program.registration_graph.interner, type_delta, result_ty) { return None }
+    fallback_ty: if route == .Value(value) { value.ty } else { return None }
+    fallback_span: if route == .Value(value) { value.span } else { return None }
+    if fallback_ty == (TYPE_ID_NEVER) || sema_ownership_is_allocator_view(program.registration_graph.interner, type_delta, fallback_ty) { return None }
+    stored: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, stored_view)
+    facts: sema_copy_classify(^type_delta, stored, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+    if facts.complete && !facts.holds_resource && (facts.copyable || facts.cloneable) { return None }
+    Val(sema_try_alloc_plain_fallback(sema_type_show(program.registration_graph.interner, type_delta, stored), operator, fallback_span))
 }
 
 // A method call on the `core.compute` import alias, such as
