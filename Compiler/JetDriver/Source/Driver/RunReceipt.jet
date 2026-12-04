@@ -1,7 +1,11 @@
-// The one run-receipt reader: the wire codec of the content-addressed
-// receipt a run records, and its validation. The CLI's receipt store and
-// `core.compiler.receipt(path)` (ComptimeCompiler.jet) both read receipts
-// through it.
+// The one receipt record: the wire codec of the content-addressed receipt
+// every development act records, and its validation. A receipt names five
+// parts: the act, its locked closure, its content-addressed inputs, the
+// witness that observed it and its outcome (status, output and typed
+// sections). Test results, goldens, budgets, API snapshots and command runs
+// are acts with typed outcome sections, never separate record shapes. The
+// CLI's receipt store and `core.compiler.receipt(path)`
+// (ComptimeCompiler.jet) both read receipts through it.
 use {
     jet_foundation.[CanonicalJSON, CanonicalJSONField, canonical_json_parse, canonical_json_object, name_find, name_intern, name_table, sha256_hex]
     receipt_text: core.text
@@ -23,9 +27,12 @@ JetDriverRunReceiptInput: struct {
     digest: String,
 }
 
+// What an act is and what it ran over: the act's name, the locked closure
+// (the digest naming the act's identity and its inputs) and every input by
+// content address. The same act over the same inputs has the same closure.
 JetDriverRunReceiptClaim: struct {
-    verb: String,
-    key: String,
+    act: String,
+    closure: String,
     inputs: [JetDriverRunReceiptInput],
 }
 
@@ -42,19 +49,33 @@ JetDriverRecordLink: struct {
     artifact_id: String,
 }
 
-JetDriverRunReceipt: struct {
-    claim: JetDriverRunReceiptClaim,
+// Who observed the act: the witness name (`local`, `ci` or an explicit
+// `JET_RECEIPT_WITNESS`) and the identity of the tool that ran it.
+JetDriverRunReceiptWitness: struct {
+    name: String,
+    tool: String,
+}
+
+// What the act observed: its exit status, its redacted output and the typed
+// sections its producers attached.
+JetDriverRunReceiptOutcome: struct {
     status: Int,
     stdout: [U8],
     stderr: [U8],
     sections: [JetDriverRunReceiptSection],
+}
+
+JetDriverRunReceipt: struct {
+    claim: JetDriverRunReceiptClaim,
+    witness: JetDriverRunReceiptWitness,
+    outcome: JetDriverRunReceiptOutcome,
     consumed: [JetDriverRecordLink],
     produced: [JetDriverRecordLink],
     digest: String,
 }
 
 // The wire markers include their final NUL, which is not a Jet string escape.
-JET_DRIVER_RUN_RECEIPT_MAGIC: "jet-receipt-v2"
+JET_DRIVER_RUN_RECEIPT_MAGIC: "jet-receipt-v3"
 
 JET_DRIVER_RUN_RECEIPT_SECTION_MAGIC: "jet-receipt-sections-v1"
 
@@ -77,6 +98,17 @@ jet_driver_run_receipt_is_digest: fn(value: String) -> Bool {
         if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
+}
+
+// A witness names its observer and tool in printable text: both are
+// nonempty, bounded and free of control characters.
+jet_driver_run_receipt_witness_validate: fn(witness: JetDriverRunReceiptWitness) JetDriverRunReceiptError! {
+    if witness.name == "" || witness.name.bytes().len() > 128 || receipt_text.has_control(witness.name) {
+        return Err(jet_driver_run_receipt_error("receipt witness name is empty, too long (maximum 128 bytes), or contains control characters"))
+    }
+    if witness.tool == "" || witness.tool.bytes().len() > 512 || receipt_text.has_control(witness.tool) {
+        return Err(jet_driver_run_receipt_error("receipt witness tool is empty, too long (maximum 512 bytes), or contains control characters"))
+    }
 }
 
 jet_driver_run_receipt_section_new: fn(name: String, type_name: String, bytes: [U8]) -> JetDriverRunReceiptSection JetDriverRunReceiptError! {
@@ -288,11 +320,8 @@ jet_driver_run_receipt_decode: fn(bytes: [U8]) -> JetDriverRunReceipt JetDriverR
         return Err(jet_driver_run_receipt_error("receipt magic is invalid"))
     }
     ^cursor: JetDriverRunReceiptCursor{bytes: bytes, at: magic.len(), prefix: "receipt", maximum: JET_DRIVER_RUN_RECEIPT_MAX_FIELD}
-    verb: jet_driver_run_receipt_take_text(^cursor, "verb")!
-    key: jet_driver_run_receipt_take_text(^cursor, "key")!
-    raw_status: jet_driver_run_receipt_take(^cursor)!
-    unsigned_status: jet_driver_run_receipt_number(raw_status, 4, "status", 4294967295, "receipt status is malformed")!
-    status: if unsigned_status >= 2147483648 { unsigned_status - 4294967296 } else { unsigned_status }
+    act: jet_driver_run_receipt_take_text(^cursor, "act")!
+    closure: jet_driver_run_receipt_take_text(^cursor, "closure")!
     count: jet_driver_run_receipt_number(jet_driver_run_receipt_take(^cursor)!, 8, "input count", 100000, "receipt has too many inputs")!
     ^inputs: [JetDriverRunReceiptInput]{}
     loop _ in 0..<count {
@@ -303,6 +332,13 @@ jet_driver_run_receipt_decode: fn(bytes: [U8]) -> JetDriverRunReceipt JetDriverR
         }
         inputs.push(JetDriverRunReceiptInput{path: path, digest: digest})
     }
+    witness_name: jet_driver_run_receipt_take_text(^cursor, "witness name")!
+    witness_tool: jet_driver_run_receipt_take_text(^cursor, "witness tool")!
+    witness: JetDriverRunReceiptWitness{name: witness_name, tool: witness_tool}
+    jet_driver_run_receipt_witness_validate(witness)!
+    raw_status: jet_driver_run_receipt_take(^cursor)!
+    unsigned_status: jet_driver_run_receipt_number(raw_status, 4, "status", 4294967295, "receipt status is malformed")!
+    status: if unsigned_status >= 2147483648 { unsigned_status - 4294967296 } else { unsigned_status }
     stdout: jet_driver_run_receipt_take(^cursor)!
     stderr: jet_driver_run_receipt_take(^cursor)!
     ^extension: jet_driver_run_receipt_take(^cursor)!
@@ -336,10 +372,17 @@ jet_driver_run_receipt_decode: fn(bytes: [U8]) -> JetDriverRunReceipt JetDriverR
         extension = jet_driver_run_receipt_take(^cursor)!
     }
     digest: String.from_bytes(extension) !! return Err(jet_driver_run_receipt_error("receipt digest is not UTF-8"))
-    if cursor.at != bytes.len() || !jet_driver_run_receipt_is_digest(key) || !jet_driver_run_receipt_is_digest(digest) {
+    if cursor.at != bytes.len() || !jet_driver_run_receipt_is_digest(closure) || !jet_driver_run_receipt_is_digest(digest) {
         return Err(jet_driver_run_receipt_error("receipt has trailing bytes or malformed digest"))
     }
-    receipt: JetDriverRunReceipt{claim: JetDriverRunReceiptClaim{verb: verb, key: key, inputs: inputs}, status: status, stdout: stdout, stderr: stderr, sections: sections, consumed: consumed, produced: produced, digest: digest}
+    receipt: JetDriverRunReceipt{
+        claim: JetDriverRunReceiptClaim{act: act, closure: closure, inputs: inputs},
+        witness: witness,
+        outcome: JetDriverRunReceiptOutcome{status: status, stdout: stdout, stderr: stderr, sections: sections},
+        consumed: consumed,
+        produced: produced,
+        digest: digest,
+    }
     if digest != jet_driver_run_receipt_digest(receipt) {
         return Err(jet_driver_run_receipt_error("receipt digest does not authenticate its body"))
     }
@@ -361,12 +404,8 @@ jet_driver_run_receipt_encode_links: fn(out: ^[U8], links: [JetDriverRecordLink]
 
 jet_driver_run_receipt_body: fn(receipt: JetDriverRunReceipt) -> [U8] {
     ^out: jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_MAGIC)
-    jet_driver_run_receipt_frame(^out, receipt.claim.verb.bytes())
-    jet_driver_run_receipt_frame(^out, receipt.claim.key.bytes())
-    ^raw_status: [U8]{}
-    unsigned_status: if receipt.status < 0 { receipt.status + 4294967296 } else { receipt.status }
-    jet_driver_run_receipt_uint(^raw_status, unsigned_status, 4)
-    jet_driver_run_receipt_frame(^out, raw_status)
+    jet_driver_run_receipt_frame(^out, receipt.claim.act.bytes())
+    jet_driver_run_receipt_frame(^out, receipt.claim.closure.bytes())
     ^count: [U8]{}
     jet_driver_run_receipt_uint(^count, receipt.claim.inputs.len(), 8)
     jet_driver_run_receipt_frame(^out, count)
@@ -374,10 +413,16 @@ jet_driver_run_receipt_body: fn(receipt: JetDriverRunReceipt) -> [U8] {
         jet_driver_run_receipt_frame(^out, input.path.bytes())
         jet_driver_run_receipt_frame(^out, input.digest.bytes())
     }
-    jet_driver_run_receipt_frame(^out, receipt.stdout)
-    jet_driver_run_receipt_frame(^out, receipt.stderr)
-    if receipt.sections.len() > 0 {
-        ^sections: receipt.sections
+    jet_driver_run_receipt_frame(^out, receipt.witness.name.bytes())
+    jet_driver_run_receipt_frame(^out, receipt.witness.tool.bytes())
+    ^raw_status: [U8]{}
+    unsigned_status: if receipt.outcome.status < 0 { receipt.outcome.status + 4294967296 } else { receipt.outcome.status }
+    jet_driver_run_receipt_uint(^raw_status, unsigned_status, 4)
+    jet_driver_run_receipt_frame(^out, raw_status)
+    jet_driver_run_receipt_frame(^out, receipt.outcome.stdout)
+    jet_driver_run_receipt_frame(^out, receipt.outcome.stderr)
+    if receipt.outcome.sections.len() > 0 {
+        ^sections: receipt.outcome.sections
         sections = [loop fresh_item in sections { fresh_item }]
         sections.sort_by(fn(left: JetDriverRunReceiptSection, right: JetDriverRunReceiptSection) { left.name <=> right.name })
         jet_driver_run_receipt_frame(^out, jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_SECTION_MAGIC))
@@ -406,7 +451,8 @@ jet_driver_run_receipt_digest: fn(receipt: JetDriverRunReceipt) -> String {
 }
 
 jet_driver_run_receipt_encode: fn(receipt: JetDriverRunReceipt) -> [U8] JetDriverRunReceiptError! {
-    _: jet_driver_run_receipt_normalized_sections(receipt.sections)!
+    jet_driver_run_receipt_witness_validate(receipt.witness)!
+    _: jet_driver_run_receipt_normalized_sections(receipt.outcome.sections)!
     _: jet_driver_run_receipt_normalized_links(receipt.consumed, "consumed")!
     _: jet_driver_run_receipt_normalized_links(receipt.produced, "produced")!
     ^out: jet_driver_run_receipt_body(receipt)

@@ -79,7 +79,8 @@ jet_cli_receipt_environment_identity: fn(names: [String]) -[Env]> [U8] {
     sorted.sort()
     ^out: [U8]{}
     loop name in sorted {
-        if ([String]{"INVOCATION_ID", "NIX_BUILD_TOP", "TEMP", "TEMPDIR", "TMP", "TMPDIR"}).contains(name) {
+        // The witness observes an act; it is never part of the act's closure.
+        if ([String]{"INVOCATION_ID", "JET_RECEIPT_WITNESS", "NIX_BUILD_TOP", "TEMP", "TEMPDIR", "TMP", "TMPDIR"}).contains(name) {
             skip
         }
         value: cli_sys.get(name) ?? skip
@@ -107,8 +108,8 @@ jet_cli_receipt_tool_path: fn(name: String) -[FS, Env]> String? {
     None
 }
 
-jet_cli_receipt_context_identity: fn(verb: String, argv: [String], terminal: [U8]) -[FS, Env]> [U8] JetCLIReadError! {
-    if verb == "" { return Err(jet_cli_read_error("receipt verb is empty")) }
+jet_cli_receipt_context_identity: fn(act: String, argv: [String], terminal: [U8]) -[FS, Env]> [U8] JetCLIReadError! {
+    if act == "" { return Err(jet_cli_read_error("receipt act is empty")) }
     if terminal.len() != 3 {
         return Err(jet_cli_read_error("receipt terminal identity requires three host bits"))
     }
@@ -118,7 +119,7 @@ jet_cli_receipt_context_identity: fn(verb: String, argv: [String], terminal: [U8
         }
     }
     ^out: jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_MAGIC)
-    jet_driver_run_receipt_frame(^out, verb.bytes())
+    jet_driver_run_receipt_frame(^out, act.bytes())
     jet_driver_run_receipt_frame(^out, (cli_sys.current_dir() !! ".").bytes())
     jet_driver_run_receipt_frame(^out, jet_cli_receipt_argv_identity(argv))
     names: cli_sys.vars() !! return Err(jet_cli_read_error("could not read receipt environment: {err:Debug}"))
@@ -229,20 +230,20 @@ jet_cli_comparison_input_paths: fn(cache: ^WorkspaceDeclarationCache, target: St
     Ok(jet_cli_lock_canonical(paths))
 }
 
-jet_cli_receipt_claim: fn(verb: String, paths: [String], argv: [String], terminal: [U8]) -[FS, Env, Time.Wait]> JetDriverRunReceiptClaim JetCLIReadError! {
-    identity: jet_cli_receipt_context_identity(verb, argv, terminal)!
+jet_cli_receipt_claim: fn(act: String, paths: [String], argv: [String], terminal: [U8]) -[FS, Env, Time.Wait]> JetDriverRunReceiptClaim JetCLIReadError! {
+    identity: jet_cli_receipt_context_identity(act, argv, terminal)!
     ^inputs: [JetDriverRunReceiptInput]{}
     loop path in paths {
         canonical: cli_files.realpath(path) !! return Err(jet_cli_read_error("could not canonicalize input {path}: {jet_cli_io_error_text(err)}"))
         observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: canonical, digest: ""})!
         inputs.push(observed)
     }
-    Ok(jet_cli_receipt_claim_of(verb, identity, inputs))
+    Ok(jet_cli_receipt_claim_of(act, identity, inputs))
 }
 
-// The claim over already observed `inputs`: `identity` framed with each
-// input's path and digest in path order, one row per path.
-jet_cli_receipt_claim_of: fn(verb: String, identity: [U8], inputs: [JetDriverRunReceiptInput]) -> JetDriverRunReceiptClaim {
+// The claim over already observed `inputs`: its closure is `identity` framed
+// with each input's path and digest in path order, one row per path.
+jet_cli_receipt_claim_of: fn(act: String, identity: [U8], inputs: [JetDriverRunReceiptInput]) -> JetDriverRunReceiptClaim {
     ^framed: identity
     ^sorted: inputs
     sorted.sort_by(fn(left: JetDriverRunReceiptInput, right: JetDriverRunReceiptInput) { left.path <=> right.path })
@@ -255,7 +256,7 @@ jet_cli_receipt_claim_of: fn(verb: String, identity: [U8], inputs: [JetDriverRun
         jet_driver_run_receipt_frame(^framed, input.digest.bytes())
         unique.push(input)
     }
-    JetDriverRunReceiptClaim{verb: verb, key: receipt_crypto.sha256(framed).hex(), inputs: unique}
+    JetDriverRunReceiptClaim{act: act, closure: receipt_crypto.sha256(framed).hex(), inputs: unique}
 }
 
 // The non-empty values of secret-named environment variables and argv options,

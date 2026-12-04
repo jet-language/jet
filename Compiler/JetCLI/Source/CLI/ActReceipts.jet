@@ -1,0 +1,152 @@
+// The development acts that record a receipt without the caller asking:
+// `jet test` (a file or a profile, whose golden suites add a `golden`
+// section), `jet budget` and `jet registry publish` (its `api` section holds
+// the API snapshot it wrote). Each act's result is a typed section of the one
+// receipt record (RunReceipt.jet) written through the one writer
+// (ReceiptStore.jet): test results, goldens, budgets and API snapshots are
+// receipts of one kind. Recording is history: a failure to record never
+// changes the act's own result, only adds one notice.
+use {
+    act_files: core.files
+    act_sys: core.sys
+    jet_driver.[JetDriverRecordLink, JetDriverRunReceipt, JetDriverRunReceiptSection, jet_driver_run_receipt_section_new]
+    jet_foundation.[CanonicalJSON, CanonicalJSONField, canonical_json_bytes, canonical_json_object]
+    jet_pkg_model.[PackageFacts, WorkspaceDeclarationCache]
+}
+
+// One act the CLI records: its name, the directory its project is found from,
+// the file whose content-addressed closure it ran over, and the sections it
+// reports beyond its outcome.
+JetCLIAct: struct {
+    act: String,
+    start: String,
+    target: String,
+    profile: String,
+    golden: Bool,
+    api: Bool,
+}
+
+// The act a plan carries out, or None for a verb that records nothing. A
+// test run a profile launched records nothing of its own: the profile's
+// receipt covers it. A file's test act is rooted where its evidence is, at
+// the project selected from the working directory.
+jet_cli_plan_act: fn(plan: JetCLIPlan) -[FS, Env]> JetCLIAct? {
+    if act_sys.get(JET_CLI_TEST_PROFILE_ENV) != None { return None }
+    cwd: act_sys.current_dir() !! "."
+    if plan == {
+        .Test(file, _, _, _, _, _) -> {
+            target: if file.starts_with("/") { file.copy() } else { jet_cli_entry_join(cwd, file) }
+            Val(JetCLIAct{act: "test", start: cwd.copy(), target: target, profile: "", golden: false, api: false})
+        }
+        .TestProfile(profile, root, _, _, _, _) -> {
+            manifest: jet_cli_rooted_join(root, JET_CLI_PACKAGE_FILE)
+            Val(JetCLIAct{act: "test", start: root.copy(), target: manifest, profile: profile.copy(), golden: jet_cli_act_profile_runs_golden(profile, manifest), api: false})
+        }
+        .Budget(options, root, _, _) -> {
+            // A budget update nothing applied is a plan, not a result.
+            if options.command == "update" && !options.yes { return None }
+            Val(JetCLIAct{act: "budget", start: root.copy(), target: jet_cli_rooted_join(root, JET_CLI_PACKAGE_FILE), profile: "", golden: false, api: false})
+        }
+        .Publish(_, _, _, _) -> {
+            Val(JetCLIAct{act: "publish", start: cwd.copy(), target: jet_cli_rooted_join(cwd, JET_CLI_PACKAGE_FILE), profile: "", golden: false, api: true})
+        }
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) -> None
+    }
+}
+
+// Whether the profile `profile` of the manifest `manifest` runs a golden suite.
+jet_cli_act_profile_runs_golden: fn(profile: String, manifest: String) -[FS]> Bool {
+    source: act_files.read(manifest) !! return false
+    facts: PackageFacts.parse_uncomposed(source, manifest) !! return false
+    chosen: facts.test_profile(profile) ?? return false
+    loop suite in chosen.suites {
+        stock: facts.test_suite(suite) ?? skip
+        if stock.kind.as_str() == "golden" { return true }
+    }
+    false
+}
+
+// `passed` for a zero exit, else `failed`.
+jet_cli_act_outcome: fn(exit_code: Int) -> String {
+    if exit_code == 0 { "passed" } else { "failed" }
+}
+
+// One typed section: the act's outcome and exit code, the profile when one
+// ran, and `extra` fields.
+jet_cli_act_section: fn(name: String, type_name: String, act: JetCLIAct, exit_code: Int, extra: [CanonicalJSONField]) -> JetDriverRunReceiptSection JetCLIReadError! {
+    ^fields: [CanonicalJSONField]{
+        CanonicalJSONField{key: "exit_code", value: CanonicalJSON.Integer("{exit_code}")},
+        CanonicalJSONField{key: "outcome", value: CanonicalJSON.String(jet_cli_act_outcome(exit_code))},
+    }
+    if act.profile != "" { fields.push(CanonicalJSONField{key: "profile", value: CanonicalJSON.String(act.profile.copy())}) }
+    loop field in extra { fields.push(field.copy()) }
+    value: canonical_json_object(fields) !! return Err(jet_cli_read_error(err.message))
+    Ok(jet_driver_run_receipt_section_new(name, type_name, canonical_json_bytes(value))!)
+}
+
+// The API snapshots the package's `.jet/cache/api` holds after a publish, by
+// file name: each is one row of the `api` section.
+jet_cli_act_api_snapshots: fn(root: String) -[FS]> [CanonicalJSONField] {
+    directory: jet_cli_rooted_join(root, ".jet/cache/api")
+    entries: act_files.list_dir(directory) !! return [CanonicalJSONField]{}
+    ^rows: [CanonicalJSONField]{}
+    loop entry in entries {
+        if !entry.name.ends_with(".api") || entry.name.starts_with(".") { skip }
+        text: act_files.read(entry.path) !! skip
+        rows.push(CanonicalJSONField{key: entry.name.removesuffix(".api"), value: CanonicalJSON.String(text)})
+    }
+    rows
+}
+
+// The sections `act` reports for an act that exited with `exit_code`.
+jet_cli_act_sections: fn(act: JetCLIAct, root: String, exit_code: Int) -[FS]> [JetDriverRunReceiptSection] JetCLIReadError! {
+    if act.act == "test" {
+        ^sections: [JetDriverRunReceiptSection]{jet_cli_act_section("test", "TestResult", act, exit_code, [CanonicalJSONField]{})!}
+        if act.golden { sections.push(jet_cli_act_section("golden", "GoldenResult", act, exit_code, [CanonicalJSONField]{})!) }
+        return Ok(sections)
+    }
+    if act.act == "budget" {
+        return Ok([JetDriverRunReceiptSection]{jet_cli_act_section("budget", "BudgetResult", act, exit_code, [CanonicalJSONField]{})!})
+    }
+    if act.api {
+        snapshots: canonical_json_object(jet_cli_act_api_snapshots(root)) !! return Err(jet_cli_read_error(err.message))
+        return Ok([JetDriverRunReceiptSection]{jet_cli_act_section("api", "APISnapshot", act, exit_code, [CanonicalJSONField]{CanonicalJSONField{key: "snapshots", value: snapshots}})!})
+    }
+    Ok([JetDriverRunReceiptSection]{})
+}
+
+// Record `act`'s receipt for the run `args` that produced `output`: the claim
+// over the target's content-addressed closure, the witness, and the outcome
+// with the act's sections. The receipt joins the act's own records: an act
+// refused before it ran (a gated import, a budget plan nothing applied)
+// leaves no `.jet` store and records nothing. The first observation of a
+// closure stands, so the same act over the same inputs is recognised by its
+// closure and records nothing new.
+jet_cli_act_record: fn(act: JetCLIAct, args: [String], output: JetDriverVerbOutput) -[FS, Env, Time, IO]> JetDriverRunReceipt? JetCLIReadError! {
+    // A directory target's closure is its package's.
+    target: if jet_cli_receipt_regular(act.target) { act.target.copy() } else { jet_cli_entry_join(act.target, JET_CLI_PACKAGE_FILE) }
+    if !jet_cli_receipt_regular(target) { return Ok(None) }
+    ^cache: WorkspaceDeclarationCache.new()
+    root: jet_cli_receipt_project_root(^cache, act.start)
+    ran: if act_files.stat(jet_cli_rooted_join(root, ".jet")) == {
+        .Ok(info) -> info.is_dir
+        .Err(_) -> false
+    }
+    if !ran { return Ok(None) }
+    paths: jet_cli_comparison_input_paths(^cache, target)!
+    claim: jet_cli_receipt_claim(act.act, paths, args, jet_cli_terminal_bits())!
+    if jet_cli_receipt_lookup(root, claim)! == .Val(existing) { return Ok(Val(existing)) }
+    sections: jet_cli_act_sections(act, root, output.exit_code)!
+    receipt: jet_cli_receipt_prepare(claim, output.exit_code, output.stdout.bytes(), output.stderr.bytes(), sections, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, jet_cli_receipt_secret_values(args))!
+    _: jet_cli_receipt_publish(root, receipt)!
+    Ok(Val(receipt))
+}
+
+// Record the receipt of the act `act` names, unasked; a recording failure
+// adds one history notice to the act's stderr and leaves its result alone.
+jet_cli_act_receipt: fn(act: JetCLIAct?, args: [String], output: ^JetDriverVerbOutput) -[FS, Env, Time, IO]> {
+    found: act ?? return
+    if jet_cli_act_record(found, args, output) == .Err(error) {
+        output.stderr = "{output.stderr}{jet_cli_history_notice("recording the {found.act} receipt", error.message)}"
+    }
+}
