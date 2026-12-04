@@ -768,13 +768,14 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 }
 
 // The access `site` packs the faulting access's source line (low 32 bits)
-// and column (high 32 bits); 0 when the caller has no source location, and
-// the report then names the gate's line alone.
-#Export(c) jet_rt_sentry_read: fn(start: I64, bytes: I64, alignment: I64, site: I64) -> I64 {
+// and column (high 32 bits), in the source whose path is the static text at
+// `site_file` (`site_file_len` bytes); 0 when the caller has no source
+// location, and the report then names the gate's line alone.
+#Export(c) jet_rt_sentry_read: fn(start: I64, bytes: I64, alignment: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
     if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
     fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_READ)
     if (fault != I64{0}) {
-        sentry_stop(fault, start, alignment, I64{0}, false, services_msg_sentry_read(), site)
+        sentry_stop(fault, start, alignment, I64{0}, false, services_msg_sentry_read(), site, site_file, site_file_len)
         return I64{0}
     }
     start
@@ -784,11 +785,11 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // `free_raw`): the strict check of jet_rt_sentry_read in `mode`
 // (SENTRY_MODE_READ and its siblings), whose fault report names the
 // operation, the static text at `operation` (`operation_len` bytes).
-#Export(c) jet_rt_sentry_access: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, mode: I64) -> I64 {
+#Export(c) jet_rt_sentry_access: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, site_file: I64, site_file_len: I64, mode: I64) -> I64 {
     if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
     fault: sentry_guard(start, bytes, alignment, I64{1}, mode)
     if (fault != I64{0}) {
-        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site)
+        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
     start
@@ -800,11 +801,11 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // While it is lent, a raw write of its bytes through another pointer is a
 // fault, except from a frame entered after the lend, which reached them
 // through the lent view.
-#Export(c) jet_rt_sentry_lend: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, depth: I64) -> I64 {
+#Export(c) jet_rt_sentry_lend: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, site_file: I64, site_file_len: I64, depth: I64) -> I64 {
     if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
     fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_WRITE)
     if (fault != I64{0}) {
-        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site)
+        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
     if (sentry_watch == I64{0}) { return start }
@@ -841,12 +842,12 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // The check is not strict, since the pointer may name storage the
 // component owns; storage the sentry knows must be live, unlent and not
 // raced, and the component's writes leave its bytes written.
-#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64) -> I64 {
+#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
     if (start == I64{0} || bytes <= I64{0} || sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
     fault: sentry_guard(start, bytes, alignment, I64{0}, SENTRY_MODE_WRITE)
     if (fault != I64{0}) {
         fenced: sync_load(wrapping(sentry_root + I64{8})) != I64{0}
-        sentry_stop(fault, start, alignment, rt_text_copy(component, component_len), fenced, rt_text_copy(operation, operation_len), site)
+        sentry_stop(fault, start, alignment, rt_text_copy(component, component_len), fenced, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
     start
@@ -1215,9 +1216,10 @@ sentry_detail: fn(fault: I64, start: I64, alignment: I64) -> I64 {
     }
 }
 
-// The location line names the faulting access's line and column when the
-// caller passed its `site` (jet_rt_sentry_read), else the gate's line.
-sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, fenced: Bool, gate: I64, detail: I64, site: I64) -> I64 {
+// The location line names the faulting access's file, line and column when
+// the caller passed its `site` (jet_rt_sentry_read), else the gate's file
+// and line; then the gate in force, which may be a caller's.
+sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, fenced: Bool, gate: I64, detail: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
     code: sentry_code(fault)
     report: jet_rt_string_builder_new()
     what: if {
@@ -1232,15 +1234,20 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
     sentry_template(report, what, operation, gate, obligation, detail)
     rt_text_push_scalar(report, I64{10})
     base: thread_base()
-    if (sync_load(wrapping(base + I64{144})) != I64{0}) {
+    gate_file_len: sync_load(wrapping(base + I64{144}))
+    if (gate_file_len != I64{0}) {
         sentry_append_owned(report, services_msg_sentry_location())
-        rt_text_append(report, sync_load(wrapping(base + I64{136})), sync_load(wrapping(base + I64{144})))
-        rt_text_push_scalar(report, I64{58})
         if (site != I64{0}) {
+            rt_text_append(report, site_file, site_file_len)
+            rt_text_push_scalar(report, I64{58})
             sentry_append_number(report, site & I64{4294967295})
             rt_text_push_scalar(report, I64{58})
             sentry_append_number(report, (site >> I64{32}) & I64{4294967295})
-        } else { sentry_append_number(report, sync_load(wrapping(base + I64{152}))) }
+        } else {
+            rt_text_append(report, sync_load(wrapping(base + I64{136})), gate_file_len)
+            rt_text_push_scalar(report, I64{58})
+            sentry_append_number(report, sync_load(wrapping(base + I64{152})))
+        }
         sentry_append_owned(report, services_msg_sentry_gate())
         sentry_quote(report, gate, false)
         rt_text_push_scalar(report, I64{10})
@@ -1292,8 +1299,9 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
 
 // A sentry stop records the raw fault detail (never the
 // rendered report) on every active expectation frame before it stops. The
-// report names `operation`, an owned text, and the access `site`.
-sentry_stop: fn(fault: I64, start: I64, alignment: I64, component: I64, fenced: Bool, operation: I64, site: I64) {
+// report names `operation`, an owned text, and the access `site` in the
+// source at `site_file`.
+sentry_stop: fn(fault: I64, start: I64, alignment: I64, component: I64, fenced: Bool, operation: I64, site: I64, site_file: I64, site_file_len: I64) {
     detail: sentry_detail(fault, start, alignment)
     code: if {
         (sentry_code(fault) == I64{2}) -> TEST_SCOPE_R0802
@@ -1309,7 +1317,7 @@ sentry_stop: fn(fault: I64, start: I64, alignment: I64, component: I64, fenced: 
     domain: jet_rt_stop_domain()
     obligation: services_msg_sentry_valid_ptr()
     gate: sentry_gate_name()
-    report: sentry_report(fault, operation, obligation, component, fenced, gate, detail, site)
+    report: sentry_report(fault, operation, obligation, component, fenced, gate, detail, site, site_file, site_file_len)
     jet_rt_string_drop(detail)
     jet_rt_string_drop(operation)
     jet_rt_string_drop(obligation)

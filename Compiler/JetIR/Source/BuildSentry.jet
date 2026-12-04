@@ -66,7 +66,7 @@ ir_sentry_save: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
 // A gate's body as its own scope: its bindings drop before the replaced
 // gate comes back, and an early exit restores it (IRTxFrame.sentry).
 ir_sentry_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, save: Int, body: [Int]) {
-    b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, sentry: save, gate: true})
+    b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, sentry: save})
     ir_scope_open(^b)
     ir_stmts(^m, p, ^b, body)
     if ir_failed(b) {
@@ -130,7 +130,7 @@ ir_sentry_lend: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, row:
     depth: ir_word_const(^m, ^b, b.sentry_nest)
     b.sentry_lends += 1
     pointer_row: ir_pointer_row(^m)
-    ir_runtime(^m, ^b, "jet_rt_sentry_lend", [Int]{pointer, size, align, name[0], name[1], site, depth}, pointer_row)
+    ir_runtime(^m, ^b, "jet_rt_sentry_lend", [Int]{pointer, size, align, name[0], name[1], site[0], site[1], site[2], depth}, pointer_row)
 }
 
 // An atomic operation is a synchronization event of the hardened sentry's
@@ -203,11 +203,11 @@ ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, ro
     site: ir_sentry_site(^m, p, ^b, span)
     pointer_row: ir_pointer_row(^m)
     if operation == "" {
-        return ir_runtime(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site}, pointer_row)
+        return ir_runtime(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site[0], site[1], site[2]}, pointer_row)
     }
     name: ir_static_text(p, ^m, ^b, operation)
     mode: ir_word_const(^m, ^b, if operation == "volatile_read" { IR_SENTRY_READ } else { IR_SENTRY_WRITE })
-    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site, mode}, pointer_row)
+    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site[0], site[1], site[2], mode}, pointer_row)
 }
 
 // jet_rt_sentry_access's modes: a read needs its bytes written, a write
@@ -235,24 +235,24 @@ ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, byt
     name: ir_static_text(p, ^m, ^b, operation)
     site: ir_sentry_site(^m, p, ^b, span)
     access: ir_word_const(^m, ^b, mode)
-    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, align, name[0], name[1], site, access}, word_row)
+    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, align, name[0], name[1], site[0], site[1], site[2], access}, word_row)
 }
 
-// A sentry route's access site: the 1-based line of `span` in the building
-// function's source in the low 32 bits and its column in the high 32. It is
-// 0, and the report names the gate's line, when the access is not lexically
-// inside an `#Unsafe` block of this function (the gate in force is a
-// caller's, maybe in another file) or the span is not in a checked source.
-ir_sentry_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span) -> Int {
-    ^gated: false
-    loop frame in b.transactions {
-        if frame.gate { gated = true }
-    }
+// A sentry route's access site, three words: the 1-based line of `span` in
+// the building function's source in the low 32 bits of the first and its
+// column in the high 32, then the static text of that source's path. The
+// report names the access there whichever gate is in force: the access's
+// own block's, or a caller's when the access stands in an `#Unsafe`
+// function or a lambda a gate runs, in another file too. The first word is
+// 0, and the report names the gate's line, when the span is not in a
+// checked source.
+ir_sentry_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span) -> [Int] {
     source_file: ir_name(m, b.f.source_file)
-    line: if gated { (ir_source_line_of(p, source_file, span.start) ?? 0) } else { 0 }
-    column: if gated { (ir_source_column(p, source_file, span.start) ?? 0) } else { 0 }
+    line: ir_source_line_of(p, source_file, span.start) ?? 0
+    column: ir_source_column(p, source_file, span.start) ?? 0
     packed: if line < 1 || line > 4294967295 || column < 1 || column > 2147483647 { 0 } else { line + column * 4294967296 }
-    ir_word_const(^m, ^b, packed)
+    file: ir_static_text(p, ^m, ^b, source_file)
+    [Int]{ir_word_const(^m, ^b, packed), file[0], file[1]}
 }
 
 // `core.mem.volatile_read<T>(pointer)` / `core.mem.volatile_write<T>(pointer,
