@@ -63,7 +63,12 @@
 // and the known-failing owner check (Tools/Agent/KnownFailingOwner.jet
 // --check, the tool Tests/Guards/known_failing_owner.jet runs), which refuses
 // a Tests/known-failing.tsv row or a KNOWN-FAILING header that names a card
-// the live Tower board does not hold open, so a card a row names cannot close.
+// the live Tower board does not hold open, so a card a row names cannot close,
+// and the diagnostic census gate (Tools/Agent/DiagnosticEmitters.jet --gate,
+// the gate Tests/Guards/diagnostic_census.jet's every_code_has_snapshot
+// runs), which refuses a registered code no ui snapshot, report fixture or
+// case carries unless Tests/diagnostics_census_baseline.tsv admits it, and
+// names the code.
 //
 // It does not run tests or formatters, regenerate artifacts, or build a
 // compiler. Those stay with the orchestrator.
@@ -143,9 +148,10 @@ run: fn() {
 
 // The tree checks every mode runs first, in this order: the names the
 // census gives their passes (Tools/Agent/Land.jet LANE_CHECKS), then the
-// known-failing owner check, which the census holds through its guards pass
-// (Tests/Guards/known_failing_owner.jet runs the same tool).
-TREE_CHECKS: [String]{"personal-info", "commit-hygiene", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "compiler-data", "script-pairing", "spec-blocks", "known-failing-owner"}
+// known-failing owner check and the diagnostic census gate, which the census
+// holds through its guards pass (Tests/Guards/known_failing_owner.jet and
+// Tests/Guards/diagnostic_census.jet run the same checks).
+TREE_CHECKS: [String]{"personal-info", "commit-hygiene", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "compiler-data", "script-pairing", "spec-blocks", "known-failing-owner", "diagnostic-census"}
 
 // Run the tree check `name`; one that refuses ends the run with exit 1.
 tree_check: fn(name: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> () {
@@ -161,6 +167,7 @@ tree_check: fn(name: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> () {
         name == "script-pairing" -> script_pairing(repo)
         name == "spec-blocks" -> spec_blocks(repo)
         name == "known-failing-owner" -> known_failing_owner(repo)
+        name == "diagnostic-census" -> diagnostic_census(repo)
         else -> usage("jet Tools/Agent/LaneCheck.jet --check [{TREE_CHECKS.join(" | ")}]")
     }
 }
@@ -326,6 +333,18 @@ known_failing_owner: fn(repo: String) -[Env, Exec, FS, IO]> () {
         return
     }
     check_refused(process.combined_output(owners).trim_end(), "a known-failing row or header names a card that is not open on the board (see above; move it to the open card that owns the remaining work before closing a card)")
+}
+
+// The diagnostic census gate with $JET, else the `jet` on PATH; it never
+// writes. A registered code that no rendered output carries, and that the
+// census baseline does not admit, is refused by name.
+diagnostic_census: fn(repo: String) -[Env, Exec, FS, IO]> () {
+    jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
+    gate: tool_cmd([String]{jet, "Tools/Agent/DiagnosticEmitters.jet", "--gate"}, repo).run() !! return check_refused("", "{jet} could not run Tools/Agent/DiagnosticEmitters.jet: {err:Debug}")
+    if gate.code == 0 && gate.signal == None {
+        return
+    }
+    check_refused(process.combined_output(gate).trim_end(), "a registered diagnostic code has no ui snapshot, report fixture or case carrying it (see above; add one, or delete a baseline line that is no longer a gap)")
 }
 
 // This checkout's known-failing owner check of `tree`: its ledger, its

@@ -290,6 +290,9 @@ host that lacks one the fixture reports SKIP-HOST and does not run, whatever
 its known-failing row. The lines in a `.fixed.jet` companion gate only the
 companion's rows. Every fixture that builds a Rust bridge declares
 `// @requires tool:cargo`; the missing-Cargo fixture never does.
+A fixture whose report reads an environment variable sets it with
+`// @env NAME=VALUE` (`// @env NAME=` sets it empty): the invocation runs with
+that value whatever the host's, so the fixture never skips for it.
 The repository's own `#Test` claims that drive a host tool (Node, LLDB,
 Cargo, clang++) start with the testkit's `kit_require_tool(name) ?? return`:
 with the tool absent from PATH the claim reports skip, and the `packages`

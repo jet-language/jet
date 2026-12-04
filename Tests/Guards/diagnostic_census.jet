@@ -34,7 +34,9 @@
 // Tests/diagnostics_census_baseline.tsv admits today's gaps, each with the
 // card that owns it, and only shrinks: a gap it does not list fails, a row
 // that is no longer a gap fails until it is deleted, and a row HEAD's copy
-// lacks fails.
+// lacks fails. Each failure names its code. The test `every_code_has_snapshot`
+// runs the gate, and `jet Tools/Agent/DiagnosticEmitters.jet --gate` runs it
+// for Tools/Agent/LaneCheck.jet.
 //
 // The report. CENSUS_REPORT_PATH lists each active row no ui snapshot shows:
 // `emitted`, with each source line that emits it as `file:line`, or `dead`.
@@ -504,6 +506,12 @@ census_baseline_head: fn() -> [CensusBaselineRow]? {
     Val(census_baseline_parse(receipt.output))
 }
 
+// Every way the census `rows` of the tree break the gate, against the
+// committed baseline and HEAD's.
+census_tree_problems: fn(rows: [CensusRow]) -> [String] {
+    census_gate(rows, census_baseline_parse(dc_read(CENSUS_BASELINE_PATH)), census_baseline_head())
+}
+
 // A test row named `Jet.T<code>`.
 census_test_row: fn(code: String, status: String, emitter: String, carriage: String) -> CensusRow {
     CensusRow{code: "{code}", name: "Jet.T{code}", status: "{status}", emitter: "{emitter}", carriage: "{carriage}"}
@@ -576,11 +584,10 @@ census_test_entry: fn(code: String, gap: String) -> CensusBaselineRow {
     assert_eq(report, "{CENSUS_REPORT_HEADER}E0002\tJet.A\temitted\tcompiler\tnone\tCompiler/A.jet:1\nE0002\tJet.A\temitted\tcompiler\tnone\tCompiler/B.jet:1\nE0002\tJet.A\temitted\tcompiler\tnone\tCompiler/B.jet:4\nE0005\tJet.TE0005\tdead\tdead\tcase\t-\n")
 }
 
-#Test("every diagnostic gap is in the census baseline, which only shrinks") {
+#Test("every_code_has_snapshot: every registered code has a ui snapshot, report fixture or case, or a census baseline row, which only shrinks") {
     guards_enter_root()
     rows: census_rows(dc_registered_rows(), census_emitted(), census_carriers())
     print("diagnostic census: {census_summary(rows)}")
-    baseline: census_baseline_parse(dc_read(CENSUS_BASELINE_PATH))
-    problems: census_gate(rows, baseline, census_baseline_head())
+    problems: census_tree_problems(rows)
     assert(problems.len() == 0, "every gap needs a row in {CENSUS_BASELINE_PATH}, which only shrinks:\n{problems.join("\n")}")
 }

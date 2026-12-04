@@ -110,6 +110,10 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         {name: "parts_cli", argv: ["project", "parts"], parent: true, exit: "any", streams: "both", capability: ""},
         {name: "compiler_extension", argv: [], parent: false, exit: "any", streams: "", capability: ""},
         {name: "requires", argv: [], parent: false, exit: "any", streams: "", capability: ""},
+        // `@env NAME=VALUE` sets NAME to VALUE (`@env NAME=` to empty) for
+        // the invocation, so a report that reads the variable does not
+        // depend on the host's value (kit_ui_invocation).
+        {name: "env", argv: [], parent: false, exit: "any", streams: "", capability: ""},
         // `@org_policy FILE` runs the invocation under that organization
         // policy file (JET_ORG_UNSAFE_POLICY), named from the entry's directory.
         {name: "org_policy", argv: [], parent: false, exit: "any", streams: "", capability: ""},
@@ -151,19 +155,25 @@ kit_ui_arg: fn(source: String, name: String) -> String? {
     if present { Val(found) } else { None }
 }
 
-// Every `// @requires REQUIREMENT` line, in order. A requirement is spelled as
-// in a case's `requires:` (`tool:cargo`, `os-name:linux`, `env:NAME=VALUE`, ...).
-kit_ui_requirements: fn(source: String) -> [String] {
+// Every `// @NAME ARGUMENT` line's argument, in order.
+kit_ui_args: fn(source: String, name: String) -> [String] {
+    prefix: "@{name}"
     ^found: [String]{}
     loop raw in source.split("\n") {
         line: raw.trim().copy()
         if !line.starts_with("//") { skip }
         directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
-        if directive.starts_with("@requires ") || directive.starts_with("@requires\t") || directive == "@requires" {
-            found.push(kit_steps_byte_slice(directive, 9, directive.count_bytes()).trim())
+        if directive.starts_with("{prefix} ") || directive.starts_with("{prefix}\t") || directive == prefix {
+            found.push(kit_steps_byte_slice(directive, prefix.count_bytes(), directive.count_bytes()).trim())
         }
     }
     found
+}
+
+// Every `// @requires REQUIREMENT` line, in order. A requirement is spelled as
+// in a case's `requires:` (`tool:cargo`, `os-name:linux`, `env:NAME=VALUE`, ...).
+kit_ui_requirements: fn(source: String) -> [String] {
+    kit_ui_args(source, "requires")
 }
 
 // The verdict of the first requirement this host lacks (SKIP-HOST, or REFUSED
@@ -198,6 +208,15 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         if !known { call.refused = "unported fixture directive: {name}" }
     }
     if call.refused != "" { return call }
+    loop assignment in kit_ui_args(source, "env") {
+        equals: kit_steps_byte_index(assignment, "=") ?? 0
+        name: kit_steps_byte_slice(assignment, 0, equals).trim()
+        if name == "" {
+            call.refused = "@env names no variable: `{assignment}`"
+            return call
+        }
+        call.env.push(KitEnvVar{name: name, value: Val(kit_steps_byte_slice(assignment, equals + 1, assignment.count_bytes()))})
+    }
     ^selected: false
     loop row in rows {
         if row.argv.len() == 0 || kit_ui_arg(source, row.name) == None { skip }
@@ -570,7 +589,10 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         kit_exec_write(files.join(source, "package.jet"), "name: \"e1250_fixture\"\nversion: \"1\"\njet: \"a0.9\"\n")
         kit_exec_copy_file(original, files.join(source, "main.jet"))
     }
-    ^overlay: [KitEnvVar]{KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: None}}
+    // copy: the fixture's `@env` variables lead the overlay, so the kit's own
+    // entries pushed after them win.
+    ^overlay: call.env.copy()
+    overlay.push(KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: None})
     if entry.path == "Tests/UI/ffi_no_cargo.jet" {
         // Invoke absolute Jet/trace executables with no Cargo or rustup shims.
         unavailable: files.join(ctx.scratch, "no-cargo-path")

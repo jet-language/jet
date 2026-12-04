@@ -2133,7 +2133,10 @@ jet_cli_review_diagnostic_load: fn(path: String) -> JetCLIReviewDiagnosticLoaded
                 complete = stage != JetDriverStage.Collect && stage != JetDriverStage.Parse && stage != JetDriverStage.Load
             }
             scope_root: jet_cli_inspect_package_root(jet_cli_parent(path) ?? ".")
-            entry_scope: jet_cli_review_scope_key(path, scope_root)
+            // The entry path is named from the working directory, not from
+            // the scope root, so it is made canonical before it is keyed; a
+            // relative one joined to the root would name another file.
+            entry_scope: jet_cli_review_scope_key(cli_files.realpath(path) !! path, scope_root)
             ^revisions: [String:String]{}
             if complete {
                 loop doc_module in result.doc_modules {
@@ -2176,7 +2179,8 @@ jet_cli_review_occurrences: fn(side: JetCLIReviewDiagnosticSide) -> [JetCLIRevie
     loop (index, diagnostic) in side.diagnostics {
         scope: if {
             diagnostic.origin == .Val(origin) && origin.path != "" -> jet_cli_review_scope_key(origin.path, side.scope_root)
-            else -> jet_cli_review_scope_key(side.path, side.scope_root)
+            // copy: each occurrence owns its scope key; the side keeps its own.
+            else -> side.entry_scope.copy()
         }
         identity: if diagnostic.span == .Val(span) { Val("{diagnostic.code}|{scope}|{span.start}:{span.end}") } else { None }
         occurrences.push(JetCLIReviewOccurrence{index: index, code: diagnostic.code.copy(), scope: scope.move(), identity: identity.move()})
