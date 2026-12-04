@@ -1,8 +1,9 @@
-# Port of tests/first_hour.rs:225-404. PENDING-SAME-HEAD; no tier/availability skip.
-# Original command_with_environment last-wins store is run-cache; unused store root still created.
-mkdir: environment/store
+# The first-hour journey end to end, every step on: scaffold a project, run and
+# test it, split a module, add, fetch and build a path dependency, build native
+# and web artifacts, run the final program optimized, at O0 and as the built
+# binary, then format and check it. Every store the commands touch lives under
+# {work}/environment.
 mkdir: environment/package-store
-mkdir: environment/run-cache
 mkdir: environment/test-scratch
 mkdir: environment/oracle-cache
 mkdir: environment/tmp
@@ -13,7 +14,8 @@ env: TMPDIR={work}/environment/tmp
 env: TMP={work}/environment/tmp
 env: TEMP={work}/environment/tmp
 env: NO_COLOR=1
-# Original tests/first_hour.rs:232 jet new demo
+# `jet new` scaffolds the project the guide teaches, and its run.jet is the
+# guide's first lesson byte for byte.
 step: jet new demo
 cwd: {work}/
 stdout: empty
@@ -24,69 +26,74 @@ copy: {root}/Docs/Spec/Guides/first-hour.md first-hour-guide.md
 capture: lesson = text file.split("The generated `run.jet` prints a greeting", 1).split("```jet\n", 1).split("```", 0) first-hour-guide.md
 write: lesson.jet first_hour_cli_journey.LESSON.template
 file: demo/run.jet == lesson.jet
-# Original tests/first_hour.rs:261 jet run
 step: jet run
 cwd: {work}/demo
 stdout: = first_hour_cli_journey.oracle0.out
-# Original tests/first_hour.rs:269 jet test
 step: jet test --capture all
 cwd: {work}/demo
-stdout: ~ "greeting stays stable: pass" # original predicate: run_contains at269
+stdout: ~ "greeting stays stable: pass" # the scaffold's one test passes
+# A second module in the same package.
 write: demo/second.jet Fixtures/Inputs/SECOND_MODULE.jet
 write: demo/run.jet Fixtures/Inputs/SECOND_MODULE_RUN.jet
-# Original tests/first_hour.rs:280 second module call
 step: jet run
 cwd: {work}/demo
 stdout: = first_hour_cli_journey.oracle1.out
-# Original tests/first_hour.rs:289 jet new lib1
+# A path dependency: scaffold it, add it, call it, fetch it.
 step: jet new lib1
 cwd: {work}/
 stdout: empty
 write: lib1/lib1.jet Fixtures/Inputs/LIBRARY.jet
-# Original tests/first_hour.rs:304 jet add lib1 --path ../lib1
 step: jet add lib1 --path ../lib1
 cwd: {work}/demo
-stdout: ~ "Added `lib1`" # original predicate: run_contains at304
+stdout: ~ "Added `lib1`" # the dependency lands in package.jet
 write: demo/run.jet Fixtures/Inputs/PATH_DEPENDENCY_RUN.jet
-# Original tests/first_hour.rs:313 path dependency call
 step: jet run
 cwd: {work}/demo
 stdout: = first_hour_cli_journey.oracle2.out
-# Original tests/first_hour.rs:321 jet fetch
 step: jet fetch
 cwd: {work}/demo
 stdout: = first_hour_cli_journey.oracle3.out
-# Original tests/first_hour.rs:329 jet build --locked
+# Native builds write `.jet/build/<entry-stem>` and report their effects; the
+# built binary prints what `jet run` printed.
 step: jet build --locked
 cwd: {work}/demo
-stdout: = first_hour_cli_journey.oracle4.out
-file: demo/build/run is-file
-# Original tests/first_hour.rs:338 jet build --release
+stdout: empty
+stderr: ~ "required effects: IO;" # the build reports the effects the program uses
+file: demo/.jet/build/run is-file
+step: {work}/demo/.jet/build/run
+cwd: {work}/demo
+stdout: = first_hour_cli_journey.oracle2.out
 step: jet build --release
 cwd: {work}/demo
-stdout: = first_hour_cli_journey.oracle4.out
+stdout: empty
+step: {work}/demo/.jet/build/run
+cwd: {work}/demo
+stdout: = first_hour_cli_journey.oracle2.out
+# The web build writes its module and loader into `.jet/build/`.
 write: demo/run.jet Fixtures/Inputs/WEB_RUN.jet
-# Original tests/first_hour.rs:348 jet build --target web
 step: jet build --target web
 cwd: {work}/demo
-stdout: ~ "built: build/app.wasm + build/app.js" # original predicate: run_contains at348
-file: demo/build/app.wasm is-file
-file: demo/build/app.js is-file
+stdout: empty
+file: demo/.jet/build/app.wasm is-file
+file: demo/.jet/build/app.js is-file
+# The final program means the same optimized, at O0 and as a built binary.
 write: demo/run.jet Fixtures/Inputs/FINAL_RUN.jet
-# Original tests/first_hour.rs:360 AOT final program
 step: jet run --release
 cwd: {work}/demo
-stdout: = first_hour_cli_journey.oracle5.out
-# Original tests/first_hour.rs:368 JIT final program
+stdout: = first_hour_cli_journey.oracle4.out
 step: jet run
 cwd: {work}/demo
-stdout: = first_hour_cli_journey.oracle5.out
-# Original tests/first_hour.rs:376 O0 final program
-# Original tests/first_hour.rs:384 jet fmt result
+stdout: = first_hour_cli_journey.oracle4.out
+step: jet build
+cwd: {work}/demo
+stdout: empty
+step: {work}/demo/.jet/build/run
+cwd: {work}/demo
+stdout: = first_hour_cli_journey.oracle4.out
 step: jet fmt run.jet
 cwd: {work}/demo
 stdout: empty
 step: jet check
 cwd: {work}/demo
-stdout+stderr: lines = 1 # original predicate: combined stdout+stderr has exactly1 Rust .lines() line
-stdout+stderr: $= "has no problems\n" # original predicate: combined stdout+stderr ends_with has no problems LF
+stdout+stderr: lines = 1 # one status line and no warning
+stdout+stderr: $= "has no problems\n" # the final program checks clean
