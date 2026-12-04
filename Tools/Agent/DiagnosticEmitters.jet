@@ -1,0 +1,61 @@
+#!/usr/bin/env jet
+// The registered diagnostic codes no ui snapshot shows, classified.
+//
+// Each active row of Compiler/Prelude/Diagnostics.jet that no Tests/UI or
+// Tests/UILint snapshot shows is `emitted`, listed once for each source line
+// that emits it (`file:line`, a compiler stage's or a tool's), or `dead`, when
+// no source line does. The diagnostic census (Tests/Guards/diagnostic_census.jet)
+// classifies the rows and renders the report; this tool writes it to
+// Tests/diagnostics_uncovered.tsv or checks it against the tree.
+//
+// Usage: jet Tools/Agent/DiagnosticEmitters.jet [--check|--write]
+//   (from the repository root)
+//   --check   (the default) exit 1 when the report differs from the tree's
+//   --write   rewrite the report
+package: {
+    name: "diagnostic_emitters"
+    version: "0.0.1"
+    deps: {
+        // The diagnostic census: its scan, classification and report.
+        guards: ../../Tests/Guards,
+    }
+}
+
+use {
+    guards.[CENSUS_REPORT_PATH, census_carriers, census_emitted, census_report, census_rows, dc_registered_rows]
+    files: core.files
+    process: core.process
+    term: core.term
+}
+
+// Prints `message` as the tool's failure; the exit status 1.
+emitters_fail: fn(message: String) -> Int {
+    term.eprint("diagnostic emitters: {message}")
+    1
+}
+
+emitters_main: fn(args: [String]) -> Int {
+    mode: if args.len() == 0 { "--check" } else { args[0] }
+    if args.len() > 1 || (mode != "--check" && mode != "--write") {
+        term.eprint("usage: jet Tools/Agent/DiagnosticEmitters.jet [--check|--write]")
+        return 64
+    }
+    emitters: census_emitted()
+    report: census_report(census_rows(dc_registered_rows(), emitters, census_carriers()), emitters)
+    current: if files.exists(CENSUS_REPORT_PATH) { files.read(CENSUS_REPORT_PATH) !! return emitters_fail("cannot read {CENSUS_REPORT_PATH}: {err:Debug}") } else { "" }
+    if current == report {
+        print("diagnostic emitters: {CENSUS_REPORT_PATH} is current")
+        return 0
+    }
+    if mode == "--check" {
+        return emitters_fail("{CENSUS_REPORT_PATH} is not the census's report of this tree; run jet Tools/Agent/DiagnosticEmitters.jet --write")
+    }
+    files.write(CENSUS_REPORT_PATH, report) !! return emitters_fail("cannot write {CENSUS_REPORT_PATH}: {err:Debug}")
+    print("diagnostic emitters: wrote {CENSUS_REPORT_PATH}")
+    0
+}
+
+run: fn() {
+    code: emitters_main(process.args())
+    if code != 0 { process.exit(code) }
+}

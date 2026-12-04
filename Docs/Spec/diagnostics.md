@@ -464,7 +464,10 @@ constant and owning decision appear only with `--verbose`.
    emitted row no rendered output shows, a compiler diagnostic with no ui
    snapshot, and an emitted code with no row, unless
    `Tests/diagnostics_census_baseline.tsv` admits the gap; that baseline only
-   shrinks. The row itself has no copy to regenerate: the build refuses a row
+   shrinks. `Tests/diagnostics_uncovered.tsv` lists each code no ui snapshot
+   shows with every source line that emits it, or as `dead`; refresh it with
+   `jet Tools/Agent/DiagnosticEmitters.jet --write`, and `--check` it.
+   The row itself has no copy to regenerate: the build refuses a row
    with neither a structured edit nor a `no_fix` reason. The explain page
    `Docs/Site/Dist/e/<Jet.Name>/index.html`, and under
    `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it,
