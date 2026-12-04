@@ -9,6 +9,7 @@ use {
         NAME_WASM,
         Name,
         name_empty,
+        ast_copy_marker,
         AppliedRuleApplication,
         AccessConvention,
         AST_EMPTY_CALL_ARG_FLAGS,
@@ -1497,9 +1498,23 @@ sema_marker_rules_check_statement_facts: fn(type_delta: ^[InternerDelta], tables
             if graph.modules[row].program.rule_facts[index].site == (Val(RuleSite.Block)) && sema_marker_rules_block_form_is_bare(program.registration_graph.interner.names, registry, graph.modules[row].program.rule_facts[index].marker) {
                 skip
             }
-            ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[row].program.rule_facts[index].marker, program, environment, ^check)
+            marker: sema_marker_rules_fact_marker(tables, program, row, index, ^check)
+            ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
         }
     }
+}
+
+// The marker of module `row`'s applied-rule row `index`, as a check over
+// `tables` reads it. The marker's arguments are nodes of the module's own
+// tables, and a check over other tables (a `#run { … }` block's body, checked
+// as a staged copy, Comptime/BodyRequests.jet) reads a copy of the marker
+// built into its own tables, never another table's row under the argument's
+// id.
+sema_marker_rules_fact_marker: fn(tables: ASTTables, program: SemaProgramTables, row: Int, index: Int, check: ^SemaBodyCheck) -> Marker {
+    declared: program.registration_graph.modules[row].program.tables
+    marker: program.registration_graph.modules[row].program.rule_facts[index].marker
+    if declared.expr_base == tables.expr_base && declared.expr_tag.len() == tables.expr_tag.len() { return marker.copy() }
+    ast_copy_marker(declared, declared, marker, ^check.tables_own)
 }
 
 // A builtin rule registered at both the file and the block site takes its
@@ -1524,10 +1539,11 @@ sema_marker_rules_check_context_fact: fn(type_delta: ^[InternerDelta], tables: A
         if (!deadline && !sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Context)) || graph.modules[row].program.rule_facts[index].target != (Val(span)) {
             skip
         }
+        marker: sema_marker_rules_fact_marker(tables, program, row, index, ^check)
         if deadline {
-            return sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[row].program.rule_facts[index].marker, program, environment, ^check)
+            return sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
         }
-        return sema_marker_rules_check_rule_signature(^type_delta, tables, sema_context_marker_fields(program.registration_graph.interner.names, graph.modules[row].program.rule_facts[index].marker), program, environment, ^check)
+        return sema_marker_rules_check_rule_signature(^type_delta, tables, sema_context_marker_fields(program.registration_graph.interner.names, marker), program, environment, ^check)
     }
     true
 }

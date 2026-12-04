@@ -57,6 +57,7 @@ use jet_foundation.[
     StmtNode,
     ast_add_expr_call,
     ast_add_expr_ident,
+    ast_copy_expr,
     ast_over_expr_binary,
     ast_over_expr_call,
     ast_over_expr_call_value,
@@ -249,27 +250,59 @@ sema_contract_line: fn(program: SemaProgramTables, environment: SemaScopeEnviron
     sema_source_line_at(environment.source_segments, span) ?? 0
 }
 
+// The index of the module that declares callable `target`, None for a
+// declaration the registration graph does not hold.
+sema_contract_callee_module: fn(program: SemaProgramTables, target: SymbolID) -> Int? {
+    row: sema_registration_callable_row_of(program.registration_graph, target) ?? return None
+    if row == {
+        .Function(index, _) -> Val(index)
+        .Foreign(index, _) -> Val(index)
+        .NominalMethod(index, _, _) -> Val(index)
+        .ImplMethod(index, _, _) -> Val(index)
+    }
+}
+
 // The declared site of the clause whose condition spans `span` in the module
 // `module_identity`, whose source `segments` map.
 sema_contract_site: fn(segments: [SemaSourceSegment], file: String, origin: SemaSourceOrigin, module_identity: ModuleID, span: Span) -> TContractSite {
     TContractSite{file: sema_source_file_at(segments, file, origin, span), line: sema_source_line_at(segments, span) ?? 0, column: sema_source_column_at(segments, span) ?? 0, core: module_is_core(module_identity)}
 }
 
-// The declared sites of `func`'s `pre` clauses: `func` is the declaration
-// `target` resolves to (sema_contract_function_for_symbol), in its own
-// module, whose source maps the clause spans; a call site's module may differ.
-sema_contract_pre_sites: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, target: SymbolID, func: Func) -> [TContractSite] {
+// The declared sites of a callee's `pre` clauses: `target` is the callable
+// whose declaration holds them (sema_contract_function_for_symbol), in its
+// own module, whose source maps the clause spans; a call site's module may
+// differ.
+sema_contract_pre_sites: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, target: SymbolID, pre: [ContractClause]) -> [TContractSite] {
     graph: program.registration_graph
-    if sema_registration_callable_row_of(graph, target) == .Val(row) {
-        module_index: if row == {
-            .Function(index, _) -> index
-            .Foreign(index, _) -> index
-            .NominalMethod(index, _, _) -> index
-            .ImplMethod(index, _, _) -> index
-        }
-        return [loop clause in func.pre { sema_contract_site(graph.modules[module_index].source_segments, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].module_identity, ast_over_expr_span(tables, check.tables_own, clause.cond)) }]
+    if sema_contract_callee_module(program, target) == .Val(module_index) {
+        return [loop clause in pre { sema_contract_site(graph.modules[module_index].source_segments, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].module_identity, ast_over_expr_span(tables, check.tables_own, clause.cond)) }]
     }
-    [loop clause in func.pre { sema_contract_site(environment.source_segments, environment.source_file, environment.source_origin, environment.module_identity, ast_over_expr_span(tables, check.tables_own, clause.cond)) }]
+    [loop clause in pre { sema_contract_site(environment.source_segments, environment.source_file, environment.source_origin, environment.module_identity, ast_over_expr_span(tables, check.tables_own, clause.cond)) }]
+}
+
+// A callee's clauses as the call's check reads them, over `tables`. A
+// clause's nodes are rows of the tables of the module that declares the
+// callee, and every module's tables number their rows from the same start.
+// So a check over other tables (a call in another module, or the staged
+// copy of a call that a `#Post` decided while building computes again,
+// Comptime/BodyRequests.jet) reads a copy of each clause built into its own
+// tables, never another table's row under the clause's id.
+sema_contract_clauses_read: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, target: SymbolID, clauses: [ContractClause]) -> [ContractClause] {
+    graph: program.registration_graph
+    module_index: sema_contract_callee_module(program, target) ?? return clauses.copy()
+    declared: graph.modules[module_index].program.tables
+    if graph.modules[module_index].module_identity == environment.module_identity && declared.expr_base == tables.expr_base && declared.expr_tag.len() == tables.expr_tag.len() {
+        return clauses.copy()
+    }
+    [loop clause in clauses {
+        ContractClause{
+            cond: ast_copy_expr(declared, declared, clause.cond, ^check.tables_own),
+            message_expr: ast_copy_expr(declared, declared, clause.message_expr, ^check.tables_own),
+            message_span: clause.message_span,
+            span: clause.span,
+            required: clause.required,
+        }
+    }]
 }
 
 sema_contract_call_is_pure: fn(fact: SemaCallSiteFact, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
@@ -1603,13 +1636,15 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
     fresh_expr_ids: check.context.fresh_expr_ids
     check.context.fresh_expr_ids = true
     ^reads: [U32:Bool]{}
-    sites: sema_contract_pre_sites(tables, program, environment, check, target, func)
+    pre: sema_contract_clauses_read(tables, program, environment, ^check, target, func.pre)
+    post: sema_contract_clauses_read(tables, program, environment, ^check, target, func.post)
+    sites: sema_contract_pre_sites(tables, program, environment, check, target, pre)
     // A call is heard once per marker, by its first clause the answer fails.
     ^failed_pre: sema_contract_answer(SemaContractVerdict.Holds)
     // The clauses check on the pinned snapshot state, swapped into the
     // record until they are done.
     sema_body_check_swap_state(^check, ^checked_state)
-    loop (clause_index, clause) in func.pre {
+    loop (clause_index, clause) in pre {
         // The declaration already reported `result` in this clause (E0144); checking
         // it again here would only add an unknown-name report for the same span.
         if sema_contract_result_ident_in_expr(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, clause.cond) != None {
@@ -1638,7 +1673,7 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
     }
     // A `#Post` decided while building reads `result`: this call's own value.
     ^failed_post: sema_contract_answer(SemaContractVerdict.Holds)
-    loop clause in func.post {
+    loop clause in post {
         if !clause.required { skip }
         sema_body_check_swap_scopes(^check, ^checked_scopes)
         answer: sema_contract_required_post_answer(^type_delta, tables, func, clause, recall, call_span, program, environment, ^check, ^reads)
