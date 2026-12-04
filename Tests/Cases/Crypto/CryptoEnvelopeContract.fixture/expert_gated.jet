@@ -1,0 +1,40 @@
+package: {
+    name: "crypto_envelope_contract_expert"
+    authority: { allow: [IO] }
+}
+
+// The expert tier: a caller-chosen nonce and algorithm run only inside an
+// audited `#Unsafe` region. The XChaCha20-Poly1305 vector is the AEAD example
+// of draft-irtf-cfrg-xchacha-03, appendix A.3.1.
+use {
+    crypto: core.crypto
+    core.crypto.expert
+}
+
+counting: fn(first: Int, count: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in 0..<count { out.push(U8{first + i}) }
+    out
+}
+
+tail: fn(bytes: [U8], count: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in (bytes.len() - count)..<bytes.len() { out.push(bytes[i]) }
+    out
+}
+
+run: fn() {
+    plain: "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".bytes()
+    aad: [U8]{0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7}
+    key: counting(0x80, 32)
+    #Unsafe("crypto expert: fixed published test vector, never reused for real data") {
+        box: expert.xchacha20poly1305_seal(key, counting(0x40, 24), plain, aad) !! panic("xchacha seal")
+        print("xchacha20poly1305: ciphertext+tag bytes = {box.len()}")
+        print("xchacha20poly1305: tag = {crypto.hex_encode(tail(box, 16))}")
+        back: expert.xchacha20poly1305_open(key, counting(0x40, 24), box, aad) !! panic("xchacha open")
+        print("xchacha20poly1305: round trip = {back == plain}")
+        gcm: expert.aes256gcm_seal(key, counting(0x00, 12), plain, aad) !! panic("gcm seal")
+        gcm_back: expert.aes256gcm_open(key, counting(0x00, 12), gcm, aad) !! panic("gcm open")
+        print("aes256gcm: round trip = {gcm_back == plain}")
+    }
+}
