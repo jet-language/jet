@@ -320,6 +320,9 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
     ^body: String?{None}
     ^expert_body: String?{None}
     ^parent: String?{None}
+    // A struct of EFFECTS_PATH whose `impl Effect` holds only `members: [A, B]`
+    // is a bundle: a name for those effects, no effect and no row of its own.
+    ^bundle: false
     ^impl_seen: false
     ^in_impl: false
     ^access_depth: 0
@@ -367,6 +370,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             body = None
             expert_body = None
             parent = None
+            bundle = false
             impl_seen = false
             skip
         }
@@ -381,6 +385,10 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             }
             if line == "}}" {
                 in_impl = false
+                skip
+            }
+            if line.starts_with("members: [") && line.removesuffix(",").ends_with("]") && !bundle && !family && machine == None && body == None && expert_body == None && parent == None {
+                bundle = true
                 skip
             }
             if line.starts_with("parent: ") && parent == None && family && cases.len() > 0 && body == None && expert_body == None {
@@ -415,8 +423,8 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
                 skip
             }
             if line.starts_with("access: fn(self) -> EffectAccess {{ ") && line.ends_with(" }}") { skip }
-            if body != None || expert_body != None || !line.starts_with("irreversible: fn(self) -> Bool {{ ") || !line.ends_with(" }}") {
-                return Err(rows_fail("{place}: expected `parent: Root.Case` (a family), `parent: Root` (a struct), `irreversible`, `expert`, or `access` in `impl Effect`"))
+            if bundle || body != None || expert_body != None || !line.starts_with("irreversible: fn(self) -> Bool {{ ") || !line.ends_with(" }}") {
+                return Err(rows_fail("{place}: expected `parent: Root.Case` (a family), `parent: Root` (a struct), `members: [Effect, Effect]` (a bundle, alone), `irreversible`, `expert`, or `access` in `impl Effect`"))
             }
             body = Val(byte_slice(line, "irreversible: fn(self) -> Bool {{ ".len(), line.len() - 2).trim())
             skip
@@ -434,6 +442,11 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
         if line == "}}" {
             if !impl_seen {
                 return Err(rows_fail("{place}: `{type_name}` has no `impl Effect` block"))
+            }
+            if bundle {
+                type_name = ""
+                bundle = false
+                skip
             }
             if family && cases.len() == 0 {
                 return Err(rows_fail("{place}: the effect family `{type_name}` has no cases"))

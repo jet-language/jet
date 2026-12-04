@@ -43,13 +43,47 @@ AUTHORITY_UNSAFE_ROOT: "Unsafe"
 // charges one to the package declaring the marker, held by default.
 AUTHORITY_META_ROLE_RUNGS: [String]{"Meta.Note", "Meta.Check", "Meta.Generate", "Meta.Wrap"}
 
-// jet_foundation.Authority.is_deny_only: `Panic`, the `Mem` root, the
-// `Time.Wait` leaf, `Unsafe` (reaching `#Unsafe` code) and the marker-role
-// `Meta` rungs may be refused but never have to be granted, so the
-// application policy never asks for them or writes them into `allow:`.
+// The bundle every function holds without naming it (Prelude/Effects.jet):
+// allocating and stopping with a panic.
+AUTHORITY_AMBIENT_BUNDLE: "Ambient"
+
+// The roots of the `Ambient` bundle's members: `Panic`, and through
+// `Mem.Alloc` the whole `Mem` root.
+AUTHORITY_AMBIENT_ROOTS: #run authority_bundle_roots(AUTHORITY_AMBIENT_BUNDLE)
+
+// The distinct roots of the members of the bundle named `bundle`; a toolchain
+// without that bundle stops the build.
+authority_bundle_roots: fn(bundle: String) -> [String] {
+    members: effect_vocabulary_bundle_members(bundle) ?? build_time_refused("{EFFECT_VOCABULARY_MACHINE_PATH} declares no `{bundle}` bundle")
+    ^roots: [String]{}
+    loop member in members {
+        root: authority_root(member)
+        if !roots.contains(root) { roots.push(root) }
+    }
+    roots
+}
+
+// jet_foundation.Authority.is_deny_only: the `Ambient` bundle and the roots
+// of its members (`Panic`, `Mem`), the `Time.Wait` leaf, `Unsafe` (reaching
+// `#Unsafe` code) and the marker-role `Meta` rungs may be refused but never
+// have to be granted, so the application policy never asks for them or
+// writes them into `allow:`.
 authority_is_deny_only: fn(right: String) -> Bool {
     root: authority_root(right)
-    root == AUTHORITY_PANIC_ROOT || root == "Mem" || root == AUTHORITY_UNSAFE_ROOT || right == AUTHORITY_TIME_WAIT_LEAF || AUTHORITY_META_ROLE_RUNGS.contains(right)
+    right == AUTHORITY_AMBIENT_BUNDLE || AUTHORITY_AMBIENT_ROOTS.contains(root) || root == AUTHORITY_UNSAFE_ROOT || right == AUTHORITY_TIME_WAIT_LEAF || AUTHORITY_META_ROLE_RUNGS.contains(right)
+}
+
+// The entries one written row, cap or policy entry stands for. A bundle
+// names its members: `!Ambient` denies each of them, and a positive bundle
+// names only the members a grant can hold, so positive `Ambient` adds
+// nothing, since every function may already allocate and panic. Any other
+// entry stands for itself.
+authority_expand_bundle: fn(entry: String) -> [String] {
+    denied: entry.starts_with("!")
+    name: if denied { entry.removeprefix("!") } else { entry.copy() }
+    members: effect_vocabulary_bundle_members(name) ?? return [String]{entry.copy()}
+    if denied { return [loop member in members { "!{member}" }] }
+    [loop member in members if !authority_is_deny_only(member) { member.copy() }]
 }
 
 // The roots an application may grant: every root Prelude/Effects.jet declares

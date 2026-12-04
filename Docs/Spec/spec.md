@@ -5971,6 +5971,11 @@ results with a deterministic adjacent-pair tree. Empty input calls the seed
 factory once. The seed must be an identity for `merge`, and `merge` must be
 associative; without those laws the tree remains deterministic but is not a
 portable parallel reduction. A one-chunk plan runs on the caller thread.
+A start written as a value (`para_fold(0, step, merge)`) is **E0452**, whose
+fix wraps it as `fn() { 0 }`; `jet fix` applies the wrap only for a constant
+start. A call with a start and a step but no merge is **E0104**, which names
+the missing merge and offers no edit, since a merge can't be guessed from the
+step's types.
 
 If multiple callbacks fail, each chunk stops at its first failure, all started
 chunks are joined, and the operation reports the failure at the lowest source

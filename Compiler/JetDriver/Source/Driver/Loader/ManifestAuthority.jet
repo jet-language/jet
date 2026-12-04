@@ -4,6 +4,8 @@ use {
     textparse: core.text.parse
     jet_foundation.[
         authority_is_deny_only,
+        authority_expand_bundle,
+        effect_vocabulary_bundle_members,
         authority_package_effect,
         authority_provider_right,
         core_module_enum_cases,
@@ -237,6 +239,16 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
         if {
             name.len() == 0 -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, "`{field}:` must be a list like `[DB, Net]`"))
+            }
+            // A bundle (`Ambient`) stands for its members: a deny list
+            // refuses each of them, and a grant list holds the ones a grant
+            // can hold; a deny-only bundle there is refused with its deletion.
+            effect_vocabulary_bundle_members(name) == .Val(members) -> {
+                if {
+                    field.ends_with("deny") -> names.extend(members)
+                    authority_is_deny_only(name) -> diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+                    else -> names.extend(authority_expand_bundle(name))
+                }
             }
             sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) -> {
                 diagnostics.push(jet_driver_authority_unknown_effect(name, span))

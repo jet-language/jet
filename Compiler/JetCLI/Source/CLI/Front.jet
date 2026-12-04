@@ -25,6 +25,8 @@ use {
     ]
     jet_environment_names.[ENV_JET_TEST_SIBLING_PACKAGE]
     jet_foundation.[
+        authority_expand_bundle,
+        effect_vocabulary_bundle_members,
         BuildOptionChoice,
         BuildOptionLayer,
         BuildOptionPolicyRule,
@@ -1834,14 +1836,19 @@ jet_cli_authority_flags: fn(jet_argv: [String], color: Bool) -> JetCLIAuthorityF
             return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "`--{kind}` needs a non-empty rights value", "authority names one or more effect roots or leaves", "use `--{kind} FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
         }
         loop raw in value.split(",") {
-            right: raw.trim()
-            canonical: jet_cli_parse_right(right.copy()) ?? return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "unknown authority right `{right}`", "authority names match the canonical effect roots and leaves", "use `--{kind} FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
-            if {
-                kind == "allow" -> {
-                    if !allow.contains(canonical) { allow.push(canonical) }
-                }
-                else -> {
-                    if !deny.contains(canonical) { deny.push(canonical) }
+            written: raw.trim()
+            // A bundle (`Ambient`) stands for its members: denied, each of
+            // them; allowed, only those a grant can hold.
+            rights: if { kind == "deny" -> effect_vocabulary_bundle_members(written) ?? [String]{written.copy()}, else -> authority_expand_bundle(written) }
+            loop right in rights {
+                canonical: jet_cli_parse_right(right.copy()) ?? return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "unknown authority right `{right}`", "authority names match the canonical effect roots and leaves", "use `--{kind} FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
+                if {
+                    kind == "allow" -> {
+                        if !allow.contains(canonical) { allow.push(canonical) }
+                    }
+                    else -> {
+                        if !deny.contains(canonical) { deny.push(canonical) }
+                    }
                 }
             }
         }

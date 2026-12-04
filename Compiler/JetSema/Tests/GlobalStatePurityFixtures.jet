@@ -1,7 +1,9 @@
-// Regression tests for #7032 (c3 and c6): pure (`-[]>`) and `#Memo`
-// functions cannot read changeable module state (`^name: ...`, `#Persist`, or
-// module-level `Shared`/`Cell` holders), directly or transitively, while
-// immutable module constants, parameter holders, and local cells stay allowed.
+// Pure (`-[]>`) and `#Memo` functions cannot read changeable module state
+// (`^name: ...`, `#Persist`, or module-level `Shared`/`Cell` holders),
+// directly or transitively: a read reaches `State.Read` and a write reaches
+// `State.Replace`, so a pure signature refuses either with E0740 naming the
+// leaf. Immutable module constants, parameter holders, and local cells stay
+// allowed.
 use {
     jet_driver.[JetDriverCompileMode, jet_driver_present_diagnostics]
     jet_cli.[jet_cli_compile_file]
@@ -28,17 +30,20 @@ global_state_purity_show: fn(diagnostics: [Diagnostic]) -> String {
     rows.join(" | ")
 }
 
-#Test("global_state_purity_pure_reads_mutable_global_is_e3401") {
+#Test("global_state_purity_pure_reads_mutable_global_is_state_read") {
     diagnostics: global_state_purity_compile("Compiler/JetSema/Tests/Fixtures/GlobalStatePureReads.fixture/PureReads.jet")!
     if diagnostics.len() != 5 {
-        panic("expected 5 E3401 errors, got {diagnostics.len()}: {global_state_purity_show(diagnostics)}")
+        panic("expected 5 E0740 errors, got {diagnostics.len()}: {global_state_purity_show(diagnostics)}")
     }
-    loop item in diagnostics { assert_eq(item.code, "E3401") }
-    assert(diagnostics[0].what.contains("reads module state `level`"))
-    assert(diagnostics[1].what.contains("reads module state `pinned`"))
-    assert(diagnostics[2].what.contains("reads module state `HITS`"))
-    assert(diagnostics[3].what.contains("reaches a read of module state `level`"))
-    assert(diagnostics[4].what.contains("reads module state `level`"))
+    loop item in diagnostics {
+        assert_eq(item.code, "E0740")
+        assert(item.what.contains("uses the effect `State.Read`"))
+    }
+    assert(diagnostics[0].what.contains("`direct_global`") && diagnostics[0].why.contains("module state `level`"))
+    assert(diagnostics[1].what.contains("`direct_persist`") && diagnostics[1].why.contains("module state `pinned`"))
+    assert(diagnostics[2].what.contains("`direct_holder`") && diagnostics[2].why.contains("module state `HITS`"))
+    assert(diagnostics[3].what.contains("`via_helper`") && diagnostics[3].why.contains("read_level reads changeable module state `level`"))
+    assert(diagnostics[4].what.contains("`memo_pure`") && diagnostics[4].why.contains("module state `level`"))
 }
 
 #Test("global_state_purity_memo_reads_mutable_global_is_e0938") {
@@ -60,11 +65,12 @@ global_state_purity_show: fn(diagnostics: [Diagnostic]) -> String {
     }
 }
 
-#Test("global_state_purity_pure_write_keeps_write_e3401") {
+#Test("global_state_purity_pure_write_is_state_replace") {
     diagnostics: global_state_purity_compile("Compiler/JetSema/Tests/Fixtures/GlobalStateWritePrecedence.fixture/WritePrecedence.jet")!
     if diagnostics.len() != 1 {
-        panic("expected 1 E3401 error, got {diagnostics.len()}: {global_state_purity_show(diagnostics)}")
+        panic("expected 1 E0740 error, got {diagnostics.len()}: {global_state_purity_show(diagnostics)}")
     }
-    assert_eq(diagnostics[0].code, "E3401")
-    assert(diagnostics[0].what.contains("writes module state `pinned`"))
+    assert_eq(diagnostics[0].code, "E0740")
+    assert(diagnostics[0].what.contains("uses the effect `State.Replace`"))
+    assert(diagnostics[0].why.contains("writes module state `pinned`"))
 }

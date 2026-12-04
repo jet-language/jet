@@ -25,7 +25,7 @@ use {
         PROVIDER_FIELD_REGISTRY,
         syntax_is_ui_capability,
     ]
-    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_is_deny_only, authority_package_effect, authority_provider_right, authority_root, effect_scope_argument_valid, effect_scope_split]
+    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_expand_bundle, authority_is_deny_only, authority_package_effect, authority_provider_right, authority_root, effect_scope_argument_valid, effect_scope_split, effect_vocabulary_bundle_members]
 }
 
 TrustDecision: enum {
@@ -341,10 +341,25 @@ pkg_parse_grants: fn(body: String) -> [PackageGrant] PackageParseError! {
 // `ledger.Ledger` names the effect root `Ledger` the dependency `ledger`
 // declares (authority_package_effect). A Core provider trait's name stands
 // for the root it provides (`FileSystem` is `FS`, authority_provider_right).
+// A bundle (`Ambient`) stands for its members: a deny list refuses each, and
+// a grant list holds the ones a grant can hold; a deny-only bundle there is
+// refused like any deny-only right.
 pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParseError! {
     written: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`{field}:` must be a list like `[DB, Net]`"))
     names: pkg_provider_roots(written)
+    ^out: [String]{}
     loop name in names {
+        if effect_vocabulary_bundle_members(name) == .Val(members) {
+            if field.ends_with("deny") {
+                out.extend(members)
+                skip
+            }
+            if authority_is_deny_only(name) {
+                return Err(PackageParseError.BadEffectsBlock("`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+            }
+            out.extend(authority_expand_bundle(name))
+            skip
+        }
         if !pkg_effect_root_known(authority_root(name)) && !authority_package_effect(name) {
             return Err(PackageParseError.BadEffectsBlock("`{name}` isn't a known effect (see the closed vocabulary in Prelude/Effects.jet)"))
         }
@@ -354,12 +369,14 @@ pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParse
                 if pkg_authority_ffi_library(name) == .Val(reason) {
                     return Err(PackageParseError.BadEffectsBlock(reason))
                 }
+                out.push(name.copy())
                 skip
             }
             if effect_scope_split(name).scope == .Val(scope) {
                 if !effect_scope_argument_valid(scope) {
                     return Err(PackageParseError.BadEffectsBlock("`{name}` has an invalid scope argument — name a folder, host or device, like `FS.Read(\"data/\")` or `Net(\"api.example.com\")`"))
                 }
+                out.push(name.copy())
                 skip
             }
             if root != "Mem" {
@@ -375,8 +392,9 @@ pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParse
         if !field.ends_with("deny") && authority_is_deny_only(name) {
             return Err(PackageParseError.BadEffectsBlock("`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
         }
+        out.push(name.copy())
     }
-    Ok(names)
+    Ok(out)
 }
 
 // Why an `FFI` right written with an argument is no library grant, or None

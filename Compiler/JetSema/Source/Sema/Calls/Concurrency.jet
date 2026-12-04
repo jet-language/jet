@@ -14,16 +14,19 @@ use jet_foundation.[
     Call,
     CallArg,
     Diagnostic,
+    DiagnosticFixApplicability,
     ExprNode,
     ParamZone,
     PlaceAccess,
     Span,
+    TextEdit,
     TClosureOp,
     Type,
     TypeTupleField,
     UnOp,
     type_identity_equal,
     ast_visit_expr,
+    diagnostic_with_edit_grade,
     ast_over_expr_ident,
     ast_over_expr_int,
     ast_over_expr_kind,
@@ -31,6 +34,8 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_place,
     ast_over_expr_span,
+    ast_over_expr_source_span,
+    ast_over_expr_str,
     ast_over_expr_unary,
     TYPE_ID_BOOL,
     TYPE_ID_INT,
@@ -338,6 +343,11 @@ sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         method == "para_fold" -> 3
         else -> 1
     }
+    if method == "para_fold" && args.len() == 2 {
+        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
+        check.diagnostics.push(sema_error("E0104", span, "`para_fold` received a start and a step but no merge", "Each worker folds its own chunk, so a third function, `fn(Acc, Acc) -> Acc`, combines the chunks' results; the step's types don't say how to combine two results", "Pass the function that combines two chunk results as the third argument, for example `xs.para_fold(fn() {{ 0 }}, fn(acc, x) {{ acc + x }}, fn(left, right) {{ left + right }})`"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
     if args.len() != expected_count || (method == "para_map" && args.len() > 2) {
         loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         expected_description: if {
@@ -412,6 +422,12 @@ sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         return sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
     }
 
+    if sema_call_concurrency_value_seed(tables, check.tables_own, args[0].expr) == .Val(constant) {
+        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
+        seed_error: sema_call_concurrency_value_seed_diagnostic(tables, args[0].expr, constant, program, environment, check)
+        check.diagnostics.push(seed_error)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
     seed: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{}, method, 0, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, seed, args[0].expr, program, environment, ^check)
     ^accumulator: TYPE_ID_UNIT
@@ -462,6 +478,50 @@ sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
     sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
     sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaFold, typed, result_type, fold_error, span, expected, program, environment, ^check)
+}
+
+// A `para_fold` start written as a plain value: Val(true) for a constant (a
+// literal, a negated number or text without holes), Val(false) for another
+// literal value (a list, map, struct, tuple or text with holes), None for
+// any other expression, which checks as the start function it must be.
+sema_call_concurrency_value_seed: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Int | .Float | .Bool | .Char -> Val(true)
+        .Str -> {
+            ^constant: true
+            loop part in ast_over_expr_str(tables, own, expr).parts {
+                if part == .Interp(_, _) { constant = false }
+            }
+            Val(constant)
+        }
+        .Paren -> sema_call_concurrency_value_seed(tables, own, ast_over_expr_paren(tables, own, expr).value)
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            if unary_view.op != UnOp.Neg { return None }
+            operand: ast_over_expr_kind(tables, own, unary_view.operand)
+            if operand == .Int || operand == .Float { Val(true) } else { None }
+        }
+        .ListLit | .MapLit | .StructLit | .TupleLit | .TypedLit | .EnumLit | .UnitLit -> Val(false)
+        .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
+}
+
+// The teaching error for a `para_fold` start written as a value: each worker
+// folds its chunk from a fresh start, so the start is `fn() -> Acc`. The fix
+// wraps the written value; for a constant the wrap means what was written
+// and applies as is, for another value each chunk now builds its own, so the
+// wrap is offered for review.
+sema_call_concurrency_value_seed_diagnostic: fn(tables: ASTTables, seed: ExprNode, constant: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
+    seed_span: ast_over_expr_source_span(tables, check.tables_own, seed)
+    written: if sema_scope_caller_index(environment, program.registration_graph) == .Val(caller) { sema_stmt_source_text(program.registration_graph.modules[caller].source.bytes(), seed_span) } else { None }
+    shown: written ?? "the start"
+    error: sema_error("E0452", seed_span, "`para_fold` needs a function that makes each chunk's start, not the value `{shown}`", "Each worker folds its own chunk from a fresh start, so the start is a function `fn() -> Acc` that runs once per chunk", "Wrap the start in a function: `fn() {{ {shown} }}`")
+    text: written ?? return error
+    edit: TextEdit{span: seed_span, new_text: "fn() {{ {text} }}"}
+    if constant {
+        return diagnostic_with_edit_grade(error, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    }
+    diagnostic_with_edit_grade(error, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
 }
 
 // Whether a callback of type `ty`, checked against an open result slot,
