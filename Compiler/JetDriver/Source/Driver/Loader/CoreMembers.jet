@@ -133,6 +133,9 @@ jet_driver_member_import: fn(ast_names: ^NameTable, declaration: ImportDecl, imp
             }
             names_member = core_module_has_member(owner, member) || core_module_has_type(owner, member)
         } else if parts.len() == 2 {
+            // A path that names a module is that module import, ahead of a
+            // member of the same spelling: the module never silently loses.
+            if jet_driver_path_names_module(ast_names, declaration, name_text, source_units, unit, packages, index) { return None }
             names_member = jet_driver_inline_module_declares(ast_names, scope, owner, member) || jet_driver_inline_module_declares(ast_names, outer, owner, member) || jet_driver_file_module_declares(ast_names, outer, owner, member, request, source_units, unit) || jet_driver_imported_owner_declares(ast_names, declaration, imports, outer_imports, owner, member, request, source_units, unit, packages, index)
         }
         if !names_member { return None }
@@ -145,6 +148,19 @@ jet_driver_member_import: fn(ast_names: ^NameTable, declaration: ImportDecl, imp
         return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: owner_name, module_alias_span: owner_span, items: [ImportedItem]{ImportedItem{original: member_name, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner_name, alias_span: owner_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span})
     }
     None
+}
+
+// Whether the import path `module_name` names a module of this package: one
+// file, or several, whose import keeps its own ambiguity error (E0606).
+jet_driver_path_names_module: fn(ast_names: NameTable, declaration: ImportDecl, module_name: String, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> Bool {
+    ^unresolved: [Diagnostic]{}
+    if jet_driver_find_module_import_target(ast_names, unit, module_name, declaration.inline_version, packages, source_units, index, declaration.span, ^unresolved) != None {
+        return true
+    }
+    loop diagnostic in unresolved {
+        if diagnostic.code == "E0606" || diagnostic.code == "E0105" { return true }
+    }
+    false
 }
 
 // Whether `module_name` is a Core module: a public export row or a source row.
@@ -195,8 +211,8 @@ jet_driver_file_module_declares: fn(ast_names: NameTable, items: [Item], owner: 
 
 // Whether `owner` is the alias of a file or module import of this scope (or
 // of the file, for an inline module's row), or else a dependency of this
-// package, whose target declares `member`, while the path `declaration`
-// names itself resolves to no module.
+// package, whose target declares `member`. The caller has already found that
+// the path `declaration` names is no module.
 jet_driver_imported_owner_declares: fn(ast_names: NameTable, declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> Bool {
     ^unresolved: [Diagnostic]{}
     ^target: Int?{None}
@@ -219,11 +235,6 @@ jet_driver_imported_owner_declares: fn(ast_names: NameTable, declaration: Import
         target = jet_driver_find_module_import_target(ast_names, unit, owner, None, packages, source_units, index, declaration.span, ^unresolved)
     }
     target_index: target ?? return false
-    if declaration.kind == .Module(name, span) {
-        if jet_driver_find_module_import_target(ast_names, unit, ast_name_text(ast_names, name), declaration.inline_version, packages, source_units, index, span, ^unresolved) != None {
-            return false
-        }
-    }
     target_unit: source_units[target_index]
     if jet_driver_unit_text_declares(request, target_unit, member) { return true }
     // A package file stands for the package namespace: any file of it can

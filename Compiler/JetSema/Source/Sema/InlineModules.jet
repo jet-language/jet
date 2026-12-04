@@ -3081,9 +3081,17 @@ sema_inline_bind_type_imports: fn(ast_names: NameTable, imports: [ImportDecl], r
     }
 }
 
+// A member a file-level `use m.[f]` names binds unless the file itself
+// declares `f`: imported names share the module namespace (E0105), exactly as
+// for a file module's member, so neither declaration silently wins.
 sema_inline_bind_imports: fn(ast_names: NameTable, program: Program, surfaces: [SemaInlineModuleSurface], inline_names: NameTable, type_imports: NameTable, rewrite: ^SemaInlineRewrite) -> [ImportDecl] {
     ^kept: [ImportDecl]{}
     ^seen: name_table_sized(8)
+    ^declared: name_table_sized(8)
+    loop item in program.items {
+        name: sema_registration_root_name(ast_names, item)
+        if name != "" { ^_: name_intern(^declared, name) }
+    }
     loop declaration in program.imports {
         target: sema_inline_import_target(ast_names, declaration, inline_names) ?? {
             if declaration.kind == .Unqualified(_, _, items, _, _) {
@@ -3109,6 +3117,9 @@ sema_inline_bind_imports: fn(ast_names: NameTable, program: Program, surfaces: [
                     name_find(type_imports, local) != None -> { ^_: name_intern(^seen, local) }
                     name_find(members.functions, ast_name_text(ast_names, item.original)) == None -> {
                         rewrite.diagnostics.push(sema_error("E0611", module_alias_span, "`{ast_name_text(ast_names, item.original)}` is not defined in module `{ast_name_text(ast_names, module_alias)}`", "check the module body for the item you're importing", "make sure the name is spelled correctly"))
+                    }
+                    name_find(declared, local) != None -> {
+                        rewrite.diagnostics.push(sema_defined_twice(local, "imported names share the module namespace", declaration.span))
                     }
                     else -> {
                         ^_: name_intern(^seen, local)

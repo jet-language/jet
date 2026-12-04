@@ -153,7 +153,10 @@ jet_driver_find_module_import_target: fn(ast_names: NameTable,
     candidate_paths: [String]{"{module_name}.jet", "{pascal_path}.jet", "{module_name}/run.jet", "{pascal_path}/run.jet"}
     diagnostics_before: diagnostics.len()
     ^target: jet_driver_find_source_path(source_units, source_unit.root_index, candidate_paths, ^diagnostics, span)
-    if target != None { return target }
+    if target != None {
+        if !jet_driver_module_matches_once(source_units, source_unit, candidate_paths, module_name, span, ^diagnostics) { return None }
+        return target
+    }
     if diagnostics.len() != diagnostics_before { return None }
     target = jet_driver_find_module_target(index, source_units, source_unit.package_identity, module_name, span, ^diagnostics)
     if target != None { return target }
@@ -161,6 +164,25 @@ jet_driver_find_module_import_target: fn(ast_names: NameTable,
     searched: jet_driver_searched_paths("", candidate_paths)
     diagnostics.push(jet_driver_diagnostic("E0603", span, "can't find module `{module_name}`", "searched the package root `{if root_prefix == "" { "./" } else { root_prefix }}` for {searched}, then the package's declared modules, and `{module_name}` is not a declared dependency", "create `{root_prefix}{module_name}.jet`, or declare `{module_name}` as a dependency in `deps:`"))
     None
+}
+
+// An unquoted module name is searched for from the package root down, so a
+// file of that name at another depth of the importer's package is a second
+// match that the root file must not silently outrank (E0606).
+jet_driver_module_matches_once: fn(source_units: [JetDriverSourceUnit], source_unit: JetDriverSourceUnit, candidate_paths: [String], module_name: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    ^matches: [String]{}
+    loop unit in source_units {
+        if unit.root_index != source_unit.root_index || unit.package_identity != source_unit.package_identity { skip }
+        matched: loop candidate in candidate_paths {
+            if unit.relative_path == candidate || unit.relative_path.ends_with("/{candidate}") {
+                break true
+            }
+        } ?? false
+        if matched { matches.push(unit.relative_path) }
+    }
+    if matches.len() < 2 { return true }
+    diagnostics.push(jet_driver_diagnostic("E0606", span, "the module name `{module_name}` matches more than one file", "module imports must name exactly one file under the project root", "pick one file and use a file import instead: {matches.join(", ")}"))
+    false
 }
 
 // A package root as a module-lookup report shows it: "" for the current

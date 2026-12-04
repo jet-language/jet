@@ -24,20 +24,28 @@ use {
 }
 
 name_wins_compile: fn(source: String) -> JetDriverCompileResult Err! {
+    name_wins_compile_with(source, [JetDriverAuthorizedSourceFile]{})!
+}
+
+// `siblings` are further files of the fixture root beside `Main.jet`, by
+// relative path.
+name_wins_compile_with: fn(source: String, siblings: [JetDriverAuthorizedSourceFile]) -> JetDriverCompileResult Err! {
+    ^files: [JetDriverAuthorizedSourceFile]{
+        JetDriverAuthorizedSourceFile{
+            path: "/name-wins-fixture/Main.jet",
+            relative_path: "Main.jet",
+            identity: "name-wins-file",
+            source: source,
+        },
+    }
+    files.extend(siblings)
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: "/name-wins-fixture",
                 identity: "name-wins-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
-                        path: "/name-wins-fixture/Main.jet",
-                        relative_path: "Main.jet",
-                        identity: "name-wins-file",
-                        source: source,
-                    },
-                },
+                files: files.move(),
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -92,7 +100,11 @@ name_wins_apply_diagnostic_fix: fn(source: String, diagnostic: ^^Diagnostic) -> 
 }
 
 name_wins_verify_case: fn(label: String, source: String, expected_code: String, expected_min_edits: Int) Err! {
-    result: name_wins_compile(source)!
+    name_wins_verify_case_with(label, source, [JetDriverAuthorizedSourceFile]{}, expected_code, expected_min_edits)!
+}
+
+name_wins_verify_case_with: fn(label: String, source: String, siblings: [JetDriverAuthorizedSourceFile], expected_code: String, expected_min_edits: Int) Err! {
+    result: name_wins_compile_with(source, siblings.copy())!
     found: name_wins_find(result.diagnostics, expected_code) ?? panic("NameWins[{label}]: expected `{expected_code}`, got {result.diagnostics.len()} diagnostics")
     row: diagnostic_registry_row_of(found.code)
     name_wins_require(row.tier == DiagnosticTier.Tidy, "{label}: expected Tidy tier on `{expected_code}`")
@@ -100,7 +112,7 @@ name_wins_verify_case: fn(label: String, source: String, expected_code: String, 
     total_edits: (if found.edit != None { 1 } else { 0 }) + found.fix_edits.len()
     name_wins_require(total_edits >= expected_min_edits, "{label}: expected >= {expected_min_edits} edits, got {total_edits}")
     fixed: name_wins_apply_diagnostic_fix(source, found.move())
-    rechecked: name_wins_compile(fixed)!
+    rechecked: name_wins_compile_with(fixed, siblings)!
     remaining: name_wins_count(rechecked.diagnostics, [String]{"L0510", "L0511", "L0538"})
     name_wins_require(remaining == 0, "{label}: expected 0 name-wins errors after fix, got {remaining} in:\n{fixed}")
     hard: name_wins_hard_error_summary(rechecked.diagnostics)
@@ -254,4 +266,32 @@ run: fn() {
 }
 `
     name_wins_verify_case("local_same_name_as_field", source, "L0538", 2)!
+}
+
+// The module import `text` shadows the package's own `text`: the fix aliases
+// the import row (renaming the path's segment would name another module) and
+// renames this file's mentions.
+#Test("name_wins_import_shadows_package_declaration_and_fix") {
+    source: `use core.text
+
+run: fn() { print(text.upper("hi")) }
+`
+    siblings: [JetDriverAuthorizedSourceFile]{
+        JetDriverAuthorizedSourceFile{
+            path: "/name-wins-fixture/package.jet",
+            relative_path: "package.jet",
+            identity: "name-wins-package",
+            source: `name: "labels"
+version: "0.1.0"
+`,
+        },
+        JetDriverAuthorizedSourceFile{
+            path: "/name-wins-fixture/names.jet",
+            relative_path: "names.jet",
+            identity: "name-wins-names",
+            source: `text: fn() -> String { "from the package" }
+`,
+        },
+    }
+    name_wins_verify_case_with("import_shadows_package_declaration", source, siblings, "L0538", 2)!
 }

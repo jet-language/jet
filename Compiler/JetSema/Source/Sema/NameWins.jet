@@ -527,8 +527,37 @@ sema_name_wins_check_module: fn(environment: SemaScopeEnvironment, program: Sema
 }
 
 // Emits L0538 when an import (module alias or non-function item) silently
-// shadows a declaration in the same package namespace.
-sema_name_wins_package_import_diagnostic: fn(local: String, span: Span) -> Diagnostic {
+// shadows a declaration in the same package namespace. The rename covers the
+// import's local name and this file's bare mentions of it (the import row
+// itself aside). A name the path's last segment spells (`use core.text`)
+// gains a `text_imported: ` row alias in front of its dotted path, since
+// renaming the segment would name another module; a name inside a member
+// list (`use m.[Text]`) or a quoted path keeps the hint without an edit.
+sema_name_wins_package_import_diagnostic: fn(source: String, local: String, span: Span, declaration_span: Span) -> Diagnostic {
     suggested: "{local}_imported"
-    sema_name_wins_diagnostic("Import", local, "the package declaration `{local}`", suggested, span, [Span]{})
+    base: sema_lint("L0538", span, "Import `{local}` silently shadows the package declaration `{local}`", "Two names in scope share `{local}`, and the inner or local one silently wins without a visible tiebreaker, so a reader cannot tell which one a mention resolves to.", "Rename `{local}` to `{suggested}` (or run `jet fix`).")
+    bytes: source.bytes()
+    if !sema_name_wins_exact_span(span, local) || span.end > bytes.len() { return base }
+    ^before: span.start - 1
+    loop before >= 0 && (bytes[before] == 32 || bytes[before] == 9) { before -= 1 }
+    if before >= 0 && (bytes[before] == 91 || bytes[before] == 44) { return base }
+    ^scanned: [Span]{}
+    sema_name_wins_scan_ident_spans(source, Span{start: 0, end: bytes.len()}, local, ^scanned)
+    ^mentions: [Span]{}
+    loop mention in scanned {
+        if mention.start < declaration_span.end && mention.end > declaration_span.start { skip }
+        mentions.push(mention)
+    }
+    if !sema_name_wins_after_dot(bytes, span) {
+        return sema_name_wins_with_edits(base, span, mentions, local, suggested)
+    }
+    // An implicit alias: walk back over the dotted path to its first segment,
+    // which must open the row (after blank space or the group's `{`).
+    ^path_start: span.start
+    loop path_start > 0 && (sema_name_wins_ident_byte(bytes[path_start - 1]) || bytes[path_start - 1] == 46) { path_start -= 1 }
+    row_opens: path_start == 0 || bytes[path_start - 1] == 32 || bytes[path_start - 1] == 9 || bytes[path_start - 1] == 10 || bytes[path_start - 1] == 13 || bytes[path_start - 1] == 123
+    if !row_opens { return base }
+    ^diag: diagnostic_with_edit_grade(base, TextEdit{span: Span{start: path_start, end: path_start}, new_text: "{suggested}: "}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    loop mention in mentions { diag.fix_edits.push(TextEdit{span: mention, new_text: suggested.copy()}) }
+    diag
 }
