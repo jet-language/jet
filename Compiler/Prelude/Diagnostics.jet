@@ -7427,19 +7427,41 @@ ModuleGlobalNotLiteral: struct {
     impl Diagnostic {
         code: "E0622",
         safety_class: .Soundness,
-        safety_reason: "A `#Persist` global is hot-reload state: a storage cell is a portable scalar cell, so a value that is not a scalar literal has no form the cell can carry across a reload, and a `Shared` holder whose handle could be replaced or emptied has no one cell for a reload to keep.",
+        safety_reason: "A `#Persist` global is hot-reload state kept in a portable scalar cell, so a value that is not a scalar literal has no form the cell can carry across a reload.",
         expert_path: "none: a global without `#Persist` may compute its starting value",
-        meaning: "A `#Persist` module global's value is not a literal, or its `Shared` holder's handle is changeable",
+        meaning: "A `#Persist` module global's value is not a literal",
         fix_next: "Initialize the `#Persist` global from a literal, keep structured state in an immutable `#Persist NAME: Shared{{…}}` holder, or drop `#Persist` so the build computes its starting value.",
 
         what: fn(self) -> String { "A `#Persist` binding's value must be a literal" }
 
         why: fn(self) -> String {
-            "A `#Persist` module global is hot-reload state. A `^name` cell starts from a scalar literal every execution tier stores before `run: fn`; structured state lives in an immutable `NAME: Shared{{…}}` holder, whose handle is always present so a reload keeps its one cell by module and name. A plain mutable global or an immutable `:` constant may compute its value, which the build works out and stores in the program."
+            "A `#Persist` module global is hot-reload state: a `^name` cell starts from a scalar literal every execution tier stores before `run: fn`. A plain mutable global or an immutable `:` constant may compute its value, which the build works out and stores in the program."
         }
 
         fix: fn(self) -> String {
-            "Use an integer, float, or bool literal; keep structured state in `#Persist NAME: Shared{{…}}` and change the cell's contents, never its handle; or drop `#Persist` so the build computes the global's starting value."
+            "Use an integer, float, or bool literal; keep structured state in `#Persist NAME: Shared{{…}}`; or drop `#Persist` so the build computes the global's starting value."
+        }
+    }
+}
+
+PersistSharedHandleChangeable: struct {
+    impl Diagnostic {
+        code: "E0647",
+        safety_class: .Soundness,
+        safety_reason: "Reload keeps a `#Persist` `Shared` holder's one cell by its module and name, so a handle that could be replaced or emptied while tasks use the cell has no one cell for a reload to keep.",
+        expert_path: "none: change the cell's contents, never its handle",
+        stage: [.Sema],
+        meaning: "A `#Persist` `Shared` holder is declared with a changeable `^` handle",
+        fix_next: "Drop the `^` so the binding is `#Persist NAME: Shared{{…}}`.",
+
+        what: fn(self) -> String { "A `#Persist` `Shared` holder's handle can't be changeable" }
+
+        why: fn(self) -> String {
+            "Reload keeps a `#Persist` holder's one cell by its module and name, so the handle must always be present; a `^` binding could be replaced or emptied while tasks use the cell."
+        }
+
+        fix: fn(self) -> String {
+            "Drop the `^` so the binding is `#Persist NAME: Shared{{…}}`, and change the cell's contents instead of the handle."
         }
     }
 }

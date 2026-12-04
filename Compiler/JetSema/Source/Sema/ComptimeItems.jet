@@ -833,6 +833,11 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
                     if fact.callee == None { return Val("it reads `context`, the task context of the code that runs it") }
                     return Val("it calls {name}, which reads `context`, the task context of the code that runs it")
                 }
+                // A `Shared` cell, a module holder's included, exists only
+                // in the running program: the build has no cell to lock.
+                if fact.callee == None && detail.intrinsic_api == .Val(api) && sema_comptime_cell_access_api(api) {
+                    return Val("it reads a `Shared` cell, which exists only in the running program")
+                }
                 return Val("{reaches} reaches the outside world ({entry.name})")
             }
             skip
@@ -845,6 +850,13 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
         if callable == .Foreign(_, _) { return Val("it calls foreign code ({name})") }
     }
     None
+}
+
+// Whether intrinsic `api` opens a `Shared` cell or one of its guards, as the
+// cell protocol names them (sema_shared_access_host_method_name and the
+// `Shared` owner methods).
+sema_comptime_cell_access_api: fn(api: String) -> Bool {
+    api.starts_with("shared.") || api.starts_with("Shared.") || api.starts_with("cell.") || api.starts_with("cell_read_guard.") || api.starts_with("cell_edit_guard.")
 }
 
 // Whether `callee` is a trait's method declaration rather than a body.

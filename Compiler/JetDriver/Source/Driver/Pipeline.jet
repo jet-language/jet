@@ -3187,6 +3187,11 @@ JetDriverComptimeEntry: struct {
     // which read it by calling its item function (TConstantDef.item_function):
     // its type landed as it joined (jet_driver_comptime_type_land).
     computed: Bool{false},
+    // A module `Shared{X}` holder whose payload X the build evaluates rather
+    // than folds: `request` evaluates X alone, and its value lands as the
+    // holder's at this node of the request's tree, the whole `Shared{X}`
+    // (jet_driver_comptime_item_value).
+    holder_root: Int?{None},
     // Constant keys from earlier entries in the same batch that this entry
     // reads (`jet_driver_comptime_computed_waits`), used under keep-going to
     // skip evaluating dependents after an earlier entry fails.
@@ -3530,16 +3535,19 @@ jet_driver_comptime_program_available: fn(program: SemaProgramTables, values: [S
 }
 
 // The landed value of item `source`, whose checked expression is
-// `expression`; a module `Shared{X}` holder's `value` is its folded payload.
-jet_driver_comptime_item_value: fn(interner: Interner, source: SemaComptimeItemSource, value: TComptimeValue, expression: BodyExpr) -> SemaComptimeItemValue {
+// `expression`; a module `Shared{X}` holder's `value` is its folded or
+// evaluated payload. `root`, when given, is the node of `expression`'s tree
+// the value lands as: the whole holder whose payload `expression` evaluated.
+jet_driver_comptime_item_value: fn(interner: Interner, source: SemaComptimeItemSource, value: TComptimeValue, expression: BodyExpr, root: Int?{None}) -> SemaComptimeItemValue {
+    at: root ?? expression.root
     SemaComptimeItemValue{
         module_identity: source.module_identity,
         key: source.key,
         destination_key: source.destination_key,
         kind: source.kind,
         value: value,
-        ty: body_type(interner, expression.tree, expression.root),
-        shared_holder: source.module_value && sema_comptime_shared_payload(expression.tree, expression.root) != None,
+        ty: body_type(interner, expression.tree, at),
+        shared_holder: source.module_value && sema_comptime_shared_payload(expression.tree, at) != None,
         place: source.place,
     }
 }
@@ -3914,7 +3922,7 @@ jet_driver_comptime_batch_new: fn() -> JetDriverComptimeBatch {
 // adding the foreign functions it reaches that the batch does not hold yet.
 // `computed`: the build computes the item's constant for the entries after
 // it (JetDriverComptimeEntry.computed).
-jet_driver_comptime_batch_add: fn(batch: ^JetDriverComptimeBatch, source: SemaComptimeItemSource, request: SemaComptimeItemRequest, functions: ^[FnBody], foreign: ^^[SemaCheckedForeignFunction], computed: Bool, dependencies: [String]{[String]{}}) {
+jet_driver_comptime_batch_add: fn(batch: ^JetDriverComptimeBatch, source: SemaComptimeItemSource, request: SemaComptimeItemRequest, functions: ^[FnBody], foreign: ^^[SemaCheckedForeignFunction], computed: Bool, dependencies: [String]{[String]{}}, holder_root: Int?{None}) {
     loop row in foreign.move() {
         held: loop previous in batch.foreign {
             if previous.symbol_id == row.symbol_id {
@@ -3941,7 +3949,7 @@ jet_driver_comptime_batch_add: fn(batch: ^JetDriverComptimeBatch, source: SemaCo
     }
     if !jet_driver_comptime_entry_bare(request, function_rows) { batch.bare = false }
     name_column_set(^batch.keys, ^batch.key_computed, source.key, if computed { 1 } else { 0 })
-    batch.entries.push(JetDriverComptimeEntry{source: source, request: request, function_rows: function_rows, computed: computed, dependencies: dependencies})
+    batch.entries.push(JetDriverComptimeEntry{source: source, request: request, function_rows: function_rows, computed: computed, dependencies: dependencies, holder_root: holder_root})
 }
 
 // The batch holding only entry `index` of `batch`, with that entry's own
@@ -4394,7 +4402,7 @@ jet_driver_comptime_flush_items: fn(
             flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
             return flushed
         }
-        values.push(jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression))
+        values.push(jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression, root: entry.holder_root))
         flushed.progressed = true
     }
     flushed
@@ -5202,7 +5210,7 @@ jet_driver_comptime_run: fn(
                 // values; that value stands (sema_comptime_fold).
                 ^folded: checked_item.folded.move()
                 checked_item.folded = None
-                comptime_request: checked_item.request ?? {
+                ^comptime_request: checked_item.request ?? {
                     diagnostics.push(jet_driver_diagnostic_at_program_site(programs[0], source.module_identity, "E0003", source.span, "a complete comptime item check returned no typed evaluation request", "each staged value is evaluated only from its complete checked expression", "retain the canonical Sema comptime request"))
                     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
                     return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
@@ -5258,14 +5266,25 @@ jet_driver_comptime_run: fn(
                 }
                 // A module `Shared{X}` holder lands the payload the build
                 // folds; the program allocates its cell on the first read. A
-                // payload that is not literal data is refused.
+                // payload that doesn't fold is a checked construction (a pure
+                // function's result, say): the build evaluates X alone, and
+                // its value lands as the holder's (JetDriverComptimeEntry
+                // .holder_root). Its check already refused any call that
+                // stops, waits or reaches the outside world. A payload whose
+                // value holds what no build can keep is refused.
+                ^holder_root: Int?{None}
                 if folded == None && source.module_value && sema_comptime_shared_payload(comptime_request.expression.tree, comptime_request.expression.root) == .Val(payload) {
                     folded = sema_comptime_fold_in(programs[0], comptime_request.expression.tree, payload, values)
                     if folded == None {
-                        jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, true, "a module `Shared` cell starts from literal data, and its value is not literal data", ^diagnostics)
-                        refused_any = true
-                        stop_mark = diagnostics.len()
-                        skip
+                        if sema_comptime_local_value_unstorable(programs[0].registration_graph.interner, [InternerDelta]{}, body_type(programs[0].registration_graph.interner, comptime_request.expression.tree, payload)) {
+                            jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, true, "a module `Shared` cell's starting value is computed while building, and this one holds a value only the running program can make", ^diagnostics)
+                            refused_any = true
+                            stop_mark = diagnostics.len()
+                            skip
+                        }
+                        holder_root = Val(comptime_request.expression.root)
+                        comptime_request.expression.root = payload
+                        comptime_request.expected_type = type_none()
                     }
                 }
                 if source.kind != SemaComptimeItemKind.DSL && (comptime_request.calls.len() == 0 || folded != None) {
@@ -5493,7 +5512,7 @@ jet_driver_comptime_run: fn(
                     if computed {
                         jet_driver_comptime_type_land(^programs[0], ^available, staging.sites, source, comptime_request.expression, ^trail)
                     }
-                    jet_driver_comptime_batch_add(^batch, source, comptime_request, ^closure.functions, closure.foreign.move(), computed, dependencies: batch_deps.move())
+                    jet_driver_comptime_batch_add(^batch, source, comptime_request, ^closure.functions, closure.foreign.move(), computed, dependencies: batch_deps.move(), holder_root: holder_root)
                     skip
                 }
                 if batch.entries.len() > 0 {
@@ -5510,7 +5529,7 @@ jet_driver_comptime_run: fn(
                     }
                 }
                 ^alone: jet_driver_comptime_batch_new()
-                jet_driver_comptime_batch_add(^alone, source, comptime_request, ^closure.functions, closure.foreign.move(), false)
+                jet_driver_comptime_batch_add(^alone, source, comptime_request, ^closure.functions, closure.foreign.move(), false, holder_root: holder_root)
                 flushed: jet_driver_comptime_staged_flush(request, alone, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
                 if flushed.progressed { made_progress = true }
                 if flushed.stop == .Val(stopped) {

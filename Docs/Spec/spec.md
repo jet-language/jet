@@ -604,9 +604,10 @@ while building is a build error (E0643), the same on every tier, and so are
 initializers that read each other in a cycle, one that reads itself included
 (E0338). A context read would see the build's root context, not the reader's,
 so no such value is ever stored. A `name: Shared{value}`
-global holds one process-wide cell: the build computes `value`, which must be
-closed literal data (no call that stops, waits, fails, reaches the outside
-world, captures a task or world, or reads another holder), and every read
+global holds one process-wide cell: the build computes `value`, literal data
+or a checked pure construction such as a call of a pure function (no call
+that stops, waits, fails, reaches the outside world, captures a task or
+world, or reads another holder, which is E0643), and every read
 shares the one cell. The first read on any tier builds the cell and
 publishes it once, even when tasks race to make that read: no reader ever
 sees a half-built cell, and every other racer gets the published one. The
@@ -615,7 +616,7 @@ refused like any `:` binding, and its contents change only through the
 cell's ordinary statement lock, `#Transact` or expert guards. A
 `#Persist NAME: Shared{value}` holder is such a holder that `jet dev` reload
 keeps by its module and name; `#Persist ^name: Shared{value}`, whose handle
-an assignment could replace, is E0622. A mutable
+an assignment could replace, is E0647. A mutable
 `^name: Shared{value}` global holds such a cell until an assignment replaces
 it. A declared point, a global whose whole value is `event.point<T>()`,
 `event.hook_point<T, R>(fallback)` or `event.decision_point<T, E>(policy)`,

@@ -1,0 +1,71 @@
+// `testing.world` runs a body in a deterministic world: its wall clock,
+// timers and random stream are the world's own, and the tasks it starts
+// inherit them. A sleep is a world timer that only `world.advance` releases,
+// in deadline order, and the clock moves by exactly the advanced amount. The
+// world's journal records its tasks, timers, clock moves and seeded draws,
+// so two worlds seeded alike draw alike. An effect the world can't control,
+// such as host entropy, is refused rather than reaching the host. The same
+// output holds on every optimization level and on the web target.
+package: {
+    name: "deterministic_world"
+    authority: { allow: [IO, Rand, Time] }
+}
+
+use {
+    entropy: core.crypto.random
+    random: core.math.random
+    testing: core.testing
+    time: core.time
+}
+
+nap: fn(label: String, wait: Duration) -[Time.Wait]> String {
+    time.sleep(wait)
+    label.copy()
+}
+
+draws: fn() -[Rand]> [Int] {
+    ^out: [Int]{}
+    loop _ in 0..<3 { out.push(random.int(0, 1000)) }
+    out
+}
+
+run: fn() {
+    ^first: [Int]{}
+    ^second: [Int]{}
+    testing.world(
+        fn(^first, world: testing.DeterministicWorld) {
+            start: world.now()
+            print("clock is the world's: {time.unix_ms(time.now()) == start}")
+            // Each task runs until it parks on its timer before the next
+            // starts, so the journal numbers the timers in spawn order.
+            late: task nap("late", 50ms) !! return
+            world.wait_idle()
+            early: task nap("early", 20ms) !! return
+            world.wait_idle()
+            print("advanced by {world.advance(30ms) - start}ms: early timer released")
+            print("advanced by {world.advance(30ms) - start}ms: late timer released")
+            print("tasks woke in deadline order: {early.join() !! "early lost"} then {late.join() !! "late lost"}")
+            print("clock moved exactly: {time.unix_ms(time.now()) - start}ms")
+            random.seed(7)
+            first = draws()
+            print("first world's journal:")
+            print(world.history())
+        },
+    )
+    testing.world(
+        fn(^second, world: testing.DeterministicWorld) {
+            random.seed(7)
+            second = draws()
+            print("second world's journal:")
+            print(world.history())
+        },
+    )
+    print("seeded worlds draw alike: {first == second}")
+    testing.world(
+        fn(world: testing.DeterministicWorld) {
+            print("asking the host for entropy inside a world")
+            ^_: entropy.bytes(8) !! return
+            print("unreachable: the world has no entropy provider")
+        },
+    )
+}
