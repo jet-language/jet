@@ -1,0 +1,32 @@
+# Structural rule for closures and captures: an escaping lambda owns its
+# captures (copied, cloned or moved in when it is made) and drops them when
+# it drops; a function value stored in a `Shared` cell must not capture a
+# strong handle that reaches the cell (Jet.SharedReferenceCycle), so a
+# callback never keeps its own cell alive. Three lambdas, each capturing
+# owned text and a list, are stored in a list and called, 500 times: the
+# `done` heap snapshot under `jet perf run --lens alloc` holds no block at
+# all, and the checked heap stops the run at a double free or a use after
+# free. It holds at -O0, -O1 and -O2.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: StructuralRuleClosureOwnsAndFreesItsCaptures.fixture
+env: NO_COLOR=1
+step refused: jet check cycle.jet
+exit: nonzero
+stderr: ~ "Error: Jet.SharedReferenceCycle: This write can close a strong `Shared` cycle through `Button`" # the stored callback captures a strong handle to its own cell
+stderr: ~ "cycle.jet:13:5" # at the write that would store it
+step o0: jet perf run -O0 --lens alloc main.jet --out {work}/o0.jettrace
+exit: 0
+stdout: = "total 79176\n"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].blocks = 0 # every lambda and every capture is freed
+step o1: jet perf run -O1 --lens alloc main.jet --out {work}/o1.jettrace
+exit: 0
+stdout: = "total 79176\n"
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].blocks = 0 # every lambda and every capture is freed
+step o2: jet perf run -O2 --lens alloc main.jet --out {work}/o2.jettrace
+exit: 0
+stdout: = "total 79176\n"
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].blocks = 0 # every lambda and every capture is freed
