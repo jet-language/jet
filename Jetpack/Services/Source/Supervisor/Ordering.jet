@@ -122,14 +122,14 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
         plan: plans[index]
         was_running: services_health_one(project_dir, ^env, plan).is_running()
         if before_start(plan) == .Err(error) {
-            cleanup: #Shield { services_down_ordered(host, project_dir, plans, started) }
+            cleanup: services_down_shielded(host, project_dir, plans, started)
             committed = true
             return Err(services_with_cleanup(error, cleanup))
         }
         if !was_running { in_flight = Val(index) }
         if services_up_one(host, project_dir, ^env, plan) == .Err(error) {
             in_flight = None
-            cleanup: #Shield { services_down_ordered(host, project_dir, plans, started) }
+            cleanup: services_down_shielded(host, project_dir, plans, started)
             committed = true
             return Err(services_with_cleanup(error, cleanup))
         }
@@ -153,12 +153,7 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
                 cleanup_indexes.push(index)
             }
             in_flight = None
-            cleanup: #Shield {
-                if services_down_ordered(host, project_dir, plans, cleanup_indexes) == {
-                    .Ok(_) -> ServicesError?{None}
-                    .Err(failure) -> Val(failure)
-                }
-            }
+            cleanup: services_down_shielded(host, project_dir, plans, cleanup_indexes)
             committed = true
             cleanup_failed: cleanup != None
             if !was_running && !cleanup_failed {
@@ -184,11 +179,21 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
 }
 
 // `error`, with the cleanup failure appended when the rollback also failed.
-services_with_cleanup: fn(error: ServicesError, cleanup: ServicesError!) -> ServicesError {
-    if cleanup == .Err(failure) {
+services_with_cleanup: fn(error: ServicesError, cleanup: ServicesError?) -> ServicesError {
+    if cleanup == .Val(failure) {
         return ServicesError.new("{error.message}; cleanup failed: {failure.message}")
     }
     error.copy()
+}
+
+// `services_down_ordered` with cancellation deferred until the rollback ends;
+// its failure, if any.
+services_down_shielded: fn(host: ServiceHost, project_dir: String, plans: [DevServicePlan], dependency_first: [Int]) -[FS, Env, Exec, Rand, Time, Time.Wait]> ServicesError? {
+    ^failure: ServicesError?{None}
+    #Shield {
+        if services_down_ordered(host, project_dir, plans, dependency_first) == .Err(error) { failure = Val(error) }
+    }
+    failure
 }
 
 // Stop a dependency-first selection in reverse. A dependent that cannot be
