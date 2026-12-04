@@ -51,20 +51,19 @@ static void values(void) {
     print_int(jet_int_rem_euclid(-7,2,file,sizeof(file)-1,4));
     Text raw=text("a\"b\n"); JetString quoted; jet_rt_require_debug_string_into(&quoted,raw); print_owned((Text)(void *)&quoted); jet_rt_string_drop(raw);
 }
-static int64_t count_of(Text value) { return ((const int64_t *)(const void *)value)[-1]; }
 static void text_carriers(void) {
     static const unsigned char input[]={ 'h',0xc3,0xa9,0,0xf0,0x9f,0x98,0x80 };
     const uint64_t len=sizeof(input);
-    // P2 (#5041): a heap text is [count][data,len,cap]; clone shares it.
+    // A heap text is [data,len,cap] with one owner; its clone is an independent copy.
     Text carrier=jet_rt_string_from_static(input,(int64_t)len); const unsigned char *ptr=carrier->ptr;
-    assert(jet_rt_string_data(carrier)==ptr && jet_rt_string_byte_len(carrier)==(int64_t)len && jet_char_len(JET_STRING_ARG(carrier))==4 && count_of(carrier)==1);
-    Text clone=jet_rt_string_clone(carrier); assert(clone==carrier && clone->ptr==ptr && count_of(carrier)==2); jet_rt_string_drop(carrier);
-    assert(count_of(clone)==1 && clone->len==len && !memcmp(clone->ptr,input,(size_t)len)); jet_rt_string_drop(clone);
-    // A C caller's static handle (cap 0 over rodata) is immortal: no count word is read or written.
+    assert(jet_rt_string_data(carrier)==ptr && jet_rt_string_byte_len(carrier)==(int64_t)len && jet_char_len(JET_STRING_ARG(carrier))==4);
+    Text clone=jet_rt_string_clone(carrier); assert(clone!=carrier && clone->ptr!=ptr && !memcmp(clone->ptr,ptr,(size_t)len)); jet_rt_string_drop(carrier);
+    assert(clone->len==len && !memcmp(clone->ptr,input,(size_t)len)); jet_rt_string_drop(clone);
+    // A C caller's static handle (cap 0 over rodata) is immortal: its clone is itself and its drop frees nothing.
     static TextCarrier literal={ (unsigned char *)(uintptr_t)input, sizeof(input), 0 };
     assert(jet_rt_string_clone(&literal)==&literal); jet_rt_string_drop(&literal); jet_rt_string_drop(&literal);
     assert(literal.ptr==input && literal.len==len && literal.cap==0);
-    Text empty=jet_rt_string_builder_new(); assert((uintptr_t)empty->ptr==1 && empty->len==0 && empty->cap==0 && jet_string_is_empty(JET_STRING_ARG(empty)) && count_of(empty)==1);
+    Text empty=jet_rt_string_builder_new(); assert((uintptr_t)empty->ptr==1 && empty->len==0 && empty->cap==0 && jet_string_is_empty(JET_STRING_ARG(empty)));
     unsigned char seed[2*sizeof(input)]; memcpy(seed,input,(size_t)len); memcpy(seed+len,input,(size_t)len);
     jet_rt_string_builder_push_static(empty,seed,(int64_t)sizeof(seed));
     unsigned char *first=empty->ptr; jet_rt_string_builder_push(empty,empty);
@@ -80,12 +79,6 @@ static void text_carriers(void) {
     assert(empty->len==12*len);
     for(uint64_t i=0;i<12;++i) assert(!memcmp(empty->ptr+i*len,input,(size_t)len));
     jet_rt_string_drop(empty); jet_rt_string_drop(NULL);
-}
-// A builder must be unique when written: a shared one is a runtime defect stop.
-static void shared_text_write(void) {
-    Text builder=jet_rt_string_builder_new(); Text alias=jet_rt_string_clone(builder);
-    jet_rt_string_builder_push_static(builder,"x",1);
-    jet_rt_string_drop(alias); jet_rt_string_drop(builder);
 }
 // Atomic counts: 8 threads retain and release one block concurrently; then
 // 8 concurrent final releases see exactly one last owner.
@@ -268,7 +261,6 @@ int main(int argc,char **argv) {
 #ifndef C_ABI_ALLOC_ONLY
         if(!strcmp(argv[1],"values")) entry=values;
         else if(!strcmp(argv[1],"text-carriers")) entry=text_carriers;
-        else if(!strcmp(argv[1],"shared-text-write")) entry=shared_text_write;
         else if(!strcmp(argv[1],"refcount-threads")) entry=refcount_threads;
         else if(!strcmp(argv[1],"block-threads")) entry=block_threads;
         else if(!strcmp(argv[1],"box-threads")) entry=box_threads;

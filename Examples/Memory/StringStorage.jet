@@ -1,16 +1,16 @@
 // Where a String's bytes live. A String is three words: up to 23 bytes are
 // held in the String itself, a literal names its bytes in the program image,
-// and a longer text is a range of a shared buffer. `trim`, `before`, `after`,
-// a line of `lines()` and a returned slice are ranges of the text they came
-// from: no byte is copied and the result is a plain String. Appending to a
-// String whose range ends where its buffer's text ends writes into the room
-// after it, even while a copy taken earlier shares the buffer (the copy keeps
-// its own range); prepending writes into room before it the same way. Two
-// copies that both try to grow at one end: the first claims the room, the
-// other copies its bytes.
+// and a longer text is a range of a buffer that String alone owns. `trim`,
+// `before` and `after` bound to an immutable local name read the text they
+// came from: no byte is copied and the result is a plain String. A slice that
+// leaves its function, such as a returned line, owns a copy of its bytes, so
+// it never keeps a longer text alive. A copy owns its bytes too: appending to
+// a String writes into the room after its text and prepending into room
+// before it, and neither ever touches another copy.
 //
 // The probes read the String's storage words under #Unsafe: `form` names the
-// form and `data` is the address of its first byte.
+// form and `data` is the address of its first byte. A local view is probed at
+// its own address (`form_at`), since handing it to a call copies it.
 use mem: core.mem
 
 word: fn(at: I64) -> I64 {
@@ -21,22 +21,26 @@ word: fn(at: I64) -> I64 {
     seen
 }
 
-form: fn(s: String) -> String {
-    tag: word(I64{mem.address_of(s)} + I64{16})
+form_at: fn(cell: I64) -> String {
+    tag: word(cell + I64{16})
     if ((tag >> I64{56}) & I64{255}) >= I64{192} { return "inline" }
     if (tag & I64{281474976710655}) == I64{0} { return "literal" }
-    "shared range"
+    "buffer range"
 }
+
+form: fn(s: String) -> String { form_at(I64{mem.address_of(s)}) }
 
 data: fn(s: String) -> I64 { word(I64{mem.address_of(s)}) }
 
-// Bytes from the start of `whole` to the start of `part` when `part` is a
-// range of the same bytes, else -1.
-offset: fn(part: String, whole: String) -> I64 {
-    at: data(part) - data(whole)
+// Bytes from the start of `whole` to the first byte of the String stored at
+// `cell` when it reads the same bytes, else -1.
+offset_at: fn(cell: I64, whole: String) -> I64 {
+    at: word(cell) - data(whole)
     if at < I64{0} || at > I64{whole.count_bytes()} { return I64{-1} }
     at
 }
+
+offset: fn(part: String, whole: String) -> I64 { offset_at(I64{mem.address_of(part)}, whole) }
 
 first_line: fn(text: String) -> String {
     loop line in text.lines() { return line.trim() }
@@ -55,27 +59,25 @@ run: fn() {
 
     padded: "   {body}   "
     trimmed: padded.trim()
-    print("trim: {form(trimmed)} at {offset(trimmed, padded)}")
-    print("before: {form(padded.before("field7"))} at {offset(padded.before("field7"), padded)}")
+    print("trim: {form_at(I64{mem.address_of(trimmed)})} at {offset_at(I64{mem.address_of(trimmed)}, padded)}")
+    before: padded.before("field7")
+    print("before: {form_at(I64{mem.address_of(before)})} at {offset_at(I64{mem.address_of(before)}, padded)}")
     after: padded.after("field1 = ")
-    print("after: {form(after)} at {offset(after, padded)}")
-    // A line keeps its text's buffer when it is at least a quarter of it; a
-    // short line of a long text copies, so it never keeps the long text alive.
+    print("after: {form_at(I64{mem.address_of(after)})} at {offset_at(I64{mem.address_of(after)}, padded)}")
+    // A returned line owns a copy of its bytes, so it never keeps a long text
+    // alive.
     report: "   {body.before("\n")}, the first line of a short report\nlast\n"
     line: first_line(report)
-    print("returned line: [{line}] {form(line)} at {offset(line, report)}")
+    print("returned line: [{line}] {form(line)}, inside the report {offset(line, report) >= I64{0}}")
     long_text: "{report}{body}{body}{body}{body}"
     small: first_line(long_text)
     print("line of a long text: {form(small)}, {small.count_bytes()} of {long_text.count_bytes()} bytes, inside the long text {offset(small, long_text) >= I64{0}}")
 
     ^grown: body.copy()
     kept: grown.copy()
-    start: data(grown)
-    grown += "appended after a copy shares the buffer\n"
-    print("append after copy: in place {data(grown) == start}, copy kept {kept.count_bytes()} bytes, grown {grown.count_bytes()} bytes")
-    ^other: kept.copy()
-    other += "second claim at the same end\n"
-    print("second claim copies: {data(other) != data(kept)}, kept still {kept.count_bytes()} bytes")
+    print("copies own their bytes: {data(kept) != data(grown)}")
+    grown += "appended to one copy\n"
+    print("append to a copy: kept {kept.count_bytes()} bytes, grown {grown.count_bytes()} bytes")
 
     ^history: body.copy()
     ^moved: 0

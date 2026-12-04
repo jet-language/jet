@@ -2882,7 +2882,9 @@ resource-holding field out of a write parameter or window (`next(self.r.move())`
 is E0211, as the unmarked `next(self.r)` is: a stop inside the callee before the
 field is refilled would close the resource twice. An unmarked use that is not
 the last one shares the value instead of moving it: the source stays usable and
-each holder has its own value, so a write through one never shows in the other.
+each holder has its own value, so a write through one never shows in the other
+(a list or box shares its buffer until a write copies it; a `String` has one
+owner, so the later holder gets its own copy of the bytes).
 A use in `return`, or in a loop's `break` value, is the last use for the loops
 it leaves. Values that cannot be copied (resources, one-pass iterators, consume
 duties, tasks) keep E0121 on the later use. Named arguments to `^T` write
@@ -2924,8 +2926,7 @@ window `xs[i..i].in_place()`. A `slot: fn(m: ^[String: [Int]], key: String) ->
 ViewMut<[Int]> from m` whose body binds `w: m[key].in_place()` and returns `w` lets the
 caller edit the entry by `s[0].push(1)`. A missing key stops as `m[key]` does,
 and while the window lives the map cannot gain or lose entries (E0220, E0212).
-Text crosses a boundary as a plain `String`, whose slices already share their
-source's bytes.
+Text crosses a boundary as a plain `String` that owns its bytes.
 
 An ordinary owned field owns its value:
 
@@ -3070,24 +3071,23 @@ compile time. It has three forms, none visible in the language:
 
 - up to 23 bytes are held in the value itself;
 - a literal names its bytes in the program image;
-- a longer text is a range (start, length) of a reference-counted buffer that
-  copies of it share.
+- a longer text is a range (start, length) of a buffer that one String owns.
 
-Copying a String never copies its bytes, and every copy keeps its own text
-whatever another copy does next. A slice (`trim`, `trim_start`, `trim_end`,
-`before`, `after`, `byte_slice`, `slice`, a line of `lines()` or a piece of
-`split`) is a plain `String`: a short one is held in the value, and a longer
-one is a range of the same buffer when it is at least a quarter of that
-buffer, else a copy of its bytes. So no String keeps alive more than four
-times the bytes it holds; a sole owner cut down in place (`truncate`,
-`remove`, `s = ""`) gives the rest back, unless it asked for that room
-(`String.with_capacity`, `reserve`). `s += t` writes into the room after
-`s`'s range when the range ends where the buffer's written bytes end, even
-while another copy shares the buffer; `s = "{t}{s}"` writes
-into room before it the same way. Of two copies growing at one end, the first
-claims the room and the other copies. A text that must move gets room for its
-length again at the end it grows, so a growing history copies its bytes
-O(log n) times. See [`StringLayout.jet`](../../Examples/Text/StringLayout.jet)
+A String has one owner: no two Strings ever own one buffer, so a write to a
+String never checks for or copies around another holder. Copying a String
+(`.copy()`, or a use that is not the last) copies its bytes, and every copy
+keeps its own text whatever another copy does next. A slice (`trim`,
+`trim_start`, `trim_end`, `before`, `after`, `byte_slice`, `slice`, a line of
+`lines()` or a piece of `split`) is a plain `String`: one that stays in its
+function as a view (see Zero-copy string views) reads its source's bytes and
+copies nothing; any other is its own copy, held in the value when it is short.
+So no String keeps alive bytes it does not hold. A sole owner cut down in
+place (`truncate`, `remove`, `s = ""`) gives back room beyond four times what
+it holds, unless it asked for that room (`String.with_capacity`, `reserve`).
+`s += t` writes into the room after `s`'s text, and `s = "{t}{s}"` writes into
+room before it the same way. A text that must move gets room for its length
+again at the end it grows, so a growing history copies its bytes O(log n)
+times. See [`StringLayout.jet`](../../Examples/Text/StringLayout.jet)
 and [`StringStorage.jet`](../../Examples/Memory/StringStorage.jet).
 
 A String's bytes are always valid UTF-8: `String.from_bytes` fails with a
@@ -3110,11 +3110,9 @@ String refuses every one of them. The edits run through one runtime path on
 every tier, on the web and at compile time. See
 [`StringBuilder.jet`](../../Examples/Text/StringBuilder.jet).
 
-Copies of one String may live in different tasks. A copy's bytes never
-change while any copy holds them, the buffer's count is atomic, and the
-last copy to go frees the buffer. Of copies in different tasks that grow at
-the same end of one buffer, the first claims the room with one atomic step
-and each other copies its own bytes first, so each task's text is its own.
+Copies of one String may live in different tasks. Each copy owns its own
+bytes, so handing a String to another task copies them once and needs no
+atomic count or claim: no task ever writes or frees bytes another task reads.
 See
 [`StringCopiesGrowAcrossTasks.jet`](../../Tests/Run/Concurrency/StringCopiesGrowAcrossTasks.jet).
 
@@ -3132,15 +3130,18 @@ print("padded still readable: {padded}")
 ```
 
 A local view may chain another string-view operation, be interpolated, or be
-copied with `.copy()`. An owning destination holds it as any slice is held (see
-String storage). Handing back a view of a parameter or the receiver hands back
-an owned `String` and does not move the original owner. A view of a local the
-function owns would outlive that owner, which is freed when the function
-returns, so handing it back (a `return`, a value tail, or an arm handed back
-whole) is refused with E2305: hand back `view.copy()`, or take the source as a
-parameter. Text crosses a
-function boundary as a plain `String`, whose slices already share their
-source's bytes, so a `from` clause has nothing to lend there (E2309). See
+copied with `.copy()`. An owning destination holds its own copy (see String
+storage). Handing back a view or slice of a parameter or the receiver hands back
+an owned `String` and does not move the original owner. A slice of a local the
+function owns (a view binding, or `trim`, `after`, `before`, `slice` or
+`byte_slice` called on that local) would outlive that owner, which is freed when
+the function returns, so handing it back (a `return`, a value tail, an arm
+handed back whole, or a field of a struct handed back) is refused with E2305:
+hand back `name.copy()`, or take the source as a parameter. Storing such a slice
+where it outlives its owner (a local, field, or element declared outside the
+owner's block, a parameter or the receiver, or a list `push`/`insert` into one)
+is refused with E2305 too. Text crosses a function boundary only as the
+caller's own `String`, so a `from` clause has nothing to lend there (E2309). See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and
 [`returned_views.jet`](../../Examples/Memory/Views/ReturnedViews.jet).
 

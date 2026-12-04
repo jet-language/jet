@@ -32,7 +32,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ScopeCloseSafetyNetPanic](ScopeCloseSafetyNetPanic.jet) — A panic still runs the automatic scope-end close for every live `Close` local of the stopping function before the process stops, in reverse declaration order.
 - [SharedLinks](SharedLinks.jet) — Shared links: one `Shared<T>` object reached from many places, with direct field reads and writes, identity through `.same()`, a `Shared<Node>?` chain and a `Shared.Weak<T>` link back written through with `?.`.
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
-- [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a shared buffer that slices share and appends and prepends grow into.
+- [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a buffer that String alone owns; a local slice view reads its source's bytes, a slice that leaves owns a copy, and appends and prepends grow into the owner's room.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
 - [ZeroCopyParser](ZeroCopyParser.jet) — A zero-copy parser and a borrowing deserializer hand back `View<U8>` tokens and fields into the caller's buffers, with no copy, raw pointer or lifetime syntax.
 

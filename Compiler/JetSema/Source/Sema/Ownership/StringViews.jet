@@ -41,6 +41,8 @@ use jet_foundation.[
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_method_call,
+    ast_over_expr_span,
+    ast_over_expr_struct_lit,
     TYPE_ID_STRING,
     TypeID,
     Interner,
@@ -254,33 +256,136 @@ sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck)
     check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: span.end, end: span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
-// A string view handed back (a `return`, a value tail, or an arm handed back
-// whole) is a slice borrowing its owner. One whose owner is a local this
-// function makes would outlive that owner, which goes when the function
-// returns: E2305, with its suggested `.copy()` edit. A view of a parameter or
-// the receiver borrows the caller's owner and is handed back as the owning
-// read it is. Answers whether it reported.
-sema_string_view_report_escape: fn(name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
-    index: sema_scope_resolve_index(check.scopes, name) ?? return false
-    if !check.scopes.bindings[index].string_view { return false }
-    id: check.scopes.bindings[index].symbol.id
-    loop fact_index in 0..<check.state.views.len() {
-        if !check.state.views[fact_index].active || check.state.views[fact_index].carrier_id != id { skip }
-        if !sema_string_view_local_owner(check.state.views[fact_index].source.root_id, check.scopes) { skip }
-        owner: check.state.views[fact_index].source.root
-        diagnostic: sema_error("E2305", span, "`{name}` is a slice of `{owner}`, which this function owns", "`{owner}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with `{name}.copy()`, or take the text as a parameter so the caller keeps owning it")
-        check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
-        return true
+// The String methods that hand back a range of their receiver's text: a
+// slice, borrowing its receiver's owner as a view binding of it does.
+sema_string_view_slice_method: fn(method: String, argument_count: Int) -> Bool {
+    if method == "trim" || method == "trim_start" || method == "trim_end" { return argument_count == 0 }
+    if method == "after" || method == "before" || method == "byte_slice" { return argument_count == 1 }
+    method == "slice" && (argument_count == 1 || argument_count == 2)
+}
+
+// The owner a String slice `value` borrows when that owner is a local this
+// function makes (sema_string_view_local_owner): `value` is a string view
+// binding of such a local, or a slice call (sema_string_view_slice_method)
+// on one or on a view binding of one. None for any other value: a slice of a
+// parameter, the receiver, a module value, a loop item or a temporary.
+sema_string_view_local_slice_owner: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> SymbolID? {
+    ^named: value
+    ^call: false
+    if ast_over_expr_kind(tables, own, value) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, own, value)
+        if !sema_string_view_slice_method(ast_over_name_text(ast_names, own, method_call_view.method), method_call_view.args.len()) { return None }
+        named = method_call_view.receiver
+        call = true
     }
-    false
+    if ast_over_expr_kind(tables, own, named) != .Ident { return None }
+    index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, named).name)) ?? return None
+    id: scopes.bindings[index].symbol.id
+    if scopes.bindings[index].string_view {
+        loop fact_index in 0..<state.views.len() {
+            if !state.views[fact_index].active || state.views[fact_index].carrier_id != id { skip }
+            if sema_string_view_local_owner(state.views[fact_index].source.root_id, scopes) { return Val(state.views[fact_index].source.root_id) }
+        }
+        return None
+    }
+    if !call || scopes.bindings[index].symbol.ty != (Val(Type.String)) || !sema_string_view_local_owner(id, scopes) { return None }
+    Val(id)
+}
+
+// The name the binding `id` is declared with.
+sema_string_view_symbol_name: fn(id: SymbolID, scopes: SemaScopeTable) -> String {
+    loop binding_index in 0..<scopes.bindings.len() {
+        if scopes.bindings[binding_index].symbol.id == id { return scopes.bindings[binding_index].symbol.name }
+    }
+    "its owner"
+}
+
+// How `value` is written in E2305's text: the view binding's name, or the
+// slice call on its receiver's name.
+sema_string_view_slice_spelling: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, value) == .Ident { return "`{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, value).name)}`" }
+    if ast_over_expr_kind(tables, own, value) != .MethodCall { return "this slice" }
+    method_call_view: ast_over_expr_method_call(tables, own, value)
+    receiver: if ast_over_expr_kind(tables, own, method_call_view.receiver) == .Ident { ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, method_call_view.receiver).name) } else { "" }
+    arguments: if method_call_view.args.len() == 0 { "()" } else { "(…)" }
+    "`{receiver}.{ast_over_name_text(ast_names, own, method_call_view.method)}{arguments}`"
+}
+
+// The `.copy()` E2305's fix names: on the view binding, or after the call.
+sema_string_view_copy_spelling: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, value) == .Ident { return "`{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, value).name)}.copy()`" }
+    "`.copy()` after the call"
+}
+
+// A String slice handed back (a `return`, a value tail, or an arm handed
+// back whole) borrows its owner. One whose owner is a local this function
+// makes would outlive that owner, which goes when the function returns:
+// E2305, with its suggested `.copy()` edit. A slice of a parameter or the
+// receiver borrows the caller's owner and is handed back as the owning read
+// it is. Answers whether it reported.
+sema_string_view_report_escape: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, check: ^SemaBodyCheck) -> Bool {
+    root: sema_string_view_local_slice_owner(ast_names, tables, check.tables_own, value, check.scopes, check.state) ?? return false
+    owner: sema_string_view_symbol_name(root, check.scopes)
+    span: ast_over_expr_span(tables, check.tables_own, value)
+    slice: sema_string_view_slice_spelling(ast_names, tables, check.tables_own, value)
+    copy_spelling: sema_string_view_copy_spelling(ast_names, tables, check.tables_own, value)
+    diagnostic: sema_error("E2305", span, "{slice} is a slice of `{owner}`, which this function owns", "`{owner}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with {copy_spelling}, or take the text as a parameter so the caller keeps owning it")
+    check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
+    true
+}
+
+// sema_string_view_report_escape over a value handed back and, for a struct
+// literal, over each field it fills. Answers whether any reported.
+sema_string_view_report_escapes: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, check: ^SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, value) != .StructLit { return sema_string_view_report_escape(ast_names, tables, value, ^check) }
+    ^reported: false
+    fields: ast_view_owned(ast_over_expr_struct_lit(tables, check.tables_own, value).fields)
+    loop field in fields {
+        if sema_string_view_report_escapes(ast_names, tables, field.value, ^check) { reported = true }
+    }
+    reported
+}
+
+// A String slice stored into a place rooted at `carrier` (`outer = part`,
+// `record.name = part`, `parts.push(part)`) keeps borrowing its owner, so
+// that place must not outlive the owner. One whose owner is a local this
+// function makes is E2305, with its suggested `.copy()` edit, when `carrier`
+// is a local declared in a shallower block than the owner (the owner is
+// freed when its block ends, while `carrier` is still readable) or is a
+// parameter or the receiver (the caller keeps it after this function
+// returns). Answers whether it reported.
+sema_string_view_report_store_escape: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, carrier: String, carrier_id: SymbolID, check: ^SemaBodyCheck) -> Bool {
+    root: sema_string_view_local_slice_owner(ast_names, tables, check.tables_own, value, check.scopes, check.state) ?? return false
+    if root == carrier_id { return false }
+    ^carrier_local: false
+    ^carrier_found: false
+    loop binding_index in 0..<check.scopes.bindings.len() {
+        if check.scopes.bindings[binding_index].symbol.id != carrier_id { skip }
+        carrier_found = true
+        carrier_local = check.scopes.bindings[binding_index].symbol.kind == SymbolKind.Local && symbol_is_local(carrier_id)
+    }
+    if !carrier_found { return false }
+    owner_row: sema_ownership_declaration_index(check.state, root) ?? return false
+    if carrier_local {
+        carrier_row: sema_ownership_declaration_index(check.state, carrier_id) ?? return false
+        if check.state.declarations[owner_row].scope_depth <= check.state.declarations[carrier_row].scope_depth { return false }
+    }
+    owner: sema_string_view_symbol_name(root, check.scopes)
+    span: ast_over_expr_span(tables, check.tables_own, value)
+    slice: sema_string_view_slice_spelling(ast_names, tables, check.tables_own, value)
+    why: if carrier_local { "`{owner}` is declared in an inner block and freed when that block ends, while `{carrier}` is still readable after it, so the stored slice would outlive the bytes it borrows" } else { "`{owner}` is made here and freed when the function returns, while the caller keeps `{carrier}`, so the stored slice would outlive the bytes it borrows" }
+    diagnostic: sema_error("E2305", span, "`{carrier}` cannot keep {slice}, a slice of `{owner}`, which ends before it", why, "store an owned copy with `.copy()`, or keep the slice where `{owner}` lives")
+    check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
+    true
 }
 
 // Whether the owner bound as `root` is a local this function makes: not a
-// parameter, the receiver, or a module value.
+// parameter, the receiver, a module value, a loop item, or a name reading
+// storage this scope does not own (SemaScopeBinding.place_alias).
 sema_string_view_local_owner: fn(root: SymbolID, scopes: SemaScopeTable) -> Bool {
     loop binding_index in 0..<scopes.bindings.len() {
         if scopes.bindings[binding_index].symbol.id != root { skip }
-        return scopes.bindings[binding_index].symbol.kind == SymbolKind.Local && symbol_is_local(root)
+        return scopes.bindings[binding_index].symbol.kind == SymbolKind.Local && symbol_is_local(root) && !scopes.bindings[binding_index].loop_item && !scopes.bindings[binding_index].place_alias
     }
     false
 }

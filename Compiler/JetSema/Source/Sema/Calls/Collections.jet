@@ -503,6 +503,19 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
+    // A String slice the row stores must not outlive the local it borrows,
+    // as for `receiver[i] = value`.
+    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores {
+        carriers: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state)
+        if carriers.len() > 0 {
+            loop index in 0..<updated_args.len() {
+                if !collection_row_takes_argument(contract.row, index) { skip }
+                if sema_string_view_report_store_escape(program.registration_graph.interner.names, tables, updated_args[index].expr, carriers[0].root, carriers[0].root_id, ^check) {
+                    return SemaMethodSpecialCheck{handled: true, value: None}
+                }
+            }
+        }
+    }
     own_params_479: sema_call_collections_ownership_params(contract, required_types)
     ownership: if sema_call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_479, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) } else { sema_ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_479, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) }
     if !ownership.accepted || !ownership.complete {

@@ -637,12 +637,12 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
     // Classify the value, not the enclosing Result/Option rail.
     returned_success: sema_stmt_return_success_type(program.registration_graph.interner, type_delta, checked.ty)
     materialized_string_view: sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, returned_success, check.scopes)
-    // A slice of a local this function owns would outlive that owner.
-    if materialized_string_view && ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
-        escaping: ast_over_expr_ident(tables, check.tables_own, value)
-        if sema_string_view_report_escape(sema_name_text(program, check.context, escaping.name), escaping.span, ^check) {
-            return SemaReturnedViews{valid: false, keeps_owner: true}
-        }
+    // A slice of a local this function owns, a view binding of it or a slice
+    // call on it, would outlive that owner, handed back whole or as a field
+    // of a struct literal.
+    value_kind: ast_over_expr_kind(tables, check.tables_own, value)
+    if (materialized_string_view || value_kind == .MethodCall || value_kind == .StructLit) && sema_string_view_report_escapes(program.registration_graph.interner.names, tables, value, ^check) {
+        return SemaReturnedViews{valid: false, keeps_owner: true}
     }
     // An owning materialization returns new storage, not the source window's
     // provenance. A view return must instead prove its original owner. An

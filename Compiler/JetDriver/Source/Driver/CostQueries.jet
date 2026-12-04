@@ -76,11 +76,11 @@ TCostSite: struct {
     // grows geometrically, with no cap in its condition
     // (jet_driver_cost_growth); false for every other kind.
     grows: Bool{false},
-    // Whether this ViewMaterialization makes a String owned: a long text's
-    // view becomes a slice that shares its bytes, and a short one copies at
-    // most 64 (JetRuntime Text.jet rt_text_slice), so the cost doesn't grow
-    // with the text's size; false for every other kind.
-    shares_text: Bool{false},
+    // Whether this ViewMaterialization makes a String owned: the owned
+    // String copies only the view's own bytes (JetRuntime Text.jet
+    // rt_text_slice_into), never its source text, so the cost doesn't grow
+    // with the source's size; false for every other kind.
+    text_piece: Bool{false},
     // The source file the site is in and the 1-based line it starts on
     // (jet_driver_cost_place); empty and 0 until the site is placed.
     path: String{""},
@@ -425,17 +425,17 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
         }
         span: node.span
         ^view: ""
-        ^shares_text: false
+        ^text_piece: false
         if node.kind == .MaterializeView(value) {
             made: body_type(interner, tree, value)
             view = type_name(type_syntax(interner, made))
-            shares_text = made == TYPE_ID_STRING
+            text_piece = made == TYPE_ID_STRING
         } else if node.kind == .Clone(value, _) {
             view = type_name(type_syntax(interner, body_type(interner, tree, value)))
         } else if node.kind == .BuiltinMethod(receiver, _, _) && fact.kind == TCostKind.ViewMaterialization {
             view = type_name(type_syntax(interner, body_type(interner, tree, receiver)))
         }
-        sites.push(TCostSite{function: function.name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: view, shared: is_shared, written: fact.written, grows: grows, shares_text: shares_text})
+        sites.push(TCostSite{function: function.name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: view, shared: is_shared, written: fact.written, grows: grows, text_piece: text_piece})
     }
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, span) {
@@ -503,11 +503,11 @@ jet_driver_cost_copy_lints: fn(load: JetDriverLoadResult, functions: [FnBody], i
 // Int rail within a few dozen turns. A sum never counts: it reaches the
 // rail's end only after about 2^63 / step turns. A copy that is the own work
 // of a call the source writes (`text.lines()`) is shown, so it is no hidden
-// copy; L2510 still lists it. Nor is a String view made owned, which shares
-// a long text's bytes (TCostSite.shares_text); L2510 still lists it too.
+// copy; L2510 still lists it. Nor is a String view made owned, which copies
+// only the view's own bytes (TCostSite.text_piece); L2510 still lists it too.
 jet_driver_cost_tidy: fn(site: TCostSite) -> Bool {
     if site.kind == TCostKind.ExactIntSpill { return site.grows }
-    !site.written && ((site.kind == TCostKind.ViewMaterialization && !site.shares_text) || site.kind == TCostKind.ImplicitCopy || (site.kind == TCostKind.CollectionCopyOnWrite && site.shared))
+    !site.written && ((site.kind == TCostKind.ViewMaterialization && !site.text_piece) || site.kind == TCostKind.ImplicitCopy || (site.kind == TCostKind.CollectionCopyOnWrite && site.shared))
 }
 
 // Why an L2511 site of `kind` costs the loop.
@@ -702,17 +702,17 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
         }
         span: node.span
         ^view: ""
-        ^shares_text: false
+        ^text_piece: false
         if node.kind == .MaterializeView(value) {
             made: body_type(interner, tree, value)
             view = type_name(type_syntax(interner, made))
-            shares_text = made == TYPE_ID_STRING
+            text_piece = made == TYPE_ID_STRING
         } else if node.kind == .Clone(value, _) {
             view = type_name(type_syntax(interner, body_type(interner, tree, value)))
         } else if node.kind == .BuiltinMethod(receiver, _, _) && fact.kind == TCostKind.ViewMaterialization {
             view = type_name(type_syntax(interner, body_type(interner, tree, receiver)))
         }
-        sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depths.get(id) ?? 0, kind: fact.kind, state: state, view: view, shared: shared.get(id) != None, written: fact.written, grows: fact.kind == TCostKind.ExactIntSpill && grown_nodes.get(id) != None, shares_text: shares_text})
+        sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depths.get(id) ?? 0, kind: fact.kind, state: state, view: view, shared: shared.get(id) != None, written: fact.written, grows: fact.kind == TCostKind.ExactIntSpill && grown_nodes.get(id) != None, text_piece: text_piece})
     }
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, span) {

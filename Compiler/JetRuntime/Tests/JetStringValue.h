@@ -3,8 +3,9 @@
  * (JetRuntime Text.jet, "Layout A"). w2's top byte tells the forms apart:
  * 0xC0|len (len <= 23) inline, the bytes the value's own bytes 0..len;
  * 0x80 owned and 0x90 a view, w0/w1 the data and length and the low 48 bits
- * of w2 the owner (bit 48: a compact owner, named by its payload). A view of
- * owner 0 is a static value: its bytes are immortal. */
+ * of w2 the owner (bit 48: a compact owner, named by its payload). An owned
+ * value is its owner's one holder; a view borrows it. A view of owner 0 is a
+ * static value: its bytes are immortal. */
 #ifndef JET_STRING_VALUE_H
 #define JET_STRING_VALUE_H
 
@@ -21,11 +22,12 @@ _Static_assert(sizeof(JetString) == 24, "a String value is 24 bytes");
 #define JET_STRING_OWNER_BITS UINT64_C(0x0000FFFFFFFFFFFF)
 #define JET_STRING_COMPACT UINT64_C(0x0001000000000000)
 
-/* A heap text's header block (Text.jet RT_TEXT_BLOCK) is [count][data, len,
- * cap][cache][hi][lo][buffer]: a text that fits the inline buffer has data =
- * handle + JET_TEXT_INLINE_AT; a longer one owns a separate buffer whose
- * first byte (base) that word holds, cap + (data - base) bytes in all. */
-#define JET_TEXT_BLOCK 104
+/* A heap text's header block (Text.jet RT_TEXT_BLOCK) is [data, len,
+ * cap][cache][hi][lo][buffer], with one owner: a text that fits the inline
+ * buffer has data = handle + JET_TEXT_INLINE_AT; a longer one owns a separate
+ * buffer whose first byte (base) that word holds, cap + (data - base) bytes
+ * in all. */
+#define JET_TEXT_BLOCK 96
 #define JET_TEXT_INLINE_AT 48
 
 static inline int jet_string_is_inline(const JetString *value) {
@@ -51,8 +53,8 @@ static inline int jet_string_is_owned(const JetString *value) {
 }
 
 /* The `len` bytes at `data` as a borrowed value: inline when they fit, else
- * a view of `owner` (a counted handle the caller keeps alive, or 0 for bytes
- * that outlive every use of the value). */
+ * a view of `owner` (a handle the caller keeps alive, or 0 for bytes that
+ * outlive every use of the value). */
 static inline JetString jet_string_borrow(const void *data, int64_t len, const void *owner) {
     JetString value = {0, 0, 0};
     if (len <= JET_STRING_INLINE_MAX) {
@@ -78,13 +80,12 @@ static inline JetString jet_string_of_handle(const void *handle) {
     return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], handle);
 }
 
-/* The value that carries text handle `handle`'s own reference ([data, len,
- * cap]): an owned value naming a counted handle (no count change), or the
- * static value of a static text (a C static handle's cap 0, or a runtime
- * literal's, which is that static value itself). Handing it to an export
- * moves or lends exactly what handing the handle did: an export that
- * consumes the value releases the handle's reference, and one that borrows
- * it leaves the handle the caller's to drop. */
+/* The value that carries text handle `handle`'s ownership ([data, len,
+ * cap]): an owned value naming the handle, or the static value of a static
+ * text (a C static handle's cap 0, or a runtime literal's, which is that
+ * static value itself). Handing it to an export moves or lends exactly what
+ * handing the handle did: an export that consumes the value drops the
+ * handle, and one that borrows it leaves the handle the caller's to drop. */
 static inline JetString jet_string_of_owner(const void *handle) {
     const uint64_t *words = (const uint64_t *)handle;
     if (words[2] == 0 || words[2] == JET_STRING_VIEW) return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], 0);
@@ -106,7 +107,7 @@ static inline JetString jet_string_of_owner(const void *handle) {
 static inline void jet_text_watch_blocks(const void *handle, void (*watch)(void *, int64_t, int64_t)) {
     const uint64_t *words = (const uint64_t *)handle;
     uint64_t at = (uint64_t)(uintptr_t)handle;
-    watch((char *)(uintptr_t)at - 8, JET_TEXT_BLOCK, 8);
+    watch((void *)(uintptr_t)at, JET_TEXT_BLOCK, 8);
     if (words[0] != at + JET_TEXT_INLINE_AT) watch((void *)(uintptr_t)words[6], (int64_t)(words[2] + (words[0] - words[6])), 1);
 }
 
