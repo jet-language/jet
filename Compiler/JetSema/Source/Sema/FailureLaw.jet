@@ -1473,11 +1473,11 @@ sema_prelude_function_demands: fn(type_table: Interner, type_delta: [InternerDel
 // Demand-driven injection: only the conversions this module's propagation sites
 // exercised are checked into routines, and a module that declares its own
 // conversion for a pair keeps it. Every conversion that cannot be injected
-// names its cause in `reasons`; with `keep_going` a conversion
-// whose body fails to check is kept as its typed trap. `walked` holds the
+// names its cause in `reasons`; a conversion whose body fails to check is
+// kept as its typed trap. `walked` holds the
 // demands of the functions a compiler thread walked, by position in `functions`
 // (sema_prelude_conversion_demands).
-sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: String, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices, functions: ^[FnBody], walked: [Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], reasons: ^[String], keep_going: Bool) -> Bool {
+sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: String, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices, functions: ^[FnBody], walked: [Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], reasons: ^[String]) -> Bool {
     demands: sema_prelude_conversion_demands(program.registration_graph.interner, type_delta, module_identity, functions, walked)
     ^complete: true
     loop demand in demands {
@@ -1530,24 +1530,11 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         sema_failure_keep_errors_since(^diagnostics, before)
         if !checked.complete {
             complete = false
-            if keep_going {
-                ^trap: sema_keep_going_trap_references(^name_references, references_before, checked, sema_keep_going_stub(^type_delta, conv_tables, conversion, symbol.id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
-                if trap.in_place() == .Val(trapped) {
-                    sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, requests_before)
-                } else { scopes.type_delta = [InternerDelta]{} }
-                sema_keep_going_push_stub(trap, label, sema_keep_going_cause(checked.incomplete_reasons, diagnostics, before), ^functions, ^reasons)
-                skip
-            }
-            scopes.type_delta = [InternerDelta]{}
-            loop reason in checked.incomplete_reasons { reasons.push("{label}: {reason}") }
-            if checked.incomplete_reasons.len() == 0 {
-                // A check that records no reason stopped on a report; name the
-                // reports it made so the stop is never silent.
-                reported: [loop index in before..<diagnostics.len() { "{diagnostics[index].code} {diagnostics[index].what}" }]
-                if reported.len() == 0 { reasons.push("{label}: body checking is incomplete") } else {
-                    reasons.push("{label}: body checking stopped on {reported.join("; ")}")
-                }
-            }
+            ^trap: sema_keep_going_trap_references(^name_references, references_before, checked, sema_keep_going_stub(^type_delta, conv_tables, conversion, symbol.id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
+            if trap.in_place() == .Val(trapped) {
+                sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, requests_before)
+            } else { scopes.type_delta = [InternerDelta]{} }
+            sema_keep_going_push_stub(trap, label, sema_keep_going_cause(checked.incomplete_reasons, diagnostics, before), ^functions, ^reasons)
             skip
         }
         sema_drain_scope_delta(program, ^type_delta, ^scopes, ^checked, ^comptime_requests, requests_before)

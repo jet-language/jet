@@ -4118,6 +4118,8 @@ jet_driver_comptime_staged_flush: fn(
     staging: ^JetDriverComptimeStaging,
     counters: ^JetDriverComptimeCounters,
     diagnostics: ^[Diagnostic],
+    // The run's compiler faults (jet_driver_comptime_run's `totality`).
+    faults: ^[JetDriverIceRow],
 ) -> JetDriverComptimeFlush Err! {
     if batch.entries.len() > 0 && !batch.bare {
         if request.trace_sink == .Val(sink) {
@@ -4131,7 +4133,7 @@ jet_driver_comptime_staged_flush: fn(
     ^tables: programs.pop() ?? panic("a comptime flush found the run's program tables out")
     ^lent: [Interner]{tables.registration_graph.interner.move()}
     tables.registration_graph.interner = interner_empty()
-    flushed: jet_driver_comptime_flush(request, batch, ^values, checked_functions, ^trace, tables, ^lent, ^staging, ^counters, ^diagnostics)
+    flushed: jet_driver_comptime_flush(request, batch, ^values, checked_functions, ^trace, tables, ^lent, ^staging, ^counters, ^diagnostics, ^faults)
     tables.registration_graph.interner = lent.pop() ?? panic("a comptime batch kept the run's interner")
     programs.push(^^tables)
     flushed
@@ -4164,6 +4166,7 @@ jet_driver_comptime_flush: fn(
     staging: ^JetDriverComptimeStaging,
     counters: ^JetDriverComptimeCounters,
     diagnostics: ^[Diagnostic],
+    faults: ^[JetDriverIceRow],
 ) -> JetDriverComptimeFlush {
     graph: program.registration_graph
     ^flushed: JetDriverComptimeFlush{stop: None, progressed: false}
@@ -4183,7 +4186,7 @@ jet_driver_comptime_flush: fn(
         if !batch.bare { staging.program.push(built.layouts.move()) }
         if batch.entries.len() > 1 {
             loop index in 0..<batch.entries.len() {
-                single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^interner, ^staging, ^counters, ^diagnostics)
+                single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^interner, ^staging, ^counters, ^diagnostics, ^faults)
                 if single.progressed { flushed.progressed = true }
                 loop refusal in single.refused { flushed.refused.push(refusal) }
                 if single.rejected { flushed.rejected = true }
@@ -4236,7 +4239,7 @@ jet_driver_comptime_flush: fn(
     ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for(request)))
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
     handed: values.len()
-    ^ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^native, ^config)
+    ^ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^faults, ^native, ^config)
     // Collect any clean-absence display types that value materialization
     // (JetEval Values.jet) interned past `start.types`, truncate the batch's
     // temporary IR rows away, and re-intern only those live clean-absence
@@ -4295,6 +4298,7 @@ jet_driver_comptime_flush_items: fn(
     program: SemaProgramTables,
     counters: ^JetDriverComptimeCounters,
     diagnostics: ^[Diagnostic],
+    faults: ^[JetDriverIceRow],
     native: ^JetEvalNativeProgram,
     config: ^JetEvalConfig,
 ) -> JetDriverComptimeFlush {
@@ -4365,26 +4369,20 @@ jet_driver_comptime_flush_items: fn(
             flushed.refused.push(JetDriverModuleValueRefusal{source: source.copy(), reason: jet_driver_module_value_eval_reason(eval_result)})
             skip
         }
+        // A failed evaluation fails its item and every batch entry computed
+        // from it (`failed_keys`); the run goes on and fails at its end. A
+        // stop reports here. An internal problem is a compiler fault, one ICE
+        // row (AGENTS.md I2), with which the run stops once nothing more lands.
         if eval_result.error != None || eval_result.internal_problem != None {
             if eval_result.error.move() == .Val(eval_error) {
                 diagnostics.push(jet_driver_comptime_enrich_stop(eval_error.diagnostic.move(), eval_error.stop_frames, request.authorized_sources, graph, source, comptime_request.module_identity, comptime_request.span))
             }
-            if graph.keep_going {
-                ^_: name_intern(^failed_keys, source.key)
-                flushed.rejected = true
-                if eval_result.internal_problem == .Val(problem) {
-                    diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, comptime_request.module_identity, "E0003", comptime_request.span, "keep-going: the native comptime run failed internally: {problem.message}", "keep-going drops the item and runs the rest", "fix the comptime run defect"))
-                }
-                skip
-            }
-            // A comptime run's internal problem is a compiler defect with its
-            // own exact message; it leaves as the run's internal problem.
-            ^failed: jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
             if eval_result.internal_problem == .Val(problem) {
-                failed.internal_problem = Val("the native comptime run failed internally: {problem.message}")
+                jet_driver_ice_record(^faults, "comptime item `{source.name}`", "comptime.eval", "internal", "the native comptime run failed internally: {problem.message}")
             }
-            flushed.stop = Val(failed)
-            return flushed
+            ^_: name_intern(^failed_keys, source.key)
+            flushed.rejected = true
+            skip
         }
         if !eval_result.complete {
             diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, comptime_request.module_identity, "E0003", comptime_request.span, "the native comptime run returned neither a value nor an explicit control result", "only complete values and canonical soft-stop control may leave evaluation", "return the evaluator's exact error or completed result"))
@@ -4428,9 +4426,9 @@ jet_driver_comptime_flush_items: fn(
         }
         if jet_driver_comptime_discriminant_range(program, source, value) == .Val(refusal) {
             diagnostics.push(refusal)
-            if graph.keep_going { skip }
-            flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
-            return flushed
+            ^_: name_intern(^failed_keys, source.key)
+            flushed.rejected = true
+            skip
         }
         values.push(jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression, root: entry.holder_root))
         flushed.progressed = true
@@ -4931,7 +4929,11 @@ jet_driver_comptime_return_declared: fn(stage: ^SemaComptimeDeclarationStage, ru
 // slot, so a pass's prechecks move them into the threads' shared state and
 // back (sema_comptime_precheck_items) instead of copying them out of a
 // borrow; `trail` records the graph's edits; `keep_going` was read from the
-// graph before the tables took it (jet_driver_run_comptime).
+// graph before the tables took it (jet_driver_run_comptime). Both modes run
+// the same items the same way: a failed item is dropped and the run goes on,
+// so every failure is reported once. `keep_going` decides only the run's
+// end: a run that dropped or refused an item hands its graph on to the next
+// phase under keep-going, and stops otherwise.
 jet_driver_comptime_run: fn(
     programs: ^[SemaProgramTables],
     environments: ^[SemaScopeEnvironment],
@@ -4969,18 +4971,22 @@ jet_driver_comptime_run: fn(
     // Constants' AST values, which staged values never change, read in place.
     ^available: jet_driver_comptime_program_available(programs[0], values)
     ^run_index: jet_driver_comptime_run_index(checked_functions, values)
-    // A refused module value (jet_driver_module_value_refused) or checked
-    // text literal (JetDriverComptimeFlush.rejected) does not stop the run:
-    // the other items still check, so every refusal and real error is
-    // reported once, and the run fails at its end. `stop_mark` is where
-    // the reports after the last refusal start; before one, the run's own
-    // reports start where the list stood on entry.
+    // A refused module value (jet_driver_module_value_refused), a checked
+    // text literal (JetDriverComptimeFlush.rejected) or an item whose check
+    // or evaluation failed does not stop the run: the other items still
+    // check, so every refusal and real error is reported once, and the run
+    // fails at its end (`refused_any`). An item left incomplete once the run
+    // has a refusal or a blocking error, its own since `run_start` or an
+    // earlier stage's kept going past (`upstream_failed`), follows from it
+    // and is dropped with no report of its own.
     ^refused_any: false
-    ^stop_mark: diagnostics.len()
+    run_start: diagnostics.len()
+    upstream_failed: jet_driver_first_blocking_error_since(diagnostics, 0) != None || jet_driver_comptime_declared_failed(staging.declared)
     // Sema totality (AGENTS.md I2): an item or closure check that stopped
-    // with neither a value, a wait set nor a report is one ICE row each; the
-    // run goes on, so every such check reports, and stops with them all once
-    // nothing more lands (what waits on such an item waits for good).
+    // with neither a value, a wait set nor a report is one ICE row each, as
+    // is an evaluation that failed internally (jet_driver_comptime_flush_items);
+    // the run goes on, so every such fault reports, and stops with them all
+    // once nothing more lands (what waits on such an item waits for good).
     ^totality: [JetDriverIceRow]{}
     // Checked functions whose checked-text calls were already queued; the
     // run's checked functions only grow, so each is scanned once.
@@ -5055,7 +5061,7 @@ jet_driver_comptime_run: fn(
         // threads, not waiting, as in the pass after a landing. Those values
         // report nothing, so the batch's reports keep their place.
         if batch.entries.len() > 0 && jet_driver_comptime_all_ahead(pending) && jet_driver_comptime_prefetch_awaits(run_index, batch) {
-            flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
+            flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality)!
             batch = jet_driver_comptime_batch_new()
             if flushed.progressed { made_progress = true }
             if flushed.stop == .Val(stopped) {
@@ -5064,7 +5070,6 @@ jet_driver_comptime_run: fn(
             }
             if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                 refused_any = true
-                stop_mark = diagnostics.len()
             }
             if values.len() > resolved_count {
                 jet_driver_comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
@@ -5126,7 +5131,7 @@ jet_driver_comptime_run: fn(
                 // A settled check that waits on a batch key waits below. A
                 // pending failure-solve obligation does not unsettle it.
                 if batch.entries.len() > 0 && !jet_driver_comptime_settled(source.local_value, jet_driver_first_blocking_error_since(checked_item.diagnostics, 0) != None, checked_item.complete, checked_item.waiting_dependencies) {
-                    flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
+                    flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality)!
                     batch = jet_driver_comptime_batch_new()
                     batch_deps = [String]{}
                     if flushed.progressed { made_progress = true }
@@ -5136,7 +5141,6 @@ jet_driver_comptime_run: fn(
                     }
                     if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                         refused_any = true
-                        stop_mark = diagnostics.len()
                     }
                     if values.len() > resolved_count {
                         jet_driver_comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
@@ -5166,16 +5170,11 @@ jet_driver_comptime_run: fn(
                             diagnostics.push(attached)
                         }
                     }
-                    // Keep-going: an item whose own check reported a blocking error is
+                    // An item whose own check reported a blocking error is
                     // dropped (its value never lands) and the run goes on.
-                    if keep_going {
-                        if jet_driver_first_blocking_error_since(diagnostics, item_diagnostic_start) != None {
-                            refused_any = true
-                            skip
-                        }
-                    } else if jet_driver_first_blocking_error_since(diagnostics, stop_mark) != None {
-                        sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
-                        return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
+                    if jet_driver_first_blocking_error_since(diagnostics, item_diagnostic_start) != None {
+                        refused_any = true
+                        skip
                     }
                 }
                 if checked_item.waiting_dependencies.len() > 0 {
@@ -5203,7 +5202,6 @@ jet_driver_comptime_run: fn(
                     if jet_driver_module_value_check_refusal(programs[0], checked_item, false) == .Val(reason) {
                         jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, false, reason, ^diagnostics)
                         refused_any = true
-                        stop_mark = diagnostics.len()
                         skip
                     }
                     // Its compile-time check passed: its warnings are its own.
@@ -5224,14 +5222,10 @@ jet_driver_comptime_run: fn(
                         skip
                     }
                 }
-                if !checked_item.complete && keep_going {
-                    diagnostics.push(jet_driver_diagnostic_at_program_site(programs[0], source.module_identity, "E0003", source.span, "keep-going: comptime item `{source.name}` did not check to a complete typed value", "keep-going drops the item and runs the rest", "see the item's other reports"))
-                    skip
-                }
                 if !checked_item.complete {
-                    if jet_driver_first_blocking_error_since(diagnostics, stop_mark) != None {
-                        sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
-                        return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
+                    if refused_any || upstream_failed || jet_driver_first_blocking_error_since(diagnostics, run_start) != None {
+                        refused_any = true
+                        skip
                     }
                     jet_driver_ice_record(^totality, "comptime item `{source.name}` in {sema_check_registered_module_text(programs[0], source.module_identity)}", "sema.comptime", "totality", "its check returned no complete typed value, dependency wait set or diagnostic")
                     skip
@@ -5256,9 +5250,8 @@ jet_driver_comptime_run: fn(
                 if jet_driver_comptime_literal_input(comptime_request.expression) == .Val(literal_input) {
                     value: jet_driver_comptime_read_input(request, source.source_file, literal_input) !! {
                         diagnostics.push(jet_driver_attach_program_source_location(err.diagnostic, programs[0], source.module_identity))
-                        if keep_going { skip }
-                        sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
-                        return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
+                        refused_any = true
+                        skip
                     }
                     values.push(jet_driver_comptime_item_value_in(programs[0], source, value, comptime_request.expression))
                     made_progress = true
@@ -5282,7 +5275,6 @@ jet_driver_comptime_run: fn(
                     }
                     jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, true, "a point's fallback or policy is literal data, and its value is not literal data", ^diagnostics)
                     refused_any = true
-                    stop_mark = diagnostics.len()
                     skip
                 }
                 // A binding of a point's shape whose value is not a point is
@@ -5309,7 +5301,6 @@ jet_driver_comptime_run: fn(
                         if sema_comptime_local_value_unstorable(programs[0].registration_graph.interner, [InternerDelta]{}, body_type(programs[0].registration_graph.interner, comptime_request.expression.tree, payload)) {
                             jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, true, "a module `Shared` cell's starting value is computed while building, and this one holds a value only the running program can make", ^diagnostics)
                             refused_any = true
-                            stop_mark = diagnostics.len()
                             skip
                         }
                         holder_root = Val(comptime_request.expression.root)
@@ -5324,9 +5315,8 @@ jet_driver_comptime_run: fn(
                     if folded == .Val(plain) {
                         if jet_driver_comptime_discriminant_range(programs[0], source, plain) == .Val(refusal) {
                             diagnostics.push(refusal)
-                            if keep_going { skip }
-                            sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
-                            return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
+                            refused_any = true
+                            skip
                         }
                         jet_driver_comptime_value_functions_note(^run_index.value_functions, source.key, plain)
                         values.push(jet_driver_comptime_item_value_in(programs[0], source, plain, comptime_request.expression))
@@ -5365,7 +5355,7 @@ jet_driver_comptime_run: fn(
                 if batch.entries.len() > 0 && !jet_driver_comptime_settled(source.local_value, jet_driver_has_errors_since(diagnostics, item_diagnostic_start), closure.complete, closure.waiting_dependencies) {
                     loop diagnostics.len() > item_diagnostic_start { ^_: diagnostics.pop() }
                     jet_driver_comptime_forget_functions(^checked_functions, ^run_index, checked_mark)
-                    flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
+                    flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality)!
                     batch = jet_driver_comptime_batch_new()
                     if flushed.progressed { made_progress = true }
                     if flushed.stop == .Val(stopped) {
@@ -5374,7 +5364,6 @@ jet_driver_comptime_run: fn(
                     }
                     if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                         refused_any = true
-                        stop_mark = diagnostics.len()
                     }
                     retry = true
                     skip
@@ -5407,7 +5396,6 @@ jet_driver_comptime_run: fn(
                     // errors, and it is refused with nothing more.
                     if closure_errors && closure.impurity == None && closure.waiting_dependencies.len() == 0 {
                         refused_any = true
-                        stop_mark = diagnostics.len()
                         skip
                     }
                     closure_failed: closure_errors || (!closure.complete && closure.waiting_dependencies.len() == 0)
@@ -5421,29 +5409,21 @@ jet_driver_comptime_run: fn(
                         reason: closure.impurity ?? "a function it calls does not check completely"
                         jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, true, reason, ^diagnostics)
                         refused_any = true
-                        stop_mark = diagnostics.len()
                         skip
                     }
                 }
                 if closure.waiting_dependencies.len() > 0 && jet_driver_first_blocking_error_since(diagnostics, item_diagnostic_start) == None {
                     loop diagnostics.len() > item_diagnostic_start { ^_: diagnostics.pop() }
                 }
-                if keep_going {
-                    if jet_driver_has_errors_since(diagnostics, item_diagnostic_start) {
-                        refused_any = true
-                        skip
-                    }
-                } else if jet_driver_has_errors_since(diagnostics, stop_mark) {
-                    sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
-                    return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
-                }
-                if !closure.complete && closure.waiting_dependencies.len() == 0 && keep_going {
-                    reasons: [loop row in closure.incomplete { "{jet_driver_totality_function(row)}: {row.reason}" }]
-                    diagnostics.push(jet_driver_diagnostic_at_program_site(programs[0], source.module_identity, "E0003", source.span, "keep-going: comptime item `{source.name}` has an incomplete function closure: {reasons.join("; ")}", "keep-going drops the item and runs the rest", "see the closure's other reports"))
+                if jet_driver_has_errors_since(diagnostics, item_diagnostic_start) {
                     refused_any = true
                     skip
                 }
                 if !closure.complete && closure.waiting_dependencies.len() == 0 {
+                    if refused_any || upstream_failed || jet_driver_first_blocking_error_since(diagnostics, run_start) != None {
+                        refused_any = true
+                        skip
+                    }
                     if closure.incomplete.len() == 0 {
                         jet_driver_ice_record(^totality, "comptime item `{source.name}` in {sema_check_registered_module_text(programs[0], source.module_identity)}", "sema.comptime", "totality", "its function closure is incomplete with no recorded cause")
                     }
@@ -5546,7 +5526,7 @@ jet_driver_comptime_run: fn(
                     skip
                 }
                 if batch.entries.len() > 0 {
-                    flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
+                    flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality)!
                     batch = jet_driver_comptime_batch_new()
                     if flushed.progressed { made_progress = true }
                     if flushed.stop == .Val(stopped) {
@@ -5555,12 +5535,11 @@ jet_driver_comptime_run: fn(
                     }
                     if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                         refused_any = true
-                        stop_mark = diagnostics.len()
                     }
                 }
                 ^alone: jet_driver_comptime_batch_new()
                 jet_driver_comptime_batch_add(^alone, source, comptime_request, ^closure.functions, closure.foreign.move(), false, holder_root: holder_root)
-                flushed: jet_driver_comptime_staged_flush(request, alone, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
+                flushed: jet_driver_comptime_staged_flush(request, alone, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality)!
                 if flushed.progressed { made_progress = true }
                 if flushed.stop == .Val(stopped) {
                     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
@@ -5575,7 +5554,6 @@ jet_driver_comptime_run: fn(
                 }
                 if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                     refused_any = true
-                    stop_mark = diagnostics.len()
                 }
             }
             if requeue { next_pending.push(source) }
@@ -5588,7 +5566,7 @@ jet_driver_comptime_run: fn(
         // else is left: they join it unless they wait on it.
         carried: next_pending.len() == 0 && held.len() > 0
         if batch.entries.len() > 0 && !carried && (!made_progress || next_pending.len() == 0 || jet_driver_comptime_batch_awaited(batch, wait_rows)) {
-            flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics)!
+            flushed: jet_driver_comptime_staged_flush(request, batch, ^values, checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality)!
             batch = jet_driver_comptime_batch_new()
             if flushed.progressed { made_progress = true }
             if flushed.stop == .Val(stopped) {
@@ -5597,7 +5575,6 @@ jet_driver_comptime_run: fn(
             }
             if jet_driver_module_values_refused(^environments[0], programs[0], ^comptime_scopes, available, flushed.refused, ^diagnostics) || flushed.rejected {
                 refused_any = true
-                stop_mark = diagnostics.len()
             }
         }
         // A local value still waiting once nothing else lands waits for
@@ -5663,6 +5640,8 @@ jet_driver_comptime_run: fn(
         sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
         return jet_driver_comptime_totality_stop(values, checked_functions, trace, totality)
     }
+    // The phase boundary: without keep-going a run that dropped or refused
+    // an item stops here, with its reports.
     if refused_any && !keep_going {
         sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
         return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
@@ -6023,12 +6002,21 @@ jet_driver_doc_graph_facts: fn(mode: JetDriverCompileMode, graph: SemaRegistrati
     Val(sema_name_structure_facts(value))
 }
 
-// The stop of a comptime run whose checks broke sema totality: every row in
-// one ICE report (jet_driver_comptime_run's `totality`).
+// The stop of a comptime run with compiler faults: every row in one ICE
+// report (jet_driver_comptime_run's `totality`).
 jet_driver_comptime_totality_stop: fn(values: [SemaComptimeItemValue], functions: [SemaComptimeFunctionResult], trace: JetDriverCompileTrace, totality: [JetDriverIceRow]) -> JetDriverComptimeRunResult {
     ^result: jet_driver_comptime_run_result(values, functions, trace, false, false)
-    result.internal_problem = Val("comptime checking left functions incomplete without a diagnostic: {jet_driver_ice_text(totality)}")
+    result.internal_problem = Val("the comptime run stopped on {jet_driver_ice_text(totality)}")
     result
+}
+
+// Whether the declaration pass, kept going past its errors, reported one or
+// left a module incomplete (jet_driver_comptime_run's `upstream_failed`).
+jet_driver_comptime_declared_failed: fn(modules: [SemaGraphModuleResult]) -> Bool {
+    loop declared in modules {
+        if !declared.complete || jet_driver_first_blocking_error_since(declared.diagnostics, 0) != None { return true }
+    }
+    false
 }
 
 // The result for a compile whose own failure escaped every stage: no stage
@@ -6518,7 +6506,7 @@ jet_driver_core_lowering_roots: fn(graph: SemaRegistrationGraph, tested: [U32:Bo
 // ---- Keep-going: the all-phases diagnostic mode ----
 // Every failed unit is recorded and replaced by a typed trap so every later
 // phase still runs: sema keeps a failed function as a trap of its declared
-// signature (SemaRegistrationGraph.keep_going), comptime drops a failed item,
+// signature in either mode (sema_keep_going_push_stub), comptime drops a failed item,
 // the optimizer traps every function the failing legality or lint check
 // rejects and runs again, and the emitter keeps every failure and finishes
 // the text. Each failure is one TSV row (phase, item, code, message, span),
@@ -6538,6 +6526,10 @@ JetDriverKeepGoingLog: struct {
     // still has every error recorded (#5662).
     // Rows before this index are written to the trace sink.
     streamed: Int,
+    // The compiler faults kept going past (jet_driver_keep_going_ice), one
+    // line each: once every phase has reported they are the compile's
+    // internal problem, so the command still exits 101 with every one.
+    faults: [String]{[String]{}},
 }
 
 jet_driver_keep_going_log: fn(options: JetDriverKeepGoing?) -> JetDriverKeepGoingLog {
@@ -6563,6 +6555,30 @@ jet_driver_keep_going_row: fn(kg: ^JetDriverKeepGoingLog, phase: String, item: S
     }
     ^_: name_intern(^kg.seen, body)
     kg.rows.push("{phase}\t{body}")
+}
+
+// A compiler fault (AGENTS.md I2) kept going past: one ICE row, and one line
+// of the compile's internal problem (jet_driver_keep_going_faults).
+jet_driver_keep_going_ice: fn(kg: ^JetDriverKeepGoingLog, phase: String, item: String, message: String) {
+    if !kg.enabled {
+        return
+    }
+    recorded: kg.rows.len()
+    jet_driver_keep_going_row(^kg, phase, item, "ICE", message, "-")
+    if kg.rows.len() == recorded {
+        return
+    }
+    where: if item == "-" { phase } else { "{phase} {item}" }
+    kg.faults.push("{where}: {message}")
+}
+
+// The faults kept going past as one internal problem, None without one.
+jet_driver_keep_going_faults: fn(kg: JetDriverKeepGoingLog) -> String? {
+    if kg.faults.len() == 0 {
+        return None
+    }
+    noun: if kg.faults.len() == 1 { "fault" } else { "faults" }
+    Val("{kg.faults.len()} compiler {noun} kept going past:\n  {kg.faults.join("\n  ")}")
 }
 
 // #4319: the registration graph's lookups during `phase` (`counts` less
@@ -6632,9 +6648,11 @@ jet_driver_keep_going_diagnostics: fn(kg: ^JetDriverKeepGoingLog, phase: String,
 }
 
 // Why each incomplete module is incomplete (each failed function's label and
-// cause), one row per recorded reason.
+// cause), one row per recorded reason, and each runtime stop its check
+// caught (SemaGraphModuleResult.faults) as a compiler fault.
 jet_driver_keep_going_incomplete_modules: fn(kg: ^JetDriverKeepGoingLog, phase: String, modules: [SemaGraphModuleResult]) {
     loop graph_module in modules {
+        loop fault in graph_module.faults { jet_driver_keep_going_ice(^kg, phase, graph_module.module_path, fault) }
         if graph_module.complete { skip }
         if graph_module.incomplete_reasons.len() == 0 {
             jet_driver_keep_going_row(^kg, phase, graph_module.module_path, "INCOMPLETE", "incomplete (no recorded cause)", "-")
@@ -7010,6 +7028,9 @@ jet_driver_lowering_inputs_with: fn(request: JetDriverCompileRequest, preloaded:
         jet_driver_trace_keep_going_begin(request.trace_sink)
         if compile.internal_problem == .Val(problem) {
             jet_driver_keep_going_row(^kg, "internal", "-", "ICE", problem, "-")
+        }
+        if compile.internal_problem == None {
+            compile.internal_problem = jet_driver_keep_going_faults(kg)
         }
         jet_driver_keep_going_diagnostics(^kg, "final", compile.diagnostics)
         compile.keep_going_rows = kg.rows
@@ -7392,6 +7413,9 @@ jet_driver_compile_keep_going: fn(owned_request: ^^JetDriverCompileRequest, opti
     jet_driver_trace_keep_going_begin(request.trace_sink)
     if result.internal_problem == .Val(problem) {
         jet_driver_keep_going_row(^kg, "internal", "-", "ICE", problem, "-")
+    }
+    if result.internal_problem == None {
+        result.internal_problem = jet_driver_keep_going_faults(kg)
     }
     // Reports of a stage that returned early; recorded rows are not repeated.
     jet_driver_keep_going_diagnostics(^kg, "final", result.diagnostics)
@@ -8292,7 +8316,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             return jet_driver_compile_internal_result(^load, trace, "this jet's owned-trait defaults do not parse: {jet_driver_ice_text(census)}")
         }
         loop row in census {
-            jet_driver_keep_going_row(^kg, row.pass, row.function, "ICE", "{row.rule}: {row.message}", "-")
+            jet_driver_keep_going_ice(^kg, row.pass, row.function, "{row.rule}: {row.message}")
         }
         jet_driver_keep_going_flush(^kg, request.trace_sink)
     }
@@ -8393,8 +8417,11 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     if kg.enabled {
         jet_driver_keep_going_diagnostics(^kg, "comptime", load.diagnostics)
-        if !comptime_run.complete {
-            jet_driver_keep_going_row(^kg, "comptime", "-", "INCOMPLETE", comptime_run.internal_problem ?? "comptime execution did not complete; the staged values so far are kept", "-")
+        if comptime_run.internal_problem == .Val(problem) {
+            jet_driver_keep_going_ice(^kg, "comptime", "-", problem)
+        }
+        if !comptime_run.complete && comptime_run.internal_problem == None {
+            jet_driver_keep_going_row(^kg, "comptime", "-", "INCOMPLETE", "comptime execution did not complete; the staged values so far are kept", "-")
         }
         jet_driver_keep_going_flush(^kg, request.trace_sink)
     }
@@ -8569,7 +8596,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         jet_driver_keep_going_diagnostics(^kg, "comptime.bodies", load.diagnostics)
         jet_driver_keep_going_incomplete_modules(^kg, "comptime.bodies", body_run.graph.modules)
         if body_run.internal_problem == .Val(problem) {
-            jet_driver_keep_going_row(^kg, "comptime.bodies", "-", "INCOMPLETE", problem, "-")
+            jet_driver_keep_going_ice(^kg, "comptime.bodies", "-", problem)
         }
         jet_driver_keep_going_flush(^kg, request.trace_sink)
     }
@@ -8621,8 +8648,11 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         // The final checked graph: a trap installed by validation's own
         // recheck is a row too (#5662); reasons already recorded stay one row.
         jet_driver_keep_going_incomplete_modules(^kg, "comptime.validate", validation.graph.modules)
-        if !validation.complete {
-            jet_driver_keep_going_row(^kg, "comptime.validate", "-", "INCOMPLETE", validation.internal_problem ?? "checked text evaluation did not complete", "-")
+        if validation.internal_problem == .Val(problem) {
+            jet_driver_keep_going_ice(^kg, "comptime.validate", "-", problem)
+        }
+        if !validation.complete && validation.internal_problem == None {
+            jet_driver_keep_going_row(^kg, "comptime.validate", "-", "INCOMPLETE", "checked text evaluation did not complete", "-")
         }
         jet_driver_keep_going_flush(^kg, request.trace_sink)
     }
@@ -8651,7 +8681,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     registration_graph = settled.registration.move()
     if settled.internal_problem == .Val(problem) {
         if !kg.enabled { return jet_driver_compile_internal_result(^load, trace, problem) }
-        jet_driver_keep_going_row(^kg, "comptime.settled", "-", "INCOMPLETE", problem, "-")
+        jet_driver_keep_going_ice(^kg, "comptime.settled", "-", problem)
         jet_driver_keep_going_flush(^kg, request.trace_sink)
     }
     // A Core library record this compile did not read was checked or
@@ -8669,7 +8699,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             return jet_driver_compile_internal_result(^load, trace, "this jet's Core bodies part does not read whole: {jet_driver_ice_text(census)}")
         }
         loop row in census {
-            jet_driver_keep_going_row(^kg, row.pass, row.function, "ICE", "{row.rule}: {row.message}", "-")
+            jet_driver_keep_going_ice(^kg, row.pass, row.function, "{row.rule}: {row.message}")
         }
         jet_driver_keep_going_flush(^kg, request.trace_sink)
     }
@@ -8718,7 +8748,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     jet_driver_trace_step_end(request.trace_sink, "driver.prelower.merge", merged_count)
     if merged == .Val(problem) {
         if !kg.enabled { return jet_driver_compile_internal_result(^load, trace, problem) }
-        jet_driver_keep_going_row(^kg, "comptime.validate", "-", "ICE", problem, "-")
+        jet_driver_keep_going_ice(^kg, "comptime.validate", "-", problem)
     }
     // The merge moved the staged closures out; keep the local empty.
     comptime_functions = [SemaComptimeFunctionResult]{}

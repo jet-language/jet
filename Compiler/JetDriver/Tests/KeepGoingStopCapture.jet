@@ -1,9 +1,12 @@
 // Capturing a runtime stop (E3010/E3012) at a sema worker task join turns that
-// item into an E0003 failure packet under keep-going so the rest of the check
-// continues, while without keep-going the stop fails the checking thread.
+// item into a failed result carrying the stop as a compiler fault under
+// keep-going (no user diagnostic) so the rest of the check continues, while
+// without keep-going the same capture path ends the checking thread with the
+// stop.
 use {
     jet_driver.[jet_driver_canonical_effect_module]
     jet_foundation.[
+        InternerDelta,
         Span,
         compiler_threads_failure_text,
         compiler_threads_single,
@@ -18,6 +21,7 @@ use {
     jet_sema.[
         SemaBodyClaim,
         SemaBodyJob,
+        SemaBodyJobKind,
         SemaBodyPart,
         SemaBuildFacts,
         SemaClaimedBody,
@@ -76,8 +80,9 @@ keep_going_stop_claim: fn(position: Int) -> SemaBodyClaim {
 
 // One claim checked on a fresh part; how many bodies the part holds after.
 keep_going_strict_claim: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, claim: SemaBodyClaim) -> Int {
+    type_delta: [InternerDelta]{}
     part: SemaBodyPart{scopes: sema_scope_init(module_none()), bodies: [SemaClaimedBody]{}}
-    sema_check_body_claim_checked(environment, program, memory_plan, ^part, claim, 0, sema_host_services_unavailable())
+    sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, claim, 0, sema_host_services_unavailable())
     part.bodies.len()
 }
 
@@ -118,14 +123,18 @@ keep_going_trigger_e3012: fn() -> Int {
     }
     environment: keep_going_stop_environment()
     memory_plan: sema_function_memory_plan_new()
+    type_delta: [InternerDelta]{}
     part: SemaBodyPart{scopes: sema_scope_init(module_none()), bodies: [SemaClaimedBody]{}}
-    sema_check_body_claim_checked(environment, program, memory_plan, ^part, keep_going_stop_claim(0), 0, sema_host_services_unavailable())
-    sema_check_body_claim_checked(environment, program, memory_plan, ^part, keep_going_stop_claim(1), 0, sema_host_services_unavailable())
+    sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, keep_going_stop_claim(0), 0, sema_host_services_unavailable())
+    sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, keep_going_stop_claim(1), 0, sema_host_services_unavailable())
     assert_eq(part.bodies.len(), 2)
     loop at in 0..<2 {
         assert_eq(part.bodies[at].position, at)
-        assert_eq(part.bodies[at].body.diagnostics.len(), 1)
-        assert_eq(part.bodies[at].body.diagnostics[0].code, "E0003")
+        assert_eq(part.bodies[at].body.diagnostics.len(), 0)
+        if part.bodies[at].body.checked == .Val(checked) {
+            assert(!checked.complete, "the stopped claim's result is complete")
+            assert(checked.fault != None, "the stopped claim carries no compiler fault")
+        } else { assert(false, "the stopped claim kept no failed result") }
     }
 
     strict_program: keep_going_stop_program(false) ?? {

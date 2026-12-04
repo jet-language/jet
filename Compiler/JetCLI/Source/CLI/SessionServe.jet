@@ -8,6 +8,7 @@ use {
     cli_sys: core.sys
     jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE]
     jet_environment_names.[
+        CONTROL_VARIABLES,
         ENV_JET_BUILD_THREADS,
         ENV_JET_COMPILER_IDENTITY,
         ENV_JET_ICE_SELF_TEST,
@@ -23,10 +24,12 @@ use {
     jet_pkg_model.[WorkspaceDeclarationCache]
 }
 
-// Explicit non-secret environment allowlist carried by the `invoke` envelope.
-// Ambient secrets in the owner process are never exposed to requests, and
-// client secrets absent from this list never cross the wire.
-JET_SESSION_ENV_ALLOWLIST: [String]{
+// Explicit non-secret environment allowlist carried by the `invoke` envelope:
+// these host variables, then every compiler control's variable
+// (jet_cli_session_env_allowlist). Ambient secrets in the owner process are
+// never exposed to requests, and client secrets absent from this list never
+// cross the wire.
+JET_SESSION_ENV_HOST: [String]{
     "PATH",
     "HOME",
     "TMPDIR",
@@ -40,22 +43,22 @@ JET_SESSION_ENV_ALLOWLIST: [String]{
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
-    "JET_KEEP_GOING",
-    "JET_KEEP_GOING_REPORT",
-    "JET_KEEP_GOING_SKIP",
-    "JET_TRACE",
-    "JET_TRACE_FILE",
-    "JET_TRACE_DETAIL",
-    "JET_PHASE_COUNTERS",
-    "JET_OPT_DUMP",
-    "JET_OPT_DISABLE",
-    "JET_OPT_VERIFY",
     ENV_JET_ORG_UNSAFE_POLICY,
     ENV_JET_TOOLCHAIN_ROOT,
     ENV_JET_COMPILER_IDENTITY,
     ENV_JET_BUILD_THREADS,
     ENV_JET_ICE_SELF_TEST,
     ENV_JET_RECHECK_VERIFY,
+}
+
+// The session's environment allowlist: JET_SESSION_ENV_HOST, then the
+// variable of each compiler control (CONTROL_VARIABLES, generated from the
+// control registry), so a session request carries every control a direct
+// invocation reads.
+jet_cli_session_env_allowlist: fn() -> [String] {
+    ^keys: JET_SESSION_ENV_HOST.copy()
+    loop name in CONTROL_VARIABLES { keys.push(name.copy()) }
+    keys
 }
 
 // Result of probing/attaching a client CLI invocation to a workspace session.
@@ -77,7 +80,7 @@ JetSessionProbe: enum {
 // Capture the client's allowlisted environment variables for the request envelope.
 jet_cli_session_capture_env: fn() -[Env]> [JetCLIEnvVar] {
     ^out: [JetCLIEnvVar]{}
-    loop key in JET_SESSION_ENV_ALLOWLIST {
+    loop key in jet_cli_session_env_allowlist() {
         if cli_sys.get(key) == .Val(value) {
             out.push(JetCLIEnvVar{name: key, value: value})
         }
@@ -195,7 +198,7 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
     saved_cwd: cli_files.cwd() !! "."
     saved_env: jet_cli_session_capture_env()
     // Apply request allowlisted env (clearing any allowlisted key absent from request).
-    loop key in JET_SESSION_ENV_ALLOWLIST {
+    loop key in jet_cli_session_env_allowlist() {
         if jet_cli_session_env_get(req_env, key) == {
             .Val(value) -> cli_sys.set(key, value)
             .None -> { cli_sys.unset(key).drop("clear allowlisted env key absent from request") }
@@ -228,7 +231,7 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
 
     // Always restore owner cwd and env.
     ^_: jet_cli_session_chdir(saved_cwd)
-    loop key in JET_SESSION_ENV_ALLOWLIST {
+    loop key in jet_cli_session_env_allowlist() {
         if jet_cli_session_env_get(saved_env, key) == {
             .Val(value) -> cli_sys.set(key, value)
             .None -> { cli_sys.unset(key).drop("restore owner env key") }

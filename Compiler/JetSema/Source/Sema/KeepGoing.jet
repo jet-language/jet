@@ -1,5 +1,5 @@
-// Keep-going stubs: the trapping body that stands in for a function whose
-// check failed, the references it drops or rekeys, and the cause it reports.
+// Traps: the trapping body that stands in for a function whose check failed,
+// in either mode, the references it drops or rekeys, and the cause it reports.
 use jet_foundation.[
     FnBody,
     AST_NODE_GENERATED,
@@ -15,7 +15,6 @@ use jet_foundation.[
     ast_add_expr_todo,
     ast_add_stmt_expr,
     ast_tables_over,
-    diagnostic_from_registry,
     module_text,
     symbol_is_local,
     symbol_local_keys_intern,
@@ -25,8 +24,9 @@ use jet_foundation.[
     InternerDelta,
 ]
 
-// Keep-going (SemaRegistrationGraph.keep_going): the typed trap that
-// stands in for a function whose check failed. It is `func` checked again
+// The typed trap that stands in for a function whose check failed, in
+// either mode (the module stays incomplete, so a compile without keep-going
+// still stops after the check). It is `func` checked again
 // with its body replaced by one `todo` (a Never value of the return type that
 // lowers to an unreachable stop) and its contracts dropped, so its signature,
 // owner and generic parameters are the declared ones. The trap's own reports
@@ -228,18 +228,11 @@ sema_check_registered_method_stub: fn(type_delta: ^[InternerDelta], tables: ASTT
 }
 
 // Records a runtime stop caught at a sema task join (E3010/E3012/panic) as
-// that item's failure diagnostic and incomplete result so keep-going replaces
-// it with a typed trap and the rest of the check run continues.
-sema_keep_going_stop_result: fn(span: Span, label: String, function_key: String, reason: String, diagnostics: ^[Diagnostic]) -> SemaFunctionResult {
-    diagnostics.push(
-        diagnostic_from_registry(
-            "E0003",
-            Val(span),
-            "semantic checking stopped on {label}: {reason}",
-            "the compiler hit an internal runtime stop while checking this item; keep-going captures it per item so the rest of the check continues",
-            "report this compiler stop with the item shown above",
-        ),
-    )
+// that item's incomplete result carrying the stop as its compiler fault
+// (AGENTS.md I2), so keep-going replaces it with a typed trap, the rest of
+// the check run continues, and the driver reports the fault as an internal
+// compiler error. A user diagnostic would name no user error.
+sema_keep_going_stop_result: fn(label: String, function_key: String, reason: String) -> SemaFunctionResult {
     SemaFunctionResult{
         value: None,
         complete: false,
@@ -249,6 +242,7 @@ sema_keep_going_stop_result: fn(span: Span, label: String, function_key: String,
         compute_facts: sema_compute_facts_empty(function_key),
         failure: None,
         incomplete_reasons: [String]{"runtime stop during sema: {reason}"},
+        fault: Val("{label}: runtime stop during sema: {reason}"),
     }
 }
 
@@ -256,7 +250,6 @@ sema_keep_going_stop_result: fn(span: Span, label: String, function_key: String,
 // stopped with a runtime stop (E3010/E3012/panic), so ModuleChecks installs a
 // typed trap for that item while every other item continues checking.
 sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int, claim: SemaBodyClaim, reason: String) -> SemaClaimedBody {
-    ^span: Span{start: 0, end: 0}
     ^label: "item"
     ^job_index: 0
     ^function_key: ""
@@ -266,7 +259,6 @@ sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int,
             job_index = item_index
             if item_index >= 0 && item_index < graph.modules[module_index].program.items.len() {
                 if graph.modules[module_index].program.items[item_index] == .Func(func) {
-                    span = func.span
                     label = "function `{sema_graph_name_text(graph, func.name)}`"
                     function_key = sema_check_top_level_key(module_text(graph.module_table, graph.modules[module_index].module_identity), sema_graph_name_text(graph, func.name))
                 }
@@ -275,24 +267,21 @@ sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int,
         .NominalMethod -> {
             job_index = claim.job.ordinal
             method: graph.modules[module_index].nominals[claim.job.owner].methods[claim.job.method_index]
-            span = method.declaration.span
             label = "method `{method.symbol.name}`"
             function_key = symbol_table_key(graph.symbols, method.symbol.id)
         }
         .ImplMethod -> {
             job_index = claim.job.ordinal
             method: graph.modules[module_index].impls[claim.job.owner].methods[claim.job.method_index]
-            span = method.declaration.span
             label = "method `{method.symbol.name}`"
             function_key = symbol_table_key(graph.symbols, method.symbol.id)
         }
     }
-    ^diagnostics: [Diagnostic]{}
-    failed: sema_keep_going_stop_result(span, label, function_key, reason, ^diagnostics)
+    failed: sema_keep_going_stop_result(label, function_key, reason)
     body: SemaParallelBody{
         job_index: job_index,
         checked: Val(failed.move()),
-        diagnostics: diagnostics.move(),
+        diagnostics: [Diagnostic]{},
         call_facts: [SemaCallSiteFact]{},
         comptime_requests: [SemaComptimeRequest]{},
         name_references: [SemaNameReferenceFact]{},
