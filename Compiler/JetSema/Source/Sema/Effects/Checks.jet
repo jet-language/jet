@@ -7821,12 +7821,13 @@ sema_effect_heap_visit: fn(walk: ^SemaHeapWalk, nodes: [SemaEffectNode], index: 
 }
 
 // Whether a direct call reaches each node: the others are entries, whose
-// worst-case heap and stack FnBody keeps.
+// worst-case heap FnBody keeps. An `#Export(c)` function is an entry however
+// the program calls it, as C code may call it too.
 sema_effect_called: fn(nodes: [SemaEffectNode]) -> [Bool] {
     ^called: ([loop _ in nodes { false }])
     loop node in nodes {
         loop target in node.call_targets {
-            if target < 0 { skip }
+            if target < 0 || nodes[target].is_guest_export { skip }
             called[target] = true
         }
     }
@@ -7863,7 +7864,7 @@ sema_effect_heap_bounds: fn(nodes: [SemaEffectNode], called: [Bool]) -> [String]
         if why_row >= 0 {
             texts.push("unbounded, {walk.why[why_row]} via {path.join(" -> ")}")
         } else {
-            texts.push("unbounded,  via {path.join(" -> ")}")
+            texts.push("unbounded via {path.join(" -> ")}")
         }
     }
     texts
@@ -8758,23 +8759,6 @@ sema_effect_stack_trail: fn(walk: SemaStackWalk, frames: SemaStackFrames, nodes:
     SemaStackTrail{path: steps.join(" -> "), why: why}
 }
 
-// The stack text of every node nothing calls (FnBody.stack), by node; ""
-// for the others.
-sema_effect_stack_bounds: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, nodes: [SemaEffectNode], called: [Bool]) -> [String] {
-    ^texts: [String]{}
-    loop index in 0..<nodes.len() {
-        if called[index] {
-            texts.push("")
-            skip
-        }
-        if walk.state[index] == 0 { sema_effect_stack_visit(^walk, frames, nodes, index) }
-        trail: sema_effect_stack_trail(walk, frames, nodes, index)
-        text: if walk.bytes[index] < 0 { "unbounded, {trail.why} via {trail.path}" } else { "{walk.bytes[index]} B via {trail.path}" }
-        texts.push(text)
-    }
-    texts
-}
-
 // `!Mem.Stack(above: N)` on `root` (E0921): every call path from it takes at
 // most N bytes of stack by the frame model, so none may be unbounded.
 sema_effect_check_stack: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, nodes: [SemaEffectNode], root: Int, denial: EffectRowEntry, provenance: String, diagnostics: ^[Diagnostic]) {
@@ -8792,7 +8776,26 @@ sema_effect_check_stack: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, nodes
         diagnostics.push(sema_error("E0921", span, "`{fact}` cannot be proved for {display}: {trail.why}", "no bound holds for the call path {trail.path}; a stack bound needs every value's size, every call's target, and a `#MaxDepth(n)` function on every call cycle; declaration provenance: {provenance}", "give every value a known size, every call a direct or sealed target (an executable build seals calls through function values) and every call cycle a `#MaxDepth(n)` function, or move the call outside this denial"))
         return
     }
-    diagnostics.push(sema_error("E0921", span, "{display} may take {walk.bytes[root]} bytes of stack, above the effective `{fact}` declared at {nodes[root].source_display}", "the deepest call path is {trail.path}; each frame counts {JET_FRAME_ALLOWANCE} bytes of call linkage and saved registers plus two slots for every parameter and checked value; declaration provenance: {provenance}", "raise the bound, shorten the call path, or keep large values in a heap list"))
+    chain: sema_effect_stack_chain(walk, nodes, root)
+    diagnostics.push(sema_error("E0921", span, "`{sema_effect_stack_chain_name(nodes[root])}` needs {walk.bytes[root]} B of stack (limit {limit}) via {chain}", "the effective `{fact}` is declared at {nodes[root].source_display}; the deepest call path is {trail.path}; each frame counts {JET_FRAME_ALLOWANCE} bytes of call linkage and saved registers plus two slots for every parameter and checked value; declaration provenance: {provenance}", "raise the bound, shorten the call path, or keep large values in a heap list"))
+}
+
+// The names the deepest call path from `index` runs through, by
+// SemaEffectNode.chain_name: "run -> log -> format".
+sema_effect_stack_chain: fn(walk: SemaStackWalk, nodes: [SemaEffectNode], index: Int) -> String {
+    ^names: [String]{}
+    ^seen: [Int:Bool]{}
+    ^row: index
+    loop row >= 0 && seen.get(row) == None {
+        seen[row] = true
+        names.push(sema_effect_stack_chain_name(nodes[row]))
+        row = walk.next[row]
+    }
+    names.join(" -> ")
+}
+
+sema_effect_stack_chain_name: fn(node: SemaEffectNode) -> String {
+    if node.chain_name != "" { node.chain_name.copy() } else { node.display_key.copy() }
 }
 
 sema_effect_memory_violation: fn(nodes: [SemaEffectNode], root: Int, denial: EffectRowEntry, fact: String, bounded: Bool, finding: SemaMemoryFinding) -> Diagnostic {
@@ -9585,21 +9588,9 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     sema_effect_check_module_passes_parallel(type_table, ^type_delta, modules, inputs, source_indices, solved, calls, nodes, threads, ^diagnostics)!
     // All source reads are finished: stamp the solved rows in place, the
     // frame bound of each function a stack denial reaches, and each uncalled
-    // function's heap and stack bounds.
+    // function's heap bound.
     sema_effect_trace_step(trace_sink, "sema.effects.passes", "sema.effects.stamp")
-    called: sema_effect_called(nodes)
-    ^heaps: [String]{}
-    ^stacks: [String]{}
-    if compiler_threads_admit(threads, 2, nodes.len(), SEMA_EFFECT_LOOKUPS_PER_THREAD, 0, 0) > 1 {
-        sema_effect_bounds: #Task(.Group) {
-            heaps_task: #Task sema_effect_heap_bounds(nodes, called)
-            stacks = sema_effect_stack_bounds(^stack, frames, nodes, called)
-            heaps = compiler_threads_joined(heaps_task)
-        }
-    } else {
-        heaps = sema_effect_heap_bounds(nodes, called)
-        stacks = sema_effect_stack_bounds(^stack, frames, nodes, called)
-    }
+    heaps: sema_effect_heap_bounds(nodes, sema_effect_called(nodes))
     ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, threads)!
     stamps.reverse()
     loop {
@@ -9615,9 +9606,6 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         }
         if heaps[node_index] != "" {
             modules[target].functions[function_index].heap = heaps[node_index].copy()
-        }
-        if stacks[node_index] != "" {
-            modules[target].functions[function_index].stack = stacks[node_index].copy()
         }
         modules[target].functions[function_index].frame_bound = frame_bound
     }

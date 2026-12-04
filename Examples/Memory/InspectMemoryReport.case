@@ -1,26 +1,26 @@
-# `jet inspect memory` gives the program's entry its worst-case stack, from
-# the selected code's frame sizes along the deepest call path, then the bound
-# sema proved for `run`'s `!Mem.Stack(above: 65536)` along run -> on_tick ->
-# smooth -> scale, and its heap: two calls of `on_tick` each reserve one
+# `jet inspect memory` prints one row per entry point, `run` and the export
+# `on_frame`: its worst-case stack, from the selected code's frame sizes along
+# the deepest call path, and its heap. Two calls of `on_tick` each reserve one
 # 64-byte arena, so every call path from `run` reserves at most 128 B, the
-# bound `run` declares. JSON carries the same facts. Then the program runs on
-# the selected tier.
+# bound `run` declares. `on_frame` calls through a function value, which the
+# executable seals to the functions it takes as values, so its stack has a
+# bound too; the note under the table says why its heap has none. JSON
+# carries the same facts in exact bytes. Then the program runs on the
+# selected tier.
 env: NO_COLOR=1
 step: jet inspect memory -O0 InspectMemoryReport.jet
 exit: 0
-stdout: ~ "Entry run" # the program entry
-stdout: ~ "  Stack: " # the selected code's frames
-stdout: ~ " B via run -> on_tick" # along the deepest call path
-stdout: ~ "Stack bound: " # sema's proof of the stack denial
-stdout: ~ ".run (" # each frame of the path with its bytes
-stdout: ~ ".on_tick (" # in call order
-stdout: ~ ".smooth (" # through the helper
-stdout: ~ ".scale (" # to the deepest call
-stdout: ~ "Heap: 128 B" # two 64-byte arenas
-stdout: !~ "unbounded" # every bound holds
+stdout: ~ "run       stack " # the program entry's row
+stdout: ~ "  heap 128 B" # two 64-byte arenas
+stdout: ~ "on_frame  stack " # the export's row
+stdout: ~ "on_frame: heap unbounded, " # why the export's heap has no bound
+stdout: !~ "stack unbounded" # the call through a function value is sealed
+stdout: !~ "Stack bound" # one stack number per entry
 step: jet inspect memory -O0 InspectMemoryReport.jet --json
 exit: 0
 json: stdout doc $.entries[0].name = "run"
 json: stdout doc $.entries[0].unbounded = "" # the selected code's stack has a bound
-json: stdout doc $.entries[0].heap = "128 B"
+json: stdout doc $.entries[0].heap_bytes = 128
+json: stdout doc $.entries[1].name = "on_frame"
+json: stdout doc $.entries[1].unbounded = "" # sealed through the function value
 step: built

@@ -1,25 +1,31 @@
 # `jet inspect memory` gives the program's entry its worst-case heap, by the
 # proof `!Mem.Alloc(above: N)` checks. The heap is the arena bytes every call
-# path from the entry may reserve, or, when no bound holds, why not and the
-# call path to the reason. One 8-byte arena reserved once gives 8 B. A body
-# that reaches no allocation gives 0 B. A list literal allocates storage that
-# no byte bound can count, so its entry is unbounded via run -> count. JSON
-# carries the same text in the entry's `heap` field.
+# path from the entry may reserve; when no bound holds, the note under the
+# table says why and gives the call path to the reason. One 8-byte arena
+# reserved once gives 8 B. A body that reaches no allocation gives 0 B. A list
+# literal allocates storage that no byte bound can count, so its entry is
+# unbounded via run -> count. JSON carries the exact bytes in the entry's
+# `heap_bytes` field.
 fixture: InspectMemoryReportsWorstCaseHeapPerEntry.fixture
 env: NO_COLOR=1
 step arena: jet inspect memory -O0 arena.jet
 exit: 0
-stdout: ~ "Entry run" # the program entry
-stdout: ~ "Heap: 8 B" # one 8-byte arena, reserved once
+stdout: ~ "run  stack " # the program entry's row
+stdout: ~ "  heap 8 B" # one 8-byte arena, reserved once
 step none: jet inspect memory -O0 none.jet
 exit: 0
-stdout: ~ "Heap: 0 B" # nothing run reaches allocates
+stdout: ~ "  heap 0 B" # nothing run reaches allocates
 step list: jet inspect memory -O0 list.jet
 exit: 0
-stdout: ~ "Heap: unbounded, list construction allocates backing storage at list.jet via " # the list literal's storage has no proven size
+stdout: ~ "  heap unbounded" # the row
+stdout: ~ "run: heap unbounded, list construction allocates backing storage at list.jet via " # the list literal's storage has no proven size
 stdout: ~ ".run -> " # the path starts at the entry
 stdout: ~ ".count" # and ends at the allocating function
 step json: jet inspect memory -O0 arena.jet --json
 exit: 0
 json: stdout doc $.entries[0].name = "run"
-json: stdout doc $.entries[0].heap = "8 B"
+json: stdout doc $.entries[0].heap_bytes = 8
+json: stdout doc $.entries[0].heap_unbounded = null
+step listjson: jet inspect memory -O0 list.jet --json
+exit: 0
+json: stdout doc $.entries[0].heap_bytes = null

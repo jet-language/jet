@@ -1,37 +1,42 @@
-// `jet inspect memory`: the worst-case stack of each entry point of the
-// program `jet build` would write (jet_cli_native_program, at the level and
-// with the inlining of the job's profile and build option flags), from the
-// x86-64 selection's per-function stack and the call graph (JetIR
-// X64Stack.jet). A recursive chain or a call through a function value has no
-// bound and says which; the runtime's own frames are not counted, and each
-// entry names the runtime symbols it reaches. Beside each entry's stack
-// stands the bound sema proved for it (FnBody.stack), by the frame model
-// `!Mem.Stack(above: N)` checks, which selection holds every frame to, and
-// its worst-case heap (FnBody.heap): the arena bytes every call path from it
-// may reserve, by the proof `!Mem.Alloc(above: N)` checks, or why no bound
-// holds.
+// `jet inspect memory`: one row per entry point of the program `jet build`
+// would write (jet_cli_native_program, at the level and with the inlining of
+// the job's profile and build option flags): the program's entry and the
+// roots the build keeps, its `#Export(c)` functions among them. The stack
+// is the x86-64 selection's per-function stack added up along the call
+// graph (JetIR X64Stack.jet), where a call through a function value runs any
+// function the program takes as a value; the heap is the arena bytes every
+// call path from the entry may reserve (FnBody.heap), by the proof
+// `!Mem.Alloc(above: N)` checks. Bytes print as B below 1024, then as KB
+// with one decimal. An unbounded stack or heap names why below the table:
+// recursion, a call through a function value the program cannot seal, or
+// what the heap proof could not bound. JSON carries exact bytes, each
+// stack's call path, and the runtime symbols whose frames it leaves out.
 use {
     jet_driver.[JetDriverCompileMode, JetDriverIceRow, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, jet_driver_entry_root_path, jet_driver_ice_record, jet_driver_present_diagnostics]
     jet_foundation.[CompilerThreads, FnBody, build_options_stock]
     jet_ir.[IRX64StackBound, ir_entry_wrapped_key, ir_x64_compile_module, ir_x64_stack_bounds]
 }
 
-// What sema proved of function `key` when no function calls it: its stack
-// bound and its heap bound ("": none).
+// The heap bound sema proved for function `key`, which no function calls:
+// `bytes`, or -1 and `why` ("unbounded, <why> via <path>").
 JetCLIMemorySema: struct {
     key: String,
-    stack: String,
-    heap: String,
+    bytes: Int,
+    why: String,
 }
 
-// The bounds sema stamped on the functions no function calls (FnBody.stack,
-// FnBody.heap).
+// The heap bounds sema stamped on the functions no function calls
+// (FnBody.heap: "N B" or "unbounded, <why> via <path>").
 jet_cli_memory_sema: fn(functions: [FnBody]) -> [JetCLIMemorySema] {
     ^rows: [JetCLIMemorySema]{}
     loop function in functions {
-        if function.stack != "" || function.heap != "" {
-            rows.push(JetCLIMemorySema{key: function.key.copy(), stack: function.stack.copy(), heap: function.heap.copy()})
+        if function.heap == "" { skip }
+        if function.heap.starts_with("unbounded") {
+            rows.push(JetCLIMemorySema{key: function.key.copy(), bytes: -1, why: function.heap.copy()})
+            skip
         }
+        bytes: Int.parse(function.heap.remove_suffix(" B")) !! -1
+        rows.push(JetCLIMemorySema{key: function.key.copy(), bytes: bytes, why: if bytes < 0 { function.heap.copy() } else { "" }})
     }
     rows
 }
@@ -50,50 +55,58 @@ jet_cli_memory_entry_key: fn(key: String) -> String {
     ir_entry_wrapped_key(key) ?? key.copy()
 }
 
-// One entry's stack line: its bytes and deepest chain, or why it has none.
-jet_cli_memory_stack_text: fn(bound: IRX64StackBound) -> String {
+// `bytes` as the report prints them: "212 B" below 1024, else KB with one
+// decimal, rounded ("1.4 KB").
+jet_cli_memory_size: fn(bytes: Int) -> String {
+    if bytes < 1024 { return "{bytes} B" }
+    tenths: (bytes * 10 + 512) /% 1024
+    "{tenths /% 10}.{tenths % 10} KB"
+}
+
+// Why one entry's stack has no bound, with its call path.
+jet_cli_memory_stack_why: fn(bound: IRX64StackBound) -> String {
     chain: bound.path.join(" -> ")
-    if bound.open == "recursion" {
-        return "Stack: unbounded, recursion via {chain} (add #MaxDepth(n))"
-    }
-    if bound.open == "dynamic" {
-        return "Stack: unbounded, a call through a function value via {chain} (seal its targets)"
-    }
-    "Stack: {bound.bytes} B via {chain}"
+    if bound.open == "recursion" { return "recursion via {chain} (add #MaxDepth(n))" }
+    "a call through a function value the program cannot seal via {chain}"
 }
 
 // The report of each entry's `bounds` row, `keys` its function's key.
 jet_cli_memory_report: fn(bounds: [IRX64StackBound], keys: [String], sema: [JetCLIMemorySema], scope: String, file: String, profile: String, level: Int, json: Bool) -> String {
+    rows: [loop key in keys { jet_cli_memory_sema_row(sema, key) }]
     if !json {
-        ^text: "Memory: scope={scope} source={file} profile={profile} level=O{level}\n"
+        stacks: [loop bound in bounds { if bound.bytes >= 0 { "stack {jet_cli_memory_size(bound.bytes)}" } else { "stack unbounded" } }]
+        ^name_width: 0
+        ^stack_width: 0
         loop (index, bound) in bounds {
-            name: bound.path[0]
-            text = "{text}Entry {name}\n  {jet_cli_memory_stack_text(bound)}\n"
-            row: jet_cli_memory_sema_row(sema, keys[index])
-            if row >= 0 && sema[row].stack != "" {
-                text = "{text}  Stack bound: {sema[row].stack}\n"
-            }
-            if row >= 0 && sema[row].heap != "" { text = "{text}  Heap: {sema[row].heap}\n" }
-            if bound.runtime.len() > 0 {
-                text = "{text}  Runtime frames not counted: {bound.runtime.join(", ")}\n"
-            }
+            if bound.name.len() > name_width { name_width = bound.name.len() }
+            if stacks[index].len() > stack_width { stack_width = stacks[index].len() }
         }
-        return text
+        ^text: "Memory: scope={scope} source={file} profile={profile} level=O{level}\n"
+        ^notes: ""
+        loop (index, bound) in bounds {
+            row: rows[index]
+            heap: if row < 0 { "" } else if sema[row].bytes >= 0 { "heap {jet_cli_memory_size(sema[row].bytes)}" } else { "heap unbounded" }
+            line: if heap == "" { "{jet_cli_pad(bound.name, name_width)}  {stacks[index]}" } else { "{jet_cli_pad(bound.name, name_width)}  {jet_cli_pad(stacks[index], stack_width)}  {heap}" }
+            text = "{text}{line}\n"
+            if bound.bytes < 0 { notes = "{notes}{bound.name}: stack unbounded, {jet_cli_memory_stack_why(bound)}\n" }
+            if row >= 0 && sema[row].bytes < 0 { notes = "{notes}{bound.name}: heap {sema[row].why}\n" }
+        }
+        return "{text}{notes}"
     }
     ^entries: [JetCLIStatusValue]{}
     loop (index, bound) in bounds {
-        row: jet_cli_memory_sema_row(sema, keys[index])
-        stack: if row >= 0 && sema[row].stack != "" { jet_cli_status_text(sema[row].stack) } else { JetCLIStatusValue.Null }
-        heap: if row >= 0 && sema[row].heap != "" { jet_cli_status_text(sema[row].heap) } else { JetCLIStatusValue.Null }
+        row: rows[index]
+        heap_bytes: if row >= 0 && sema[row].bytes >= 0 { jet_cli_status_int(sema[row].bytes) } else { JetCLIStatusValue.Null }
+        heap_why: if row >= 0 && sema[row].bytes < 0 { jet_cli_status_text(sema[row].why) } else { JetCLIStatusValue.Null }
         entries.push(
             jet_cli_status_object(
                 [
-                    jet_cli_status_field("name", jet_cli_status_text(bound.path[0])),
+                    jet_cli_status_field("name", jet_cli_status_text(bound.name)),
                     jet_cli_status_field("stack_bytes", if bound.bytes >= 0 { jet_cli_status_int(bound.bytes) } else { JetCLIStatusValue.Null }),
                     jet_cli_status_field("unbounded", jet_cli_status_text(bound.open)),
                     jet_cli_status_field("path", jet_cli_status_texts(bound.path)),
-                    jet_cli_status_field("stack_bound", stack),
-                    jet_cli_status_field("heap", heap),
+                    jet_cli_status_field("heap_bytes", heap_bytes),
+                    jet_cli_status_field("heap_unbounded", heap_why),
                     jet_cli_status_field("runtime_not_counted", jet_cli_status_texts(bound.runtime)),
                 ],
             ),

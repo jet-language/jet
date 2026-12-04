@@ -3637,13 +3637,19 @@ bound for that function, with the bounds of the bodies inlined into it added;
 a frame over it is a compiler fault, an ICE (exit 101). Frames no stack denial
 reaches are not checked.
 
-`jet inspect memory <file>` reports each entry point of a native x86-64
-program: its worst-case stack, the frames the selected code lays out added
-along the deepest call path (a call cycle with no `#MaxDepth(n)` function, or a
-call through a value, leaves this line unbounded); the bound sema proves for
-the entry by the frame model above; and its heap, the arena bytes every call
-path from it may reserve together by the `!Mem.Alloc(above: N)` proof, or why
-no bound holds and the call path to the reason. `--json` carries the same facts.
+`jet inspect memory <file>` prints one row per entry point of a native x86-64
+executable, `name  stack N  heap N`: the program's entry and each `#Export(c)`
+function, which an executable exports as a native library does. The stack is
+the frames the selected code lays out added along the deepest call path; a
+call through a function or trait value counts as a call of every function the
+executable takes as a value. The heap is the arena bytes every call path from
+the entry may reserve together by the `!Mem.Alloc(above: N)` proof. Sizes
+print in B below 1024, then in KB with one decimal. A call cycle with no
+`#MaxDepth(n)` function, a call through a value from outside the program, or a
+heap no proof bounds leaves that cell unbounded, and a note under the table
+says why, with the call path. `--json` carries exact bytes, each stack's call
+path and the runtime symbols whose frames it leaves out. Only x86-64 has frame
+sizes: `--target` naming another machine is refused.
 
 `#MaxDepth(n)` on a function or method bounds its recursion: at most n calls of
 it are live at once on one thread, the first call included. Call n + 1 stops with the stack overflow report, E3012,
