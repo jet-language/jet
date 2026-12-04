@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1794,
+  "total": 1800,
   "counts": {
     "Compiler": 879,
     "Core": 190,
     "Docs": 10,
     "Examples": 49,
     "Jetpack": 7,
-    "Tests": 631,
+    "Tests": 637,
     "Tools": 28
   },
   "regions": [
@@ -7494,21 +7494,21 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 419,
+      "line": 431,
       "column": 5,
       "reason": "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length"
     },
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 525,
+      "line": 537,
       "column": 1,
       "reason": "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status"
     },
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 1460,
+      "line": 1472,
       "column": 5,
       "reason": "test raw command"
     },
@@ -8641,6 +8641,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/Crypto/CryptoEnvelopeContract.fixture/expert_gated.jet",
+      "line": 30,
+      "column": 5,
+      "reason": "crypto expert: fixed published test vector, never reused for real data"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/Crypto/SecretWipedOnCloseAndCrash.fixture/verify_dump.jet",
       "line": 60,
       "column": 5,
@@ -9670,7 +9677,28 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/UnsafeAndRuntime/ASentryFaultNamesTheAccessAndTheRange.fixture/steps.jet",
+      "file": "Tests/Cases/Unsafe/AddressOfSharedListElement.fixture/guarded.jet",
+      "line": 10,
+      "column": 5,
+      "reason": "the address names an element of the list the live guard holds"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Unsafe/RawAddressOfPlaceForms.fixture/main.jet",
+      "line": 17,
+      "column": 5,
+      "reason": "each pointer names a live element or field of a local in this frame"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Unsafe/RawAddressOfPlaceTemporary.fixture/pointer.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "the pointer would name the call's result"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Unsafe/RawFaultPointsAtAccess.fixture/steps.jet",
       "line": 5,
       "column": 5,
       "reason": "the second read steps one Int past the tuple, so the sentry stops it there"
@@ -12050,6 +12078,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/UI/UnsafeAndRuntime/raw_address_of_a_temporary_is_refused.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "the pointer would name the call's result"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/UI/UnsafeEffectBudget/unsafedep/unsafedep.jet",
       "line": 3,
       "column": 5,
@@ -12463,6 +12498,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/UI/prohibited_effect_denial_only_row.jet",
+      "line": 15,
+      "column": 5,
+      "reason": "an empty gate is still a gate"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/UI/raw_ptr_field_and_add_require_unsafe.jet",
       "line": 20,
       "column": 5,
@@ -12817,9 +12859,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Docs | 10 |
 | Examples | 49 |
 | Jetpack | 7 |
-| Tests | 631 |
+| Tests | 637 |
 | Tools | 28 |
-| **total** | **1794** |
+| **total** | **1800** |
 
 ### Regions
 
@@ -13860,9 +13902,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Net/SSL/TLS.jet | 4658:5 | "test keys and nonces, each used for this run only" |
 | Core | Core/Net/SSL/TLS.jet | 4758:5 | "constant-time audit: Argon2id with deterministic salt and derived key length checks" |
 | Core | Core/Net/Tests/URLGrammar.jet | 17:5 | "dsl hook unit test" |
-| Core | Core/Process/Process.jet | 419:5 | "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length" |
-| Core | Core/Process/Process.jet | 525:1 | "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status" |
-| Core | Core/Process/Process.jet | 1460:5 | "test raw command" |
+| Core | Core/Process/Process.jet | 431:5 | "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length" |
+| Core | Core/Process/Process.jet | 537:1 | "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status" |
+| Core | Core/Process/Process.jet | 1472:5 | "test raw command" |
 | Core | Core/Sys/Sys.jet | 1055:1 | "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it" |
 | Core | Core/Sys/Sys.jet | 1259:1 | "posix set_scheduling: the caller owns the CPU share of the process it changes" |
 | Core | Core/Sys/Sys.jet | 1391:1 | "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads" |
@@ -14024,6 +14066,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/CoreLibPartsSystem/PosixProcessCallsReadTheirOwnSlots.fixture/main.jet | 13:5 | "fork a child that leads its own session, and reap it" |
 | Tests | Tests/Cases/Cross/WebBuildRefusesInlineCBeforeCodegen.fixture/main.jet | 1:1 | "the scalar ABI contract matches the C definition" |
 | Tests | Tests/Cases/Cross/WebBuildRefusesInlineCBeforeCodegen.fixture/main.jet | 7:5 | "call the audited inline C contract" |
+| Tests | Tests/Cases/Crypto/CryptoEnvelopeContract.fixture/expert_gated.jet | 30:5 | "crypto expert: fixed published test vector, never reused for real data" |
 | Tests | Tests/Cases/Crypto/SecretWipedOnCloseAndCrash.fixture/verify_dump.jet | 60:5 | "test verifies recomputed shared secret bytes are absent from the crash dump" |
 | Tests | Tests/Cases/Custom/Fixtures/FromAddrSentryIsTierParity/fixture.jet | 5:5 | "value is live on this stack frame and the pointer never escapes" |
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_alignment/unsafe_sentries_alignment.jet | 5:5 | "the tuple storage is live but this raw Int is misaligned" |
@@ -14171,7 +14214,10 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Taint/OriginFactsClearThroughScrubGate.fixture/main.jet | 8:5 | "audited raw SQL after scrub" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineRejectsDirectMMIOOutsideRegion/main.jet | 4:5 | "this address is intentionally outside the board MMIO region" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineValidatesDirectMMIOAccesses/main.jet | 4:5 | "timer register is mapped by board.sensor_v1" |
-| Tests | Tests/Cases/UnsafeAndRuntime/ASentryFaultNamesTheAccessAndTheRange.fixture/steps.jet | 5:5 | "the second read steps one Int past the tuple, so the sentry stops it there" |
+| Tests | Tests/Cases/Unsafe/AddressOfSharedListElement.fixture/guarded.jet | 10:5 | "the address names an element of the list the live guard holds" |
+| Tests | Tests/Cases/Unsafe/RawAddressOfPlaceForms.fixture/main.jet | 17:5 | "each pointer names a live element or field of a local in this frame" |
+| Tests | Tests/Cases/Unsafe/RawAddressOfPlaceTemporary.fixture/pointer.jet | 6:5 | "the pointer would name the call's result" |
+| Tests | Tests/Cases/Unsafe/RawFaultPointsAtAccess.fixture/steps.jet | 5:5 | "the second read steps one Int past the tuple, so the sentry stops it there" |
 | Tests | Tests/Cases/UnsafeAndRuntime/AnOptionalRawPointerIsNoneWhenNull.fixture/main.jet | 12:5 | "each pointer names the live local cell, or is null and never read" |
 | Tests | Tests/Cases/UnsafeAndRuntime/DerefPlaceLendsThePointeeToAWriteParameter.fixture/main.jet | 13:5 | "c lives in place until `run` returns" |
 | Tests | Tests/Cases/UnsafeAndRuntime/DerefPlaceReceivesATraitSelfMethodThroughAPointer.fixture/main.jet | 21:5 | "address is the address of a live A that outlives this call" |
@@ -14511,6 +14557,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet | 6:5 | "audit" |
 | Tests | Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet | 7:5 | "audit" |
 | Tests | Tests/UI/UnsafeAndRuntime/VolatileWriteEmitIsByteExact/run.jet | 3:1 | "UART TX register is mapped by the target machine" |
+| Tests | Tests/UI/UnsafeAndRuntime/raw_address_of_a_temporary_is_refused.jet | 6:5 | "the pointer would name the call's result" |
 | Tests | Tests/UI/UnsafeEffectBudget/unsafedep/unsafedep.jet | 3:5 | "audited peek" |
 | Tests | Tests/UI/UnsafeForbidden/run.jet | 2:5 | "not allowed" |
 | Tests | Tests/UI/UnsafeForbiddenByOrganizationPolicy/run.jet | 5:5 | "the organization policy forbids this escape" |
@@ -14570,6 +14617,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/lowlevel_volatile_write_wrong_value.jet | 6:5 | "slot is live and pointer never escapes" |
 | Tests | Tests/UI/meta_ladder_add_never_authorizes_unsafe.jet | 7:13 | "generated" |
 | Tests | Tests/UI/module_write_from_fn_is_e0111.jet | 13:5 | "this program starts no task, so nothing else writes `raw`" |
+| Tests | Tests/UI/prohibited_effect_denial_only_row.jet | 15:5 | "an empty gate is still a gate" |
 | Tests | Tests/UI/raw_ptr_field_and_add_require_unsafe.jet | 20:5 | "stack local h is live" |
 | Tests | Tests/UI/runtime_r0801.jet | 8:5 | "external address must be a live allocation" |
 | Tests | Tests/UI/runtime_r0801_misaligned_without_storage.jet | 7:5 | "a fixed odd address stands for a pointer with no storage" |

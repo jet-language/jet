@@ -42,6 +42,8 @@ SemaGenericCrossing: struct {
 // One settled type argument of a generic call, with what it meets crossing:
 // given away, kept by its owner, and at a boundary that refuses every
 // function value. `reaches` are the caller's own type parameters it holds.
+// `holds_resource` answers the callee's copy and move sites
+// (GenericDuties.jet).
 SemaGenericCallArgument: struct {
     param: String,
     ty: TypeID,
@@ -49,6 +51,7 @@ SemaGenericCallArgument: struct {
     kept: SemaSendabilityProblem?,
     strict: SemaSendabilityProblem?,
     cloneable: Bool,
+    holds_resource: Bool,
     reaches: [SemaCrossingGenericReach],
 }
 
@@ -105,9 +108,10 @@ sema_generic_call_note: fn(type_delta: ^[InternerDelta], callee: String, name: S
         kept: sema_ownership_crossing_body_problem(type_delta, binding.ty, SemaSendCrossing.TaskCapture, false, environment, program, ^context)
         strict: sema_ownership_crossing_body_problem(type_delta, binding.ty, SemaSendCrossing.ParallelWorker, true, environment, program, ^context)
         reaches: sema_ownership_crossing_generic_reach(type_delta, binding.ty, SemaSendCrossing.TaskCapture, environment, program, context)
-        if given == None && kept == None && strict == None && reaches.len() == 0 { skip }
-        cloneable: sema_copy_classify(^type_delta, binding.ty, SemaCopyIntent.Clone, environment, program, context.generic_params, false).cloneable
-        SemaGenericCallArgument{param: binding.name.copy(), ty: binding.ty.copy(), given: given, kept: kept, strict: strict, cloneable: cloneable, reaches: reaches}
+        facts: sema_copy_classify(^type_delta, binding.ty, SemaCopyIntent.Clone, environment, program, context.generic_params, false)
+        holds_resource: facts.complete && facts.holds_resource
+        if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource { skip }
+        SemaGenericCallArgument{param: binding.name.copy(), ty: binding.ty.copy(), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches}
     }]
     if arguments.len() == 0 {
         return

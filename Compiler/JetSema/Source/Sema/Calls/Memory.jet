@@ -76,7 +76,35 @@ sema_call_memory_address_of: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         return None
     }
     value: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return None
+    if !sema_raw_address_place(value) {
+        check.diagnostics.push(sema_raw_address_not_on_place(value.span, "`mem.address_of`"))
+        return None
+    }
     sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.RawAddressOf{place: TPlace.Expr{value: value}}, span), expected, environment, program, ^check.diagnostics)
+}
+
+// Whether `value` has storage that outlives the expression reading it, so
+// a raw address of it (`*x`, `mem.address_of`) points at live storage: a
+// variable, a field, element or tuple item of one, a pointee `p.*`, a named
+// guard's value or a pool slot. A call result, literal or other computed
+// value is a temporary that ends with its expression.
+sema_raw_address_place: fn(value: TExpr) -> Bool {
+    if value.kind == .Local(_) || value.kind == .Deref(_) || value.kind == .PoolSlot(_, _, _, _, _, _) { return true }
+    if value.kind == .Field(receiver, _) { return sema_raw_address_place(receiver) }
+    if value.kind == .SharedGuardValue(guard) { return sema_raw_address_place(guard) }
+    if value.kind == .Borrow(place, _) { return sema_raw_address_place(place) }
+    if value.kind == .Index(base, _, kind, _, _, _) {
+        return (kind == .List || kind == .FixedListProof || kind == .Map || kind == .MapOr) && sema_raw_address_place(base)
+    }
+    if value.kind == .HostCall(call) {
+        if call == .TupleIndex(base, _) { return sema_raw_address_place(base) }
+    }
+    false
+}
+
+// E0235 at `span`: `operation` takes a raw address of a temporary.
+sema_raw_address_not_on_place: fn(span: Span, operation: String) -> Diagnostic {
+    sema_error("E0235", span, "{operation} needs a place, not a temporary value", "a temporary ends with the expression that made it, so its address would point at storage already gone; only a name followed by fields or indexes, a named guard's value, or a pointee `p.*` has storage that outlives it", "bind the value to a name first, then take the address of that name")
 }
 
 // `mem.pin(place) -> Pin<T>` borrows the place in a write window

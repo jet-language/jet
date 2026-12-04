@@ -1,0 +1,156 @@
+// Generic code copies or takes a value of a type parameter out of a place
+// without knowing whether the type holds a resource. A non-generic body
+// that copies a resource out of a place it reads is E0211, and one that
+// takes it out of an owned place without `.move()` is E0209
+// (CopySites.jet). A generic body records each such site whose type holds
+// no resource only because a type parameter stands in for it; after every
+// body is checked, a generic caller that passes its own type parameter on
+// inherits the callee's sites, and a call whose type argument holds a
+// resource is that error at the call. So no instantiation closes one
+// resource twice or moves it out of a place without the move written.
+use jet_foundation.[
+    Diagnostic,
+    NameTable,
+    name_index,
+    name_intern,
+    name_table_sized,
+    TypeID,
+    Interner,
+    InternerDelta,
+    type_name,
+    types_syntax,
+]
+
+// A site in one function where a value of its type parameter `param`
+// leaves `place` (`b.item`): taken out of an owned place without `.move()`
+// (`moved`, E0209), or copied out of a place it only reads (E0211).
+// `owner` is the function the site is in.
+SemaGenericDuty: struct {
+    param: String,
+    place: String,
+    owner: String,
+    moved: Bool,
+}
+
+sema_generic_duty_same: fn(left: SemaGenericDuty, right: SemaGenericDuty) -> Bool {
+    left.param == right.param && left.place == right.place && left.owner == right.owner && left.moved == right.moved
+}
+
+// Adds `duty` unless `duties` holds it; true when it was new.
+sema_generic_duty_add: fn(duties: ^[SemaGenericDuty], duty: ^^SemaGenericDuty) -> Bool {
+    loop existing in duties {
+        if sema_generic_duty_same(existing, duty) { return false }
+    }
+    duties.push(duty)
+    true
+}
+
+// A site in a generic body where a value of type `ty` leaves `place`, a
+// name or field chain (`moved`: taken without `.move()`; else copied out of
+// a read place), and `ty` holds no resource only for want of its type
+// parameters.
+sema_generic_duty_note: fn(type_delta: [InternerDelta], ty: TypeID, place: String, moved: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
+    if context.generic_params.len() == 0 || place == "" {
+        return
+    }
+    reaches: sema_ownership_crossing_generic_reach(type_delta, ty, SemaSendCrossing.TaskCapture, environment, program, context)
+    loop reach in reaches.move() {
+        ^_: sema_generic_duty_add(^context.generic_duties, SemaGenericDuty{param: reach.param, place: place.copy(), owner: context.function_name.copy(), moved: moved})
+    }
+}
+
+sema_generic_duty_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], call: SemaGenericCall, argument: SemaGenericCallArgument, duty: SemaGenericDuty) -> Diagnostic {
+    shown: type_name(types_syntax(type_table, type_delta, argument.ty))
+    site: if duty.owner == "" || duty.owner == call.name { "" } else { " in `{duty.owner}`" }
+    if duty.moved {
+        return sema_error(
+            "E0209",
+            call.span,
+            "implicit move of `{duty.place}`{site}: `{call.name}` is called here with `{argument.param}` as `{shown}`, which holds a resource",
+            "a value holding a resource has one cleanup owner, so it moves only where `.move()` writes the move; generic code is checked against each type it is called with",
+            "write the move `{duty.place}.move()`{site}, or call `{call.name}` with a type that holds no resource",
+        )
+    }
+    sema_error(
+        "E0211",
+        call.span,
+        "`{call.name}` copies `{duty.place}`{site} out of the place it reads, and here `{argument.param}` is `{shown}`, which can't be copied",
+        "`{shown}` holds a resource, which has one cleanup owner, so the copy and the place would both close it; generic code is checked against each type it is called with",
+        "take the owner with `^^` and move `{duty.place}.move()`{site} out, or call `{call.name}` with a type that holds no resource",
+    )
+}
+
+// The duties of every checked function, keyed by function, with each
+// generic caller's inherited ones, then one report per call argument that
+// holds a resource where its callee has a duty on it.
+sema_generic_duties_validate: fn(type_table: Interner, type_delta: [InternerDelta], modules: [SemaGraphModuleResult]) -> [SemaGenericCrossingReport] {
+    ^reports: [SemaGenericCrossingReport]{}
+    ^keys: name_table_sized(64)
+    ^duties: [[SemaGenericDuty]]{[SemaGenericDuty]{}}
+    ^has_calls: false
+    loop module_row in modules {
+        loop facts in module_row.compute_facts {
+            if facts.generic_calls.len() > 0 { has_calls = true }
+            if facts.generic_duties.len() == 0 { skip }
+            id: sema_generic_duties_slot(^keys, ^duties, facts.function_key)
+            loop duty in facts.generic_duties {
+                ^_: sema_generic_duty_add(^duties[id], duty.copy())
+            }
+        }
+    }
+    if !has_calls || duties.len() == 1 { return reports }
+    // A generic caller inherits each duty it passes one of its own type
+    // parameters to, until no duty is new.
+    ^changed: true
+    loop changed {
+        changed = false
+        loop module_row in modules {
+            loop facts in module_row.compute_facts {
+                loop call in facts.generic_calls {
+                    callee: sema_generic_crossings_id(keys, call.callee)
+                    if callee == 0 { skip }
+                    ^pending_adds: [SemaGenericDuty]{}
+                    loop duty in duties[callee] {
+                        loop argument in call.arguments {
+                            if argument.param != duty.param { skip }
+                            loop reach in argument.reaches {
+                                pending_adds.push(SemaGenericDuty{param: reach.param.copy(), place: duty.place.copy(), owner: duty.owner.copy(), moved: duty.moved})
+                            }
+                        }
+                    }
+                    if pending_adds.len() == 0 { skip }
+                    caller: sema_generic_duties_slot(^keys, ^duties, facts.function_key)
+                    loop inherited in pending_adds.move() {
+                        if sema_generic_duty_add(^duties[caller], inherited) {
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    loop (module_index, module_row) in modules {
+        loop facts in module_row.compute_facts {
+            loop call in facts.generic_calls {
+                callee: sema_generic_crossings_id(keys, call.callee)
+                if callee == 0 { skip }
+                loop argument in call.arguments {
+                    if !argument.holds_resource { skip }
+                    loop duty in duties[callee] {
+                        if argument.param != duty.param { skip }
+                        reports.push(SemaGenericCrossingReport{module_index: module_index, diagnostic: sema_generic_duty_diagnostic(type_table, type_delta, call, argument, duty)})
+                        break
+                    }
+                }
+            }
+        }
+    }
+    reports.move()
+}
+
+// The id of function key `key`, interned with an empty duty row when new.
+sema_generic_duties_slot: fn(keys: ^NameTable, duties: ^[[SemaGenericDuty]], key: String) -> Int {
+    id: name_index(name_intern(^keys, key))
+    if id == duties.len() { duties.push([SemaGenericDuty]{}) }
+    id
+}

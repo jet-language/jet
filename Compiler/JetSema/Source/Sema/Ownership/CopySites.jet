@@ -377,7 +377,11 @@ sema_copy_site_require_move_mark: fn(type_delta: ^[InternerDelta], tables: ASTTa
     root: sema_copy_site_owned_root(program.registration_graph.interner.names, tables, value, check) ?? return true
     if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, value.ty) || types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
     facts: sema_copy_classify(^type_delta, value.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
-    if !facts.complete || !facts.holds_resource { return true }
+    if !facts.complete || !facts.holds_resource {
+        // A type parameter's argument decides it at each call (GenericDuties.jet).
+        if facts.complete { sema_generic_duty_note(type_delta, value.ty, sema_copy_site_place_text(value), true, environment, program, ^check.context) }
+        return true
+    }
     // A payload name (`found`) is its own root: it comes out of its subject.
     owner: if value.kind == .Local(_) { "its matched subject" } else if root.kind == .Local(local) { "`{local.name}`" } else { "its owner" }
     check.diagnostics.push(sema_copy_site_move_mark_diagnostic(sema_copy_site_place_text(value), Span{start: root.span.start, end: value.span.end}, owner))
@@ -538,7 +542,11 @@ sema_copy_site_refuse_resource_copy: fn(type_delta: ^[InternerDelta], value: TEx
     if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, value.ty) || types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
     fix: sema_copy_site_in_place_fix(value, check.scopes) ?? return true
     facts: sema_copy_classify(^type_delta, value.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
-    if !facts.complete || !facts.holds_resource { return true }
+    if !facts.complete || !facts.holds_resource {
+        // A type parameter's argument decides it at each call (GenericDuties.jet).
+        if facts.complete { sema_generic_duty_note(type_delta, value.ty, sema_copy_site_place_text(value), false, environment, program, ^check.context) }
+        return true
+    }
     val_ty_name: type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))
     why_copy: sema_copy_place_duty_why(^type_delta, value.ty, program, environment, check)
     check.diagnostics.push(sema_error("E0211", value.span, "`{val_ty_name}` can't be copied out of the place it is read from", why_copy, fix))

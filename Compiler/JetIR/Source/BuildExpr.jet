@@ -3303,7 +3303,9 @@ ir_division_zero_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, site: Int, 
 // `*x`: the address of variable `x`'s value. An aggregate variable is its
 // storage; any other lives in a frame cell from its declaration
 // (ir_mutable_captures), so reads and writes of `x` and of `p.*` meet. The
-// storage joins the function's sentry frame (ir_sentry_register).
+// storage joins the function's sentry frame (ir_sentry_register). Any other
+// place (`*list[0]`, `*pair.b`, `*grid[1][2]`) is the address
+// `mem.address_of` gives it (ir_raw_address_of), as a pointer.
 ir_raw_of: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     if ir_body_node(p, b, value).kind == .Local(local) {
@@ -3317,7 +3319,7 @@ ir_raw_of: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int,
         ir_sentry_register(^m, p, ^b, pointer, value_row)
         return pointer
     }
-    ir_fail_slot(^b, span, "raw address of a temporary")
+    ir_raw_address_of(^m, p, ^b, ty, BodyPlace.Expr{value: value}, span)
 }
 
 // The payload of an Option the checked program knows present (a select
@@ -9693,8 +9695,19 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
         // A host write callback (`cell.edit(value -> value += 1)`) edits
         // the lent value in place: its parameter is a write parameter.
         write: index < conventions.len() && conventions[index] == .Write
-        if ir_param_slot(^m, p, ^b, ty, write, false, name) == None {
-            return ir_fail(^b, span, "lambda parameter type {ir_type_name(m, p, ty)}")
+        slot: ir_param_slot(^m, p, ^b, ty, write, false, name) ?? return ir_fail(^b, span, "lambda parameter type {ir_type_name(m, p, ty)}")
+        // A call through the closure lends a taken argument as a read one
+        // (ir_indirect_call), so the body owns its own copy, as a named
+        // function's value adapter gives its callee (ir_function_value):
+        // its scope end closes and drops what the body did not move on.
+        if index < conventions.len() && conventions[index] == .Move {
+            held: ir_new_slot(^b, b.f.slot_type[slot], IRSlotKind.Local, ir_intern_name(^m, name))
+            ir_store(^m, p, ^b, held, slot)
+            if ir_failed(b) {
+                return
+            }
+            b.bindings[b.bindings.len() - 1] = IRBinding{name: name, slot: held, owned: ir_has_drop(m, b, held)}
+            ir_close_arm(^m, p, ^b, held, false, span)
         }
     }
     if job.task_body || job.once_body {
