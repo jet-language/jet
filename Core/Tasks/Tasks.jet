@@ -24,8 +24,10 @@ use {
 // monotonic clock for a timer's deadline, names the waiting leaf `Time.Wait`.
 // The compiler builds a call of `after` as the runtime timer's, handed T's
 // descriptor (Build.jet IR_CORE_INTRINSICS); the body only names that
-// operation.
+// operation, and the monotonic clock read the timer makes for its deadline,
+// so a call reaches the `Time.Wait` its row declares.
 #Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: T) -[Time.Wait]> Receiver<T> {
+    _: rt.clock_mono_ns()
     core.tasks.after(delay, value)
 }
 
@@ -134,7 +136,7 @@ Once: struct {
     /// Runs `work` unless this Once has already run it; true when this call
     /// ran it. The work must not call the same Once. A failure of `work` is
     /// this call's, unchanged, and leaves the work not yet run.
-    call: fn<E>(self, work: fn() E!) -> Bool E! {
+    call: fn<E>(self, work: fn() E!) -[Time.Wait, State.Replace]> Bool E! {
         ^guard: self.done.guard_edit()
         if guard.value { return false }
         work()!
@@ -142,8 +144,8 @@ Once: struct {
         true
     }
 
-    /// Whether the work has run.
-    is_done: fn(self) -> Bool {
+    /// Whether the work has run; waits while a `call` holds the Once.
+    is_done: fn(self) -[Time.Wait]> Bool {
         guard: self.done.guard_read()
         guard.value
     }
@@ -171,8 +173,9 @@ Semaphore: struct {
         true
     }
 
-    /// Takes a unit when one is free, without waiting.
-    try_acquire: fn(self) -> Bool {
+    /// Takes a unit when one is free, without waiting for one; it still
+    /// waits its turn at the count's lock.
+    try_acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         if guard.value <= 0 { return false }
         guard.value -= 1
@@ -221,14 +224,14 @@ Semaphore: struct {
     }
 
     /// Returns a unit and wakes one waiting `acquire`.
-    release: fn(self) {
+    release: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.count.guard_edit()
         guard.value += 1
         self.changed.notify_one()
     }
 
     /// The free units now; another task may change it at once.
-    value: fn(self) -> Int {
+    value: fn(self) -[Time.Wait]> Int {
         guard: self.count.guard_read()
         guard.value
     }
@@ -395,7 +398,7 @@ SupervisedGroup: struct {
     }
 
     /// Cancels every running worker and stops all further restarts.
-    cancel: fn(self) {
+    cancel: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.state.guard_edit()
         guard.value.canceled = true
         loop entry in guard.value.runners { entry.task_handle.cancel() }
@@ -419,7 +422,7 @@ SupervisedGroup: struct {
     }
 
     impl Close {
-        close: fn(^^self) { supervised_cancel_and_join_all(self.state) }
+        close: fn(^^self) -[Time.Wait, State.Replace]> { supervised_cancel_and_join_all(self.state) }
     }
 }
 
