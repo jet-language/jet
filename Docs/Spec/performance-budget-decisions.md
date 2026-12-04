@@ -222,7 +222,7 @@ rationals (`D-PERFBUDGET-GRAMMAR1`).
 `BudgetApplies{ targets, profiles }` selects `Current`, `All`, or
 `Only(nonempty list)` on each axis. `Current` records the one resolved target
 class/triple and profile for the invocation; `All` covers every supported
-context. Target selectors are `Class(Native|Web|Freestanding|Plugin|OSImage)`
+context. Target selectors are `Class(Native|Web|Freestanding|Sandbox|OSImage)`
 and `Triple("canonical-triple")`. Profile selectors are `.Dev`, `.Release`,
 `.Small`, `.Test`, `.Bench`, or `Named(text)`. Named text is nonempty lowercase
 `snake_case`, cannot equal a built-in case-insensitively, and resolves uniquely

@@ -2,11 +2,12 @@ use {
     jet_pkg_model.[
         PACKAGE_MODEL_SCHEMA_VERSION,
         PackageFacts,
+        PackageTarget,
         ProfileSetView,
         ProfileView,
         pkg_manifest_view_from_facts,
     ]
-    jetpack_foundation.[ENV_FILE]
+    jetpack_foundation.[ENV_FILE, TARGET_SANDBOX]
 }
 
 #Test("package views preserve manifest composition and redact sources") {
@@ -24,4 +25,22 @@ use {
     assert_eq(view.schema_version, 1)
     assert_eq(view.file, ENV_FILE)
     assert_eq(view.profiles[0].collisions[0].key, "bin/fd")
+}
+
+#Test("manifest_target_sandbox: `sandbox` is the one package-kind word, in the manifest and in its views") {
+    source: "name: \"mathkit\"\nversion: \"0.1.0\"\npackages: {{\n    mathkit: sandbox {{ export: \"mathkit\" }},\n    kit: {{ targets: [library, sandbox] }},\n}}\n"
+    facts: PackageFacts.parse(source, "package.jet") !! panic("sandbox target manifest parses")
+    assert_eq(facts.packages.len(), 2)
+    assert_eq(facts.packages[0].targets, [PackageTarget]{PackageTarget.Sandbox{export: Val("mathkit")}})
+    assert_eq(facts.packages[1].targets, [PackageTarget]{PackageTarget.Library, PackageTarget.Sandbox{export: None}})
+    view: pkg_manifest_view_from_facts(facts)
+    assert_eq(view.packages[0].targets, [String]{TARGET_SANDBOX})
+    assert_eq(view.packages[1].targets, [String]{"library", TARGET_SANDBOX})
+    // `plugin` is no package kind: it is an unknown target like any other word.
+    loop entry in [String]{"mathkit: plugin", "mathkit: plugin {{ export: \"mathkit\" }}", "mathkit: {{ targets: [plugin] }}"} {
+        if PackageFacts.parse("name: \"mathkit\"\nversion: \"0.1.0\"\npackages: {{\n    {entry},\n}}\n", "package.jet") == {
+            .Ok(_) -> panic("`{entry}` was accepted as a package kind")
+            .Err(error) -> assert_eq(error, .BadTarget{name: "mathkit", value: "plugin", reserved: false})
+        }
+    }
 }

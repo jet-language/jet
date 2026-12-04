@@ -127,9 +127,9 @@ reviewer can find every place a program left the rung below.
    the mechanism Core already exposes (an `Accelerator`, a UI provider, a
    target machine's providers). The result has the same checks and
    diagnostics as Core's own code.
-3. **A sandboxed plugin.** Run code you do not trust as a WebAssembly
-   component. A guest gets only the rights the host grants it
-   ([D-PLUGIN1](../architecture.md#application-plugin-host-boundary-d-plugin1--d-plugin-export1--4717)),
+3. **A sandbox guest.** Run code you do not trust as a `target: sandbox`
+   WebAssembly component. A guest gets only the rights the host grants it
+   ([D-PLUGIN1](../architecture.md#sandbox-and-extension-boundaries)),
    so a bug or a hostile guest cannot reach the rest of the process.
 4. **Another program, under `Exec`.** Run a separate executable with
    `core.process`. The call carries the `Exec` effect, so every caller up the

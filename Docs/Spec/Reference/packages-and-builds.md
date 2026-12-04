@@ -311,7 +311,7 @@ a load without `limits:`, or a field it leaves out, takes the default
 - `.Time`: `timeout` of wall-clock time per call (default 1 second), measured
   from the call's start. The deadline is checked each time the call has spent
   another 4,096 units of fuel, and a call found past it stops there with its
-  guest frames; the host keeps running and the plugin keeps serving calls. A
+  guest frames; the host keeps running and the guest keeps serving calls. A
   host import's `read` checks it before opening the file and before each read
   of at most 64 KiB, and fails as `.Time` once the call is past it.
 - `.Memory`: `memory_bytes` for each linear memory over the component's life

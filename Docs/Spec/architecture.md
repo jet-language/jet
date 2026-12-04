@@ -38,13 +38,13 @@ every safe program, including reactive state and task crossings:
   reactive graph updates remain data-race-free and deadlock-free without an
   external language runtime backstop.
 
-## Plugin boundaries
+## Sandbox and extension boundaries
 
-- **Application plugins:** Export a typed, versioned ABI boundary with explicit
-  capability grants; host and plugin exchange value/handle representations
-  without sharing raw allocator ownership.
+- **Sandbox guests (`target: sandbox`):** Export a typed, versioned ABI
+  boundary with explicit authority grants; host and guest exchange
+  value/handle representations without sharing raw allocator ownership.
 - **Compiler-extension plugins:** Hook into declared compile-time / lint /
-  inspection extension points under explicit capability sandboxing; they cannot
+  inspection extension points under explicitly granted authority; they cannot
   bypass sema safety checks or mutate compiler internals directly.
 
 ## Core namespace classification

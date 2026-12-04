@@ -8,7 +8,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 
 - [AnonymousUnions](AnonymousUnions.jet) — Anonymous unions are structural enum sugar.
 - [AsField](AsField.jet) — `#As` on one stored field lets the struct pass where that field's type is expected, read as that field.
-- [Authority](Authority/) — Authority is the one rights value that crosses process, plugin, and session boundaries.
+- [Authority](Authority/) — Authority is the one rights value that crosses process, sandbox, and session boundaries.
 - [CapabilityBundles](CapabilityBundles.jet) — Operation bundles on nominal `distinct` types.
 - [ConstructionOrder](ConstructionOrder.jet) — struct literals and named enum payloads evaluate their field values in the order they are written, not the order the type declares its fields.
 - [DeclaredFacts](DeclaredFacts.jet) — A package type states `#!Copy` (moves, never copies) or `#Local` (stays on its thread) as Core's types do, and a record holding one gets the fact too.
