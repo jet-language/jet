@@ -34,10 +34,15 @@ TrustDecision: enum {
     Deny,
 }
 
-// One audited per-dependency grant: `grants: { "dep": [DB, Net] }`.
+// One audited per-dependency grant line: `grants: { "dep": [DB, Net] }`, the
+// shorthand of `{ allow: [DB, Net] }`. A line may also write `deny: [...]`,
+// which refuses what it names for that dependency (deny wins), and a line
+// with no `allow` (`{ deny: [Meta.Wrap] }`, `allow` is None) keeps the root's
+// budget as the dependency's limit, less what it denies.
 PackageGrant: struct {
     package: String,
-    rights: [String],
+    allow: [String]?,
+    deny: [String]{[String]{}},
 }
 
 // One named service trust decision.
@@ -318,7 +323,8 @@ pkg_parse_trust_decision: fn(value: String) -> TrustDecision PackageParseError! 
     }
 }
 
-// `grants: { "dep": [DB, Net] }`.
+// `grants: { "dep": [DB, Net] }`, or a line `"dep": { allow: [DB], deny:
+// [Meta.Wrap] }` with either field.
 pkg_parse_grants: fn(body: String) -> [PackageGrant] PackageParseError! {
     ^out: [PackageGrant]{}
     ^seen: [String]{}
@@ -328,9 +334,32 @@ pkg_parse_grants: fn(body: String) -> [PackageGrant] PackageParseError! {
             return Err(PackageParseError.Composition("grant `{dep}` is declared more than once"))
         }
         seen.push(dep.copy())
-        out.push(PackageGrant{package: dep.copy(), rights: pkg_parse_effect_list(dep, entry.value.trim())!})
+        out.push(pkg_parse_grant_line(dep, entry.value.trim())!)
     }
     Ok(out)
+}
+
+// The one reader of a grant line's value, shared by jetpack and the
+// compiler's manifest loader: the list shorthand `[DB, Net]` or the record
+// `{ allow: [DB], deny: [Meta.Wrap] }` with either field.
+pkg_parse_grant_line: fn(package: String, value: String) -> PackageGrant PackageParseError! {
+    if !value.starts_with("{{") {
+        return Ok(PackageGrant{package: package, allow: Val(pkg_parse_effect_list(package, value)!)})
+    }
+    ^grant: PackageGrant{package: package, allow: None}
+    ^fields: [String]{}
+    loop field in pkg_authority_entries(pkg_authority_object_body(value, "grants.{grant.package}")!)! {
+        if fields.contains(field.key) {
+            return Err(pkg_authority_bad("authority.grants.{grant.package}.{field.key} is declared more than once"))
+        }
+        fields.push(field.key)
+        if field.key == {
+            AUTHORITY_FIELD_ALLOW -> grant.allow = Val(pkg_parse_effect_list(grant.package, field.value.trim())!)
+            AUTHORITY_FIELD_DENY -> grant.deny = pkg_parse_effect_list("{grant.package}.deny", field.value.trim())!
+            else -> return Err(pkg_authority_bad("unknown field `{field.key}` in grant `{grant.package}` — allowed: `{AUTHORITY_FIELD_ALLOW}`, `{AUTHORITY_FIELD_DENY}`"))
+        }
+    }
+    Ok(grant)
 }
 
 // An effect list of `authority.allow`, `authority.deny` or a grant. A right

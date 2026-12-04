@@ -220,14 +220,16 @@ vocabulary](vocabulary.md).
   is `expand: fn(self, target: Target) { … }`. A trailing list field
   takes its items as separate arguments at the use site. A
   `wrap: fn(self, call: fn() -> R) -> R` member makes a wrap marker: the
-  compiler lowers it into each function, method, value or value block it marks as
+  compiler lowers it into each function, method, value, value block or
+  marked block statement it marks as
   `M{…}.wrap(fn() { body })`, written markers outermost first, and
   `apply(M(…), f)` wraps a function value the same way (E0978-E0980, E0982,
   E0983; [Wrap markers](Reference/metaprogramming.md#wrap-markers),
   Examples/Basics/Functions/WrapMarkers.jet). Each application of a package
-  marker charges its role, `Meta.Wrap`, `Meta.Generate` or `Meta.Check`, to
-  the package declaring it; the roles are deny-only, and a denial refuses
-  the application (E1220).
+  marker charges its role, `Meta.Note`, `Meta.Check`, `Meta.Generate` or
+  `Meta.Wrap`, to the package declaring it; the roles are deny-only, and a
+  root `authority.deny` or the package's grant line `{ deny: [...] }`
+  refuses the application (E1220).
   The block may also hold the marker's call rule,
   `check: fn(self, call: CompilerCall) { … }`. While the
   compiler checks a program it runs the rule at each call of a function or
@@ -3987,7 +3989,7 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `DB` | database operations; queries refine to `DB.Read`, inserts to `DB.Add`, updates and deletes to `DB.Replace`, and migrations/schema changes (`execute_schema`, `db.migrate`) to `DB.Schema` |
 | `Log` | `core.log` operations |
 | `Secret` | decrypted repository-secret reads |
-| `Meta` | compiler operations of library code running inside the compiler: `Meta.Generate`, `Meta.Include`, and the expert `Meta.Code` family |
+| `Meta` | compiler operations of library code running inside the compiler: the deny-only marker roles `Meta.Note`, `Meta.Check`, `Meta.Generate` and `Meta.Wrap`, `Meta.Include`, and the expert `Meta.Rewrite`, `Meta.Code` family and `Meta.Host` |
 
 Database operations carry three safety layers on top of `DB.Read`, `DB.Add`,
 `DB.Replace`, and `DB.Schema`. Every `SQL{…}` literal infers a `SQLClass` (`Query`,

@@ -69,4 +69,5 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [StructAsFn](Functions/StructAsFn.jet) — Parentheses call functions and lambdas only.
 - [TrailingBlock](Functions/TrailingBlock.jet) — Pass a multiline code block as a function argument with `fn() { … }`.
 - [VariadicsSpread](Functions/VariadicsSpread.jet) — Variadic parameters, call spread, and list spread.
+- [WrapMarkerSites](Functions/WrapMarkerSites.jet) — A wrap marker on a function keeps its defaults, `apply` stacks on a wrapped value, and a marked value, value block or block statement runs inside the wrap.
 - [WrapMarkers](Functions/WrapMarkers.jet) — A marker's `wrap` member runs around every call of the function it marks, and `apply(Marker(args), f)` wraps a function value.

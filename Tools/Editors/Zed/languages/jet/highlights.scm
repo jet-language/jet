@@ -138,7 +138,7 @@
   "}" @punctuation.special) @embedded
 
 ; Contextual declaration words directly before a type name
-; (`policy Guard`, `fact Holds`).
+; (`fact Holds`).
 (decl_head keyword: (identifier) @keyword)
 
 ; Definitions

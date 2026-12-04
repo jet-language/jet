@@ -112,6 +112,7 @@ use {
         ast_expr_paren,
         ast_add_stmt_expr,
         ast_expr_paren_set_value,
+        ast_stmt_set_expr,
 ]
     jet_parser.[parse_source, parser_line_starts]
 }
@@ -800,7 +801,8 @@ SemaMetaDenial: struct {
 // Charge `rung` for one application of `marker`, declared in the module at
 // `declaring_index`, against its declaring package; false after reporting
 // E1220 when a denial covers it. Deny wins: the rungs are deny-only, so no
-// grant has to name one for the application to stand.
+// grant has to name one for the application to stand. The report names a
+// dependency by its manifest `name`, not its package identity.
 sema_user_marker_charge: fn(graph: SemaRegistrationGraph, declaring_index: Int, rung: String, marker: String, site: Span, diagnostics: ^[Diagnostic]) -> Bool {
     package: graph.modules[declaring_index].package_identity
     root: package == "" || package == graph.package_identity
@@ -808,7 +810,8 @@ sema_user_marker_charge: fn(graph: SemaRegistrationGraph, declaring_index: Int, 
         own_line: denial.package_identity != "" && denial.package_identity == package && !root
         if denial.package_identity != "" && !own_line { skip }
         if !authority_covers_any(denial.deny, rung) { skip }
-        owner: if root { "this package" } else { "`{package}`" }
+        named: graph.modules[declaring_index].package.name != ""
+        owner: if root { "this package" } else if named { "`{graph.modules[declaring_index].package.name}`" } else { "`{package}`" }
         source: if own_line { "its grant line denies" } else { "this package's `authority.deny` denies" }
         diagnostics.push(sema_error("E1220", site, "{owner} uses the `{rung}` effect through `#{marker}`, which {source}", "each marker application charges its role (`Meta.Note`, `Meta.Check`, `Meta.Generate` or `Meta.Wrap`) to the package declaring the marker, and a denial on the root package or on that package's grant line refuses it", "remove `#{marker}` here, or drop `{rung}` from the `deny` list that names it"))
         return false
@@ -1900,11 +1903,14 @@ SemaUserWrapSite: struct {
     uses: [SemaUserWrapUse],
 }
 
-// A marked value `#M(args) value` (or a value block `#M(args) { … }`) to
-// lower: the application's target, which is the span of the grouping node
-// the parser holds the value in, and its wrap uses.
+// A marked value `#M(args) value`, a value block `#M(args) { … }`, or a
+// marked block statement `#M(args) { … }` on its own line, to lower: the
+// application's target, which is the span of the grouping node the parser
+// holds the value in or of the block statement, the marker as written, and
+// its wrap uses.
 SemaUserWrapExpression: struct {
     target: Span,
+    marker: String,
     uses: [SemaUserWrapUse],
 }
 
@@ -2098,22 +2104,26 @@ sema_user_wrap_place_uses: fn(graph: ^SemaRegistrationGraph, module_index: Int, 
     applications
 }
 
-// The marked values of `module_index` whose markers wrap: each value's
-// grouping node becomes `M{…}.wrap(fn() { value })`, the markers written
-// first outermost, rewritten in place (ast_expr_paren_set_value) so every copy of
-// the body around it reads the wrap. A value block is the zero-argument
-// closure the parser made of it, called inside the wrap; its jumps are the
-// body check's E0983.
+// The marked values and blocks of `module_index` whose markers wrap. A
+// marked value's grouping node becomes `M{…}.wrap(fn() { value })`, the
+// markers written first outermost, rewritten in place
+// (ast_expr_paren_set_value) so every copy of the body around it reads the
+// wrap. A value block is the zero-argument closure the parser made of it,
+// called inside the wrap. A marked block statement (a Block-site
+// application the parser holds as a block statement) becomes the expression
+// statement `M{…}.wrap(fn() { (block)() })` in place (ast_stmt_set_expr),
+// its block the same kind of closure. Both kinds of block yield their last
+// value, and their jumps are the body check's E0983.
 sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int) {
     ^scratch: ast_tables()
     ^problems: [Diagnostic]{}
     ^planned: [SemaUserWrapExpression]{}
     loop application in graph.modules[module_index].program.applied_rules {
-        if application.site == .Val(site) && site == RuleSite.Expression {
+        if application.site == .Val(site) && (site == RuleSite.Expression || site == RuleSite.Block) {
             if application.target == .Val(target) {
                 ^uses: [SemaUserWrapUse]{}
                 sema_user_wrap_collect(^type_delta, graph, module_index, graph.modules[module_index].module_identity, application.marker, ^scratch, ^uses, ^problems, 0)
-                if uses.len() > 0 { planned.push(SemaUserWrapExpression{target: target, uses: uses.move()}) }
+                if uses.len() > 0 { planned.push(SemaUserWrapExpression{target: target, marker: sema_graph_name_text(graph, application.marker.name), uses: uses.move()}) }
             }
         }
     }
@@ -2125,9 +2135,11 @@ sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaR
     loop each in planned.move() {
         target: each.target
         uses: each.uses.move()
-        marked: sema_user_wrap_marked_value(graph.modules[module_index].program.tables, target) ?? skip
+        marked: sema_user_wrap_marked_value(graph.modules[module_index].program.tables, target)
+        statement: if marked == None { sema_user_wrap_marked_block(graph.modules[module_index].program.tables, target) } else { StmtNode?{None} }
+        if marked == None && statement == None { skip }
         applications: sema_user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
-        ^value: ast_expr_paren(graph.modules[module_index].program.tables, marked).value
+        ^value: if marked == .Val(paren) { ast_expr_paren(graph.modules[module_index].program.tables, paren).value } else { sema_marker_rules_wrap_block_value(^graph.modules[module_index].program.tables, statement ?? skip, each.marker) }
         if applications.len() > 0 && applications[applications.len() - 1].fails {
             value = ast_add_expr_try(^graph.modules[module_index].program.tables, value, target, TryConvert.NoConversion, None, false, AST_NODE_GENERATED)
         }
@@ -2138,7 +2150,11 @@ sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaR
             result: Type?{None}
             value = sema_marker_rules_wrap_call(^graph.modules[module_index].program.tables, applications[index], wrap_name, ^^body, ^^result, target)
         }
-        ast_expr_paren_set_value(^graph.modules[module_index].program.tables, marked, value)
+        if marked == .Val(paren) {
+            ast_expr_paren_set_value(^graph.modules[module_index].program.tables, paren, value)
+        } else if statement == .Val(block) {
+            ast_stmt_set_expr(^graph.modules[module_index].program.tables, block, value)
+        }
     }
 }
 
@@ -2149,6 +2165,21 @@ sema_user_wrap_marked_value: fn(tables: ASTTables, target: Span) -> ExprNode? {
         node: ExprNode{id: tables.expr_base + U32{row}}
         if ast_expr_kind(tables, node) == .Paren {
             span: ast_expr_span(tables, node)
+            if span.start == target.start && span.end == target.end { return Val(node) }
+        }
+    }
+    None
+}
+
+// The block statement the parser holds a marked block statement in (a
+// marker it knows no block form of reads as a block statement,
+// parser_parse_marked_statement): the one spanned exactly like the
+// application's target.
+sema_user_wrap_marked_block: fn(tables: ASTTables, target: Span) -> StmtNode? {
+    loop row in 0..<tables.stmt_tag.len() {
+        node: StmtNode{id: tables.stmt_base + U32{row}}
+        if ast_stmt_kind(tables, node) == .ScopeMember {
+            span: ast_stmt_scope_member(tables, node).span
             if span.start == target.start && span.end == target.end { return Val(node) }
         }
     }

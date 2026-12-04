@@ -422,6 +422,7 @@ use {
         EffectBudgetProgram,
         PackageEffectSummary,
         PackageFacts,
+        PackageGrant,
         pkg_compute_package_effects,
         pkg_effect_enforce_with_written_allow,
         pkg_effect_module_owners,
@@ -1706,12 +1707,9 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
         // The root's `authority.deny` rows naming `Meta` or a rung under it
         // refuse that rung for every marker the build applies.
         ^denied: [String]{}
-        if package.authority_deny == .Val(deny_rows) {
-            loop row in deny_rows {
-                if row == "Meta" || row.starts_with("Meta.") { denied.push("{row}") }
-            }
-        }
+        if package.authority_deny == .Val(deny_rows) { denied = jet_driver_meta_rows(deny_rows) }
         if denied.len() > 0 { meta_denials.push(SemaMetaDenial{package_identity: "", deny: denied.move()}) }
+        jet_driver_grant_meta_denials(load, package.authority_grants, ^meta_denials)
         package_name = package.name
         package_version = package.version ?? ""
         settings = jet_driver_build_settings(load, package, request)
@@ -1762,6 +1760,38 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
         polymorph_depth: request.polymorph_depth,
         cpu_features: request.cpu_features,
         meta_denials: meta_denials.move(),
+    }
+}
+
+// The rows of `rows` naming `Meta` or a rung under it.
+jet_driver_meta_rows: fn(rows: [String]) -> [String] {
+    ^denied: [String]{}
+    loop row in rows {
+        if row == "Meta" || row.starts_with("Meta.") { denied.push("{row}") }
+    }
+    denied
+}
+
+// Into `meta_denials`, the `Meta` rungs each dependency's grant line in
+// `grants` (the root's) denies: `dep: { deny: [Meta.Wrap] }` refuses that
+// rung for the markers `dep` declares, by the name a manifest writes it
+// under (jet_driver_dependency_name).
+jet_driver_grant_meta_denials: fn(load: JetDriverLoadResult, grants: [PackageGrant], meta_denials: ^[SemaMetaDenial]) {
+    ^lines: 0
+    loop grant in grants {
+        if jet_driver_meta_rows(grant.deny).len() > 0 { lines += 1 }
+    }
+    if lines == 0 { return }
+    ^names: JetDriverDependencyNames{}
+    if jet_driver_dependency_roots(load, ^names) == 0 { return }
+    loop package in load.packages {
+        if package.identity == load.package_identity { skip }
+        name: jet_driver_dependency_name(names, package.identity) ?? skip
+        loop grant in grants {
+            if grant.package != name { skip }
+            denied: jet_driver_meta_rows(grant.deny)
+            if denied.len() > 0 { meta_denials.push(SemaMetaDenial{package_identity: package.identity, deny: denied}) }
+        }
     }
 }
 
@@ -7900,7 +7930,15 @@ jet_driver_expert_policies: fn(policies: ^[SemaRegistrationPackagePolicy], load:
         loop (at, lender) in lenders {
             if reaches.len() > 0 && !reaches[at][index] { skip }
             loop grant in load.packages[lender].authority_grants {
-                if grant.package == name { policies[index].expert_held = grant.rights }
+                if grant.package != name { skip }
+                // The line's `allow` lends; its `deny` wins over what it lends.
+                ^held: [String]{}
+                if grant.allow == .Val(allow) {
+                    loop right in allow {
+                        if !authority_covers_any(grant.deny, right) { held.push("{right}") }
+                    }
+                }
+                policies[index].expert_held = held.move()
             }
         }
         policies[index].grant_name = name.move()

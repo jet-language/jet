@@ -2,17 +2,15 @@
 // compiler lowers `#Audit("users.load")` into the marked body as
 // `Audit{topic: "users.load"}.wrap(fn() -> String { … })`; markers written
 // first wrap outermost. `apply(Audit(…), f)` wraps a function value the same
-// way, and applying to a wrapped value keeps its wraps inside the new ones.
-// A marked value `#Audit("value") load_name()` wraps just that value, and a
-// marked value block `#Audit("block") { … }` wraps the block, whose last
-// value is the wrap's `call()`. `jet expand` on this file prints each
-// lowered body.
+// way, and a wrap may be generic over the body's result, as `PassThrough`
+// is. WrapMarkerSites.jet wraps one value and one block. `jet expand` on
+// this file prints each lowered body.
 Audit: struct {
     topic: String,
     prefix: String{"audit"},
 
     impl Marker {
-        sites: [.Function, .Expression],
+        sites: [.Function],
         repeatable: true,
 
         wrap: fn(self, call: fn() -> String) -> String { "{self.prefix}:{self.topic}:{call()}" }
@@ -29,6 +27,17 @@ Tagged: struct {
     }
 }
 
+// Runs the call and gives back what it returns, whatever its type.
+PassThrough: struct {
+    topic: String,
+
+    impl Marker {
+        sites: [.Function],
+
+        wrap: fn<R>(self, call: fn() -> R) -> R { call() }
+    }
+}
+
 #Audit("users.load") audited_load: fn() -> String { "ok" }
 
 #[Audit("outer"), Audit("inner")]
@@ -38,8 +47,7 @@ load_name: fn() -> String { "ok" }
 
 load_user: fn(id: Int) -> String { "{id}" }
 
-// A wrap keeps the marked function's signature, defaults included.
-#Tagged("named") load_named: fn(id: Int, label: String{"user"}) -> String { "{label}:{id}" }
+#PassThrough("users.count") load_count: fn() -> Int { 7 }
 
 run: fn() {
     print(audited_load())
@@ -51,14 +59,7 @@ run: fn() {
     print(tagged(6))
     print(tagged(7))
     print(tagged(8))
-    stacked: apply(Audit("outer"), audited)
-    print(stacked())
-    print(load_named(9))
-    print(load_named(10, label: "admin"))
-    print(#Audit("value") load_name())
-    block: #Audit("block") {
-        first: load_user(4)
-        "{first}+"
-    }
-    print(block)
+    print(load_count())
+    labeled: apply(Tagged("users.load"), load_name)
+    print(labeled())
 }

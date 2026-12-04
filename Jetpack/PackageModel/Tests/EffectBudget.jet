@@ -24,6 +24,7 @@ use {
         pkg_lock_load,
         pkg_lock_record_effect_rows,
         pkg_lock_widened_note,
+        pkg_parse_grant_line,
         pkg_render_effect_projection_json,
     ]
     jet_foundation.[Span, authority_holds]
@@ -158,7 +159,7 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     diagnostics: pkg_effect_enforce(entries, manifest)
     assert_eq(diagnostics.len(), 1)
     assert(diagnostics[0].fix.contains("authority.allow"))
-    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", rights: [String]{"Net"}}}
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", allow: Val([String]{"Net"})}}
     assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
 }
 
@@ -169,7 +170,7 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     // `allow` lists Net, so without a line the dependency may use it.
     assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
     // An empty line pins the dependency below `allow`.
-    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", rights: [String]{}}}
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", allow: Val([String]{})}}
     pinned: pkg_effect_enforce(entries, manifest)
     assert_eq(pinned.len(), 1)
     assert_eq(pinned[0].code, "E1220")
@@ -178,7 +179,7 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     assert_eq(pinned[0].call_chain, [String]{"dep.fetch", "dep.dial"})
     // A line that covers the effect lets it through even when `allow` doesn't.
     manifest.authority.allow = Val([String]{"FS"})
-    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", rights: [String]{"Net"}}}
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", allow: Val([String]{"Net"})}}
     assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
     // `deny` wins over the line: a grant never lets a dependency past a
     // denial written above it, and the report names the denial.
@@ -192,6 +193,31 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     // A denial of another effect leaves the line's grant in force.
     manifest.authority.deny = Val([String]{"FS"})
     assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
+}
+
+#Test("a grant line's deny wins over what the line or allow grants the dependency") {
+    ^manifest: pkg_test_budget_manifest([String]{"FS", "Net"})
+    entries: [PackageEffects]{pkg_test_package_effects("dep", [String]{"Net"}, [String:[String]]{}, [String]{}, None)}
+    // A line with no `allow` keeps `allow` as the limit, less what it denies.
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", allow: None, deny: [String]{"Net"}}}
+    denied: pkg_effect_enforce(entries, manifest)
+    assert_eq(denied.len(), 1)
+    assert_eq(denied[0].code, "E1220")
+    assert(denied[0].what.contains("which its `authority.grants` line denies"), denied[0].what)
+    assert(denied[0].fix.contains("from `dep`'s `deny` list"), denied[0].fix)
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", allow: None, deny: [String]{"FS"}}}
+    assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
+    // Deny wins over the line's own `allow`.
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", allow: Val([String]{"Net"}), deny: [String]{"Net"}}}
+    assert_eq(pkg_effect_enforce(entries, manifest).len(), 1)
+}
+
+#Test("a grant line reads as the list shorthand or the record with either field") {
+    assert_eq(pkg_parse_grant_line("dep", "[Net]") !! panic("shorthand"), PackageGrant{package: "dep", allow: Val([String]{"Net"})})
+    assert_eq(pkg_parse_grant_line("dep", "{{ deny: [Meta.Wrap] }}") !! panic("deny"), PackageGrant{package: "dep", allow: None, deny: [String]{"Meta.Wrap"}})
+    assert_eq(pkg_parse_grant_line("dep", "{{ allow: [Net], deny: [Meta.Generate] }}") !! panic("both"), PackageGrant{package: "dep", allow: Val([String]{"Net"}), deny: [String]{"Meta.Generate"}})
+    assert(pkg_parse_grant_line("dep", "{{ lend: [Net] }}") == .Err(_))
+    assert(pkg_parse_grant_line("dep", "{{ deny: [Net], deny: [FS] }}") == .Err(_))
 }
 
 #Test("a written allow row is a ceiling over the root package's own code") {
@@ -254,7 +280,7 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     assert_eq(lent[0].code, "E1220")
     assert(lent[0].what.contains("`FFI(\"c\")`"))
     assert(lent[0].fix.contains("the key names `helper`'s own library"))
-    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "helper", rights: [String]{"FFI(\"c\")"}}}
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "helper", allow: Val([String]{"FFI(\"c\")"})}}
     assert_eq(pkg_effect_enforce(helper_call, manifest).len(), 0)
     assert_eq(pkg_effect_enforce(helper_call, pkg_test_budget_manifest([String]{"FFI", "IO"})).len(), 0)
 }
@@ -270,7 +296,7 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     assert_eq(denied[0].code, "E1220")
     assert(denied[0].what.contains("panicdep.parse_port"))
     assert_eq(denied[0].span, Val(span))
-    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "panicdep", rights: [String]{"Panic"}}}
+    manifest.authority.grants = [PackageGrant]{PackageGrant{package: "panicdep", allow: Val([String]{"Panic"})}}
     granted: pkg_effect_enforce(entries, manifest)
     assert_eq(granted.len(), 1)
     assert_eq(granted[0].code, "E1220")

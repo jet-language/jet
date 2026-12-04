@@ -1980,12 +1980,49 @@ jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result
     }
 }
 
-// `run_expand` after the check: the selected lens (or every registered lens
-// when bare) projected from the checked program (Expand.jet, ExpandFacts.jet,
-// WebGraph.jet).
+// The unfiltered source lens writes each checked file under the entry's
+// folder as its companion (jet_cli_expand_companion_path), the text it
+// prints. A companion it cannot write is a note on stderr, not a failed
+// expand.
+jet_cli_inspect_expand_companions: fn(file: String, files: [JetCLIExpandSourceFile]) -> String {
+    root: cli_files.dirname(file)
+    ^notes: ""
+    loop expanded in files {
+        if jet_cli_expand_companion_path(root, expanded.path) == .Val(companion) {
+            folder: cli_files.dirname(companion)
+            if cli_files.create_dir_all(folder) == .Err(error) {
+                notes = "{notes}note: couldn't create `{folder}` for the expanded companion of `{expanded.path}`: {error:Debug}\n"
+                skip
+            }
+            if cli_files.write(companion, expanded.text) == .Err(error) {
+                notes = "{notes}note: couldn't write the expanded companion `{companion}`: {error:Debug}\n"
+            }
+        }
+    }
+    notes
+}
+
+// `run_expand` after the check: the selected lens, or with `all` every
+// other registered lens, projected from the checked program (Expand.jet,
+// ExpandFacts.jet, WebGraph.jet). The source lens prints the checked files
+// themselves, with no check record, so its text is the same every run.
 jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult, diagnostics: Int, elapsed_ms: Int) -> JetDriverVerbOutput {
+    if job.subject == .Val(selection) { return jet_cli_inspect_expand_lens_report(job, result, diagnostics, elapsed_ms, selection) }
+    jet_cli_inspect_expand_lens_report(job, result, diagnostics, elapsed_ms, JET_CLI_EXPAND_DEFAULT_LENS)
+}
+
+jet_cli_inspect_expand_lens_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult, diagnostics: Int, elapsed_ms: Int, selection: String) -> JetDriverVerbOutput {
     index: jet_cli_checked_semindex(result)
-    if job.subject == .Val(selection) {
+    ^notes: ""
+    if selection == "source" && job.marker == None {
+        files: jet_cli_expand_source_files(result.doc_modules)
+        notes = jet_cli_inspect_expand_companions(job.file, files)
+        if !job.json {
+            texts: [loop expanded in files { "{expanded.text}" }]
+            return JetDriverVerbOutput{stdout: texts.join("\n"), stderr: notes, exit_code: JET_DRIVER_EXIT_OK}
+        }
+    }
+    if selection != "all" {
         facts: jet_cli_inspect_expand_lens_facts(selection, index, result, job.json, job.marker)
         ^lens: JET_CLI_EXPAND_LENSES[0]
         loop spec in JET_CLI_EXPAND_LENSES {
@@ -1993,15 +2030,24 @@ jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompil
         }
         if job.json {
             values: [JetCLIStatusValue]{jet_cli_expand_lens_value(lens, facts)}
-            return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, selection, values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, selection, values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: notes, exit_code: JET_DRIVER_EXIT_OK}
+        }
+        if selection == "source" {
+            return JetDriverVerbOutput{stdout: jet_cli_expand_lens_section_text(lens, facts), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
         }
         return JetDriverVerbOutput{stdout: jet_cli_expand_text(index, lens, facts, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     if job.json {
-        values: [loop spec in JET_CLI_EXPAND_LENSES { jet_cli_expand_lens_value(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, true, None)) }]
+        values: [loop spec in JET_CLI_EXPAND_LENSES {
+            if spec.name == "all" { skip }
+            jet_cli_expand_lens_value(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, true, None))
+        }]
         return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, "all", values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    sections: [loop spec in JET_CLI_EXPAND_LENSES { jet_cli_expand_lens_section_text(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, false, None)) }]
+    sections: [loop spec in JET_CLI_EXPAND_LENSES {
+        if spec.name == "all" { skip }
+        jet_cli_expand_lens_section_text(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, false, None))
+    }]
     JetDriverVerbOutput{stdout: jet_cli_expand_all_text(index, sections, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 

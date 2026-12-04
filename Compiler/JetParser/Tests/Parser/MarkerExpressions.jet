@@ -1,9 +1,10 @@
-// Markers at the Expression site: `#M(args) value`, `#[A, B] value` and
-// `#M(args) { … }`. Arguments attach only when `(` touches the name, the
-// marked value is one prefix operand, and a marker with arguments is an
-// Expression-site application whose target is the marked value.
+// Markers at the Expression and Block sites: `#M(args) value`, `#[A, B]
+// value` and `#M(args) { … }`. Arguments attach only when `(` touches the
+// name, the marked value is one prefix operand, and a marker with arguments
+// is an Expression-site application whose target is the marked value, or a
+// Block-site one when it marks a block.
 use {
-    jet_foundation.[AppliedRuleApplication, ExprNode, ParseResult, RuleSite, Span, ast_expr_binary, ast_expr_call_value, ast_expr_kind, ast_expr_paren, ast_expr_list_lit, ast_expr_tainted, ast_name_text, ast_stmt_kind, ast_stmt_val]
+    jet_foundation.[AppliedRuleApplication, ExprNode, ParseResult, RuleSite, Span, ast_expr_binary, ast_expr_call_value, ast_expr_kind, ast_expr_paren, ast_expr_list_lit, ast_expr_tainted, ast_name_text, ast_stmt_kind, ast_stmt_scope_member, ast_stmt_val]
     jet_parser.[parse_source]
 }
 
@@ -30,22 +31,28 @@ marked_init: fn(parsed: ParseResult) -> ExprNode {
 // The targets of the Expression-site applications of the marker `name`, in
 // source order.
 marked_targets: fn(parsed: ParseResult, name: String) -> [Span] {
+    marked_site_targets(parsed, name, RuleSite.Expression)
+}
+
+// The targets of the `site` applications of the marker `name`, in source
+// order.
+marked_site_targets: fn(parsed: ParseResult, name: String, site: RuleSite) -> [Span] {
     ^found: [Span]{}
     loop application in parsed.program.applied_rules {
-        if ast_name_text(parsed.names, application.marker.name) == name && marked_at_expression(application) { found.push(marked_target(application)) }
+        if ast_name_text(parsed.names, application.marker.name) == name && marked_at_site(application, site) { found.push(marked_target(application)) }
     }
     found
 }
 
 // The argument count, or with `labels` the label count, of the one
-// Expression-site application of the marker `name`.
+// Expression- or Block-site application of the marker `name`.
 marked_arguments: fn(parsed: ParseResult, name: String, labels: Bool) -> Int {
     loop application in parsed.program.applied_rules {
-        if ast_name_text(parsed.names, application.marker.name) == name && marked_at_expression(application) {
+        if ast_name_text(parsed.names, application.marker.name) == name && (marked_at_site(application, RuleSite.Expression) || marked_at_site(application, RuleSite.Block)) {
             return if labels { application.marker.arg_labels.len() } else { application.marker.args.len() }
         }
     }
-    panic("expected an Expression application of `{name}`")
+    panic("expected an Expression or Block application of `{name}`")
 }
 
 // The value a marker with arguments marks: the grouping node the parser
@@ -55,8 +62,8 @@ marked_value: fn(parsed: ParseResult, node: ExprNode) -> ExprNode {
     ast_expr_paren(parsed.program.tables, node).value
 }
 
-marked_at_expression: fn(application: AppliedRuleApplication) -> Bool {
-    if application.site == .Val(site) { return site == RuleSite.Expression }
+marked_at_site: fn(application: AppliedRuleApplication, site: RuleSite) -> Bool {
+    if application.site == .Val(actual) { return actual == site }
     false
 }
 
@@ -129,8 +136,40 @@ marked_at: fn(source: String, needle: String) -> Int {
     call: ast_expr_call_value(p.program.tables, init)
     assert_eq(call.args.len(), 0)
     assert(ast_expr_kind(p.program.tables, call.callee) == .Lambda)
-    assert_eq(marked_targets(p, "Retry").len(), 1)
+    assert_eq(marked_targets(p, "Retry").len(), 0)
+    assert_eq(marked_site_targets(p, "Retry", RuleSite.Block).len(), 1)
     assert_eq(marked_arguments(p, "Retry", true), 1)
+}
+
+// Every marker written before a marked block marks the block.
+#Test("a_marker_list_before_a_block_marks_the_block") {
+    source: "run: fn() {{\n    x: #[Deadline(2s), Retry(3)] {{\n        fetch()\n    }}\n}}\n"
+    p: marked_parse(source)
+    outer: marked_site_targets(p, "Deadline", RuleSite.Block)
+    inner: marked_site_targets(p, "Retry", RuleSite.Block)
+    assert_eq(outer.len(), 1)
+    assert_eq(inner.len(), 1)
+    assert(outer[0].start < inner[0].start && outer[0].end == inner[0].end, "the first marker is outermost")
+}
+
+// A marked block on its own line is a block statement the Block-site
+// application targets; sema lowers it when the marker wraps.
+#Test("a_marked_block_statement_is_a_block_site_application") {
+    source: "run: fn() {{\n    #Log(\"stmt\") {{\n        fetch()\n    }}\n}}\n"
+    p: marked_parse(source)
+    targets: marked_site_targets(p, "Log", RuleSite.Block)
+    assert_eq(targets.len(), 1)
+    ^found: false
+    loop item in p.program.items {
+        if item == .Func(function) && ast_name_text(p.names, function.name) == "run" {
+            assert_eq(function.body.len(), 1)
+            assert(ast_stmt_kind(p.program.tables, function.body[0]) == .ScopeMember, "the block is a block statement")
+            span: ast_stmt_scope_member(p.program.tables, function.body[0]).span
+            assert(span.start == targets[0].start && span.end == targets[0].end, "the application targets the block statement")
+            found = true
+        }
+    }
+    assert(found, "expected `run`")
 }
 
 #Test("a_bare_marker_keeps_the_value_tag") {

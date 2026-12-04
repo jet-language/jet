@@ -431,7 +431,9 @@ pkg_effect_budget_rights: fn(names: [String]) -> [String] { authority_parse_righ
 // one, which replaces `allow` for it (a line may pin a dependency below
 // `allow`), and `allow` otherwise; `deny` wins over every line, as it wins
 // over `allow` and over `--allow`, so no grant lets a dependency past a
-// denial written above it.
+// denial written above it. A line's own `deny` list refuses what it names
+// for that dependency whatever grants it, and a line with no `allow`
+// (`{ deny: [...] }`) keeps `allow` as its limit.
 // The root package's own code reaching an effect outside a written `allow`
 // row is E0749: the row is a ceiling, as a function's `-[…]>` row is. A
 // `deny` over the root's code is sema's E0749, checked at every function of
@@ -461,6 +463,7 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
     loop package in entries {
         root: package.name == EFFECT_ROOT_PACKAGE
         granted: if root { None } else { pkg_effect_grant_for(manifest, package.name) }
+        line_deny: if root { [String]{} } else { pkg_effect_grant_deny(manifest, package.name) }
         limit: if granted == {
             .Val(line) -> Val(line)
             .None -> if root { allow } else { dependency_allow }
@@ -477,7 +480,9 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
         loop effect_name in package.effects {
             is_panic: authority_root(effect_name) == AUTHORITY_PANIC_ROOT
             deny_only: authority_is_deny_only(effect_name)
-            inside_deny: !root && authority_answer(empty, deny, effect_name) == AuthorityVerdict.Denied
+            root_denied: !root && authority_answer(empty, deny, effect_name) == AuthorityVerdict.Denied
+            line_denied: !root && authority_answer(empty, line_deny, effect_name) == AuthorityVerdict.Denied
+            inside_deny: root_denied || line_denied
             if !deny_only && !inside_deny && granted != None {
                 if authority_answer(granted, empty, effect_name) == AuthorityVerdict.Allowed { skip }
             }
@@ -494,7 +499,7 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
             chain: package.effect_chains.get(effect_name) ?? [String]{}
             ^site: String?{None}
             if chain.len() > 0 { site = Val(chain[chain.len() - 1].copy()) }
-            ^diagnostic: if root { pkg_e0749_outside_allow(effect_name, chain, written_allow, root_missing) } else if inside_deny { pkg_e1220_denied(package.name, effect_name, site, chain) } else if granted != None { pkg_e1220_grant(package.name, effect_name, site, chain) } else { pkg_e1220_path(package.name, effect_name, site, chain) }
+            ^diagnostic: if root { pkg_e0749_outside_allow(effect_name, chain, written_allow, root_missing) } else if root_denied { pkg_e1220_denied(package.name, effect_name, site, chain) } else if line_denied { pkg_e1220_line_denied(package.name, effect_name, site, chain) } else if granted != None { pkg_e1220_grant(package.name, effect_name, site, chain) } else { pkg_e1220_path(package.name, effect_name, site, chain) }
             if site == .Val(function) {
                 if package.effect_witnesses.get(function) == .Val(witness) {
                     diagnostic.span = Val(witness.span)
@@ -521,14 +526,22 @@ pkg_effect_without_library_grants: fn(rights: [String]) -> [String] {
 
 // The parsed `authority.grants` row of one dependency, if any. A line of
 // expert entries only lends expert effects (sema's E0777 check) and is no
-// limit.
+// limit, and neither is a line that writes no `allow`.
 pkg_effect_grant_for: fn(manifest: PackageFacts, dependency: String) -> [String]? {
     loop grant in manifest.authority.grants {
-        if grant.package == dependency && !authority_expert_only(grant.rights) {
-            return Val(pkg_effect_budget_rights(grant.rights))
+        if grant.package == dependency && grant.allow == .Val(allow) && !authority_expert_only(allow) {
+            return Val(pkg_effect_budget_rights(allow))
         }
     }
     None
+}
+
+// The `deny` list of one dependency's `authority.grants` line, if any.
+pkg_effect_grant_deny: fn(manifest: PackageFacts, dependency: String) -> [String] {
+    loop grant in manifest.authority.grants {
+        if grant.package == dependency { return pkg_effect_budget_rights(grant.deny) }
+    }
+    [String]{}
 }
 
 // One effect a dependency's inferred row newly reaches, with the static call
@@ -600,7 +613,7 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
         loop effect_name in gained { row.push(effect_name) }
         ^granted: [String]{}
         loop grant in grants {
-            if grant.package == package.name { granted = grant.rights.copy() }
+            if grant.package == package.name && grant.allow == .Val(allow) { granted = allow.copy() }
         }
         package.effect_authority = Val(if granted.len() == 0 { EFFECT_AUTHORITY_PACKAGE } else { EFFECT_AUTHORITY_PACKAGE_GRANTS })
         package.effects = authority_holds(row)
@@ -691,6 +704,19 @@ pkg_e1220_denied: fn(dependency: String, effect_name: String, site: String?, cha
         "`{dependency}`{pkg_e1220_location(site)} uses the `{effect_name}` effect, which this package's `authority.deny` row denies",
         "a `deny` row prohibits an effect for every dependency, transitively, and wins over `allow` and every `authority.grants` line",
         "keep a version of `{dependency}` that doesn't reach `{effect_name}`, remove `{effect_name}` from `authority.deny`, or drop the dependency",
+    )
+    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
+}
+
+// E1220 for an effect the dependency's own grant line denies: the line's
+// `deny` list wins over that line's `allow` and over the root's `allow`.
+pkg_e1220_line_denied: fn(dependency: String, effect_name: String, site: String?, chain: [String]) -> Diagnostic {
+    diagnostic: diagnostic_from_registry(
+        "E1220",
+        None,
+        "`{dependency}`{pkg_e1220_location(site)} uses the `{effect_name}` effect, which its `authority.grants` line denies",
+        "a grant line's `deny` list refuses what it names for that one dependency, whatever `allow` or the line's own `allow` grants",
+        "keep a version of `{dependency}` that doesn't reach `{effect_name}`, remove `{effect_name}` from `{dependency}`'s `deny` list in `authority.grants`, or drop the dependency",
     )
     diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }

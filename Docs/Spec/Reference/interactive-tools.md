@@ -106,14 +106,24 @@ facts. It reads the ordinary checked bundle; it does not run a second
 analysis.
 
 ```text
-jet inspect expand --facts <lens> <file.jet>
 jet inspect expand <file.jet>
-jet inspect expand --facts inline --json <file.jet>
+jet inspect expand --lens <lens> <file.jet>
+jet inspect expand --lens source --marker <name> <file.jet>
+jet inspect expand --lens inline --json <file.jet>
 ```
 
-The registered lenses are `inline`, `memory`, `web`, `effects`, `layout`,
-`origin`, `reflect`, `derive`, `templates`, and `callable-signature`.
+`--facts` is the same flag as `--lens`. The registered lenses are `source`,
+`inline`, `memory`, `web`, `effects`, `layout`, `origin`, `reflect`, `derive`,
+`templates`, `callable-signature`, and `all`.
 
+- `source`, the bare form's lens, prints each checked file whole as the
+  compiler checks it, with what each marker made (wraps, generated items,
+  derived members) inlined under a comment naming the marker, its role and
+  where it was written. It prints no check record, so its text is the same
+  every run, and writes the same text to the file's companion
+  `.jet/expanded/<path>.expanded.jet` beside the entry. `--marker <name>`
+  keeps only what one marker made, piece by piece, and writes no companion.
+- `all` shows every other lens, one section each.
 - `inline` reports `#Inline` and `#Inline(Always)` contracts and the inlining
   decisions lowering made for them.
 - `memory` reports transitive `Mem.*` denial facts, including bounded
@@ -148,12 +158,12 @@ prints its normal diagnostics and exits nonzero. A clean program with no facts
 for a requested lens exits successfully.
 
 `--json` keeps the canonical semantic-index document and adds one `expand`
-projection. The projection records the selection (`all` for the bare form),
+projection. The projection records the selection (`all` for `--lens all`),
 lens name and summary, structured facts, and source locations where available.
 The checked bundle and sema facts are shared with human output. Human output
-retains the stable `roles: effect` header and grouped lens lines including
-`inline —`, `effects —`, `layout —`, and `callable-signature —`; empty lenses
-are skipped in the bare form. In JSON, a usage error starts with the
+of a lens other than `source` retains the stable `roles: effect` header and
+grouped lens lines including `inline —`, `effects —`, `layout —`, and
+`callable-signature —`. In JSON, a usage error starts with the
 `jet.status/v1` envelope and an unknown lens carries `"code":"E2941"`.
 
 Lenses live in one static registry in `Compiler/JetCLI/Source/CLI/Expand.jet`. A future ratified

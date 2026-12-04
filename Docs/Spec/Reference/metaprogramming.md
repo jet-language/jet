@@ -1111,8 +1111,10 @@ A wrap marker lists only sites with a body: `.Function`, `.Method`, `.Block`
 and `.Expression`. Another site, or an `inherits` or `jumps` setting, is
 E0978, and a wrap marker on a declaration with no body, such as a trait
 method, is E0979. At `.Expression`, `#Audit("value") load()` wraps that one
-value, and a marked value block `#Audit("block") { … }` wraps the block, whose
-last value is what `call()` returns. When `call` is fallible (`fn() -> R
+value. At `.Block`, a marked block wraps the block: a value block
+`x: #Audit("block") { … }`, whose last value is what `call()` returns, or a
+block on its own line, `#Audit("step") { … }`, whose last value the
+statement drops. When `call` is fallible (`fn() -> R
 F!`), a marked fallible value such as `#Retry.Retry(…) load(id)` passes its
 failure to `call`, as if written `load(id)!` inside it, and the marked value
 is the wrap's result, failure included. A failure in the block passes to the
@@ -1122,9 +1124,17 @@ that would leave the block, is E0983, since it would leave the wrap midway.
 `apply(Audit("users.load"), load)` wraps a function value the same way,
 outermost first; applying to a value that is already wrapped keeps its wraps
 inside the new ones. A name in `apply` that is no wrap marker is E0982.
-`jet expand --lens source FILE` prints each lowered body, and `--marker
-Audit` keeps what one marker made
-([`WrapMarkers.jet`](../../../Examples/Basics/Functions/WrapMarkers.jet)).
+`jet expand FILE` (the `source` lens, `--lens source`) prints each checked
+file whole as the compiler checks it, with what each marker made inlined
+where it stands: each wrap lowered around a function, an expression or a
+block, each generated item and each derived member (a derived codec's
+body is generated only where a call demands it, and its label says so when
+none does), under a comment naming the marker, its role and where it was
+written. The text carries no timing,
+so it is the same every run, and it is also written to the file's companion
+`.jet/expanded/<path>.expanded.jet` beside the entry. `--marker Audit` keeps
+what one marker made, and `--lens all` shows every other lens, one section
+each ([`WrapMarkerSites.jet`](../../../Examples/Basics/Functions/WrapMarkerSites.jet)).
 
 Core's `Retry` marker (core.retry, written through its import as
 `#Retry.Retry(attempts: n, backoff: d)`) is a wrap marker: it calls the
@@ -1132,12 +1142,20 @@ marked value again while its failure's `Transient.transient()` says the
 failure may clear, waiting `d` and doubling the wait before each later call
 ([`TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet)).
 
-Each application of a package marker is charged one marker role against the
-package that declares the marker: `Meta.Wrap` for a wrap, `Meta.Generate`
-for an `expand` template that may write code and `Meta.Check` for one
-written `-[]>`. The role rungs are deny-only: no grant has to name one, and
-a root `authority.deny` that names one, or the declaring package's grant
-line denying it, refuses the application with E1220.
+Each application of a package marker is charged one marker role, a rung of
+`Meta` in `core.compiler`, against the package that declares the marker:
+`Meta.Note` for a marker with no `expand`, `check` or `wrap` member, which
+only tags its target; `Meta.Check` for a `check:` member or an `expand`
+template written `-[]>`; `Meta.Generate` for an `expand` template that may
+write code; and `Meta.Wrap` for a wrap. `Meta.Rewrite`, replacing a
+declaration's body, is the expert rung above them, which only the root
+build's `Compiler` value reaches. The four role rungs are deny-only: no
+grant has to name one, and a root `authority.deny` that names one, or the
+declaring package's grant line denying it (`authority.grants: { "dep": {
+deny: [Meta.Wrap] } }`), refuses the application with E1220. A grant line
+written as a list, `"dep": [Net]`, is the shorthand of `"dep": { allow:
+[Net] }`; a line with only `deny` keeps the root's budget as the
+dependency's limit, less what it denies, and a denial wins over any grant.
 
 ## The metadata contract
 
@@ -1216,8 +1234,11 @@ existing `Generated` value. Generation cannot replace an existing body,
 signature, or type.
 
 More powerful operations are effects, not a separate opt-in. The `Meta`
-effects in `core.compiler` (`Generate`, `Include`, `Rewrite`, `Types` and
-`Raw`) are allowed unless a row denies them, and reading the program needs
+effects in `core.compiler` (the role rungs `Note`, `Check`, `Generate` and
+`Wrap`; `Include`, which no operation performs yet; and the expert
+`Rewrite`, `Code` with its `Code.Types` and `Code.Raw`, and `Host`) are
+allowed unless a row denies them, except that an expert one is held only
+by the root package naming it, and reading the program needs
 none. Operations above checked generation also need the `Compiler` value,
 which only the root package's own build source makes (`b.compiler(app)`). A
 `b.compiler` call written in any other package is E0776, even when the root

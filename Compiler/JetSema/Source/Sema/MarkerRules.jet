@@ -3028,6 +3028,27 @@ sema_marker_rules_roles: fn(declaration: MarkerDecl) -> [String] {
     roles
 }
 
+// Charges `Meta.Note` for one application of `marker`, written in the
+// module `scope_identity`, when its declaration only tags its target, or for
+// each such member of its group, against the package declaring it; E1220
+// when a denial covers the rung. The other roles are charged where they act:
+// a template where it expands (sema_user_rule_expand), a wrap where it is
+// lowered (sema_user_wrap_collect).
+sema_marker_rules_charge_note: fn(graph: SemaRegistrationGraph, scope_identity: ModuleID, marker: Marker, diagnostics: ^[Diagnostic], depth: Int) {
+    if marker.negated || depth > SEMA_USER_WRAP_GROUP_DEPTH { return }
+    resolved: sema_marker_module_resolve_application(graph, scope_identity, marker)
+    declaration: resolved.declaration ?? return
+    if declaration.group == .Val(members) {
+        loop member in members {
+            sema_marker_rules_charge_note(graph, resolved.declaring_module_identity, member, ^diagnostics, depth + 1)
+        }
+        return
+    }
+    if !sema_marker_rules_roles(declaration).contains(META_NOTE) { return }
+    declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return
+    ^_: sema_user_marker_charge(graph, declaring_index, META_NOTE, sema_graph_name_text(graph, declaration.name), marker.span, ^diagnostics)
+}
+
 // The sites a wrap marker may list: code with a body its `wrap` runs around.
 WRAP_MARKER_SITES: [String]{"Function", "Method", "Block", "Expression"}
 
@@ -3170,6 +3191,20 @@ sema_marker_rules_wrap_call: fn(tables: ^ASTTables, application: SemaMarkerWrapA
     receiver: ast_add_expr_struct_lit(^tables, application.type_name, [Type]{}, application.import_ns, name_empty(), ^^fields, false, application.span, AST_NODE_GENERATED)
     thunk: ast_add_expr_lambda(^tables, Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: body.move()}, span: span, meta: ast_empty_lambda_meta(), result: result.move()}, AST_NODE_GENERATED)
     ast_add_expr_method_call(^tables, receiver, wrap_name, application.span, [Type]{}, [Type]{}, [CallArg]{CallArg{convention: AccessConvention.Read, expr: thunk, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}, AST_NODE_GENERATED)
+}
+
+// A marked block statement `statement` (`#M(args) { … }` on its own line,
+// which the parser holds as a block statement) as a value: its block as a
+// zero-argument closure called in place, which seals its jumps the way a
+// value block's does (LambdaMeta.value_block, E0983), so its last line is
+// its value and its failures pass to the wrap.
+sema_marker_rules_wrap_block_value: fn(tables: ^ASTTables, statement: StmtNode, marker: String) -> ExprNode {
+    body: ast_view_owned(ast_stmt_scope_member(tables, statement).body)
+    span: ast_stmt_scope_member(tables, statement).span
+    ^meta: ast_empty_lambda_meta()
+    meta.value_block = Val(marker)
+    lambda: ast_add_expr_lambda(^tables, Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: meta}, AST_NODE_GENERATED)
+    ast_add_expr_call_value(^tables, lambda, [CallArg]{}, span, AST_NODE_GENERATED)
 }
 
 // `body` run inside each of `applications`' wraps, the first written

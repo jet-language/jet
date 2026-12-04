@@ -41,7 +41,7 @@ use {
         sema_effect_parse_name,
         sema_effect_root,
     ]
-    jet_pkg_model.[PackageGrant]
+    jet_pkg_model.[PackageGrant, pkg_manifest_parse_diagnostic, pkg_parse_grant_line]
 }
 
 jet_driver_is_manifest_string: fn(kind: Int) -> Bool {
@@ -366,9 +366,12 @@ jet_driver_parse_authority_bound: fn(source: String, tokens: [Token], tables: To
     result
 }
 
-// `grants: { "dep": [FS.Read] }`: one audited right list per dependency
-// name, each validated exactly like `allow:`. Returns the index after the
-// record.
+// `grants: { "dep": [FS.Read] }`: one audited line per dependency name.
+// The package model's grant-line reader (pkg_parse_grant_line) reads each
+// line, the list shorthand `[FS.Read]` or the record `{ allow: [FS.Read],
+// deny: [Meta.Wrap] }`, for jetpack and the compiler alike; the loader
+// checks each entry at its span exactly like `allow:`. Returns the index
+// after the record.
 jet_driver_parse_authority_grants: fn(source: String, tokens: [Token], tables: TokenTables, start_index: Int, close_index: Int, span: Span, grants: ^[PackageGrant], diagnostics: ^[Diagnostic]) -> Int {
     ^open_index: start_index
     if open_index < close_index && tokens[open_index].kind == TOKEN_DOT { open_index += 1 }
@@ -395,13 +398,55 @@ jet_driver_parse_authority_grants: fn(source: String, tokens: [Token], tables: T
         if repeated {
             diagnostics.push(jet_driver_authority_diagnostic(span, "grant `{package}` is declared more than once"))
         }
-        parsed: jet_driver_parse_authority_effect_list(source, tokens, tables, index + 2, record_close, span, "authority.grants", ^diagnostics)
-        if !repeated && parsed.values == .Val(rights) {
-            grants.push(PackageGrant{package: package, rights: rights})
+        ^value_index: index + 2
+        if value_index < record_close && tokens[value_index].kind == TOKEN_DOT { value_index += 1 }
+        reported: diagnostics.len()
+        index = if value_index < record_close && tokens[value_index].kind == TOKEN_LBRACE {
+            jet_driver_check_authority_grant_line(source, tokens, tables, value_index, record_close, span, package, ^diagnostics)
+        } else {
+            jet_driver_parse_authority_effect_list(source, tokens, tables, value_index, record_close, span, "authority.grants", ^diagnostics).next_index
         }
-        index = parsed.next_index
+        if repeated || diagnostics.len() > reported { skip }
+        if pkg_parse_grant_line(package, jet_driver_manifest_field_value(source, tokens, value_index).text) == {
+            .Ok(grant) -> grants.push(grant)
+            .Err(error) -> {
+                ^refused: pkg_manifest_parse_diagnostic("", error)
+                refused.span = span
+                diagnostics.push(refused)
+            }
+        }
     }
     record_close + 1
+}
+
+// Checks one grant line written as a record, `{ allow: [DB], deny:
+// [Meta.Wrap] }`, whose `{` is at `open_index`: either field, each at most
+// once, every entry checked at its span. Returns the index after the line.
+jet_driver_check_authority_grant_line: fn(source: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, span: Span, package: String, diagnostics: ^[Diagnostic]) -> Int {
+    line_close: jet_driver_manifest_matching_brace(tokens, open_index) ?? {
+        diagnostics.push(jet_driver_authority_diagnostic(span, "grant `{package}` must be a list like `[FS.Read]` or a record like `{{ allow: [FS.Read], deny: [Meta.Wrap] }}`"))
+        return close_index
+    }
+    ^seen: [String]{}
+    ^index: open_index + 1
+    loop index < line_close {
+        token: tokens[index]
+        if token.kind == TOKEN_COMMA || token.kind == TOKEN_SEMI || token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT {
+            index += 1
+            skip
+        }
+        field: if token.kind == TOKEN_IDENT && index + 1 < line_close && tokens[index + 1].kind == TOKEN_COLON { token_decoded(tables, token) } else { "" }
+        if field != "allow" && field != "deny" {
+            diagnostics.push(jet_driver_authority_diagnostic(span, "grant `{package}` must be a record like `{{ allow: [FS.Read], deny: [Meta.Wrap] }}`; its fields are `allow` and `deny`"))
+            return line_close + 1
+        }
+        if seen.contains(field) {
+            diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.grants.{package}.{field}` is declared more than once"))
+        }
+        index = jet_driver_parse_authority_effect_list(source, tokens, tables, index + 2, line_close, span, if field == "deny" { "authority.grants.deny" } else { "authority.grants" }, ^diagnostics).next_index
+        seen.push(field)
+    }
+    line_close + 1
 }
 
 jet_driver_validate_authority_fields: fn(tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, span: Span, diagnostics: ^[Diagnostic]) {

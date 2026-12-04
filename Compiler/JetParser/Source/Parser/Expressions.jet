@@ -1553,9 +1553,12 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     }
     // `#M(args) { … }` is a value-giving marker block: its braces read as a
     // callable's value body, run where they stand, and the block's last line
-    // is the marked value.
+    // is the marked value. A marked block is a Block-site application, as a
+    // marked block statement is (parser_parse_marked_statement), and so is
+    // each marker written before one: `#A #B { … }` marks the block twice.
+    block: applied && allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE
     inner: if {
-        applied && allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE -> parser_parse_marker_value_block(^state, name)
+        block -> parser_parse_marker_value_block(^state, name)
         else -> parser_parse_marker_operand(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     }
     span: parser_cover(head_span, inner.span)
@@ -1563,12 +1566,22 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     // application's target, so sema finds exactly the value a wrap marker
     // wraps, and the formatter prints the marker before it.
     if applied {
-        state.statement_rules.push(AppliedRuleApplication{marker: marker.move(), target: Val(span), site: Val(RuleSite.Expression)})
+        site: if block || parser_marked_block_at(state, inner.span) { RuleSite.Block } else { RuleSite.Expression }
+        state.statement_rules.push(AppliedRuleApplication{marker: marker.move(), target: Val(span), site: Val(site)})
         marked_id: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_paren(^state.ast[0], inner.expr.move(), span, marked_id), span: span}
     }
     tainted_id: parser_node_id(^state)
     ParsedExpr{expr: ast_add_expr_tainted(^state.ast[0], inner.expr.move(), marker.name, span, tainted_id), span: span}
+}
+
+// Whether the value spanned `span` is a marked block: a Block-site
+// application targets exactly it.
+priv parser_marked_block_at: fn(state: JetParserState, span: Span) -> Bool {
+    loop application in state.statement_rules {
+        if application.site == .Val(site) && site == RuleSite.Block && application.target == .Val(target) && target.start == span.start && target.end == span.end { return true }
+    }
+    false
 }
 
 // The value a marker marks: one prefix operand. A bare name's call or member
