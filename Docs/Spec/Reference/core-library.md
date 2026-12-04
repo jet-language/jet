@@ -403,6 +403,130 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 
 <!-- END GENERATED COLLECTION OPERATIONS -->
 
+### Rust's stable iterator surface in Jet
+
+Each item of Rust's stable `std::iter` surface has one row here: the
+`Iterator` trait's methods, the iterator traits, and the `std::iter` module's
+types and functions. **Holds** is what Jet promises for that row;
+**Does not hold** is what it does not promise or refuses. Status `current` is
+shipped, `decided` is ratified but not shipped yet, and `none` has no Jet
+surface, so the row says what to write instead. Every Jet adapter is an
+`Iter<T>`: Jet has no public per-adapter type and no public iterator hierarchy.
+
+| Rust item | Jet | Status | Holds | Does not hold |
+| --- | --- | --- | --- | --- |
+| `Iterator::Item` | `Item` of the Prelude `Iterator` trait; `Iter<T>` yields `T` | current | one checked item type per pull, which is also the `loop` binding's type | the built-in `Iter<T>` does not implement the `Iterator` trait yet (decided) |
+| `Iterator::next` | `iter.next()` on a changeable `Iter<T>` binding | current | returns the next item or `None`; exactly that item is consumed and the rest stays in the source | a source is not promised to stay ended after its first `None` (see `fuse`) |
+| `Iterator::size_hint` | `size_hint()` | decided | a lower bound and an optional upper bound; equal bounds mean an exact length | no hint today; a hint never permits unchecked access |
+| `Iterator::count` | `len()` on an `Iter<T>`; `count_where(f)` | current | consumes the iterator and returns the number of items | no count without reading every item; the iterator can't be read afterwards |
+| `Iterator::last` | `List.last()` | none | a List gives its last item without reading the rest | no `Iter<T>` terminal keeps only the last item; `to_list().last()` buffers every item |
+| `Iterator::nth` | `skip(n).first()` | current | zero-based selection; out of range is `None` | `first()` consumes the source, so no remainder stays readable (borrowed reading is decided, see `by_ref`) |
+| `Iterator::step_by` | `step_by(n)` | current | lazy: the first item, then every n-th | no backward or fractional step |
+| `Iterator::chain` | `List.concat(list)` | none | two Lists join eagerly | no lazy chain of two iterators; `flatten()` reads List children, not iterator children (decided) |
+| `Iterator::zip` | `zip_short(a, b)`, strict `zip`, `zip_pad` | current | `zip_short` stops at the shorter source; items are records `{a, b}` | strict `zip` refuses unequal lengths (E0128) and never truncates silently |
+| `Iterator::map` | `lazy().map(f)` | current | lazy on `Iter`, eager on lists; one call per pulled item | a callback that can fail runs the whole source when `map` is called; a lazy failure at the pull still needs an owner decision |
+| `Iterator::for_each` | `each(f)` | current | eager, in order; a failing callback stops at that item and its failure is the result | after a failure the remainder is dropped, not kept (decided, see `by_ref`) |
+| `Iterator::filter` | `filter(f)` | current | lazy on `Iter`; the predicate runs once per item | the predicate can't change the item |
+| `Iterator::filter_map` | `filter_map(f)` with an Option or Result callback | current | keeps `Val` and `Ok` payloads and drops `None` and `Err` | a dropped `Err` is data and never propagates |
+| `Iterator::enumerate` | `indexed()` | current | items `{idx: Int, item: T}` from 0 | no start offset; no positional tuple |
+| `Iterator::peekable` | none | none | write a cursor struct over `next()` | no public peek of the next item |
+| `Iterator::skip_while` | `skip_while(f)` | current | lazy; once f fails, later items are never tested | the first kept item can't be skipped afterwards |
+| `Iterator::take_while` | `take_while(f)` | current | the item that ends `take_while` is consumed and not yielded | that item can't be recovered |
+| `Iterator::map_while` | `take_while(f)` then `map(g)` | none | the two-adapter form stops at the first failing test | no single adapter stops at the first `None` |
+| `Iterator::skip` | `skip(n)` | current | lazy; reads and drops n items at the first pull | skipped items are not observable |
+| `Iterator::take` | `take(n)` | current | pulls at most n items | never reads ahead past the n-th item |
+| `Iterator::scan` | `scan(seed, f)` | current | lazy; yields every accumulator value in order | no early stop by `None` and no emitted value separate from the state |
+| `Iterator::flat_map` | `flat_map(f)` | current | f returns a List; its items are yielded in order | f returning an iterator is not accepted (decided with `flatten`) |
+| `Iterator::flatten` | `flatten()` | current | flattens List items in order | iterator and view children are decided, not shipped |
+| `Iterator::fuse` | `fuse()` | decided | an ended wrapper stays ended | no `fuse()` today; a source that can resume after an empty poll is never labelled ended for good |
+| `Iterator::inspect` | `map(fn(x) { …; x })` | none | the map form observes each pulled item | no pass-through observation adapter |
+| `Iterator::by_ref` | `by_ref()` | decided | a scoped loan whose consumer leaves the remainder in the source | no borrowed consumer today; consumers take the iterator |
+| `Iterator::collect` | `to_list()` and `collect()` to a List; `to_set()`; `try_collect()` | current | List and Set destinations, in source order for List | other destinations (`FromIterator`) are decided; an expected type never picks the destination |
+| `Iterator::partition` | `partition(f)` | current | one predicate call per item; returns `{false_: [T], true_: [T]}` in source order | typed destinations are decided, not shipped |
+| `Iterator::try_fold` | `fold(seed, f)` with a failing callback | decided | the failure will end the fold at the failing item, and later items stay unread | `fold` refuses a callback that can fail today |
+| `Iterator::try_for_each` | `each(f)` with a failing callback | current | stops at the failing item, later items are never read, and the failure is the result | the source is consumed; a borrowed remainder is decided |
+| `Iterator::fold` | `fold(seed, f)` | current | seeded; an empty source gives the seed | no failing callback (see `try_fold`) |
+| `Iterator::reduce` | `fold(seed, f)`; Jet's `reduce(seed, f)` is seeded | none | the seeded forms cover a known identity | no unseeded reduce that returns `None` on an empty source |
+| `Iterator::all` | `all(f)` | current | stops at the first false; an empty source is true | items after the deciding one are never read |
+| `Iterator::any` | `any(f)` | current | stops at the first true; an empty source is false | items after the deciding one are never read |
+| `Iterator::find` | `find(f)` | current | returns the first match and stops there | the remainder is dropped, not kept |
+| `Iterator::find_map` | `filter_map(f).first()` | current | lazy; stops at the first kept payload | no single-call form |
+| `Iterator::position` | `position(f)` | current | the first matching index, or `None` | the remainder is dropped |
+| `Iterator::rposition` | `last_index_of(item)` by value | none | the last index of an equal item | no predicate search from the back; reading from both ends is decided |
+| `Iterator::max` | `max()` | current | `None` on an empty source | no maximum by a comparator; see `max_by` |
+| `Iterator::min` | `min()` | current | `None` on an empty source | no minimum by a comparator; see `min_by` |
+| `Iterator::max_by_key` | `max_by(key)` | current | on equal keys the last item wins, as in Rust | no binary comparator form |
+| `Iterator::max_by` | `max_by(key)` with a key | none | a key function covers ordered keys | no binary `Ordering` comparator |
+| `Iterator::min_by_key` | `min_by(key)` | current | `None` on an empty source | on equal keys the last item wins, where Rust keeps the first |
+| `Iterator::min_by` | `min_by(key)` with a key | none | a key function covers ordered keys | no binary `Ordering` comparator |
+| `Iterator::rev` | `Range.rev()`; `List.reverse()` and `Queue.reverse()` in place | none | a range counts down without building a list; lists and queues reverse their storage | no `Iter<T>` reversal; reading from both ends is decided, and a forward-only source is refused, never collected |
+| `Iterator::unzip` | `unzip()` | current | two Lists in source order | no other destinations |
+| `Iterator::copied` | none needed | none | items are values, so there is no reference item to copy | no implicit copy adapter; a costlier copy is written `.copy()` inside `map` |
+| `Iterator::cloned` | none needed | none | items are values | no implicit clone adapter; write `.copy()` inside `map` |
+| `Iterator::cycle` | `cycle(n)` (n items) and `repeat(n)` (n passes) | current; `cycle()` decided | bounded; only the copies a later round replays are kept | no unbounded `cycle()` today; a one-shot source will be refused, never buffered |
+| `Iterator::sum` | `sum()` | current | 0 on an empty source | no `Sum` trait for user number types |
+| `Iterator::product` | `product()` | current | 1 on an empty source | no `Product` trait for user number types |
+| `Iterator::cmp` | `compare(list)` | current | lexicographic -1, 0 or 1; stops at the first differing item | compares with a List, not with a second iterator |
+| `Iterator::partial_cmp` | none | none | `compare(list)` for a total order | no partial-order result |
+| `Iterator::eq` | `compare(list) == 0`; `List.equal(list)` | current | stops at the first differing item | no iterator-to-iterator equality |
+| `Iterator::ne` | `compare(list) != 0` | current | stops at the first differing item | no iterator-to-iterator form |
+| `Iterator::lt` | `compare(list) < 0` | current | lexicographic; a proper prefix is less | no iterator-to-iterator form |
+| `Iterator::le` | `compare(list) <= 0` | current | lexicographic | no iterator-to-iterator form |
+| `Iterator::gt` | `compare(list) > 0` | current | lexicographic | no iterator-to-iterator form |
+| `Iterator::ge` | `compare(list) >= 0` | current | lexicographic | no iterator-to-iterator form |
+| `Iterator::is_sorted` | `is_sorted()` | current | stops at the first decreasing pair | no partial-order sortedness |
+| `Iterator::is_sorted_by` | `is_sorted_by(key)` with a key | none | a key function covers ordered keys | no binary comparator |
+| `Iterator::is_sorted_by_key` | `is_sorted_by(key)` | current | stops at the first decreasing key | no cached keys; each key is computed when its item is read |
+| `std::iter::Iterator` | the Prelude `Iterator` trait (`Item`, `Error`, `next`) | current | a user cursor is a `loop` source through `Iterable` | the standard adapters on a user cursor are decided, not shipped |
+| `std::iter::IntoIterator` | the Prelude `Iterable` trait (`iter()`); `lazy()` on collections | current | `loop x in value` reads through `iter()` | no implicit conversion beyond `loop` and `lazy()` |
+| `std::iter::DoubleEndedIterator` | none | decided | front and back pulls never duplicate or skip an item | no back pulls today; a forward-only source will be refused |
+| `std::iter::ExactSizeIterator` | `size_hint()` with equal bounds | decided | an exact length only where the source proves it | `len()` today consumes the iterator; no exact length is claimed from a bound |
+| `std::iter::FusedIterator` | `fuse()` | decided | an ended wrapper stays ended | no fused marker today |
+| `std::iter::FromIterator` | `to_list()`, `collect()`, `to_set()` | decided | one destination protocol is decided | no general destination today |
+| `std::iter::Extend` | `List.extend(list)` | current for a List | appends a List in place | growing from any iterable is decided |
+| `std::iter::Sum` | `sum()` on number items | current | the terminal on Int and Float items | no public `Sum` trait |
+| `std::iter::Product` | `product()` on number items | current | the terminal on Int and Float items | no public `Product` trait |
+| `std::iter::Chain` | none | none | see `Iterator::chain` | no lazy chain type |
+| `std::iter::Cloned` | none needed | none | see `Iterator::cloned` | no adapter type |
+| `std::iter::Copied` | none needed | none | see `Iterator::copied` | no adapter type |
+| `std::iter::Cycle` | `Iter<T>` from `cycle(n)` | current | see `Iterator::cycle` | no public adapter type |
+| `std::iter::Empty` | `[T]{}.lazy()` | current | an `Iter<T>` that ends at once | no named empty type |
+| `std::iter::Enumerate` | `Iter<{idx: Int, item: T}>` from `indexed()` | current | see `Iterator::enumerate` | no public adapter type |
+| `std::iter::Filter` | `Iter<T>` from `filter(f)` | current | see `Iterator::filter` | no public adapter type |
+| `std::iter::FilterMap` | `Iter<U>` from `filter_map(f)` | current | see `Iterator::filter_map` | no public adapter type |
+| `std::iter::FlatMap` | `Iter<U>` from `flat_map(f)` | current | see `Iterator::flat_map` | no public adapter type |
+| `std::iter::Flatten` | `Iter<U>` from `flatten()` | current | see `Iterator::flatten` | no public adapter type |
+| `std::iter::FromFn` | a user struct with `impl Iterable` and `impl Iterator` | current | a user cursor is a `loop` source | no closure-built iterator; adapters on a user cursor are decided |
+| `std::iter::Fuse` | `fuse()` | decided | see `Iterator::fuse` | no public adapter type |
+| `std::iter::Inspect` | none | none | see `Iterator::inspect` | no adapter type |
+| `std::iter::Map` | `Iter<U>` from `map(f)` | current | see `Iterator::map` | no public adapter type |
+| `std::iter::MapWhile` | none | none | see `Iterator::map_while` | no adapter type |
+| `std::iter::Once` | `[x].lazy()` | current | an `Iter<T>` of one item | no named one-item type |
+| `std::iter::OnceWith` | none | none | `[make()].lazy()` runs `make` when built | no lazily made single item |
+| `std::iter::Peekable` | none | none | see `Iterator::peekable` | no adapter type |
+| `std::iter::Repeat` | `cycle()` on a replayable source | decided | an endless repeat only from a source that can replay | no endless repeat today |
+| `std::iter::RepeatN` | `[x].lazy().repeat(n)` | current | n copies of the item | no public adapter type |
+| `std::iter::RepeatWith` | none | none | a user cursor calls a maker per pull | no closure-driven endless source |
+| `std::iter::Rev` | `Range.rev()` | none | see `Iterator::rev` | no `Iter<T>` reversal |
+| `std::iter::Scan` | `Iter<U>` from `scan(seed, f)` | current | see `Iterator::scan` | no public adapter type |
+| `std::iter::Skip` | `Iter<T>` from `skip(n)` | current | see `Iterator::skip` | no public adapter type |
+| `std::iter::SkipWhile` | `Iter<T>` from `skip_while(f)` | current | see `Iterator::skip_while` | no public adapter type |
+| `std::iter::StepBy` | `Iter<T>` from `step_by(n)` | current | see `Iterator::step_by` | no public adapter type |
+| `std::iter::Successors` | none | none | a user cursor holds the current value | no successor-function source |
+| `std::iter::Take` | `Iter<T>` from `take(n)` | current | see `Iterator::take` | no public adapter type |
+| `std::iter::TakeWhile` | `Iter<T>` from `take_while(f)` | current | see `Iterator::take_while` | no public adapter type |
+| `std::iter::Zip` | `Iter<{a: A, b: B}>` from `zip_short(a, b)` | current | see `Iterator::zip` | no public adapter type |
+| `std::iter::chain` | `List.concat(list)` | none | see `Iterator::chain` | no lazy free `chain` |
+| `std::iter::empty` | `[T]{}.lazy()` | current | ends at once | no free `empty()` |
+| `std::iter::from_fn` | a user struct with `impl Iterable` and `impl Iterator` | current | see `std::iter::FromFn` | no closure-built iterator |
+| `std::iter::once` | `[x].lazy()` | current | one item | no free `once()` |
+| `std::iter::once_with` | none | none | see `std::iter::OnceWith` | no lazily made single item |
+| `std::iter::repeat` | `cycle()` on a replayable source | decided | see `std::iter::Repeat` | no endless repeat today |
+| `std::iter::repeat_n` | `[x].lazy().repeat(n)` | current | n copies | no free `repeat_n()` |
+| `std::iter::repeat_with` | none | none | see `std::iter::RepeatWith` | no closure-driven endless source |
+| `std::iter::successors` | none | none | see `std::iter::Successors` | no successor-function source |
+| `std::iter::zip` | free `zip_short(a, b)` | current | stops at the shorter source; free calls keep their labels | strict free `zip` refuses unequal lengths |
+
 ## `core` — built Core modules
 
 The canonical module registry is [`Core.rows`](../../../Compiler/Prelude/Core.rows),
