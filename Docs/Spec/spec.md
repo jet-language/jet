@@ -2238,10 +2238,11 @@ a parameter of the lambda hides, is **E0232**, and its safe fix adds or
 removes the entry. A lambda borrows each name it changes for write, so the
 write lands on the owner: `^count: 0; bump: fn(^count, n: Int) { count += n };
 bump(2)` leaves `count` at 2. A lambda bound to a local that is only ever
-called directly in that scope, or handed by its bare name to a call
-(`w: fn(^hits) { hits += 1 }; twice(w)`), borrows for each call it runs in,
-and one written as a call's argument borrows for that whole call; a local
-named function's call lends it as a declared function's does. It reads its
+called directly in that scope (a call inside a larger expression, such as
+`f() + 1` or a field value, is still a direct call), or handed by its bare
+name to a call (`w: fn(^hits) { hits += 1 }; twice(w)`), borrows for each call
+it runs in, and one written as a call's argument borrows for that whole call; a
+local named function's call lends it as a declared function's does. It reads its
 own copy of each
 name it only reads, made when the lambda is made, so a call after that name
 changed is **E0204** (`^v: [1]; f: fn() -> Int { v.len() }; v.push(2); f()`):
