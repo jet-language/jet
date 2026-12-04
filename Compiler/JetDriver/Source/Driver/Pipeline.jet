@@ -1,6 +1,7 @@
 // Checked Jet front-end pipeline: parse, check, lower, and assemble the package IR.
 use {
     textparse: core.text.parse
+    trail_runtime: jet.runtime.sys
     jet_sema.[
         JET_CANONICAL_EFFECT_MODULE_PATH,
         JET_CANONICAL_EFFECT_PACKAGE_IDENTITY,
@@ -4566,40 +4567,38 @@ jet_driver_comptime_basename: fn(path: String) -> String {
     if last >= 0 { foundation_byte_text(bytes, last + 1, bytes.len()) } else { path }
 }
 
+// The Trail of a compile-time stop, rendered by the runtime's one Trail
+// renderer (jet.runtime.sys trail_text, JetRuntime JourneyReport.jet), so it
+// reads as a run-time failure's Trail: the origin, then each call that passed
+// it up with consecutive calls at one site collapsed to `×N`, and each one's
+// trimmed source line. The detail is plain text the diagnostic report lays
+// out, so it is rendered without color or a column budget.
 jet_driver_comptime_trail_text: fn(
     frames: [JetEvalStopFrame],
     snapshot: JetDriverAuthorizedSourceSnapshot,
     extra_caller: JetDriverComptimeExtraCaller?,
 ) -> String {
-    ^lines: [String]{}
-    origin: frames[0]
-    lines.push("  failed here: {origin.function} ({jet_driver_comptime_basename(origin.file)}:{origin.line})")
-    if jet_driver_comptime_lookup_source(snapshot, origin.file) == .Val(origin_src) {
-        if jet_driver_comptime_line_span(origin_src.source, origin.line, 0) == .Val(pos) && pos.trimmed != "" {
-            lines.push("      {pos.trimmed}")
+    ^functions: [String]{}
+    ^files: [String]{}
+    ^lines: [Int]{}
+    ^sources: [String]{}
+    loop frame in frames {
+        functions.push(frame.function.copy())
+        files.push(jet_driver_comptime_basename(frame.file))
+        lines.push(frame.line)
+        ^trimmed: ""
+        if jet_driver_comptime_lookup_source(snapshot, frame.file) == .Val(frame_src) {
+            if jet_driver_comptime_line_span(frame_src.source, frame.line, 0) == .Val(pos) { trimmed = pos.trimmed }
         }
+        sources.push(trimmed)
     }
-    total: (frames.len() - 1) + (if extra_caller != None { 1 } else { 0 })
-    if total > 0 {
-        noun: if total == 1 { "call" } else { "calls" }
-        lines.push(" Trail ({total} {noun} passed it up, origin first):")
-        ^step: 1
-        loop index in 1..<frames.len() {
-            frame: frames[index]
-            lines.push("  {step}. {frame.function} ({jet_driver_comptime_basename(frame.file)}:{frame.line})")
-            if jet_driver_comptime_lookup_source(snapshot, frame.file) == .Val(frame_src) {
-                if jet_driver_comptime_line_span(frame_src.source, frame.line, 0) == .Val(pos) && pos.trimmed != "" {
-                    lines.push("      {pos.trimmed}")
-                }
-            }
-            step += 1
-        }
-        if extra_caller == .Val(extra) {
-            lines.push("  {step}. {extra.function} ({jet_driver_comptime_basename(extra.display)}:{extra.line})")
-            if extra.trimmed != "" { lines.push("      {extra.trimmed}") }
-        }
+    if extra_caller == .Val(extra) {
+        functions.push(extra.function.copy())
+        files.push(jet_driver_comptime_basename(extra.display))
+        lines.push(extra.line)
+        sources.push(extra.trimmed.copy())
     }
-    lines.join("\n")
+    trail_runtime.trail_text(functions, files, lines, sources, false, 0).remove_suffix("\n")
 }
 
 #Test("Comptime stop enrichment points primary span at panic line, labels #run and formats Trail innermost first") {
@@ -4645,10 +4644,22 @@ jet_driver_comptime_trail_text: fn(
     deep_enriched: deep_placed.diagnostic
     assert_eq(deep_enriched.labels.len(), 1)
     detail: deep_enriched.detail ?? panic("expected Trail detail")
-    assert(detail.contains("  failed here: leaf (trail.jet:2)"), "failed here line")
-    assert(detail.contains(" Trail (2 calls passed it up, origin first):"), "trail header")
-    assert(detail.contains("  1. mid (trail.jet:4)"), "first caller is mid")
-    assert(detail.contains("  2. top (trail.jet:5)"), "second caller is top")
+    assert_eq(detail, "  failed here: leaf (trail.jet:2)\n      panic(\"bad leaf\")\n Trail (2 calls passed it up, origin first):\n  1. mid (trail.jet:4)\n      mid: fn(n: Int) -> Int {{ leaf(n + 1) }}\n  2. top (trail.jet:5)\n      top: fn(n: Int) -> Int {{ mid(n + 1) }}")
+    // A recursive call repeats one site: the runtime's renderer collapses it
+    // to `×N`, and the header counts every call.
+    recursive_frames: [JetEvalStopFrame]{
+        JetEvalStopFrame{function: "leaf", file: "trail.jet", line: 2, column: 0},
+        JetEvalStopFrame{function: "mid", file: "trail.jet", line: 4, column: 0},
+        JetEvalStopFrame{function: "mid", file: "trail.jet", line: 4, column: 0},
+        JetEvalStopFrame{function: "mid", file: "trail.jet", line: 4, column: 0},
+        JetEvalStopFrame{function: "top", file: "trail.jet", line: 5, column: 0},
+    }
+    recursive: jet_driver_comptime_trail_text(recursive_frames, snapshot, None)
+    assert(recursive.contains(" Trail (4 calls passed it up, origin first):\n  1. mid (trail.jet:4) ×3\n"), recursive)
+    assert(recursive.contains("\n  2. top (trail.jet:5)\n"), recursive)
+    // The same renderer cuts the header to fit a narrow column budget.
+    narrow: trail_runtime.trail_text([String]{"leaf", "mid"}, [String]{"trail.jet", "trail.jet"}, [Int]{2, 4}, [String]{"", ""}, false, 20)
+    assert(narrow.contains(" Trail (1 call):\n"), narrow)
     // Marker body panic: secondary label names marker check, and ULEB128 decodes words 5 & 6.
     // Encode words [0, 0, 1, 2, 3, 200, 207] in ULEB128: 200 = [200, 1], 207 = [207, 1].
     encoded: [U8]{U8{0}, U8{0}, U8{1}, U8{2}, U8{3}, U8{200}, U8{1}, U8{207}, U8{1}}

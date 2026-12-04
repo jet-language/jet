@@ -319,12 +319,20 @@ rt_comptime_serve_stop_address: fn() -> I64 {
 ^comptime_serve_stop_code: I64{0}
 
 // A runtime stop of served code (Trap.jet): its kind and words go to the
-// compiler, which reads their texts. The child then serves on above the
+// compiler, which reads their texts. A shift's and a list position's words
+// go as the message stop of the runtime's own reason (Trap.jet
+// trap_shift_reason, trap_list_bounds_reason), so a compile-time stop reads
+// as the same stop on every tier, and the reason lives on with the stopped
+// frames. The child then serves on above the
 // stopped call's frames, which never resume, so one child serves a whole
 // compile. Buffered output is flushed first, as the stop's own report would.
 // A refused effect (COMPTIME_STOP_REFUSED, comptime_serve_refuse) is
 // REFUSED instead, and the child exits as the SIGSYS handler's refusal does.
 #Export(c) jet_rt_comptime_serve_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
+    if (kind == I64{2} || kind == I64{3}) {
+        reason: if (kind == I64{2}) { trap_shift_reason(d, a, b, c) } else { trap_list_bounds_reason(a, b) }
+        return jet_rt_comptime_serve_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
+    }
     if (kind == COMPTIME_STOP_REFUSED) {
         refusal: alloc_map_try(I64{4096})
         if (refusal > I64{0}) { comptime_serve_reply(refusal, I64{4}, a, I64{0}, I64{0}, I64{0}) }
@@ -390,7 +398,7 @@ comptime_serve_refuse: fn(refused: I64) {
 
 // The stop kind a refused effect reaches the stop door with. It never leaves
 // the child: the compiler's stop kinds (JetBackend Image/ComptimeWire.jet)
-// are 1 through 5 and COMPTIME_STOP_STEPS.
+// are 1, 4, 5 and COMPTIME_STOP_STEPS.
 COMPTIME_STOP_REFUSED: I64{6}
 
 // The stop kind of a call that spent its step limit (JetBackend

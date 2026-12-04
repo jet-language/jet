@@ -1101,13 +1101,13 @@ ir_list_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: I
 
 // `[k: v, ...]` (BuildMap): an empty header, then each entry added in order.
 // Adding an entry looks up its key's slot (map.add), and that same lookup
-// finds a key an earlier entry holds: the literal then stops, naming the key
-// and both entries, instead of replacing the value. A hashed Map holds the
-// entries in the order they were added, so the found index is the earlier
-// entry; for any other Map the stop compares the key with the earlier
-// entries' keys. Only the stop does any work beyond the lookup, and a literal
-// of fewer than two entries, which cannot repeat a key, builds none, so it
-// renders no key text.
+// finds a key an earlier entry holds: the literal then stops at that entry's
+// key, naming the key and both entries, instead of replacing the value. A
+// hashed Map holds the entries in the order they were added, so the found
+// index is the earlier entry; for any other Map the stop compares the key
+// with the earlier entries' keys. Only the stop does any work beyond the
+// lookup and the site it writes, and a literal of fewer than two entries,
+// which cannot repeat a key, builds none, so it renders no key text.
 ir_map_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, entries: [BodyMapEntry], span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     shape: ir_map_shape(^m, p, row) ?? return ir_fail_slot(^b, span, "map literal of {ir_type_name(m, p, ty)}")
@@ -1119,6 +1119,8 @@ ir_map_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, entrie
     ir_emit(^b.f, IROp.Copy, second, unset, -1, -1, b.line)
     held: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Copy, held, unset, -1, -1, b.line)
+    report: ir_line_report(m, p, b)
+    descriptor: if entries.len() < 2 { -1 } else { ir_stop_descriptor(^m, ^b) }
     ^keys: [Int]{}
     built: ir_open(^b.f, IROp.Block, b.line)
     loop index in 0..<entries.len() {
@@ -1138,6 +1140,7 @@ ir_map_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, entrie
         position: ir_word_const(^m, ^b, index)
         ir_emit(^b.f, IROp.Copy, second, position, -1, -1, b.line)
         ir_emit(^b.f, IROp.Copy, held, found, -1, -1, b.line)
+        if descriptor >= 0 { ir_map_entry_site(^m, p, ^b, descriptor, entries[index].key, report) }
         ir_end(^b.f, b.line)
         leave: ir_depth(b.f, built)
         ir_emit(^b.f, IROp.BrIf, -1, present, leave, -1, b.line)
@@ -1148,15 +1151,35 @@ ir_map_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, entrie
     none: ir_word_const(^m, ^b, 0)
     repeated: ir_bool_op(p, ^m, ^b, IROp.Ge, second, none)
     ir_open_if(^b.f, repeated, b.line)
-    if !ir_map_literal_stop(^m, p, ^b, shape, map, keys, second, held) { return -1 }
+    if !ir_map_literal_stop(^m, p, ^b, shape, map, keys, second, held, report, descriptor) { return -1 }
     ir_end(^b.f, b.line)
     map
 }
 
+// Writes the stop site of the map literal entry whose key is the body node
+// `key` into `descriptor`: the key's line, quoted, with the caret under the
+// key; the literal's own site `report` when the key has no checked source.
+ir_map_entry_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, descriptor: Int, key: Int, report: TPanicLoc) {
+    key_span: ir_body_node(p, b, key).span
+    line: ir_source_line_of(p, report.file, key_span.start) ?? 0
+    text: if line < 1 { "" } else { (ir_source_line_text(p, report.file, line) ?? "").trim_end() }
+    column: ir_source_column(p, report.file, key_span.start) ?? 0
+    if text == "" || column < 1 {
+        ir_stop_site(^m, p, ^b, descriptor, report)
+        return
+    }
+    rest: text.bytes().len() - (column - 1)
+    width: key_span.end - key_span.start
+    caret: if width <= 0 { 1 } else if width > rest { rest } else { width }
+    ir_stop_site(^m, p, ^b, descriptor, TPanicLoc{file: "", line: line, function: "", source_line: text, column: column, caret: caret, locals: [TPanicLocal]{}})
+}
+
 // The stop of a map literal whose entry `second` repeats the key of the entry
 // at index `held` of the Map at `map`: the message names the key and both
-// entries, counted from 1. False when the key has no debug text.
-ir_map_literal_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapShape, map: Int, keys: [Int], second: Int, held: Int) -> Bool {
+// entries, counted from 1, through `descriptor`, which holds the repeating
+// entry's site (ir_map_entry_site), and the path and function of `report`.
+// False when the key has no debug text.
+ir_map_literal_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapShape, map: Int, keys: [Int], second: Int, held: Int, report: TPanicLoc, descriptor: Int) -> Bool {
     entries: ir_load_word(p, ^m, ^b, map, 16)
     entry: ir_element_address(p, ^m, ^b, entries, held, shape.stride)
     key: ir_load_at(m, ^b, entry, shape.key.offset, shape.key.ty)
@@ -1188,8 +1211,7 @@ ir_map_literal_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapS
     string_row: ir_string_row(^m)
     message: ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
     null: ir_word_const(^m, ^b, 0)
-    report: ir_line_report(m, p, b)
-    ir_stop(^m, p, ^b, 2, message, null, null, report)
+    ir_stop_described(^m, p, ^b, 2, message, null, null, report, descriptor)
     true
 }
 

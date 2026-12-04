@@ -10668,6 +10668,36 @@ ir_require_eq_hook: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, method: TMetho
 
 // The stop call itself (then unreachable).
 ir_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ordinal: Int, message: Int, left: Int, right: Int, location: TPanicLoc) {
+    descriptor: ir_stop_descriptor(^m, ^b)
+    ir_stop_site(^m, p, ^b, descriptor, location)
+    ir_stop_described(^m, p, ^b, ordinal, message, left, right, location, descriptor)
+}
+
+// The 88-byte stop descriptor jet_rt_require_stop reads: the path, line,
+// function, source line, column, caret and the rendered context text. A stop
+// whose site is chosen while running (the entry of a map literal that repeats
+// a key) reserves it early and writes the site where the choice is made.
+ir_stop_descriptor: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
+    pointer_row: ir_pointer_row(^m)
+    descriptor: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, descriptor, 88, 8, -1, b.line)
+    descriptor
+}
+
+// Writes `location`'s line, source line, column and caret into `descriptor`.
+ir_stop_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, descriptor: Int, location: TPanicLoc) {
+    line: ir_word_const(^m, ^b, location.line)
+    ir_emit(^b.f, IROp.Store, -1, descriptor, 16, line, b.line)
+    ir_store_text(p, ^m, ^b, descriptor, 40, location.source_line)
+    column: ir_word_const(^m, ^b, location.column)
+    ir_emit(^b.f, IROp.Store, -1, descriptor, 56, column, b.line)
+    caret: ir_word_const(^m, ^b, location.caret)
+    ir_emit(^b.f, IROp.Store, -1, descriptor, 64, caret, b.line)
+}
+
+// The stop call through `descriptor`, whose site is already written: the
+// path, function and locals of `location`, then jet_rt_require_stop.
+ir_stop_described: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ordinal: Int, message: Int, left: Int, right: Int, location: TPanicLoc, descriptor: Int) {
     ^locals: ir_word_const(^m, ^b, 0)
     if location.locals.len() > 0 {
         pointer_row: ir_pointer_row(^m)
@@ -10693,19 +10723,9 @@ ir_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ordinal: Int, message: In
         string_row: ir_string_row(^m)
         locals = ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
     }
-    pointer_row: ir_pointer_row(^m)
-    descriptor: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, descriptor, 88, 8, -1, b.line)
     ir_store_text(p, ^m, ^b, descriptor, 0, location.file)
-    line: ir_word_const(^m, ^b, location.line)
-    ir_emit(^b.f, IROp.Store, -1, descriptor, 16, line, b.line)
     function_name: ir_name(m, b.f.name)
     ir_store_text(p, ^m, ^b, descriptor, 24, function_name)
-    ir_store_text(p, ^m, ^b, descriptor, 40, location.source_line)
-    column: ir_word_const(^m, ^b, location.column)
-    ir_emit(^b.f, IROp.Store, -1, descriptor, 56, column, b.line)
-    caret: ir_word_const(^m, ^b, location.caret)
-    ir_emit(^b.f, IROp.Store, -1, descriptor, 64, caret, b.line)
     no_callers: ir_word_const(^m, ^b, 0)
     ir_emit(^b.f, IROp.Store, -1, descriptor, 72, no_callers, b.line)
     ir_emit(^b.f, IROp.Store, -1, descriptor, 80, no_callers, b.line)
