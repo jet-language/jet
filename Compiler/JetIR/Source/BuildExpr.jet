@@ -2462,6 +2462,8 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         .Move(value) -> {
             taken: ir_move_member(^m, p, ^b, value, span)
             if taken != -2 { return taken }
+            capture_taken: ir_move_capture(^m, p, ^b, value)
+            if capture_taken != -2 { return capture_taken }
             param_taken: ir_move_write_param(^m, p, ^b, value, span)
             if param_taken != -2 { return param_taken }
             slot: ir_expr(^m, p, ^b, value)
@@ -9470,7 +9472,16 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
         takes.push(taken)
         close: if body_owned || taken { ir_close_glue(^m, p, ^b, value_row, false, span) } else { -1 }
         if ir_failed(b) { return -1 }
-        captures.push(IRCaptureSlot{name: capture.local.name, offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close})
+        // A capture the body reads in a place whose holder drops what is left
+        // there (IRBinding.held_capture): the box's own copy, or an owned
+        // variable the body writes by address (`binding.held_capture`: a held
+        // capture of the enclosing lambda). A move out of it in a body that
+        // runs once takes it from that place (ir_move_capture). A task's
+        // capture, a shared or lent cell, and a value something in which
+        // closes (its holder would close the emptied place) stay as they are.
+        held_place: if by_ref { !shares_cell && !lent && (binding.held_capture || (binding.owned && !binding.write && binding.indirect < 0)) } else { !body_owned && !borrowed && owned_row < 0 }
+        held: !task_body && held_place && m.types[value_row].kind == .Aggregate && ir_close_method(m, p, value_row) < 0 && !ir_close_parts_reach(^m, p, value_row)
+        captures.push(IRCaptureSlot{name: capture.local.name, offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close, held: held})
         offset += size
     }
     boxed: ir_closure_box(^m, p, ^b, row, offset, captures)
@@ -9681,15 +9692,17 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
                 ir_emit(^b.f, IROp.Offset, place, address, 0, -1, b.line)
             }
             // A captured aggregate is the outer variable's storage: a whole
-            // assignment in the body writes through it.
-            b.bindings.push(IRBinding{name: capture.name, slot: place, indirect: if aggregate { -1 } else { capture.row }, write: aggregate})
+            // assignment in the body writes through it, and a move out of an
+            // owned variable's takes it from there (IRCaptureSlot.held).
+            b.bindings.push(IRBinding{name: capture.name, slot: place, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
         } else {
             pointer_row: ir_pointer_row(^m)
             address: ir_temp(m, ^b, if aggregate { capture.row } else { pointer_row })
             ir_emit(^b.f, IROp.Offset, address, env, capture.offset, -1, b.line)
             // The box owns this copy: a whole assignment in the body writes
-            // through to it, so the next call sees the new value.
-            b.bindings.push(IRBinding{name: capture.name, slot: address, indirect: if aggregate { -1 } else { capture.row }, write: aggregate})
+            // through to it, so the next call sees the new value, and a move
+            // out of it takes it from the box (IRCaptureSlot.held).
+            b.bindings.push(IRBinding{name: capture.name, slot: address, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
         }
     }
     if lambda.executable == {

@@ -41,6 +41,10 @@ IRBuildKept: struct {
 // whether it still holds its value (-1: it does wherever it owns it).
 // `cleanup`: an entry that names no variable but a `#Defer` body, its row in
 // IRBuilder.defer_entries, which runs where the entry would drop (-1: none).
+// `held_capture`: a lambda body's aggregate capture whose holder drops what
+// its place holds when the holder ends (the box's own copy, or an owned
+// variable a run-once body writes in place): a move out of it takes the value
+// from that place (ir_move_capture).
 IRBinding: struct {
     name: String,
     slot: Int,
@@ -51,6 +55,7 @@ IRBinding: struct {
     carrier: Int{-1},
     live: Int{-1},
     cleanup: Int{-1},
+    held_capture: Bool{false},
 }
 
 // A write argument passed through a frame cell: after the call the variable
@@ -937,6 +942,10 @@ IRCaptureSlot: struct {
     // capture the box took, and for a body-owned one when the body never
     // started.
     close: Int{-1},
+    // Whether the body reads this aggregate capture as a held place
+    // (IRBinding.held_capture): the box's own copy, or an owned variable's
+    // storage held by address, whose holder drops what it still holds.
+    held: Bool{false},
 }
 
 // A program with no checked input and an empty interner, for a module built
@@ -3657,6 +3666,32 @@ ir_move_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, span: 
     -2
 }
 
+// Moves out of a lambda's held capture (IRBinding.held_capture), as
+// `x.move()` of a whole variable does: the bytes go to a fresh slot and the
+// place is zeroed (ir_zero_drops), so the holder's drop (the box's release
+// helper, or the owned variable's scope end) ends nothing on a path that
+// took it and the whole value on one that did not. A value that does not
+// zero to nothing is copied (ir_copy_value), its holder keeping its own. Sema
+// lets only a body that runs once move a capture. -2 for any other place.
+ir_move_capture: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int) -> Int {
+    if ir_body_node(p, b, place).kind == .Local(local) {
+        if local.persist_key != None { return -2 }
+        binding: ir_lookup_local(b, local) ?? return -2
+        if !binding.held_capture || binding.indirect >= 0 || ir_kind_of(m, b, binding.slot) != .Aggregate { return -2 }
+        row: b.f.slot_type[binding.slot]
+        if !ir_zeroable(^m, p, row) { return ir_copy_value(^m, p, ^b, binding.slot, Span{start: 0, end: 0}) }
+        taken: ir_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
+        if m.types[row].size > 0 {
+            ir_emit(^b.f, IROp.CopyBytes, -1, taken, binding.slot, m.types[row].size, b.line)
+        }
+        ir_zero_drops(^m, p, ^b, binding.slot, 0, row)
+        b.fresh[taken] = true
+        return taken
+    }
+    -2
+}
+
 // Moves out of a whole write parameter (`a.move()` where `a: ^T`): copies the
 // bytes/word into a fresh slot without cloning and opens a borrowed-gap entry
 // so any stop path before refill moves the value back.
@@ -3917,7 +3952,7 @@ ir_owned_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, nam
     if node == .Local(local) {
         if local.persist_key != None { return None }
         binding: ir_lookup_local(b, local) ?? return None
-        if !ir_owned_binding(b, binding.slot) { return None }
+        if !ir_owned_binding(b, binding.slot) && !binding.held_capture { return None }
         return Val(member)
     }
     if node == .Field(inner, field) {

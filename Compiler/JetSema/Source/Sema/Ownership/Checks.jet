@@ -295,11 +295,14 @@ SemaOwnershipOnceLambda: struct {
 // A binding an open `#Defer` body reads: `id` its symbol, `span` the body's
 // first read of it, `depth` the scope depth of the block the `#Defer` sits in.
 // The body runs when that block closes, so the binding stays live, and may not
-// move, until then (sema_ownership_note_defer_reads).
+// move, until then (sema_ownership_note_defer_reads). `via`: the lambda
+// binding the body reads at `span` whose capture this binding is ("": the
+// body reads it by name).
 SemaOwnershipDeferRead: struct {
     id: SymbolID,
     span: Span,
     depth: Int,
+    via: String{""},
 }
 
 // A lambda binding `key` whose body writes the captured `names` (TCaptureFacts
@@ -900,7 +903,7 @@ sema_ownership_state_snapshot: fn(source: SemaOwnershipState) -> SemaOwnershipSt
         snapshot.context_borrows.push(SemaOwnershipContextBorrow{effect_name: open.effect_name, effect_token: open.effect_token, place_name: open.place_name, place_id: open.place_id, has_write_receiver: open.has_write_receiver, borrowed: open.borrowed, emit_element: open.emit_element})
     }
     snapshot.copy_generics = source.copy_generics
-    loop read in source.defer_reads { snapshot.defer_reads.push(read) }
+    loop read in source.defer_reads { snapshot.defer_reads.push(SemaOwnershipDeferRead{id: read.id, span: read.span, depth: read.depth, via: read.via.copy()}) }
     loop moved in source.exit_moves { snapshot.exit_moves.push(sema_ownership_moved_snapshot(moved)) }
     snapshot
 }
@@ -3214,10 +3217,14 @@ sema_ownership_record_handover: fn(state: ^SemaOwnershipState, symbol: Symbol, t
 // its target scope (at scope depth `target_depth`) closes, after every later
 // statement of it: it stays live to that close (sema_ownership_name_live_after),
 // and a move of it before then is a use after move at the body's read
-// (sema_ownership_check_defer_reads). A binding declared deeper than the
-// target scope is handed over to the cleanup when its own block ends
-// (sema_ownership_record_handover), which owns its later moves.
-sema_ownership_note_defer_reads: fn(state: ^SemaOwnershipState, names: [SemaNameReferenceFact], names_from: Int, references_from: Int, span: Span, target_depth: Int) {
+// (sema_ownership_check_defer_reads). A lambda binding the body reads (calls
+// or passes on) reads its captures then too (sema_ownership_add_defer_capture_reads).
+// A binding declared deeper than the target scope is handed over to the
+// cleanup when its own block ends (sema_ownership_record_handover), which owns
+// its later moves.
+sema_ownership_note_defer_reads: fn(state: ^SemaOwnershipState, names: [SemaNameReferenceFact], names_from: Int, references_from: Int, span: Span, target_depth: Int, scopes: SemaScopeTable) {
+    ^read_ids: [SymbolID]{}
+    ^read_spans: [Span]{}
     ^row: references_from
     loop row < state.references.len() {
         id: state.references[row].def_id
@@ -3226,16 +3233,52 @@ sema_ownership_note_defer_reads: fn(state: ^SemaOwnershipState, names: [SemaName
         row += 1
         if declared >= span.start { skip }
         sema_ownership_add_defer_read(^state, id, used, target_depth)
+        read_ids.push(id)
+        read_spans.push(used)
     }
     loop index in names_from..<names.len() {
         kind: names[index].symbol.kind
         if kind != SymbolKind.Local && kind != SymbolKind.Parameter { skip }
         if names[index].symbol.span.start >= span.start { skip }
         sema_ownership_add_defer_read(^state, names[index].symbol.id, names[index].span, target_depth)
+        read_ids.push(names[index].symbol.id)
+        read_spans.push(names[index].span)
+    }
+    if state.closure_captures.len() == 0 { return }
+    ^seen: [SymbolID]{}
+    loop (index, id) in read_ids {
+        sema_ownership_add_defer_capture_reads(^state, scopes, id, read_spans[index], span.start, target_depth, ^seen)
     }
 }
 
-sema_ownership_add_defer_read: fn(state: ^SemaOwnershipState, id: SymbolID, span: Span, depth: Int) {
+// The lambda binding `id`, read by a `#Defer` body at `span`, reads its
+// captures when the body calls it (sema_ownership_check_closure_captures): each
+// declared before the `#Defer` (at `defer_start`) is a read of the body at
+// `span` as well, and so are the captures of a lambda binding it captures in
+// turn. Only a lambda that reads its captures in place records them
+// (sema_ownership_bind_closure_captures); one that took a capture owns it.
+sema_ownership_add_defer_capture_reads: fn(state: ^SemaOwnershipState, scopes: SemaScopeTable, id: SymbolID, span: Span, defer_start: Int, depth: Int, seen: ^[SymbolID]) {
+    if id.id == U32{0} || seen.contains(id) { return }
+    seen.push(id)
+    ^binding_index: -1
+    loop (index, binding) in scopes.bindings {
+        if binding.symbol.id == id { binding_index = index }
+    }
+    if binding_index < 0 { return }
+    ^captured: [SymbolID]{}
+    loop entry in state.closure_captures {
+        if entry.key != scopes.bindings[binding_index].key { skip }
+        loop place in entry.places {
+            if place.root_span.start < defer_start && !captured.contains(place.root_id) { captured.push(place.root_id) }
+        }
+    }
+    loop captured_id in captured {
+        sema_ownership_add_defer_read(^state, captured_id, span, depth, via: scopes.bindings[binding_index].symbol.name)
+        sema_ownership_add_defer_capture_reads(^state, scopes, captured_id, span, defer_start, depth, ^seen)
+    }
+}
+
+sema_ownership_add_defer_read: fn(state: ^SemaOwnershipState, id: SymbolID, span: Span, depth: Int, via: String{""}) {
     if id.id == U32{0} { return }
     loop declaration in state.declarations {
         if declaration.active && declaration.id == id && declaration.scope_depth > depth { return }
@@ -3243,7 +3286,7 @@ sema_ownership_add_defer_read: fn(state: ^SemaOwnershipState, id: SymbolID, span
     loop read in state.defer_reads {
         if read.id == id && read.depth == depth { return }
     }
-    state.defer_reads.push(SemaOwnershipDeferRead{id: id, span: span, depth: depth})
+    state.defer_reads.push(SemaOwnershipDeferRead{id: id, span: span, depth: depth, via: via.copy()})
 }
 
 // The `#Defer` reads of target scopes at depth `depth` or deeper end: those
@@ -3264,11 +3307,21 @@ sema_ownership_defer_read_of: fn(state: SemaOwnershipState, id: SymbolID) -> Spa
     None
 }
 
+// The lambda binding through whose capture an open `#Defer` body first reads
+// the binding `id` ("": it reads it by name, or reads none).
+sema_ownership_defer_read_via: fn(state: SemaOwnershipState, id: SymbolID) -> String {
+    loop read in state.defer_reads {
+        if read.id == id { return read.via.copy() }
+    }
+    ""
+}
+
 // The moves recorded from row `from` on, checked against the open `#Defer`
 // bodies: a body that reads a moved binding runs when its target scope closes, after
 // the move, so its read is the later use. It reports as any use after move
 // (sema_ownership_report_moved), at that read: E0121, E0209 for an unmarked
-// take argument, or a share site for an unmarked move of a whole binding.
+// take argument, or a share site for an unmarked move of a whole binding. A
+// read through a lambda the body calls names that lambda.
 sema_ownership_check_defer_reads: fn(type_table: Interner, type_delta: [InternerDelta], state: ^SemaOwnershipState, from: Int, diagnostics: ^[Diagnostic]) {
     if state.defer_reads.len() == 0 { return }
     ^row: from
@@ -3281,12 +3334,18 @@ sema_ownership_check_defer_reads: fn(type_table: Interner, type_delta: [Interner
         sema_ownership_report_moved(type_table, type_delta, ^state, moved, moved.place, read, ^diagnostics)
         if diagnostics.len() != before + 1 { skip }
         reported: diagnostics.pop() ?? skip
-        if reported.code != "E0121" || reported.detail != None {
+        via: sema_ownership_defer_read_via(state, moved.place.root_id)
+        if reported.detail != None || (reported.code != "E0121" && via == "") {
             diagnostics.push(reported)
             skip
         }
         name: sema_ownership_place_name(moved.place)
-        diagnostics.push(diagnostic_with_detail(reported, " Note: a `#Defer` body runs when its scope ends, after this move, so it would read `{name}` after it moved"))
+        note: if via == "" {
+            " Note: a `#Defer` body runs when its scope ends, after this move, so it would read `{name}` after it moved"
+        } else {
+            " Note: a `#Defer` body runs when its scope ends, after this move, and the lambda `{via}` it uses there reads its capture `{name}` after it moved"
+        }
+        diagnostics.push(diagnostic_with_detail(reported, note))
     }
 }
 
