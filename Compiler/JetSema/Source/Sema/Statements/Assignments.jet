@@ -13,6 +13,7 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     DiagnosticFixApplicability,
+    diagnostic_with_label,
     ExprNode,
     IndexKind,
     Interner,
@@ -2272,6 +2273,9 @@ sema_stmt_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     if op == None && check.context.rule_tables.heard.len() > 0 && sema_stmt_transaction_lvalue_root(program.registration_graph.interner.names, tables, check.tables_own, target) == .Val(root) {
         sema_rule_table_assigned(root, op_span, ^check)
     }
+    if check.context.escaped_copies.len() > 0 && sema_stmt_transaction_lvalue_root(program.registration_graph.interner.names, tables, check.tables_own, target) == .Val(root) {
+        sema_stmt_escaped_copy_write(root, ast_over_expr_span(tables, check.tables_own, place_node), ^check)
+    }
     sema_shared_cycle_check_write(^type_delta, tables, target, expr, program, environment, ^check)
     // Collect-all: an assignment that checks to nothing names its step when
     // no error report or recorded reason already explains it.
@@ -2279,6 +2283,27 @@ sema_stmt_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         sema_check_unsupported(^check.context, "the assignment at offset {op_span.start} (value at offset {ast_over_expr_span(tables, check.tables_own, expr).start}) checked to no statement without a report")
     }
     checked
+}
+
+// L0541: `root` changes after an escaping lambda made in this scope (or an
+// enclosing one) copied it, so that lambda keeps the old value. Reported at
+// the first such write, with the lambda labelled. A write in a scope the
+// lambda's scope does not enclose (the other arm of an `if`), or written
+// before the lambda (the top of a loop body that makes one lambda a turn), is
+// quiet.
+sema_stmt_escaped_copy_write: fn(root: String, span: Span, check: ^SemaBodyCheck) {
+    index: sema_scope_resolve_index(check.scopes, root) ?? return
+    id: check.scopes.bindings[index].symbol.id
+    ^position: 0
+    loop position < check.context.escaped_copies.len() {
+        if !check.context.escaped_copies[position].reported && check.context.escaped_copies[position].id == id && span.start >= check.context.escaped_copies[position].lambda.end && sema_scope_frame_within(check.scopes, check.scopes.current, check.context.escaped_copies[position].frame) {
+            check.context.escaped_copies[position].reported = true
+            diagnostic: sema_lint("L0541", span, "`{root}` changes here, but a lambda that outlives this line already copied it", "A lambda that is stored, returned or handed on copies each name it only reads when it is made; this change to `{root}` never reaches that copy, so the lambda still sees the old value", "Make the lambda after the last change to `{root}`, keep `{root}` in a `Shared` cell the lambda reads, or pass the value to the lambda as a parameter")
+            check.diagnostics.push(diagnostic_with_label(diagnostic, check.context.escaped_copies[position].lambda, "this lambda copied `{root}` when it was made"))
+            return
+        }
+        position += 1
+    }
 }
 
 sema_stmt_check_assignment_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {

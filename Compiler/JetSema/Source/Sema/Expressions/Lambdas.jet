@@ -2652,6 +2652,16 @@ sema_expression_lambda_append_name: fn(names: ^[String], name: String) {
     if !sema_expression_lambda_name_contains(names, name) { names.push(name.copy()) }
 }
 
+// Notes that the escaping lambda at `lambda`, made in the scope frame
+// `frame`, copied the changeable local `id` (L0541). A lambda checked again
+// (a probe, then the kept check) notes it once.
+sema_expression_lambda_note_escaped_copy: fn(context: ^SemaCheckContext, id: SymbolID, lambda: Span, frame: Int) {
+    loop copied in context.escaped_copies {
+        if copied.id == id && copied.lambda == lambda { return }
+    }
+    context.escaped_copies.push(SemaEscapedCopy{id: id, lambda: lambda, frame: frame, reported: false})
+}
+
 // Whether a task capture of `ty` is one the crossing prover refuses outright:
 // a view (a borrow) or a `#Local` value (the thread that made it keeps it).
 sema_expression_lambda_refused_crossing: fn(type_delta: [InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
@@ -4210,6 +4220,13 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                                 facts.accepted -> {
                                     sema_expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
                                     lambda_context.copy_events.push(SemaCopyEvent{span: binding.symbol.span, facts: facts})
+                                    // A changeable local this lambda only reads is copied now; a
+                                    // later write in this scope never reaches the copy (L0541,
+                                    // sema_stmt_escaped_copy_write). A lambda bound to a local
+                                    // that is only called answers at its call instead (E0204).
+                                    if binding.mutable && !task_body && !reactive_body && !sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
+                                        sema_expression_lambda_note_escaped_copy(^check.context, key, lambda.span, check.scopes.frames[frame].parent)
+                                    }
                                 }
                                 borrowed && type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, capture_ty)) -> {
                                     check.diagnostics.push(sema_expression_lambda_capture_diagnostic(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, task_body, lambda.span))

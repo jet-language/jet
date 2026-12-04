@@ -242,11 +242,14 @@ sema_liveness_note_import: fn(program: Program, foreign_aliases: [String], name:
 // build entry, jobs, wasm and C exports) are never reported. Only snapshot
 // (user) modules are judged; every module's references count.
 
+// `inline_module` is the inline module path of a lifted member (`db.inner`),
+// "" for any other function or constant.
 SemaLivenessCandidate: struct {
     module_index: Int,
     body: Span,
     package_identity: String,
     private: Bool,
+    inline_module: String,
 }
 
 // The candidates by symbol id: `ids` maps an id to its row in `rows` and
@@ -299,9 +302,21 @@ sema_liveness_removable: fn(function: Func) -> Bool {
     function.body.len() == 0 && function.meta == None && function.markers.len() == 0 && function.inline_foreign == None && function.undo == None && function.web_marker == None && function.pre.len() == 0 && function.post.len() == 0 && !function.compiler_generated && !function.is_unsafe && !function.is_pure && !function.is_reactive && !function.is_job && function.every == None && !function.is_must_use && function.kernel == None
 }
 
+// The inline module path of the function of `functions` whose declaration
+// holds `site`: "" for the file's own functions and for a site outside every
+// function.
+sema_liveness_site_module: fn(functions: [SemaRegistrationFunction], site: Span) -> String {
+    loop function in functions {
+        span: function.declaration.span
+        if site.start >= span.start && site.end <= span.end { return sema_inline_member_module(function.symbol.name) }
+    }
+    ""
+}
+
 // `caller_key` is the calling body's key ("" when unknown).
 sema_liveness_note_site: fn(candidates: ^SemaLivenessCandidates, graph: SemaRegistrationGraph, source_index: Int, id: SymbolID, site: Span, caller_key: String) {
     row: candidates.ids.get(id.id) ?? return
+    if candidates.reached[row] { return }
     candidate: candidates.rows[row]
     if source_index == candidate.module_index {
         // Specialization can carry a sibling's call site into this module's
@@ -316,8 +331,15 @@ sema_liveness_note_site: fn(candidates: ^SemaLivenessCandidates, graph: SemaRegi
                     return
                 }
             }
+            candidates.reached[row] = true
+            return
         }
-        if candidate.private { candidates.reached[row] = true }
+        // An inline module's members are lifted into the file that holds
+        // it, so a use from the file's own functions, or from another inline
+        // module, comes from another module of the package.
+        if candidate.inline_module != "" && sema_liveness_site_module(graph.modules[source_index].functions, site) != candidate.inline_module {
+            candidates.reached[row] = true
+        }
         return
     }
     if graph.modules[source_index].package_identity != candidate.package_identity {
@@ -349,14 +371,14 @@ sema_liveness_structure: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
             if sema_liveness_is_root(graph.interner.names, module_row.program.tables, function.declaration, is_entry) || sema_guest_runtime_binding(graph.interner.names, module_row.program.tables, module_row.package_identity, function.declaration) {
                 skip
             }
-            sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: function.declaration.span, package_identity: module_row.package_identity, private: symbol.visibility == 0})
+            sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: function.declaration.span, package_identity: module_row.package_identity, private: symbol.visibility == 0, inline_module: sema_inline_member_module(symbol.name)})
         }
         loop constant in module_row.constants {
             symbol: constant.symbol
             if symbol.visibility != 1 || sema_liveness_ignored(sema_inline_member_source_name(symbol.name)) || symbol.span.start >= symbol.span.end {
                 skip
             }
-            sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: symbol.span, package_identity: module_row.package_identity, private: false})
+            sema_liveness_add_candidate(^candidates, symbol.id, SemaLivenessCandidate{module_index: module_index, body: symbol.span, package_identity: module_row.package_identity, private: false, inline_module: sema_inline_member_module(symbol.name)})
         }
     }
     loop (source_index, checked) in modules {

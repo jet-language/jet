@@ -1,0 +1,67 @@
+// Near misses of L0541 stay quiet: lambdas that only read locals nobody
+// changes after them, a change in the other arm of the `if` that made the
+// lambda, a change at the top of a loop body before that turn's lambda, a
+// callback that does not outlive its call, and a lambda that is only called
+// (none of its calls follows the change). `anchor` is the one report this
+// file expects; it shows the check ran on this file.
+call_with: fn(read: fn() -> Int) -> Int { read() }
+
+read_only: fn(list: ^[fn() -> Int]) {
+    ^seed: 1
+    seed += 1
+    list.push(fn() -> Int { seed })
+    limit: 5
+    list.push(fn() -> Int { limit })
+}
+
+other_arm: fn(list: ^[fn() -> Int], flag: Bool) {
+    ^start: 1
+    if {
+        flag -> list.push(fn() -> Int { start })
+        else -> {
+            start = 2
+            print("{start}")
+        }
+    }
+}
+
+each_turn: fn(list: ^[fn() -> Int]) {
+    ^turn: 0
+    loop _ in 0..<3 {
+        turn += 1
+        list.push(fn() -> Int { turn })
+    }
+}
+
+callback: fn() -> Int {
+    ^base: 1
+    seen: call_with(fn() -> Int { base })
+    base = 2
+    seen + base
+}
+
+called_only: fn() -> Bool {
+    ^flag: false
+    probe: fn() -> Bool { flag }
+    first: probe()
+    flag = true
+    first && flag
+}
+
+anchor: fn() -> fn() -> Int {
+    ^level: 1
+    reader: fn() -> Int { level }
+    level = 2
+    reader
+}
+
+run: fn() {
+    ^fns: [fn() -> Int]{}
+    read_only(^fns)
+    other_arm(^fns, true)
+    each_turn(^fns)
+    print("{callback()}")
+    print(called_only())
+    print("{anchor()()}")
+    print("{fns.len()}")
+}

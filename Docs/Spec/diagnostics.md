@@ -133,8 +133,10 @@ only the lints that can hide a bug: an unused local (L0101), a name that
 silently wins over another (L0538, the prelude alias L0510, the fallback's
 `err` L0511), an arm an earlier arm already covers (L0301), recursion with no
 way out (L0305), a Float seeded with infinity that only ever holds Ints
-(L0306), a look-alike name (L0307), a thrown-away value (L0508) and a
-divisor that is always zero (L0532). Cleanup,
+(L0306), a look-alike name (L0307), a thrown-away value (L0508), a
+divisor that is always zero (L0532), a changeable name only the `if` right
+after it sets (L0540) and a local changed after a lambda that outlives it
+copied it (L0541). Cleanup,
 style and cost lints are warnings like L0103 and L0104: a struct field no
 code reads (L0106), an enum case no code builds (L0107), an arm for a failure
 type that can no longer arrive (L0304), a query run once per row (L0308), a

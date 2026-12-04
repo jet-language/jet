@@ -1333,12 +1333,35 @@ SemaCheckContext: struct {
     // earliest one decides (Expressions/NumberNames.jet).
     number_retypes_known: [SemaNumberRetype]{[SemaNumberRetype]{}},
     number_retypes_found: [SemaNumberRetype]{[SemaNumberRetype]{}},
+    // The changeable locals a stored, returned or handed-on lambda copied
+    // when it was made (L0541): a later assignment to one in the scope the
+    // lambda was made in never reaches the copy.
+    escaped_copies: [SemaEscapedCopy]{[SemaEscapedCopy]{}},
     type_delta: [InternerDelta]{[InternerDelta]{}},
     interner_marks: InternerMarks{InternerMarks{}},
     // True on a nested snapshot context (sema_check_context_snapshot): its
     // delta-local ids are not merged back, so only shared/well-known TypeIDs
     // escape onto TExprs.
     is_snapshot: Bool{false},
+}
+
+// A changeable local `id` an escaping lambda at `lambda` copied, made in the
+// scope frame `frame`; `reported` once its first later write reported L0541.
+SemaEscapedCopy: struct {
+    id: SymbolID,
+    lambda: Span,
+    frame: Int,
+    reported: Bool,
+}
+
+// True when the scope frame `inner` is `outer` or nested inside it.
+sema_scope_frame_within: fn(table: SemaScopeTable, inner: Int, outer: Int) -> Bool {
+    ^frame: inner
+    loop {
+        if frame == outer { return true }
+        if frame <= 0 { return false }
+        frame = table.frames[frame].parent
+    }
 }
 
 // The parts one body check owns: its entry makes them and they end with it.
@@ -2154,6 +2177,8 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         autodiff_unsafe_panic: source.autodiff_unsafe_panic,
         autodiff_safe_panic_context: source.autodiff_safe_panic_context,
         copy_events: source.copy_events.copy(),
+        // copy: a nested body's writes check against the copies made before it.
+        escaped_copies: source.escaped_copies.copy(),
         loop_value_frames: source.loop_value_frames.copy(),
         loop_break_flows: sema_loop_break_flows_snapshot(source.loop_break_flows),
         pending_loop_value: source.pending_loop_value,

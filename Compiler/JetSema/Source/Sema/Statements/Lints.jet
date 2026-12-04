@@ -4,6 +4,8 @@
 use {
     jet_foundation.[
         ast_over_name_is,
+        NAME_UNDERSCORE,
+        UnOp,
         ast_over_name_text,
         NAME_KW_NONE,
         NAME_VAL,
@@ -32,6 +34,7 @@ use {
         ast_over_expr_float,
         ast_over_expr_ident,
         ast_over_expr_if,
+        ast_over_expr_unary,
         ast_over_expr_int,
         ast_over_expr_kind,
         ast_over_expr_list_lit,
@@ -143,6 +146,61 @@ sema_stmt_ascii_replace: fn(ast_names: NameTable, tables: ASTTables, own: ASTTab
         }
     }
     None
+}
+
+// L0540 (one_shot_mut_adjacent): `^name: literal` whose only change is the
+// else-less `if` right after it, holding just `name = value`, is one choice
+// spelled as a write: `name: if test { value } else { literal }` binds it
+// once. The pair stays as written when the test or the value reads the name;
+// when the `if` has an `else`, another arm or another statement; and when a
+// later statement of the block changes the name (an assignment, a write
+// argument or receiver, a lambda that writes it). The caller keeps a pair in
+// a loop body as written.
+sema_stmt_one_shot_mut: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], index: Int, binding: Binding) -> Bool {
+    if !binding.mutable || binding.pattern != None || binding.ty != None || binding.is_comptime || binding.uninit || binding.markers.len() > 0 || binding.name == NAME_UNDERSCORE {
+        return false
+    }
+    if index + 1 >= statements.len() || !sema_stmt_one_shot_literal(tables, own, binding.init) { return false }
+    if ast_over_stmt_kind(tables, own, statements[index + 1]) != .Switch { return false }
+    switch_view: ast_over_stmt_switch(tables, own, statements[index + 1])
+    if switch_view.else_body != None || switch_view.arms.len() != 1 || !sema_stmt_refutable_is_subjectless_guard(tables, own, switch_view.subject, switch_view.span) {
+        return false
+    }
+    if switch_view.arms[0].body.len() != 1 || ast_over_stmt_kind(tables, own, switch_view.arms[0].body[0]) != .Assign { return false }
+    name: ast_over_name_text(ast_names, own, binding.name)
+    assign_view: ast_over_stmt_assign(tables, own, switch_view.arms[0].body[0])
+    if assign_view.op != None { return false }
+    if ast_over_lvalue(tables, own, assign_view.place) == {
+        .Local(local_name, _) -> {
+            if ast_over_name_text(ast_names, own, local_name) != name { return false }
+        }
+        .Index(_, _, _, _) | .Field(_, _, _) -> return false
+    }
+    if sema_stmt_expr_mentions(type_table, ^type_delta, ast_names, tables, own, switch_view.arms[0].cond, name) || sema_stmt_expr_mentions(type_table, ^type_delta, ast_names, tables, own, assign_view.value, name) {
+        return false
+    }
+    loop later in index + 2..<statements.len() {
+        if sema_stmt_state_writes(type_table, ^type_delta, ast_names, tables, own, statements[later], name) { return false }
+    }
+    true
+}
+
+// A start the value `if` can carry into its `else` arm unchanged: a number
+// (negated too), a `Bool`, a `Char`, or a string with no interpolation.
+sema_stmt_one_shot_literal: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, init) == {
+        .Int | .Float | .Bool | .Char -> true
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, init)
+            str_view.parts.len() == 0 || (str_view.parts.len() == 1 && str_view.parts[0] == .Lit(_))
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, init)
+            operand: ast_over_expr_kind(tables, own, unary_view.operand)
+            unary_view.op == UnOp.Neg && (operand == .Int || operand == .Float)
+        }
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
 }
 
 // The name of a plain (possibly parenthesized) identifier.
