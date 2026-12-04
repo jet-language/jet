@@ -1414,8 +1414,10 @@ Validation is the Core `core.encoding.validate` library. A struct implements
 usually built with `FieldChecks.over(self).check(condition, at: .field,
 reason: "message")…finish()!`. Every failed check accumulates a `FieldError`
 with its `path` and `reason` in `ValidationError.fields` rather than failing
-fast. `at:` is a `FieldRef`, so a name the struct does not declare is the
-ordinary unknown-field error, and the trait's empty effect row rejects an
+fast. `at:` is a `KeyPath<T, F>`, so a name the struct does not declare is
+the ordinary unknown-field error, a nested field is its chain (`at:
+.ship_to.country` records the path `"ship_to.country"`, the same dotted path
+decode reports for that field), and the trait's empty effect row rejects an
 impure `validate` impl. A derived decoder runs `validate` on every value it
 decodes and returns its fields through the same `[FieldError]` list;
 hand-written codecs opt in explicitly. `FieldChecks.over(value)` used directly
@@ -5002,38 +5004,30 @@ as `t: Rock` or `print(Rock)`, reports **E0636**. Build a value of the type,
 write `Type{Rock}` for the type itself, or read a compile-time fact of it such
 as `Rock.reflect().fields`.
 
-A field of a struct is a value only where a `FieldRef` is expected. The
-prelude's `FieldRef<Model, T>` names one stored field of `Model` whose type is
-`T`: where a `FieldRef<M, T>` parameter, field or result is expected, a bare
-`.name` names `M`'s stored field `name`, visible where the dot is written, and
-settles `T` as that field's type. A library reads the
-field's declared name with `field.name()`, so `form.validate(.carrier, on:
-.Blur, with: check)` names `ShipForm`'s `carrier` field. A name `M` doesn't
-declare reports **E0302** at the selector and lists `M`'s fields; a computed
-field, a chain (`.carrier.text`), a call (`.carrier()`) or an upper-case
-selector (`.Carrier`) names no field and reports **E0302** too. `M` must be a
-struct the call names, not a type parameter. Inside a loop with no binding a
-bare `.name` reads the loop's item first, so there a selector where a
-`FieldRef` is expected reports **E-SUBJECT-CALL**; name the loop's binding
-(`loop ship in ships`). Only the compiler builds a `FieldRef`: no text becomes
-one.
-
-The prelude's `KeyPath<T, V>` extends this selector mechanism to full typed,
-composable, readable-and-writable field paths. Where a `KeyPath<T, V>` is
-expected (a parameter, binding, struct field, return type, or explicit
-`KeyPath<T, V>{.address.city}` literal), a leading-dot chain of stored struct
-fields or enum shared fields (`.title`, `.address.city`, `.at`) is checked at
-compile time against `T`, preserving visibility and settling `V` as the leaf
-field's type; unknown fields (with typo suggestions), computed fields, calls,
-upper-case `.Case` selectors, and types with no stored fields report **E0302**,
-private fields outside their module report **E0605**, and bindingless-loop item
-collisions report **E-SUBJECT-CALL**. A `KeyPath<T, V>` supports `.name()`,
+A field of a struct is a value only where a `KeyPath` is expected. The
+prelude's `KeyPath<T, V>` names a stored field chain of `T` whose leaf has type
+`V`. Where a `KeyPath<T, V>` is expected (a parameter, binding, struct field,
+return type, or explicit `KeyPath<T, V>{.address.city}` literal), a
+leading-dot chain of stored struct fields or enum shared fields (`.title`,
+`.address.city`, `.at`) is checked at compile time against `T`, visible where
+the dot is written, and settles `V` as the leaf field's type. A library reads
+the dotted path with `path.name()`, so `form.validate(.carrier, on: .Blur,
+with: check)` names `ShipForm`'s `carrier` field and `FieldChecks.check(…,
+at: .ship_to.country, …)` locates a nested validation error. A name `T`
+doesn't declare reports **E0302** at the selector and suggests the nearest of
+`T`'s fields; a computed field, a call (`.carrier()`), an upper-case selector
+(`.Carrier`) and a root with no stored fields (a type parameter, `Int`) report
+**E0302** too. A private field outside its module reports **E0605**. Inside a
+loop with no binding a bare `.name` reads the loop's item first, so there a
+selector where a `KeyPath` is expected reports **E-SUBJECT-CALL**; name the
+loop's binding (`loop ship in ships`). A `KeyPath<T, V>` supports `.name()`,
 `.segments()`, `.get(root)`, `.set(^root, value)`, `.modify(^root, f)`,
 composition via `.then(next)`, `Equatable`, `Display`, and direct bracket
 indexing (`root[path]`, `root[.address.city]`, `root[path] = value`, and
 compound `root[path] += delta` on mutable bindings). Only the compiler builds a
-`KeyPath`: direct struct literals naming its private fields report **E0605**.
-See [`KeyPaths.jet`](../../Examples/Types/KeyPaths.jet).
+`KeyPath`: no text becomes one, and direct struct literals naming its private
+fields report **E0605**. See
+[`KeyPaths.jet`](../../Examples/Types/KeyPaths.jet).
 
 An `impl` head that names a declaration through a module alias binds the alias
 to the segment after it: `impl types.Span { ... }` extends `types.Span`, and
