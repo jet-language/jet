@@ -2285,13 +2285,17 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
             ^properties: [String]{}
             ^required: [String]{}
             ^failed: false
+            // Each field's schema gains the keywords its `#Check` and
+            // `Int(lo..hi)` rules give it, and the object those of its
+            // rules over the whole value.
+            rules: sema_refinement_predicates_of(^type_delta, graph, ty, module_identity)
             loop field in nominal.fields {
                 if field.symbol.visibility != 2 { skip }
                 field_schema: sema_http_route_schema_type_graph(^type_delta, field.ty, graph, graph.modules[nominal_row.module_index].module_identity, ^active) ?? {
                     failed = true
                     break
                 }
-                properties.push("{sema_http_route_json_quote(field.symbol.name)}:{field_schema}")
+                properties.push("{sema_http_route_json_quote(field.symbol.name)}:{sema_http_route_schema_with(field_schema, sema_predicate_json_members(rules, field.symbol.name))}")
                 if !(types_view(graph.interner, type_delta, field.ty) == .Option(_)) {
                     required.push(sema_http_route_json_quote(field.symbol.name))
                 }
@@ -2299,10 +2303,17 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
             ^_: active.pop()
             if failed { return None }
             required_json: if required.len() > 0 { ",\"required\":[{required.join(",")}]" } else { "" }
-            return Val("{{\"type\":\"object\",\"properties\":{{{properties.join(",")}}},\"additionalProperties\":false{required_json}}}")
+            return Val(sema_http_route_schema_with("{{\"type\":\"object\",\"properties\":{{{properties.join(",")}}},\"additionalProperties\":false{required_json}}}", sema_predicate_json_members(rules, "")))
         }
         .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Measure(_) -> return None
     }
+}
+
+// `schema` (a JSON object) with `members` (comma-joined, no braces) added.
+sema_http_route_schema_with: fn(schema: String, members: String) -> String {
+    if members == "" { return schema.copy() }
+    if schema == "{{}}" { return "{{{members}}}" }
+    "{schema.slice(0, schema.len() - 1)},{members}}}"
 }
 
 sema_http_route_field_of: fn(fields: [TComptimeField], name: String) -> TComptimeValue? {

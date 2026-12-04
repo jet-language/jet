@@ -15,6 +15,12 @@
 // not read the row; the call binds its text, read before the predicate
 // takes what it captures. Any other predicate gets the empty condition, and
 // its table reads every row.
+//
+// The SQL itself is core.predicate's `sql_where`, the one PredicateExpr to
+// SQL path `Table.where` takes too: this file only spells the lambda body as
+// a rule over the row (`.points >= <value>`), each value a capture typed as
+// the field it is compared with.
+use predicate: core.predicate
 use jet_foundation.[
     ast_over_name_text,
     NameTable,
@@ -115,11 +121,11 @@ sema_data_filter_lambda: fn(type_delta: ^[InternerDelta], tables: ASTTables, lam
     sema_data_filter_none()
 }
 
-sema_data_filter_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, predicate: ExprNode, parameter: String, row: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDataFilterSQL {
+sema_data_filter_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: ExprNode, parameter: String, row: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDataFilterSQL {
     fields: sema_data_filter_fields(^type_delta, tables, row, program, environment, check)
     if fields.len() == 0 { return sema_data_filter_none() }
     ^values: [ExprNode]{}
-    condition: sema_data_filter_condition(program.registration_graph.interner.names, tables, check.tables_own, predicate, parameter, fields, ^values) ?? return sema_data_filter_none()
+    condition: sema_data_filter_condition(program.registration_graph.interner.names, tables, check.tables_own, body, parameter, fields, ^values) ?? return sema_data_filter_none()
     SemaDataFilterSQL{condition: condition, values: values}
 }
 
@@ -182,47 +188,58 @@ sema_data_filter_migrated: fn(program: SemaProgramTables, migrated_type: String)
     false
 }
 
-// `predicate` as a condition over `fields` of the row `parameter` names,
-// with the values it binds pushed on `values`; None when it is not one.
-sema_data_filter_condition: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, predicate: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
-    if ast_over_expr_kind(tables, own, predicate) == .Paren {
-        return sema_data_filter_condition(ast_names, tables, own, ast_over_expr_paren(tables, own, predicate).value, parameter, fields, ^values)
-    }
-    if ast_over_expr_kind(tables, own, predicate) == .Binary {
-        binary_view: ast_over_expr_binary(tables, own, predicate)
-        return sema_data_filter_binary(ast_names, tables, own, binary_view.op, binary_view.left, binary_view.right, parameter, fields, ^values)
-    }
-    None
+// `body` as a condition over `fields` of the row `parameter` names, with the
+// values it binds pushed on `values`; None when it is not one. The body is
+// spelled as a rule over the row and core.predicate's `sql_where` writes the
+// SQL, binding each value at a `?`.
+sema_data_filter_condition: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, body: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
+    ^captures: [predicate.PredicateCapture]{}
+    ^bound: [ExprNode]{}
+    spelled: sema_data_filter_spell(ast_names, tables, own, body, parameter, fields, ^captures, ^bound) ?? return None
+    sql: predicate.sql_where(predicate.lift(spelled, "", captures), SEMA_DATA_FILTER_ROW_COLUMN) !! return None
+    // Every `?` is one captured value, in the order the spelling reads them.
+    if sql.values.len() != bound.len() { return None }
+    loop value in bound { values.push(value) }
+    Val(sql.condition)
 }
 
-sema_data_filter_binary: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
-    if op == BinOp.And || op == BinOp.Or {
-        first: sema_data_filter_condition(ast_names, tables, own, left, parameter, fields, ^values) ?? return None
-        second: sema_data_filter_condition(ast_names, tables, own, right, parameter, fields, ^values) ?? return None
-        word: if op == BinOp.And { "AND" } else { "OR" }
+// `body` as a rule over the row: `&&`, `||` and parentheses as written, and
+// each comparison as `.<field> <op> <capture>`, its capture a placeholder of
+// the field's type, so `sql_where` binds the value as that type.
+sema_data_filter_spell: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, body: ExprNode, parameter: String, fields: [SemaDataFilterField], captures: ^[predicate.PredicateCapture], values: ^[ExprNode]) -> String? {
+    if ast_over_expr_kind(tables, own, body) == .Paren {
+        inner: sema_data_filter_spell(ast_names, tables, own, ast_over_expr_paren(tables, own, body).value, parameter, fields, ^captures, ^values) ?? return None
+        return Val("({inner})")
+    }
+    if ast_over_expr_kind(tables, own, body) != .Binary { return None }
+    view: ast_over_expr_binary(tables, own, body)
+    if view.op == BinOp.And || view.op == BinOp.Or {
+        first: sema_data_filter_spell(ast_names, tables, own, view.left, parameter, fields, ^captures, ^values) ?? return None
+        second: sema_data_filter_spell(ast_names, tables, own, view.right, parameter, fields, ^captures, ^values) ?? return None
+        word: if view.op == BinOp.And { "&&" } else { "||" }
         return Val("({first}) {word} ({second})")
     }
-    if sema_data_filter_field(ast_names, tables, own, left, parameter, fields) == .Val(field_index) && sema_data_filter_value(ast_names, tables, own, right, parameter) {
-        return sema_data_filter_compare(fields[field_index], op, right, ^values)
+    if sema_data_filter_field(ast_names, tables, own, view.left, parameter, fields) == .Val(field_index) && sema_data_filter_value(ast_names, tables, own, view.right, parameter) {
+        return sema_data_filter_compare(fields[field_index], view.op, view.right, ^captures, ^values)
     }
-    if sema_data_filter_field(ast_names, tables, own, right, parameter, fields) == .Val(field_index) && sema_data_filter_value(ast_names, tables, own, left, parameter) {
-        flipped: if op == {
+    if sema_data_filter_field(ast_names, tables, own, view.right, parameter, fields) == .Val(field_index) && sema_data_filter_value(ast_names, tables, own, view.left, parameter) {
+        flipped: if view.op == {
             .Lt -> BinOp.Gt
             .Gt -> BinOp.Lt
             .Le -> BinOp.Ge
             .Ge -> BinOp.Le
-            .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Compare | .And | .Or -> op
+            .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Compare | .And | .Or -> view.op
         }
-        return sema_data_filter_compare(fields[field_index], flipped, left, ^values)
+        return sema_data_filter_compare(fields[field_index], flipped, view.left, ^captures, ^values)
     }
     None
 }
 
-// `field` compared by `op` with `value`, whose text binds the `?`.
-sema_data_filter_compare: fn(field: SemaDataFilterField, op: BinOp, value: ExprNode, values: ^[ExprNode]) -> String? {
+// `.<field> <op> <capture>`, `value` the capture's value.
+sema_data_filter_compare: fn(field: SemaDataFilterField, op: BinOp, value: ExprNode, captures: ^[predicate.PredicateCapture], values: ^[ExprNode]) -> String? {
     word: if op == {
-        .Eq -> "="
-        .Ne -> "<>"
+        .Eq -> "=="
+        .Ne -> "!="
         .Lt -> "<"
         .Le -> "<="
         .Gt -> ">"
@@ -230,9 +247,16 @@ sema_data_filter_compare: fn(field: SemaDataFilterField, op: BinOp, value: ExprN
         .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> ""
     }
     if word == "" { return None }
-    if !field.ordered && word != "=" && word != "<>" { return None }
+    if !field.ordered && word != "==" && word != "!=" { return None }
+    name: "__jet_filter_{values.len()}"
+    placeholder: if field.bound == {
+        "CAST(? AS INTEGER)" -> predicate.PredicateCapture.of(name, 0)
+        "(? = 'true')" -> predicate.PredicateCapture.of(name, false)
+        else -> predicate.PredicateCapture.of(name, "")
+    }
+    captures.push(placeholder)
     values.push(value.copy())
-    Val("\"{SEMA_DATA_FILTER_ROW_COLUMN}.{field.name}\" {word} {field.bound}")
+    Val(".{field.name} {word} {name}")
 }
 
 // Index of the field of `fields` that `expression` reads off the row

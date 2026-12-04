@@ -79,10 +79,16 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
     schema_has(check_schema_migrations(^td, changed, baseline, None, program), "changed `name` from `String` to `Int`")
     reorder_baseline: schema_baseline([SnapshotField]{SnapshotField{name: "verified", ty: "Bool"}, SnapshotField{name: "name", ty: "String"}})
     schema_require(check_schema_migrations(^td, current, reorder_baseline, None, program).len() == 0, "field order is never breaking")
-    loop item in current {
+    checked_source: "#Codable(published) #Check(.name.len() > 0, \"needs a name\") Account: struct {{ name: String, verified: Bool }}"
+    checked: parse_source(checked_source.bytes())
+    schema_require(checked.diagnostics.len() == 0, "fixture parses: {checked_source}")
+    loop item in checked.program.items {
         if item == .Struct(definition) {
-            published: snapshot_from_struct(definition, "2.0.0")
+            published: snapshot_from_struct(checked.names, checked.program.tables, definition, checked_source, "2.0.0")
             schema_require(published.schema_version == SNAPSHOT_VERSION && published.published_version == "2.0.0" && published.squashed_before == None && published.fields[0].name == "name", "publish captures declaration-order current fields")
+            schema_require(published.checks == [String]{"check name: .name.len() > 0"}, "publish writes one check line per #Check rule: {published.checks.join(" | ")}")
+            reread: SchemaSnapshot.parse(published.write()) !! panic("snapshot codec with check lines")
+            schema_require(reread.checks == published.checks, "check lines round trip")
         }
     }
 }

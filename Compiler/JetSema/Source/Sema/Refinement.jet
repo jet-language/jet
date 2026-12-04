@@ -35,7 +35,11 @@ use {
         ModuleID,
         NameTable,
         Span,
+        TIntegerRange,
+        TPredicateOrigin,
+        TPredicateRule,
         TypeID,
+        types_view,
     ]
     predicate: core.predicate
 }
@@ -65,6 +69,121 @@ sema_refinement_rules_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         if rule.type_name == name { rules.push(rule.copy()) }
     }
     rules
+}
+
+// The rules the struct `ty` names publishes, as its checked declaration
+// does (TTypeDef.predicates): its `#Check` rules, then one Range rule per
+// `Int(lo..hi)` field.
+sema_refinement_predicates_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> [TPredicateRule] {
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return [TPredicateRule]{}
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    ^range_fields: [{name: String, lo: Int, hi: Int}]{}
+    loop field in nominal.fields {
+        if types_view(graph.interner, type_delta, field.ty) == .InlineRange(_, lo, hi) { range_fields.push({name: field.symbol.name.copy(), lo: lo, hi: hi}) }
+    }
+    sema_predicate_rules(graph.modules[row.module_index].check_rules, nominal.symbol.name, range_fields)
+}
+
+// The rules of type `name` as its checked declaration publishes them
+// (TTypeDef.predicates): each of its `#Check` rules among `checks`, then
+// one Range rule per field of `range_fields` (a field name and its
+// `Int(lo..hi)` bounds). A Range rule reads its field by its path from the
+// value, so it is written on the type (`site` `""`) and reported at the
+// field.
+sema_predicate_rules: fn(checks: [SemaCheckRule], name: String, range_fields: [{name: String, lo: Int, hi: Int}]) -> [TPredicateRule] {
+    ^out: [TPredicateRule]{}
+    loop rule in checks {
+        if rule.type_name != name { skip }
+        out.push(TPredicateRule{origin: TPredicateOrigin.Check, site: rule.site.copy(), path: rule.path.copy(), message: rule.message.copy(), source: rule.source.copy()})
+    }
+    loop field in range_fields {
+        out.push(TPredicateRule{origin: TPredicateOrigin.Range, site: "", path: field.name.copy(), message: "must be from {field.lo} to {field.hi}", source: ".{field.name} >= {field.lo} && .{field.name} <= {field.hi}"})
+    }
+    out
+}
+
+// A published rule as core.predicate's PredicateInfo, the one value every
+// reader of a rule takes.
+sema_predicate_info: fn(rule: TPredicateRule) -> predicate.PredicateInfo {
+    origin: if rule.origin == {
+        .Check -> predicate.PredicateOrigin.Check
+        .Range -> predicate.PredicateOrigin.Range
+        .Pre -> predicate.PredicateOrigin.Pre
+        .Post -> predicate.PredicateOrigin.Post
+    }
+    predicate.PredicateInfo.of(origin, rule.site, rule.path, rule.message, rule.source)
+}
+
+sema_predicate_infos: fn(rules: [TPredicateRule]) -> [predicate.PredicateInfo] {
+    [loop rule in rules { sema_predicate_info(rule) }]
+}
+
+// A function's `#Pre` or `#Post` clause `condition` as the rule it
+// publishes (FnBody.predicates): its canonical spelling, each parameter (and
+// `result`) a name the rule captures.
+sema_contract_predicate: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, origin: TPredicateOrigin, condition: ExprNode, message: String) -> TPredicateRule {
+    TPredicateRule{origin: origin, site: "", path: "", message: message, source: sema_predicate_source(ast_names, tables, own, condition, "")}
+}
+
+// The JSON Schema members (comma-joined, no braces) `rules` give the
+// property `field`, or the object itself for `""` (core.predicate
+// json_schema_field); `""` for none.
+sema_predicate_json_members: fn(rules: [TPredicateRule], field: String) -> String {
+    if rules.len() == 0 { return "" }
+    predicate.json_schema_field(sema_predicate_infos(rules), field)
+}
+
+// The interval `rules` leave the Int field `field` (core.predicate
+// int_domain): a value that exists satisfies them, so every read of the
+// field is inside it. None when no rule bounds the field on either side.
+sema_refinement_interval: fn(rules: [predicate.PredicateInfo], field: String) -> TIntegerRange? {
+    if rules.len() == 0 { return None }
+    domain: predicate.int_domain(rules, field, Int.MIN, Int.MAX)
+    if domain.low == Int.MIN && domain.high == Int.MAX { return None }
+    Val(TIntegerRange{lo: domain.low, hi: domain.high})
+}
+
+// The range the type rules `rules` (`#Check` and Range) leave the Int field
+// `field` inside `low` to `high` inclusive (core.predicate int_domain):
+// what property testgen draws the field from.
+sema_predicate_int_domain: fn(rules: [TPredicateRule], field: String, low: Int, high: Int) -> {low: Int, high: Int} {
+    if rules.len() == 0 { return {low: low, high: high} }
+    predicate.int_domain(sema_predicate_infos(rules), field, low, high)
+}
+
+// Whether the conjuncts of `expr` from node `index` are each an integer
+// bound `.<field> op n` (or `n op .<field>`, op `==`, `<`, `<=`, `>` or
+// `>=`) on one of `int_fields`: the rules int_domain keeps whole, so a value
+// drawn inside the domain satisfies them.
+sema_predicate_bounds_only: fn(expr: predicate.PredicateExpr, index: Int, int_fields: [String]) -> Bool {
+    node: expr.nodes[index]
+    if node.kind == .And { return sema_predicate_bounds_only(expr, node.left, int_fields) && sema_predicate_bounds_only(expr, node.right, int_fields) }
+    if node.kind != .Compare || node.text == "!=" { return false }
+    left: expr.nodes[node.left]
+    right: expr.nodes[node.right]
+    if left.kind == .Path && right.kind == .Int { return int_fields.contains(left.text) }
+    if right.kind == .Path && left.kind == .Int { return int_fields.contains(right.text) }
+    false
+}
+
+// Why property testgen can't draw values of the struct `name` whose `#Check`
+// rules are `rules`, or None when it can. Testgen draws each `Int` or
+// `Int(lo..hi)` field inside the range the rules leave it, so it draws the
+// struct when every rule is integer bounds on those fields
+// (`int_fields`, each with the range its type draws from) and no field's
+// range is empty.
+sema_predicate_testgen_refusal: fn(rules: [TPredicateRule], name: String, int_fields: [{name: String, low: Int, high: Int}]) -> String? {
+    names: [loop field in int_fields { field.name.copy() }]
+    loop rule in sema_predicate_infos(rules) {
+        if !sema_predicate_bounds_only(rule.expr, rule.expr.root, names) {
+            return Val("`{name}` checks `{rule.source()}`, which is not integer bounds on its `Int` fields, the only checks a generated value is drawn within")
+        }
+    }
+    loop field in int_fields {
+        domain: sema_predicate_int_domain(rules, field.name, field.low, field.high)
+        if domain.low > domain.high { return Val("no `{name}.{field.name}` satisfies the checks of `{name}`") }
+    }
+    None
 }
 
 // The conditions of the guards whose `if` holds `span`, outermost first.

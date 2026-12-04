@@ -4276,9 +4276,32 @@ priv openapi_integer: fn(fields: [{key: String, value: Dyn}], name: String) -> I
 }
 
 // jet_openapi_contract_schema then render_json: the schema rendered canonically
-// (object properties by name). Definition problems (validate_definition) are
-// collected in `errors` under `path`.
+// (object properties by name), then the validation keywords its rules give it.
+// Definition problems (validate_definition) are collected in `errors` under
+// `path`.
 priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String OpenAPIError! {
+    shape: openapi_schema_shape(value, path, ^errors)!
+    fields: openapi_object(value) !! return Err(err)
+    members: openapi_rule_members(fields)!
+    if members == "" { return Ok(shape) }
+    if shape == "{{}}" { return Ok("{{{members}}}") }
+    Ok("{shape.slice(0, shape.len() - 1)},{members}}}")
+}
+
+// The JSON Schema keywords a type's `#Check` and `Int(lo..hi)` rules give a
+// schema (core.predicate json_schema_field and json_schema_object), kept as
+// the checked contract wrote them, in one fixed order.
+priv openapi_rule_members: fn(fields: [{key: String, value: Dyn}]) -> String OpenAPIError! {
+    ^members: [String]{}
+    loop key in ([String]{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "const", "maxLength", "minLength", "pattern", "x-jet-checks"}) {
+        value: openapi_member(fields, key) ?? skip
+        text: live_json.to_string(value) !! return Err(openapi_fault("OpenAPI schema `{key}` does not render: {err:Debug}"))
+        members.push("{app_json_string(key)}:{text}")
+    }
+    Ok(members.join(","))
+}
+
+priv openapi_schema_shape: fn(value: Dyn, path: String, errors: ^[String]) -> String OpenAPIError! {
     fields: openapi_object(value) !! return Err(err)
     if openapi_member(fields, "type") == .Val(kind) {
         return openapi_typed_schema(kind, fields, path, ^errors)!

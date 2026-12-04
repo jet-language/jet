@@ -82,6 +82,7 @@ use {
         TTraitConstantValue,
         TIntegerRange,
         TOperatorMarker,
+        TPredicateRule,
         TSerdeAttribute,
         TSerdeAttributeKind,
         TSerdeCodec,
@@ -3414,6 +3415,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
     ^boxed_edges: sema_checked_boxed_edges(^type_delta, graph, boxed, module_row.module_identity, definition)
     if nominal.compiler_owned { boxed_edges = [String]{} }
     ^derives: [String]{}
+    ^predicates: [TPredicateRule]{}
     // The declaration's structural auto-derive selection (`TypeMetadata`)
     // supplies the auto-Display fact (sema_type_item_auto_display: never for
     // an `#Error` type) and the automatic Debug derive, which a field that is
@@ -3448,6 +3450,11 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
                 sema_checked_validate_static_only(^type_delta, graph, nominal, value, leaf, ^diagnostics)
             }
             fields: sema_checked_struct_fields(^type_delta, tables, own, graph, module_row, value, generic_params, ^diagnostics)
+            ^range_fields: [{name: String, lo: Int, hi: Int}]{}
+            loop field in fields {
+                if !field.computed && types_view(graph.interner, type_delta, field.ty) == .InlineRange(_, lo, hi) { range_fields.push({name: field.name.copy(), lo: lo, hi: hi}) }
+            }
+            predicates = sema_predicate_rules(module_row.check_rules, name, range_fields)
             kind = Val(TTypeDefKind.Struct{fields: fields, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }
         .Enum(value) -> {
@@ -3528,6 +3535,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
         shown: if leaf == name { "" } else { leaf },
         path: if sema_comptime_reflection_bare_module(module_row) { "" } else { sema_comptime_reflection_declared_identity(graph.interner.names, module_row, name) },
         enum_fields: enum_fields,
+        predicates: predicates,
         kind: type_kind,
     }
 }

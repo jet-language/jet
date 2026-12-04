@@ -35,8 +35,8 @@
 //   happen (JetRuntime TestContracts.jet).
 use {
     jet_environment_names.[ENV_JET_NATIVE_TEST_ID, ENV_JET_NATIVE_TEST_RECORDS_PATH, ENV_JET_NATIVE_TEST_REPORT_PATH]
-    jet_foundation.[Interner, compiler_take_rows, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_ENV, TImplDef, TPanicLoc, TPanicLocal, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
-    jet_sema.[SemaCheckedForeignFunction, sema_type_def_instance_type]
+    jet_foundation.[Interner, compiler_take_rows, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_ENV, TImplDef, TPanicLoc, TPanicLocal, TPredicateRule, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
+    jet_sema.[SemaCheckedForeignFunction, sema_predicate_int_domain, sema_type_def_instance_type]
 }
 
 // One test the harness runs: its checked function `key`, the identity `id`
@@ -534,7 +534,7 @@ ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: Ty
                     return ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}, which holds itself")
                 }
                 instance_type: sema_type_def_instance_type(p.interner, ^m.type_delta, p.types[definition], args, field.ty)
-                value: ir_test_generate(^m, p, ^b, ctx, instance_type, span)
+                value: ir_test_generate_field(^m, p, ^b, ctx, instance_type, p.types[definition].predicates, field.name, span)
                 if ir_failed(b) || value < 0 { return -1 }
                 ir_member_write(^m, p, ^b, storage, member, value, -1)
             }
@@ -542,6 +542,32 @@ ir_test_generate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: Ty
         }
     }
     ir_fail_slot(^b, span, "a property input of {ir_type_name(m, p, ty)}")
+}
+
+// A stored field `field` of type `ty` of a struct whose published rules are
+// `rules` (its `#Check` and Range rules): an `Int` or `Int(lo..hi)` field is
+// drawn inside the range the rules leave it (sema_predicate_int_domain);
+// any other field as its type is. Sema admits a `#Check` struct only when
+// that range keeps every rule and is not empty (Tests.jet
+// sema_property_checks_refusal).
+ir_test_generate_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ctx: Int, ty: TypeID, rules: [TPredicateRule], field: String, span: Span) -> Int {
+    if rules.len() == 0 { return ir_test_generate(^m, p, ^b, ctx, ty, span) }
+    limit: 4611686018427387904
+    untagged: ir_untag(m, p, ty)
+    ^low: 0 - limit
+    ^high: limit
+    ^integer: false
+    if ir_type_view(m, p, untagged) == .Int { integer = true }
+    if ir_type_view(m, p, untagged) == .InlineRange(_, lo, hi) {
+        integer = true
+        if lo > low { low = lo }
+        if hi < high { high = hi }
+    }
+    if !integer { return ir_test_generate(^m, p, ^b, ctx, ty, span) }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    domain: sema_predicate_int_domain(rules, field, low, high)
+    if domain.low > domain.high { return ir_fail_slot(^b, span, "a property input field `{field}` no value of which satisfies its type's checks") }
+    ir_test_generate_word(^m, p, ^b, ctx, domain.low, domain.high, row, span)
 }
 
 // An integer of type row `row` in lo...hi.

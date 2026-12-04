@@ -31,7 +31,8 @@ use jet_foundation.[
 // Why the property-test runner can't synthesize values of `ty`, written in
 // the module row `module_index`, or None when it can: the scalar value types,
 // `[T]`, `T?` and fixed lists of a generatable element, and a struct with no
-// type parameters and no `Validate` impl whose stored fields all are.
+// type parameters whose stored fields all are, when it has no `Validate`
+// impl or its `Validate` is its `#Check` rules and testgen draws within them.
 // `seen` are the structs being generated around this one; each call leaves
 // it as it found it.
 sema_property_param_ungeneratable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, ty: TypeID, seen: ^[Int]) -> String? {
@@ -54,7 +55,9 @@ sema_property_struct_ungeneratable: fn(type_delta: ^[InternerDelta], graph: Sema
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
             if definition.type_params.len() > 0 { return Val("`{name}` has type parameters") }
-            if sema_property_struct_validates(^type_delta, graph, graph.modules[row.module_index].nominals[row.row]) { return Val("`{name}` validates its values") }
+            if sema_property_struct_validates(^type_delta, graph, graph.modules[row.module_index].nominals[row.row]) {
+                if sema_property_checks_refusal(^type_delta, graph, row.module_index, row.row, name) == .Val(reason) { return Val(reason) }
+            }
             seen.push(key)
             loop field in definition.fields {
                 if field.computed != None { skip }
@@ -75,6 +78,30 @@ sema_property_struct_ungeneratable: fn(type_delta: ^[InternerDelta], graph: Sema
 sema_property_struct_validates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal) -> Bool {
     validate: owned_trait_for_role(OWNED_ROLE_VALIDATE) ?? return false
     sema_copy_nominal_has_impl(^type_delta, graph, nominal, validate.name).value
+}
+
+// Why testgen can't draw the validating struct `name` (nominal `nominal_row`
+// of module row `module_index`), or None when it can: its Validate is the
+// one its `#Check` rules generate and testgen draws within them
+// (sema_predicate_testgen_refusal). A hand-written `validate` could refuse
+// any value, so its struct is not drawn.
+sema_property_checks_refusal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, nominal_row: Int, name: String) -> String? {
+    nominal: graph.modules[module_index].nominals[nominal_row]
+    rules: sema_predicate_rules(graph.modules[module_index].check_rules, nominal.symbol.name, [{name: String, lo: Int, hi: Int}]{})
+    if rules.len() == 0 { return Val("`{name}` validates its values") }
+    // The range the generator draws each integer field from (BuildTests.jet
+    // ir_test_generate): ±2^62, inside an `Int(lo..hi)` field's bounds.
+    limit: 4611686018427387904
+    ^int_fields: [{name: String, low: Int, high: Int}]{}
+    loop field in nominal.fields {
+        view: types_view(graph.interner, type_delta, field.ty)
+        if view == .InlineRange(_, lo, hi) {
+            int_fields.push({name: field.symbol.name.copy(), low: if lo < 0 - limit { 0 - limit } else { lo }, high: if hi > limit { limit } else { hi }})
+        } else if view == .Int {
+            int_fields.push({name: field.symbol.name.copy(), low: 0 - limit, high: limit})
+        }
+    }
+    sema_predicate_testgen_refusal(rules, name, int_fields)
 }
 
 // E0613: one row per parameter of a parameterized `#Test fn` in the module row
