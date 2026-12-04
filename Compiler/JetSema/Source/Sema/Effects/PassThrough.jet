@@ -751,7 +751,7 @@ sema_effect_resolve_pass_through: fn(type_table: Interner, type_delta: ^[Interne
             if !calls_pass { skip }
             caller_slot: sema_effect_caller_slot(calls, input_index, modules[graph_module].functions[fn_index].key)
             before_edges: nodes[caller_node].call_edges.len()
-            sema_effect_pass_charge_body(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
+            sema_effect_pass_charge_body(type_table, ^type_delta, ^nodes, calls, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
             if nodes[caller_node].call_edges.len() > before_edges {
                 sema_effect_node_settle_edges(^nodes[caller_node])
             }
@@ -759,26 +759,26 @@ sema_effect_resolve_pass_through: fn(type_table: Interner, type_delta: ^[Interne
     }
 }
 
-priv sema_effect_pass_charge_body: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], has_pass: [Bool], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree) {
+priv sema_effect_pass_charge_body: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, has_pass: [Bool], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree) {
     loop id in 0..<tree.nodes.len() {
         if {
             tree.nodes[id].kind == .Call(callee, _, args) -> {
                 target: sema_effect_decl_node(calls, callee)
                 if target >= 0 && has_pass[target] {
-                    sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, target, tree, None, args, tree.nodes[id].span)
+                    sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, None, args, tree.nodes[id].span)
                 }
             }
             tree.nodes[id].kind == .MethodCall(receiver, method, _, args) -> {
                 if !symbol_is_none(method.symbol) {
                     if sema_effect_node_index(calls.node_by_key, symbol_key(calls.symbols, tree.symbols, method.symbol)) == .Val(target) && has_pass[target] {
-                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, target, tree, Val(receiver), args, tree.nodes[id].span)
+                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, Val(receiver), args, tree.nodes[id].span)
                     }
                 }
             }
             tree.nodes[id].kind == .StaticCall(_, _, method, _, args) -> {
                 if !symbol_is_none(method.symbol) {
                     if sema_effect_node_index(calls.node_by_key, symbol_key(calls.symbols, tree.symbols, method.symbol)) == .Val(target) && has_pass[target] {
-                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, target, tree, None, args, tree.nodes[id].span)
+                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, None, args, tree.nodes[id].span)
                     }
                 }
             }
@@ -786,7 +786,7 @@ priv sema_effect_pass_charge_body: fn(type_table: Interner, type_delta: ^[Intern
     }
 }
 
-priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, target: Int, tree: BodyTree, receiver: Int?, args: [BodyCallArg], call_span: Span) {
+priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, caller_slot: SemaEffectCaller, target: Int, tree: BodyTree, receiver: Int?, args: [BodyCallArg], call_span: Span) {
     pt_count: if nodes[target].rare == .Val(tr) { tr.pass_through.len() } else { 0 }
     if pt_count == 0 { return }
     ^caller_params: [SemaEffectPassParam]{}
@@ -833,21 +833,21 @@ priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[Intern
         has_restrictions: pt_regions.len() > 0 || pt_prohibited.len() > 0
 
         if pt_kind == SEMA_PASS_KIND_FN {
-            sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+            sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, tree, arg_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
         } else if pt_kind == SEMA_PASS_KIND_TRAIT {
             sema_effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, arg_expr, has_arg_box, arg_span, call_span, helper_name, pt_trait_key, pt_method_name, pt_method_row, ^^pt_regions, ^^pt_prohibited, has_restrictions)
         } else if pt_kind == SEMA_PASS_KIND_FIELD {
-            sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, call_span, helper_name, pt_owner_key, pt_owner_sym_id, ^^pt_field_path, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+            sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, tree, arg_expr, arg_span, call_span, helper_name, pt_owner_key, pt_owner_sym_id, ^^pt_field_path, ^^pt_regions, ^^pt_prohibited, has_restrictions)
         }
     }
 }
 
-priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, helper_name: String, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, helper_name: String, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
     // 1. Written lambda: its body was already walked into `caller_node`.
     if sema_effect_pass_find_lambda(tree, arg_expr) == .Val(lambda_idx) {
         if has_restrictions {
             if tree.nodes[lambda_idx].kind == .Lambda(lambda) {
-                walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, caller_node, calls, module_facts, caller_slot, tree, lambda)
+                walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, caller_node, calls, caller_slot, tree, lambda)
                 sema_effect_node_rare_open(^nodes[caller_node])
                 if nodes[caller_node].rare.in_place() == .Val(rare) {
                     rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
@@ -965,11 +965,11 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [
     nodes[caller_node].maximal_span = Val(arg_span)
 }
 
-priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, call_span: Span, helper_name: String, owner_key: String, owner_sym_id: Int, field_path: ^^[String], pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, call_span: Span, helper_name: String, owner_key: String, owner_sym_id: Int, field_path: ^^[String], pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
     // Follow a struct literal (or immutable local bound to one) along
     // `field_path` to find the concrete callback expression.
     if sema_effect_pass_struct_field_expr(tree, arg_expr, field_path, 0) == .Val(field_expr) {
-        sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, field_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+        sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, tree, field_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
         return
     }
     // Stored struct value: check the struct's `#FX` cap by its SymbolID, else
@@ -1296,11 +1296,11 @@ priv sema_effect_type_is_public: fn(inputs: [SemaEffectModuleInput], leaf_name: 
     false
 }
 
-priv sema_effect_collect_fn_expr_effects: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], host_node: Int, calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], host_slot: SemaEffectCaller, tree: BodyTree, expr_id: Int, solved: [[String]], out: ^[String]) -> Bool {
+priv sema_effect_collect_fn_expr_effects: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], host_node: Int, calls: SemaEffectCallIndex, host_slot: SemaEffectCaller, tree: BodyTree, expr_id: Int, solved: [[String]], out: ^[String]) -> Bool {
     // 1. Written lambda.
     if sema_effect_pass_find_lambda(tree, expr_id) == .Val(lambda_idx) {
         if tree.nodes[lambda_idx].kind == .Lambda(lambda) {
-            walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, host_node, calls, module_facts, host_slot, tree, lambda)
+            walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, host_node, calls, host_slot, tree, lambda)
             if walked.maximal { return false }
             sema_effect_set_union(^out, walked.direct)
             loop edge in walked.call_edges {
@@ -1364,7 +1364,7 @@ priv sema_effect_collect_caller_param_rows: fn(type_table: Interner, type_delta:
                 if arg_expr == .Val(aexpr) {
                     seen_call = true
                     ^arg_effects: [String]{}
-                    if sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, caller_node, calls, modules[gm].call_facts, caller_slot, tree, aexpr, solved, ^arg_effects) {
+                    if sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, caller_node, calls, caller_slot, tree, aexpr, solved, ^arg_effects) {
                         row_text: sema_effect_format_row_text(arg_effects)
                         if !rows_out.contains(row_text) { rows_out.push(row_text) }
                         sema_effect_set_union(^union_out, arg_effects)
@@ -1473,7 +1473,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: Interner, type_delta: ^[In
                                 }
                                 store_count += 1
                                 val_id: fields[f_i].value
-                                if !sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, modules[gm].call_facts, host_slot, tree, val_id, solved, ^minimal) {
+                                if !sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, host_slot, tree, val_id, solved, ^minimal) {
                                     // If storing an unrowed `fn` parameter of this local function,
                                     // check all callers in this module.
                                     ^resolved_param_store: false
@@ -1510,7 +1510,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: Interner, type_delta: ^[In
                                             all_known = false
                                         } else {
                                             store_count += 1
-                                            if !sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, modules[gm].call_facts, host_slot, tree, value, solved, ^minimal) {
+                                            if !sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, host_slot, tree, value, solved, ^minimal) {
                                                 all_known = false
                                             }
                                         }

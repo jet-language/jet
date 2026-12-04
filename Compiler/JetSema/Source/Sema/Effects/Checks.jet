@@ -5167,15 +5167,10 @@ sema_effect_record_callback_bound: fn(type_table: Interner, type_delta: [Interne
 // A lambda whose value type carries a closed effect row (the row of the slot
 // it fills, or its own written row) records its own row: its call facts, and
 // what a walk of its body charges (loops, value reads, stops), on a node
-// appended to `nodes` for the walk and removed again. The walk collects that
-// node as sema_effect_collect_function collects a named function's, reading
-// the calls in `module_facts` (the module's call facts) under the lambda's
-// own caller: a call's charge that only its call site records (a `core.db`
-// callee's declared row, a bodiless callee's row) reaches the lambda's row as
-// it reaches a function's. A lambda handed the root's `Compiler` value (a
-// `meta.events` handler) records the same as a compiler hook
-// (sema_effect_check_compiler_hooks).
-sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) -> SemaEffectNode {
+// appended to `nodes` for the walk and removed again. A lambda handed the
+// root's `Compiler` value (a `meta.events` handler) records the same as a
+// compiler hook (sema_effect_check_compiler_hooks).
+sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) -> SemaEffectNode {
     // copy: the lambda node starts from its owner's facts and spans; the
     // owner node stays in the graph.
     ^lambda_node: nodes[node_index].copy()
@@ -5195,7 +5190,7 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
     lambda_index: nodes.len() - 1
     sema_effect_merge_lambda(^nodes, lambda_index, lambda)
     ^ignored: [Diagnostic]{}
-    sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.Collect{node_index: lambda_index}, ^nodes, facts, module_facts, ^ignored, caller, tree, lambda)
+    sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.LambdaBody{node_index: lambda_index}, ^nodes, facts, [SemaCallSiteFact]{}, ^ignored, caller, tree, lambda)
     ^walked: nodes.pop() ?? panic("the lambda's row node left the graph")
     sema_effect_node_settle_edges(^walked)
     walked
@@ -5212,7 +5207,7 @@ sema_effect_body_str_literal: fn(node: BodyNode) -> String? {
 // handler lambda registered via `__http_route*` or `HTTPRouter.__route` so
 // post-solve checking can reject mutations (E0781) and work that is not
 // repeatable (E0786).
-sema_effect_record_route: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, method_name: String, args: [BodyCallArg]) {
+sema_effect_record_route: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, caller: SemaEffectCaller, tree: BodyTree, method_name: String, args: [BodyCallArg]) {
     if method_name != "__http_route" && method_name != "__http_route_dynamic" && method_name != "__http_route_custom" && method_name != "__route" && method_name != "__http_route_checked" && method_name != "__http_route_dynamic_checked" && method_name != "__http_route_custom_checked" && method_name != "__route_checked" {
         return
     }
@@ -5222,7 +5217,7 @@ sema_effect_record_route: fn(type_table: Interner, type_delta: ^[InternerDelta],
     handler_node: body_node(tree, args[2].value)
     if handler_node.kind == .Lambda(lambda) {
         path: sema_effect_body_str_literal(body_node(tree, args[1].value)) ?? "<dynamic>"
-        walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
+        walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, lambda)
         sema_effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
             rare.routes.push(SemaEffectRoute{verb: verb, path: path, direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, span: handler_node.span})
@@ -5237,7 +5232,7 @@ sema_effect_route_is_safe: fn(verb: String) -> Bool { verb == "GET" || verb == "
 // identical request must leave it as the first did, E0786.
 sema_effect_route_is_idempotent: fn(verb: String) -> Bool { verb == "PUT" || verb == "DELETE" }
 
-sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, ty: TypeID, span: Span) {
+sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, ty: TypeID, span: Span) {
     row: sema_effect_callback_row(type_table, type_delta, ty)
     hook: sema_effect_compiler_hook_param(type_table, type_delta, if types_view(type_table, type_delta, ty) == .Fn(params, _, _, _, _, _) { params } else { [TypeID]{} })
     if row == None && hook == None {
@@ -5250,7 +5245,7 @@ sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[Interner
     if lambda.source_params.len() == 1 && lambda.source_params[0] == SEMA_APP_ADAPTER_PARAM {
         return
     }
-    walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
+    walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, lambda)
     sema_effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
         if hook == .Val(taken) {
@@ -6279,7 +6274,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             }
         }
         .MethodCall(receiver, method, _, args) -> {
-            sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method.name, args)
+            sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, method.name, args)
             ^pass_trait_handled: false
             if !sema_effect_in_assume_det(nodes[node_index], node.span) {
                 if method.trait_owner == .Val(trait_owner) {
@@ -6410,7 +6405,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
             sema_effect_merge_lambda(^nodes, node_index, value)
             sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.LambdaBody{node_index: node_index}, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
-            sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
+            sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
             return false
         }
         .StrLit(parts) -> {
@@ -10444,7 +10439,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                 }
                 .MethodCall(_, method, _, args) -> {
-                    sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method.name, args)
+                    sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, method.name, args)
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                 }
                 .RequireStop(_, _, _) | .Never(_, _) | .Slice(_, _, _, _, _) -> {
@@ -10470,7 +10465,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     }
                 }
                 .Lambda(value) -> {
-                    sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
+                    sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
                 }
                 .Call(_, _, _) | .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
             }
