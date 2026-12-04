@@ -443,13 +443,6 @@ sema_copy_carrier_declares: fn(type_table: Interner, type_delta: [InternerDelta]
     false
 }
 
-sema_copy_apply_is_dynamic_loan: fn(name: String) -> Bool {
-    if name == {
-        "CellReadGuard" | "CellEditGuard" -> true
-        else -> false
-    }
-}
-
 sema_copy_named_is_core: fn(name: String) -> Bool {
     // CoreModuleExports is the canonical closed Core type surface. The
     // language carriers the checker types itself have no module export row
@@ -1148,7 +1141,6 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
     generic_params: [TGenericParam],
     walk: ^SemaCopyWalk,
 ) -> SemaCopyTypeFacts {
-    dynamic_loan: sema_copy_apply_is_dynamic_loan(name)
     // A carrier (`Task<T>`) is the builtin type even where the program
     // declares a type of that name, so no nominal row stands for it.
     carrier: builtin_carrier_named(name) && sema_type_is_builtin_handle(graph.interner, type_delta, ty, name)
@@ -1164,7 +1156,7 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
             observable_clock: nominal_facts.observable_clock || nested.observable_clock,
             resource: nominal_facts.resource,
             holds_resource: nominal_facts.holds_resource || nested.holds_resource,
-            dynamic_loan: dynamic_loan || nested.dynamic_loan || nominal_facts.dynamic_loan,
+            dynamic_loan: nested.dynamic_loan || nominal_facts.dynamic_loan,
             complete: nominal_facts.complete && nested.complete,
             copy_size: nominal_facts.copy_size,
             copy_align: nominal_facts.copy_align,
@@ -1173,7 +1165,7 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
     if !walk.table { walk.tainted = true }
     nested: sema_copy_apply_nested_facts(^type_delta, args, graph, table, caller, generic_params, ^walk)
     if sema_copy_apply_is_noncloneable(name) {
-        return sema_copy_facts_holding(sema_copy_type_facts_known(false, false, nested.heap, nested.observable_clock, false, dynamic_loan || nested.dynamic_loan, true), nested.holds_resource)
+        return sema_copy_facts_holding(sema_copy_type_facts_known(false, false, nested.heap, nested.observable_clock, false, nested.dynamic_loan, true), nested.holds_resource)
     }
     if name == "View" && args.len() == 1 {
         return sema_copy_type_facts_known(false, true, false, nested.observable_clock, false, nested.dynamic_loan, nested.complete)
@@ -1531,7 +1523,7 @@ sema_copy_acts_when_dropped: fn(type_delta: ^[InternerDelta], ty: TypeID, progra
 // A refused copy's diagnostic. A value that is or holds a `#Linear` value
 // is refused for its duty, whatever else it holds. One that is or holds a
 // `#!Copy` value is refused for that marker, unless it is itself a
-// resource or a Cell guard, whose own reason says more.
+// resource, whose own reason says more.
 sema_copy_refusal: fn(type_delta: ^[InternerDelta], facts: SemaCopyFacts, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic? {
     if facts.accepted || !facts.complete { return None }
     shown: type_name(types_syntax(program.registration_graph.interner, type_delta, facts.source))
@@ -1600,20 +1592,8 @@ sema_copy_place_duty_why: fn(type_delta: ^[InternerDelta], ty: TypeID, program: 
 
 sema_copy_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], facts: SemaCopyFacts, span: Span) -> Diagnostic? {
     if facts.accepted || !facts.complete { return None }
-    cell_guard: facts.dynamic_loan
-    ^shown: type_name(types_syntax(type_table, type_delta, facts.source))
-    if cell_guard {
-        if types_view(type_table, type_delta, facts.source) == {
-            .Apply(name, args) -> {
-                if (name == "CellReadGuard" || name == "CellEditGuard") && args.len() == 1 {
-                    shown = "{name}<{type_name(types_syntax(type_table, type_delta, args[0]))}>"
-                }
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-        }
-    }
+    shown: type_name(types_syntax(type_table, type_delta, facts.source))
     if {
-        cell_guard -> Val(sema_error("E0211", span, "`{shown}` can't be copied", "a Cell guard owns one live dynamic loan; copying it would create two handles for the same loan", "move it instead with `guard.move()`, or create a new guard after this one is dropped"))
         facts.resource -> Val(sema_error("E0211", span, "`{shown}` can't be copied", "a resource owns one cleanup duty; copying it would create two owners that could close the same handle", "move it instead with `.move()`, or acquire a second resource"))
         else -> Val(sema_error("E0211", span, "`{shown}` can't be copied", "copy needs a value made only of duplicable parts; this type holds something Jet can't duplicate — a function value, a trait value, or a type from outside Jet", "move it instead with `.move()` if this is its last use, or change the type so every part can be copied"))
     }

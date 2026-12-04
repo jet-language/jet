@@ -156,31 +156,12 @@ ir_shared_guard_editable: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool? {
     None
 }
 
-// The value type of a local `Cell<T>` (Sema SharedOwner.jet), a native
-// Shared cell; None for any other type.
+// The value type of a local `Cell<T>` (Sema SharedOwner.jet), a confined
+// native Shared cell; None for any other type.
 ir_local_cell_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
         if name == "Cell" && args.len() == 1 { return args[0] }
     }
-    type_none()
-}
-
-// Whether `ty` is a `CellEditGuard<T>` (true) or `CellReadGuard<T>` (false),
-// a local cell guard token (JetRuntime Shared.jet jet_rt_native_cell_guard);
-// None for any other type.
-ir_cell_guard_editable: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool? {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if args.len() != 1 { return None }
-        if name == "CellReadGuard" { return Val(false) }
-        if name == "CellEditGuard" { return Val(true) }
-    }
-    None
-}
-
-// The value type a Cell or a Cell guard lends.
-ir_cell_value_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_cell_guard_editable(m, p, ty) == None { return ir_local_cell_inner(m, p, ty) }
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(_, args) { return args[0] }
     type_none()
 }
 
@@ -524,10 +505,6 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
         // A local Cell is an owned native Shared cell: every copy of the
         // handle aliases the one cell.
         return Val(ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone"))
-    }
-    if ir_cell_guard_editable(m, p, ty) != None {
-        // An owned cell guard token with no Clone.
-        return Val(ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_cell_guard_drop", ""))
     }
     if ir_type_view(m, p, ty) == .Option(inner) {
         if !ir_pointee_lays_out(^m, p, inner, laying) { return None }

@@ -4323,12 +4323,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     if sema_ownership_frozen_for_key(check.state, key) != None {
                         sema_expression_lambda_append_name(^lambda_work.meta.frozen_captures, binding.symbol.name)
                     }
-                    // A non-escaping lambda borrows its captures inside their scope, so
-                    // only an escaping one can carry a Cell guard's loan past it. A
-                    // task capture reaches the crossing prover instead.
-                    if escapes && !task_body {
-                        sema_cell_guard_check_capture(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, lambda.span, ^check.diagnostics)
-                    }
                     explicit_move: sema_expression_lambda_name_contains(lambda_work.meta.moved_captures, binding.symbol.name)
                     is_view: sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, capture_ty, binding.string_view)
                     borrowed: binding.symbol.kind == SymbolKind.Parameter && binding.access != AccessConvention.Move
@@ -4354,10 +4348,9 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                             escape_span: if ast_over_lambda_single_expr_span(tables, check.tables_own, lambda.body) == .Val(body_span) { Span{start: lambda.span.start, end: body_span.end} } else { lambda.span }
                             check.diagnostics.push(sema_error("E1110", escape_span, "`{binding.symbol.name}` is a `Group` and cannot escape in a lambda", "a task group is a scoped spawn authority that may flow only through a direct function or method parameter", "move this work to a function or method that takes `{binding.symbol.name}: Group` and call it directly"))
                         }
-                        // The task's crossing prover refuses a captured Cell guard.
-                        task_body && sema_cell_guard_contained(program.registration_graph.interner, type_delta, capture_ty) -> {}
-                        // ... and a view it cannot materialize (E1102, at the task's
-                        // use of it): a moved or write view here, an uncopyable one below.
+                        // The task's crossing prover refuses a view it cannot
+                        // materialize (E1102, at the task's use of it): a moved
+                        // or write view here, an uncopyable one below.
                         task_body && is_view && (explicit_move || binding.mutable) -> {}
                         // A capture the crossing prover refuses outright, a view
                         // or a `#Local` value (a `Fixed` handle), is refused

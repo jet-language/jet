@@ -2568,15 +2568,7 @@ sema_checked_type_is_growable: fn(type_table: Interner, type_delta: [InternerDel
     }
 }
 
-// E0217: a Cell guard declared inside a struct field or an enum payload.
-sema_checked_cell_guard_storage: fn(place: String, span: Span) -> Diagnostic {
-    sema_error("E0217", span, "a Cell guard cannot be stored in {place}", "a Cell guard is a temporary loan handle; storing it inside another value could keep the loan after its local scope ends", "keep the guard in a local name or a tuple, and use `.map(...)` or `.split(...)` for projections")
-}
-
 sema_checked_validate_struct_field: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, field: Field, diagnostics: ^[Diagnostic]) {
-    if field.computed == None && sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), [String]{"CellReadGuard", "CellEditGuard"}) {
-        diagnostics.push(sema_checked_cell_guard_storage("struct field `{ast_over_name_text(ast_names, own, field.name)}`", field.name_span))
-    }
     if field.ty == (Type.Named{name: "Group"}) {
         diagnostics.push(sema_error("E1110", field.name_span, "`Group` cannot be stored in a struct field", "a task group is a scoped spawn authority, not a value that can escape its call stack", "pass `group: Group` directly to a helper function or method instead"))
     }
@@ -2784,25 +2776,6 @@ sema_checked_variant_payload: fn(type_delta: ^[InternerDelta], graph: SemaRegist
     }
 }
 
-sema_checked_variant_cell_guards: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, variant: Variant, diagnostics: ^[Diagnostic]) {
-    guards: [String]{"CellReadGuard", "CellEditGuard"}
-    if variant.payload == {
-        .Unit -> {}
-        .Single(ty, span) -> {
-            if sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), guards) {
-                diagnostics.push(sema_checked_cell_guard_storage("enum variant `{ast_name_text(ast_names, variant.name)}`", span))
-            }
-        }
-        .Named(fields) -> {
-            loop field in fields {
-                if sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), guards) {
-                    diagnostics.push(sema_checked_cell_guard_storage("enum field `{ast_name_text(ast_names, field.name)}`", field.name_span))
-                }
-            }
-        }
-    }
-}
-
 sema_checked_variants: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TVariant] {
     ^variants: [TVariant]{}
     style: sema_checked_rename_case(graph.interner.names, tables, own, definition.serde_markers)
@@ -2822,7 +2795,6 @@ sema_checked_variants: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
                 break
             }
         }
-        sema_checked_variant_cell_guards(graph.interner, ^type_delta, graph.interner.names, variant, ^diagnostics)
         if variant.payload == {
             .Single(ty, span) -> {
                 ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)

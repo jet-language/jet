@@ -138,10 +138,11 @@ store_nix_test_bytes_with_nul: fn(before: String, after: String) -> [U8] {
 store_nix_test_byte_source: fn(bytes: [U8], chunk: Int) -> NarByteSource {
     position: Cell.new(0)
     NarByteSource.reader(fn(limit: Int) {
-        start: position.get()
+        cursor: position.guard_edit()
+        start: cursor.value
         wanted: if limit < chunk { limit } else { chunk }
         end: if start + wanted < bytes.len() { start + wanted } else { bytes.len() }
-        position.set(end)
+        cursor.value = end
         Ok(bytes.slice(start, end))
     })
 }
@@ -246,8 +247,14 @@ NixTestProgress: struct {
         discovered: self.discovered
         transferred: self.transferred
         ProgressHandle{
-            discovered_bytes: fn(bytes: Int) { discovered.set(discovered.get() + bytes) },
-            transferred_bytes: fn(bytes: Int) { transferred.set(transferred.get() + bytes) },
+            discovered_bytes: fn(bytes: Int) {
+                counter: discovered.guard_edit()
+                counter.value += bytes
+            },
+            transferred_bytes: fn(bytes: Int) {
+                counter: transferred.guard_edit()
+                counter.value += bytes
+            },
             phase: fn(phase: String) {},
             object_progress: fn(done: Int, total: Int) {},
         }
@@ -381,8 +388,8 @@ NixTestProgress: struct {
     progress: NixTestProgress.new()
     admitted: store_admit_nix_closure_with_progress(verification, roots, request, false, None, Val(progress.handle())) !! panic("admit planned closure: {err.message()}")
 
-    assert_eq(progress.discovered.get(), root_compressed.len() + leaf_nar.len())
-    assert_eq(progress.transferred.get(), root_compressed.len() + leaf_nar.len())
+    assert_eq(progress.discovered.guard_read().value, root_compressed.len() + leaf_nar.len())
+    assert_eq(progress.transferred.guard_read().value, root_compressed.len() + leaf_nar.len())
     assert_eq(admitted.objects.len(), 2)
     assert_eq(admitted.outputs.len(), 1)
     assert_eq(store_nix_test_object(admitted, root_path).direct_reference_digests.len(), 1)
@@ -800,14 +807,16 @@ NixTestProgress: struct {
     position: Cell.new(0)
     sealed: Cell.new(false)
     reader: NarByteSource.reader(fn(limit: Int) {
-        if !sealed.get() && files.is_file(files.join(destination, "payload")) {
+        seal: sealed.guard_edit()
+        if !seal.value && files.is_file(files.join(destination, "payload")) {
             files.set_mode(destination, 0o555)!
-            sealed.set(true)
+            seal.value = true
         }
-        start: position.get()
+        cursor: position.guard_edit()
+        start: cursor.value
         wanted: if limit < 1 { limit } else { 1 }
         end: if start + wanted < nar.len() { start + wanted } else { nar.len() }
-        position.set(end)
+        cursor.value = end
         Ok(nar.slice(start, end))
     })
     error: if store_read_nar_stream(reader, destination, nar.len()) == {

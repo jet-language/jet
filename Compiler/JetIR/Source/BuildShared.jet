@@ -1,12 +1,14 @@
 // The IR builder's Shared<T> (Transaction.jet): an owned runtime cell handle
 // over the value's native slot; a guard is an owned runtime permit whose
 // payload is the cell's slot itself. The local `Cell<T>` is the same native
-// cell. Element descriptors and helpers are BuildRuntimeMeta.jet's.
+// cell in its confined mode, with the same access and guards. Element
+// descriptors and helpers are BuildRuntimeMeta.jet's.
 use jet_foundation.[Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField, TYPE_ID_I64]
 
-// `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell):
-// the cell takes over an owned copy of the value from its native slot, with
-// the element descriptor and the destructor its last release runs: the
+// `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell
+// made confined, JetRuntime Shared.jet jet_rt_native_cell_new): the cell
+// takes over an owned copy of the value from its native slot, with the
+// element descriptor and the destructor its last release runs: the
 // descriptor's drop role, or lazy.retire when the value closes (a Close of
 // the value or of a part), so the cell closes its value exactly once, when
 // it retires.
@@ -47,7 +49,7 @@ ir_shared_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int], shar
     if type_is_none(cell_inner) && ir_type_carries_sender(^m, p, inner, 0) {
         _: ir_runtime(^m, ^b, "jet_rt_native_sender_escape", [Int]{}, -1)
     }
-    ir_runtime(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
+    ir_runtime(^m, ^b, if type_is_none(cell_inner) { "jet_rt_native_shared_new" } else { "jet_rt_native_cell_new" }, [Int]{slot, meta, drop}, row)
 }
 
 // `shared.guard_read()` / `shared.guard_edit()`: the runtime takes the lock
@@ -249,8 +251,7 @@ ir_shared_try_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
 // closure through lazy.callback over the cell's slot; the callback writes its
 // owned result into `out`, an inline result straight into its own frame
 // storage. A local Cell's `cell.read`/`cell.edit` runs the same over its
-// native cell, a Cell guard's `read`/`edit` through `runtime`
-// jet_rt_native_cell_guard_with over the value its token lends.
+// confined cell.
 ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, args: [Int], access: String, runtime: String, span: Span) -> Int {
     if args.len() != 1 { return ir_fail_slot(^b, span, "{access} with {args.len()} arguments") }
     closure_ty: ir_ty(^m, p, b, args[0])
@@ -383,205 +384,4 @@ ir_shared_guard_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guard: In
     }
     b.fresh[payload] = false
     payload
-}
-
-// ---------------------------------------------------------------------------
-// The local `Cell<T>` (Sema SharedOwner.jet): a native Shared cell
-// (ir_shared_new), aliased by every copy of its handle. Its guards are cell
-// guard tokens (JetRuntime Shared.jet jet_rt_native_cell_guard): one Guard40
-// permit and the address of the value it lends.
-
-// A cell guard token over the cell `cell` for one access, released by
-// ir_cell_access_end as soon as the access is done (never held across a
-// callback, so a nested access cannot wait on it).
-ir_cell_access: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, cell: Int, editable: Bool) -> Int {
-    pointer_row: ir_pointer_row(^m)
-    mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
-    ir_runtime(^m, ^b, "jet_rt_native_cell_guard", [Int]{cell, mode}, pointer_row)
-}
-
-ir_cell_access_end: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, token: Int) {
-    _: ir_runtime(^m, ^b, "jet_rt_native_cell_guard_drop", [Int]{token}, -1)
-}
-
-// The address of the value the cell guard token `token` lends (borrowed).
-ir_cell_address: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, token: Int) -> Int {
-    pointer_row: ir_pointer_row(^m)
-    address: ir_runtime(^m, ^b, "jet_rt_native_cell_guard_address", [Int]{token}, pointer_row)
-    b.fresh[address] = false
-    address
-}
-
-// A method of a local Cell, or of a Cell guard when ir_cell_guard_editable
-// answers for the receiver.
-ir_cell_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, method: String, args: [Int], span: Span) -> Int {
-    receiver_ty: ir_ty(^m, p, b, receiver)
-    guard: ir_cell_guard_editable(m, p, receiver_ty)
-    inner: ir_cell_value_type(m, p, receiver_ty)
-    if type_is_none(inner) { return ir_fail_slot(^b, span, "Cell method {method} of {ir_type_name(m, p, receiver_ty)}") }
-    if guard == None {
-        if method == "cell.read" || method == "cell.edit" {
-            return ir_shared_read(^m, p, ^b, ty, receiver, args, method, if method == "cell.edit" { "jet_rt_native_shared_edit" } else { "jet_rt_native_shared_read" }, span)
-        }
-        if (method == "guard_read" || method == "guard_edit") && args.len() == 0 {
-            return ir_cell_guard(^m, p, ^b, ty, receiver, method == "guard_edit", span)
-        }
-        if method == "get_or_set" && args.len() == 1 {
-            return ir_cell_get_or_set(^m, p, ^b, ty, inner, receiver, args[0], span)
-        }
-    } else if method == "cell_read_guard.read" || method == "cell_edit_guard.read" || method == "cell_edit_guard.edit" {
-        return ir_shared_read(^m, p, ^b, ty, receiver, args, method, "jet_rt_native_cell_guard_with", span)
-    }
-    if method == "get" && args.len() == 0 {
-        return ir_cell_get(^m, p, ^b, ty, receiver, guard != None, span)
-    }
-    if (method == "set" || method == "replace") && args.len() == 1 && guard != (Val(false)) {
-        return ir_cell_store(^m, p, ^b, inner, receiver, args[0], guard != None, method == "replace", span)
-    }
-    ir_fail_slot(^b, span, "Cell method {method} of {ir_type_name(m, p, receiver_ty)}")
-}
-
-// `cell.guard_read()` / `cell.guard_edit()`: an owned guard token.
-ir_cell_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, span: Span) -> Int {
-    if ir_cell_guard_editable(m, p, ty) != (Val(editable)) {
-        return ir_fail_slot(^b, span, "Cell guard producing {ir_type_name(m, p, ty)}")
-    }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    cell: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || cell < 0 { return -1 }
-    mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
-    token: ir_runtime(^m, ^b, "jet_rt_native_cell_guard", [Int]{cell, mode}, row)
-    ir_release(m, ^b, cell)
-    token
-}
-
-// `cell.get()` / `guard.get()`: a copy of the value, read under a read
-// access of its own (a guard reads under the permit it holds).
-ir_cell_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, guarded: Bool, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    holder: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || holder < 0 { return -1 }
-    token: if guarded { holder } else { ir_cell_access(p, ^m, ^b, holder, false) }
-    address: ir_cell_address(p, ^m, ^b, token)
-    value: ir_load_at(m, ^b, address, 0, row)
-    copied: if value < 0 { -1 } else { ir_copy_value(^m, p, ^b, value, span) }
-    if !guarded { ir_cell_access_end(p, ^m, ^b, token) }
-    ir_release(m, ^b, holder)
-    copied
-}
-
-// `cell.set(value)` / `guard.set(value)` drop the value they overwrite;
-// `replace` moves it out to its caller. The value is built before the edit
-// access is taken.
-ir_cell_store: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inner: TypeID, receiver: Int, value: Int, guarded: Bool, replace: Bool, span: Span) -> Int {
-    row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-    value_ty: ir_ty(^m, p, b, value)
-    slot: ir_value_as(^m, p, ^b, value, row, span)
-    if ir_failed(b) { return -1 }
-    holder: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || holder < 0 { return -1 }
-    token: if guarded { holder } else { ir_cell_access(p, ^m, ^b, holder, true) }
-    address: ir_cell_address(p, ^m, ^b, token)
-    ^result: -1
-    if replace {
-        old: ir_load_at(m, ^b, address, 0, row)
-        if old >= 0 && m.types[row].kind == .Aggregate {
-            result = ir_fresh_temp(m, ^b, row)
-            ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
-            ir_emit(^b.f, IROp.CopyBytes, -1, result, old, m.types[row].size, b.line)
-        } else if old >= 0 {
-            result = old
-            b.fresh[result] = true
-        }
-        ir_store_at(^m, p, ^b, address, 0, slot)
-    } else { ir_assign_at(^m, p, ^b, address, row, None, slot, value_ty, false, span) }
-    if !guarded { ir_cell_access_end(p, ^m, ^b, token) }
-    ir_release(m, ^b, holder)
-    result
-}
-
-// `cell.get_or_set(make)` on a `Cell<T?>`: an absent value is made by the
-// callback with no access held (it may read the cell), then stored; the
-// result is a copy of the present payload.
-ir_cell_get_or_set: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, inner: TypeID, receiver: Int, initializer: Int, span: Span) -> Int {
-    option_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    cell: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || cell < 0 { return -1 }
-    closure: ir_expr(^m, p, ^b, initializer)
-    if ir_failed(b) || closure < 0 { return -1 }
-    probe: ir_cell_access(p, ^m, ^b, cell, false)
-    probed: ir_cell_address(p, ^m, ^b, probe)
-    current: ir_load_at(m, ^b, probed, 0, option_row)
-    present: ir_option_is_some(p, ^m, ^b, current)
-    ir_cell_access_end(p, ^m, ^b, probe)
-    _: ir_open_if(^b.f, present, b.line)
-    ir_else(^b.f, b.line)
-    made_value: ir_call_closure(^m, p, ^b, closure, [Int]{}, row)
-    payload_size: m.types[row].size
-    made: ir_option_make(^m, p, ^b, option_row, made_value, payload_size)
-    editor: ir_cell_access(p, ^m, ^b, cell, true)
-    edited: ir_cell_address(p, ^m, ^b, editor)
-    ir_assign_at(^m, p, ^b, edited, option_row, None, made, inner, false, span)
-    ir_cell_access_end(p, ^m, ^b, editor)
-    ir_end(^b.f, b.line)
-    reader: ir_cell_access(p, ^m, ^b, cell, false)
-    filled_address: ir_cell_address(p, ^m, ^b, reader)
-    filled: ir_load_at(m, ^b, filled_address, 0, option_row)
-    payload: ir_option_payload(m, ^b, filled, row)
-    result: ir_copy_value(^m, p, ^b, payload, span)
-    ir_cell_access_end(p, ^m, ^b, reader)
-    ir_release(m, ^b, closure)
-    ir_release(m, ^b, cell)
-    result
-}
-
-// `guard.map(path)` / `guard.split(left, right)` (THostCall.CellGuardProject):
-// a new token per field path, each lending the field's address under the
-// receiver's one permit (jet_rt_native_cell_guard_project); `split` pairs
-// two. The receiver's own token releases here, the permit with the last
-// projection.
-ir_cell_guard_project: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, paths: [[String]], span: Span) -> Int {
-    receiver_ty: ir_ty(^m, p, b, receiver)
-    inner: ir_cell_value_type(m, p, receiver_ty)
-    if type_is_none(inner) { return ir_fail_slot(^b, span, "Cell guard projection of {ir_type_name(m, p, receiver_ty)}") }
-    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-    ^guard_rows: [Int]{}
-    ^members: [IRMember]{}
-    if paths.len() == 1 {
-        guard_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-        guard_rows.push(guard_row)
-    } else if ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(fields) {
-        members = ir_tuple_members(^m, p, fields) ?? return ir_type_fail(m, p, ^b, span, ty)
-        loop member in members { guard_rows.push(member.ty) }
-    }
-    if guard_rows.len() != paths.len() {
-        return ir_fail_slot(^b, span, "Cell guard projection of {paths.len()} paths producing {ir_type_name(m, p, ty)}")
-    }
-    token: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || token < 0 { return -1 }
-    pointer_row: ir_pointer_row(^m)
-    ^projected: [Int]{}
-    loop (index, path) in paths {
-        ^address: ir_cell_address(p, ^m, ^b, token)
-        ^row: inner_row
-        loop name in path {
-            member: ir_member_of_row(^m, p, row, name) ?? return ir_fail_slot(^b, span, "Cell guard projection .{name} of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
-            if member.boxed {
-                return ir_fail_slot(^b, span, "Cell guard projection .{name} through a recursive edge of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
-            }
-            next: ir_temp(m, ^b, pointer_row)
-            ir_emit(^b.f, IROp.Offset, next, address, member.offset, -1, b.line)
-            address = next
-            row = member.ty
-        }
-        projected.push(ir_runtime(^m, ^b, "jet_rt_native_cell_guard_project", [Int]{token, address}, guard_rows[index]))
-    }
-    ir_release(m, ^b, token)
-    if paths.len() == 1 { return projected[0] }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    storage: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
-    loop (index, slot) in projected { ir_store_at(^m, p, ^b, storage, members[index].offset, slot) }
-    storage
 }

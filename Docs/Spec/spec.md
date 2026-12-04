@@ -2288,8 +2288,8 @@ every `Shared`, `Cell` and nested callback it holds.
 
 A lambda whose body moves a captured owner (`name.move()`, or an argument to
 a `^^T` parameter) gives that owner away when it runs, so it may run only
-once. A `task` body, a lambda called where it is written, the callback a
-`Cell` `read` or `edit` runs, a `Shared` field read or update outside a
+once. A `task` body, a lambda called where it is written, a `Shared` or
+`Cell` field read or update outside a
 transaction, and a lambda bound to a local that only direct calls reach run
 once per evaluation, and a second direct call of that binding is **E0121**.
 Any other such lambda—passed to a call, stored, or returned—may be called
@@ -3422,20 +3422,21 @@ transfer: fn(from: Shared<Account>, to: Shared<Account>, amount: Int) {
 }
 ```
 
-`Cell<T>` is the local interior-mutation path. `Cell.new(value)` infers `T`.
-`get`, `set`, `replace`, and `get_or_set` are value methods; `read` and `edit`
-closure methods keep a dynamic loan inside one call. `get` and `get_or_set` copy
-their result, so the result type must satisfy the copy law. `guard_read()` and
-`guard_edit()` keep a loan across calls. Read guards may coexist; an edit guard
-conflicts with every other guard and reports a `Cell borrow conflict` panic.
-Dropping a guard releases its loan on normal return, early return, and panic
-unwind. `map` projects one field and `split` creates two disjoint projected
-edit guards. A cell guard can cross a direct helper or named tuple but cannot be
-stored in a user struct, enum, list, fixed list, map, option, result, union, or
-escaping lambda; a lambda that does not escape borrows the guard inside its
-scope and may read it. `Cell`, `CellReadGuard`, and `CellEditGuard` cannot cross a task,
-channel, `Shared`, task-group, or parallel-adapter boundary; use `Shared<T>` for
-synchronized cross-boundary state.
+`Cell<T>` is the thread-confined spelling of `Shared<T>`: one cell, one access
+surface, kept on the thread that made it. `Cell.new(value)` infers `T`. Field
+reads, writes, and writing method calls go through the cell as they do on a
+`Shared` value (`cache.hits += 1`). `guard_read()`, `guard_edit()`,
+`try_guard_read()`, and `try_guard_edit()` return the same `SharedGuard<T>`
+a `Shared` cell does, with its `map` and `split` projections; read guards may
+coexist, an edit guard excludes every other guard, and the `try_` forms answer
+`None` instead of waiting. Dropping a guard releases it on normal return, early
+return, and panic unwind. A confined cell takes no lock: its guards count
+readers and the one writer in the cell itself. The waiting and transaction
+forms (`guard_read_within`, `guard_edit_within`, `capture`, `try_replace`) and
+weak links (`downgrade`, `strong_count`, `same`) are `Shared`-only. `Cell<T>`
+and any value holding one cannot cross a task, channel, `Shared`, task-group,
+or parallel-adapter boundary; use `Shared<T>` for synchronized cross-boundary
+state.
 
 `Slots<T>` is a generational value store and `ID<T>` is copyable index-plus-generation
 data. The store owns each `T`; an `ID<T>` never accesses `T` by itself. `add`

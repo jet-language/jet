@@ -2,7 +2,10 @@
 //
 // Shared field syntax is lowered to the existing read/edit callback methods;
 // the callback argument is tagged with CallArgFlags.shared_access_desugar so
-// retired user-written Shared.read/edit spelling cannot reach this route.
+// no user-written read/edit spelling reaches this route. A local `Cell<T>`
+// is the confined spelling of the same cell: its field syntax lowers the
+// same way, and its owner methods are the Shared guards
+// (Calls/SharedOwner.jet).
 use jet_foundation.[
     ASTTables,
     AST_EMPTY_CALL_ARG_FLAGS,
@@ -139,14 +142,18 @@ sema_shared_access_is_shared_type: fn(type_table: Interner, type_delta: [Interne
     }
 }
 
-sema_shared_access_is_cell_guard_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> name == "CellReadGuard" || name == "CellEditGuard"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+// A local `Cell<T>`.
+sema_shared_access_is_cell_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    !type_is_none(sema_shared_access_cell_inner(type_table, type_delta, ty))
 }
 
-// The value a Shared cell or a `Cell<T>`-family handle guards.
+// A handle whose field syntax reads and writes the cell's value through the
+// locked callbacks: a `Shared<T>` or a local `Cell<T>`.
+sema_shared_access_is_handle_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    sema_shared_access_is_shared_type(type_table, type_delta, ty) || sema_shared_access_is_cell_type(type_table, type_delta, ty)
+}
+
+// The value a Shared cell or a local `Cell<T>` guards.
 sema_shared_access_guarded_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
     inner: sema_shared_access_inner(type_table, type_delta, ty)
     if !type_is_none(inner) { return inner }
@@ -155,7 +162,7 @@ sema_shared_access_guarded_inner: fn(type_table: Interner, type_delta: [Interner
 
 sema_shared_access_cell_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
     if types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> if (name == "Cell" || name == "CellReadGuard" || name == "CellEditGuard") && args.len() == 1 { args[0] } else { type_none() }
+        .Apply(name, args) -> if name == "Cell" && args.len() == 1 { args[0] } else { type_none() }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
@@ -166,44 +173,25 @@ sema_shared_access_is_desugar: fn(args: [CallArg]) -> Bool {
 }
 
 sema_shared_access_host_method: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, method: String) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Shared(_) -> method == "read" || method == "edit"
-        .Apply(name, _) -> if name == {
-            "Cell" | "CellEditGuard" -> method == "read" || method == "edit"
-            "CellReadGuard" -> method == "read"
-            else -> false
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    sema_shared_access_is_handle_type(type_table, type_delta, ty) && (method == "read" || method == "edit")
 }
 
 sema_shared_access_host_method_writes: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, method: String) -> Bool {
-    if method != "edit" { return false }
-    if types_view(type_table, type_delta, ty) == {
-        .Shared(_) -> true
-        .Apply(name, _) -> name == "Cell" || name == "CellEditGuard"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    method == "edit" && sema_shared_access_is_handle_type(type_table, type_delta, ty)
 }
 
 sema_shared_access_host_method_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, method: String) -> String {
-    if types_view(type_table, type_delta, ty) == {
-        .Shared(_) -> "shared.{method}"
-        .Apply(name, _) -> if name == {
-            "Cell" -> "cell.{method}"
-            "CellReadGuard" -> "cell_read_guard.{method}"
-            "CellEditGuard" -> "cell_edit_guard.{method}"
-            else -> method
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> method
-    }
+    if sema_shared_access_is_shared_type(type_table, type_delta, ty) { return "shared.{method}" }
+    if sema_shared_access_is_cell_type(type_table, type_delta, ty) { return "cell.{method}" }
+    method
 }
 
 // Every Shared cell protocol access blocks on the cell's lock and records
 // `Time.Wait`, except the wait-free scalar `read`/`get`/`set`/`replace` rail
 // and `try_guard_read`/`try_guard_edit`, which never wait for the permit.
-// The other Shared owner methods (`capture`, `same`, `downgrade`, …) and the
-// Cell family record no effect. The row is authoritative: a compiler-owned host
+// The other Shared owner methods (`capture`, `same`, `downgrade`, …) and a
+// local `Cell<T>`, whose own task is the only one that reaches it, record no
+// effect. The row is authoritative: a compiler-owned host
 // call is never an unknown callee, so it must not fall back to the maximal
 // effect set.
 sema_shared_access_effect_row: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, method: String, span: Span) -> [EffectRowEntry] {
@@ -218,7 +206,7 @@ sema_shared_access_effect_row: fn(type_table: Interner, type_delta: [InternerDel
 }
 
 sema_shared_access_user_method_forbidden: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, method: String, args: [CallArg]) -> Bool {
-    sema_shared_access_is_shared_type(type_table, type_delta, ty) && (method == "read" || method == "edit") && !sema_shared_access_is_desugar(args)
+    sema_shared_access_is_handle_type(type_table, type_delta, ty) && (method == "read" || method == "edit") && !sema_shared_access_is_desugar(args)
 }
 
 sema_shared_access_host_callback_type: fn(type_table: Interner, type_delta: ^[InternerDelta], inner: TypeID, result: TypeID, shared: Bool) -> TypeID {
@@ -492,7 +480,7 @@ sema_shared_access_call: fn(ast_names: NameTable, own: ^ASTTables, context: ^Sem
 // already checked receiver type so this helper never re-infers or emits a
 // diagnostic while deciding whether the rewrite applies.
 sema_shared_access_desugar_field_read: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, field: String, span: Span, receiver_ty: TypeID, scopes: SemaScopeTable) -> ExprNode? {
-    if !sema_shared_access_is_shared_type(type_table, type_delta, receiver_ty) { return None }
+    if !sema_shared_access_is_handle_type(type_table, type_delta, receiver_ty) { return None }
     name: sema_shared_access_payload_name(scopes)
     payload: sema_shared_access_payload(ast_names, ^own, ^context, span, name)
     field_name: sema_check_intern_name(ast_names, ^context, field)
@@ -521,7 +509,7 @@ sema_shared_access_place_type: fn(type_delta: ^[InternerDelta], tables: ASTTable
             member: field_view.member
             ^owner_ty: sema_shared_access_place_type(^type_delta, tables, own, base, environment, program, ^scopes)
             if type_is_none(owner_ty) { return type_none() }
-            if types_view(program.registration_graph.interner, type_delta, owner_ty) == .Shared(inner) { owner_ty = inner }
+            if types_view(program.registration_graph.interner, type_delta, owner_ty) == .Shared(inner) { owner_ty = inner } else if sema_shared_access_is_cell_type(program.registration_graph.interner, type_delta, owner_ty) { owner_ty = sema_shared_access_cell_inner(program.registration_graph.interner, type_delta, owner_ty) }
             return sema_shared_access_field_type(^type_delta, owner_ty, ast_over_name_text(program.registration_graph.interner.names, own, member), environment, program, ^scopes)
         }
         .Index -> {
@@ -582,7 +570,7 @@ sema_shared_access_field_type: fn(type_delta: ^[InternerDelta], owner_ty: TypeID
 // whose payload parameter is `name`.
 sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, value: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> {handle: ExprNode, place: ExprNode, name: String}? {
     ty: sema_shared_access_place_type(^type_delta, tables, own, value, environment, program, ^scopes)
-    if !type_is_none(ty) && sema_shared_access_is_shared_type(program.registration_graph.interner, type_delta, ty) {
+    if !type_is_none(ty) && sema_shared_access_is_handle_type(program.registration_graph.interner, type_delta, ty) {
         known: ty
         name: sema_shared_access_payload_name(scopes)
         payload: sema_shared_access_payload(program.registration_graph.interner.names, ^own, ^context, ast_over_expr_span(tables, own, value), name)

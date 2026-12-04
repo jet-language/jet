@@ -13,7 +13,7 @@ LineCache: struct {
 
 mapped_read: fn(cell: Cell<Pair>) {
     left: cell.guard_read().map(fn(pair) { pair.left })
-    print(left.get())
+    print(left.value)
 }
 
 split_read: fn(cell: Cell<Pair>) {
@@ -21,12 +21,12 @@ split_read: fn(cell: Cell<Pair>) {
         fn(pair) { pair.left },
         fn(pair) { pair.right },
     )
-    print(left.get() + right.get())
+    print(left.value + right.value)
 }
 
 mapped_edit: fn(cell: Cell<Pair>) {
     left: cell.guard_edit().map(fn(pair) { pair.left })
-    left.set(9)
+    left.value = 9
 }
 
 split_edit: fn(cell: Cell<Pair>) {
@@ -34,68 +34,100 @@ split_edit: fn(cell: Cell<Pair>) {
         fn(pair) { pair.left },
         fn(pair) { pair.right },
     )
-    left.set(10)
-    right.set(11)
+    left.value = 10
+    right.value = 11
 }
 
-make_edit_guards: fn(cell: Cell<Pair>) -> {
-    first: CellEditGuard<Int>,
-    second: CellEditGuard<Int>,
+make_read_guards: fn(cell: Cell<Pair>) -> {
+    first: SharedGuard<Int>,
+    second: SharedGuard<Int>,
 } {
-    return cell.guard_edit().split(
+    cell.guard_read().split(
         fn(pair) { pair.left },
         fn(pair) { pair.right },
     )
 }
 
-edit_returned_split: fn(cell: Cell<Pair>) {
-    { first: left, second: right }: make_edit_guards(cell)
-    left.set(12)
-    right.set(13)
+read_returned_split: fn(cell: Cell<Pair>) -> Int {
+    { first: left, second: right }: make_read_guards(cell)
+    left.value + right.value
 }
 
 edit_then_return: fn(cell: Cell<Int>) {
     guard: cell.guard_edit()
-    guard.set(4)
+    guard.value = 4
     return
+}
+
+bump: fn(cell: Cell<Int>) {
+    guard: cell.guard_edit()
+    guard.value += 1
+}
+
+cached_text: fn(cache: Cell<String?>, fresh: String) -> String {
+    guard: cache.guard_edit()
+    if guard.value == .Val(text) { return text.copy() }
+    guard.value = Val(fresh.copy())
+    fresh.copy()
+}
+
+cached_count: fn(cache: Cell<[Int]?>, fresh: [Int]) -> Int {
+    guard: cache.guard_edit()
+    if guard.value == .Val(lines) { return lines.len() }
+    guard.value = Val(fresh.copy())
+    fresh.len()
+}
+
+set_wide: fn(cell: Cell<U16>, value: U16) {
+    guard: cell.guard_edit()
+    guard.value = value
+}
+
+set_decimal: fn(cell: Cell<Float>, value: Float) {
+    guard: cell.guard_edit()
+    guard.value = value
 }
 
 run: fn() {
     cell: Cell.new(Pair{left: 1, right: 2})
-    print(cell.read(fn(pair) { pair.left + pair.right }))
-    cell.edit(fn(pair) { pair.left += 3 })
-    print(cell.get().left)
-    old: cell.replace(Pair{left: 5, right: 6})
-    print(old.left)
-    cell.set(Pair{left: 7, right: 8})
+    print(cell.left + cell.right)
+    cell.left += 3
+    print(cell.left)
+    old: cell.left
+    cell.left = 5
+    cell.right = 6
+    print(old)
+    cell.left = 7
+    cell.right = 8
     mapped_read(cell)
     split_read(cell)
     mapped_edit(cell)
-    print(cell.get().left)
+    print(cell.left)
     split_edit(cell)
-    print(cell.get().left + cell.get().right)
-    edit_returned_split(cell)
-    print(cell.get().left + cell.get().right)
+    print(cell.left + cell.right)
+    cell.left = 12
+    cell.right = 13
+    print(read_returned_split(cell))
 
     cache: ValueCache{value: Cell.new(None)}
-    print(cache.value.get_or_set(fn() { "built" }))
-    print(cache.value.get_or_set(fn() { "unused" }))
+    print(cached_text(cache.value, "built"))
+    print(cached_text(cache.value, "unused"))
 
     lines: LineCache{value: Cell.new(None)}
-    print(lines.value.get_or_set(fn() { [0, 8, 15] }).len())
-    print(lines.value.get_or_set(fn() { [99] }).len())
+    print(cached_count(lines.value, [0, 8, 15]))
+    print(cached_count(lines.value, [99]))
 
     early: Cell.new(1)
     edit_then_return(early)
-    print(early.get())
-    early.edit(fn(value) { value += 1 })
-    print(early.get())
+    print(early.guard_read().value)
+    bump(early)
+    print(early.guard_read().value)
 
     wide: Cell.new(U16{0})
-    wide.set(U16{U8{7}})
-    print(wide.get() == U16{7})
+    set_wide(wide, U16{U8{7}})
+    print(wide.guard_read().value == U16{7})
 
     decimal: Cell.new(Float{0.0})
-    decimal.set(Float{Int{42}})
-    print(decimal.get() == 42.0)
+    set_decimal(decimal, Float{Int{42}})
+    print(decimal.guard_read().value == 42.0)
 }
