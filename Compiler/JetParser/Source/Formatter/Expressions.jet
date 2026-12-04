@@ -521,10 +521,15 @@ jfmt_bytes_ends_at: fn(bytes: [U8], from: Int, end: Int, needle: String) -> Bool
 }
 
 // An arm's value keeps the braces its author wrote around it: `1 -> { "one" }`
-// stays braced, collapsed onto the arm's line when it fits.
+// stays braced, collapsed onto the arm's line when it fits. A lone `return`
+// or `break` written right after the arrow stays there: `.None -> return false`.
 jfmt_fmt_guard_arm_value: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [StmtNode], value: ExprNode) {
     if body.len() == 0 && jfmt_braces_before(f, jfmt_expr_start(tables, own, value)) == None {
         jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+        return
+    }
+    if jfmt_is_no_else(tables, own, value) && jfmt_arm_body_is_written_exit(tables, own, f, body) {
+        jfmt_fmt_stmt_inline(tables, own, ^f, body[0])
         return
     }
     _: jfmt_fmt_value_block(tables, own, ^f, body, value, body.len() == 0)
@@ -1248,14 +1253,23 @@ jfmt_literal_brace: fn(f: JetFmt, span: Span) -> Int {
     span.start
 }
 
+// A literal written on one line keeps it unless a member value breaks the
+// line; then it takes one member per line, as a call's arguments do.
 jfmt_fmt_struct_lit_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fields: [ExprField], span: Span) {
     jfmt_write(^f, "{{")
-    multiline: jfmt_source_span_multiline(f, span)
-    if multiline {
-        jfmt_newline(^f)
-        f.indent += 1
+    if !jfmt_source_span_multiline(f, span) {
+        mark: jfmt_mark(f)
+        jfmt_fmt_record_fields(tables, own, ^f, fields, span, false)
+        jfmt_write(^f, "}}")
+        // Inside a one-line trial a line break fails the trial either way.
+        if fields.len() == 0 || f.one_line_trials > 0 || !jfmt_out_since_has_newline(f, mark.out_len) {
+            return
+        }
+        jfmt_rollback(^f, mark)
     }
-    jfmt_fmt_record_fields(tables, own, ^f, fields, span, multiline)
+    jfmt_newline(^f)
+    f.indent += 1
+    jfmt_fmt_record_fields(tables, own, ^f, fields, span, true)
     jfmt_write(^f, "}}")
 }
 
@@ -1362,30 +1376,33 @@ jfmt_fmt_record_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, record: 
     jfmt_write(^f, "}}")
 }
 
-// One multiline list of expressions: `[`/`(` already written by the caller.
+// A list of expressions: `[`/`(` already written by the caller. A list
+// written on one line keeps it unless an element breaks the line; then it
+// takes one element per line, as a second pass would.
 jfmt_fmt_expr_list: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, elements: [ExprNode], span: Span) {
-    if {
-        jfmt_source_span_multiline(f, span) -> {
-            jfmt_newline(^f)
-            f.indent += 1
-            loop (index, element) in elements {
-                if index > 0 { jfmt_newline(^f) }
-                jfmt_emit_leading(^f, ast_over_expr_span(tables, own, element).start)
-                jfmt_fmt_expr(tables, own, ^f, element, JFMT_PREC_OR_FALLBACK)
-                jfmt_write(^f, ",")
-                jfmt_emit_trailing(^f, ast_over_expr_span(tables, own, element).end)
-            }
-            jfmt_emit_leading(^f, span.end)
-            f.indent -= 1
-            if !f.at_line_start { jfmt_newline(^f) }
+    if !jfmt_source_span_multiline(f, span) {
+        mark: jfmt_mark(f)
+        loop (index, element) in elements {
+            if index > 0 { jfmt_write(^f, ", ") }
+            jfmt_fmt_expr(tables, own, ^f, element, JFMT_PREC_OR_FALLBACK)
         }
-        else -> {
-            loop (index, element) in elements {
-                if index > 0 { jfmt_write(^f, ", ") }
-                jfmt_fmt_expr(tables, own, ^f, element, JFMT_PREC_OR_FALLBACK)
-            }
+        if elements.len() < 2 || f.one_line_trials > 0 || !jfmt_out_since_has_newline(f, mark.out_len) {
+            return
         }
+        jfmt_rollback(^f, mark)
     }
+    jfmt_newline(^f)
+    f.indent += 1
+    loop (index, element) in elements {
+        if index > 0 { jfmt_newline(^f) }
+        jfmt_emit_leading(^f, ast_over_expr_span(tables, own, element).start)
+        jfmt_fmt_expr(tables, own, ^f, element, JFMT_PREC_OR_FALLBACK)
+        jfmt_write(^f, ",")
+        jfmt_emit_trailing(^f, ast_over_expr_span(tables, own, element).end)
+    }
+    jfmt_emit_leading(^f, span.end)
+    f.indent -= 1
+    if !f.at_line_start { jfmt_newline(^f) }
 }
 
 jfmt_layout_selector_name: fn(name: String) -> String? {
@@ -1489,6 +1506,32 @@ jfmt_fmt_typed_lit: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, head: Type
             return
         }
     }
+    // A literal written on one line keeps it unless a member breaks the
+    // line; then it takes one member per line, as a second pass would
+    // (jfmt_fmt_struct_lit_body). A lone element or entry may be a collecting
+    // loop, which lays out its own body.
+    expandable: if body == {
+        .Fields(fields) -> fields.len() > 0
+        .Elements(elements) -> elements.len() > 1
+        .Entries(entries) -> entries.len() > 1
+        .Value(value) -> !jfmt_is_head_loop(tables, own, value)
+        .Empty | .ByteText(_) -> false
+    }
+    if !multiline && expandable && f.one_line_trials == 0 {
+        mark: jfmt_mark(f)
+        jfmt_fmt_typed_lit_body(tables, own, ^f, head, body, span, false)
+        if !jfmt_out_since_has_newline(f, mark.out_len) {
+            return
+        }
+        jfmt_rollback(^f, mark)
+        jfmt_fmt_typed_lit_body(tables, own, ^f, head, body, span, true)
+        return
+    }
+    jfmt_fmt_typed_lit_body(tables, own, ^f, head, body, span, multiline)
+}
+
+// A typed literal's members and closing `}`, after its `{`.
+jfmt_fmt_typed_lit_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, head: Type?, body: TypedLitBody, span: Span, multiline: Bool) {
     if multiline {
         jfmt_newline(^f)
         f.indent += 1
@@ -2890,10 +2933,23 @@ jfmt_fmt_collecting_body_stmts: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt
         return
     }
     if statements.len() == 1 {
+        // A record item written as the body's fields stays the body:
+        // `[loop row in rows { key: row, size: row.len() }]`.
+        if entry_value == None && jfmt_is_record_body(tables, own, f, value, false) {
+            jfmt_write(^f, " {{")
+            jfmt_fmt_record_body(tables, own, ^f, value)
+            return
+        }
+        // An item that would break the loop's line takes a line of its own
+        // inside the body, unless it is a table hugged by the body's braces.
+        mark: jfmt_mark(f)
         jfmt_write(^f, " {{ ")
         jfmt_fmt_collected_item(tables, own, ^f, value, entry_value)
         jfmt_write(^f, " }}")
-        return
+        if f.one_line_trials > 0 || !jfmt_out_since_has_newline(f, mark.out_len) || jfmt_value_block_hugs_table(tables, own, f, value) {
+            return
+        }
+        jfmt_rollback(^f, mark)
     }
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
@@ -2917,18 +2973,21 @@ jfmt_fmt_collected_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item:
     }
 }
 
+// Whether `expr` is a collecting loop, which a typed head writes without the
+// `[ … ]` it takes elsewhere (jfmt_fmt_head_loop).
+jfmt_is_head_loop: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) != .CallValue { return false }
+    callee: ast_over_expr_call_value(tables, own, expr).callee
+    ast_over_expr_kind(tables, own, callee) == .Lambda && ast_over_expr_lambda(tables, own, callee).lambda.meta.collecting_loop
+}
+
 // Write a typed head's lone collecting loop without the `[ … ]` it takes
 // elsewhere; false when `expr` is no collecting loop.
 jfmt_fmt_head_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: ExprNode, entry_value: ExprNode?) -> Bool {
-    if ast_over_expr_kind(tables, own, expr) == .CallValue {
-        call_value_view: ast_over_expr_call_value(tables, own, expr)
-        callee: call_value_view.callee
-        if ast_over_expr_kind(tables, own, callee) == .Lambda && ast_over_expr_lambda(tables, own, callee).lambda.meta.collecting_loop {
-            jfmt_fmt_collecting_loop(tables, own, ^f, ast_over_expr_lambda(tables, own, callee).lambda, entry_value)
-            return true
-        }
-    }
-    false
+    if !jfmt_is_head_loop(tables, own, expr) { return false }
+    callee: ast_over_expr_call_value(tables, own, expr).callee
+    jfmt_fmt_collecting_loop(tables, own, ^f, ast_over_expr_lambda(tables, own, callee).lambda, entry_value)
+    true
 }
 
 // Run `jfmt_fmt_block_stmts` with an indent and a trailing-comment limit.
@@ -3006,13 +3065,18 @@ jfmt_fmt_lambda_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: 
         return
     }
     // A one-line lambda of one value or one assignment keeps its line:
-    // `fn(n) {{ n > 2 }}`, `fn(a) {{ a.balance -= n }}`.
+    // `fn(n) {{ n > 2 }}`, `fn(a) {{ a.balance -= n }}`. A value that breaks
+    // the line expands the body instead, as a second pass would.
     if statements.len() == 1 && !jfmt_source_span_multiline(f, lambda.span) {
         if ast_over_stmt_kind(tables, own, statements[0]) == .Expr {
+            mark: jfmt_mark(f)
             jfmt_write(^f, " {{ ")
             jfmt_fmt_expr(tables, own, ^f, ast_over_stmt_expr(tables, own, statements[0]).expr, JFMT_PREC_OR_FALLBACK)
             jfmt_write(^f, " }}")
-            return
+            if f.one_line_trials > 0 || !jfmt_out_since_has_newline(f, mark.out_len) {
+                return
+            }
+            jfmt_rollback(^f, mark)
         }
         if ast_over_stmt_kind(tables, own, statements[0]) == .Assign {
             mark: jfmt_mark(f)
@@ -3566,9 +3630,14 @@ jfmt_fmt_call_args_with_template: fn(tables: ASTTables, own: ASTTables, f: ^JetF
     if source_start == .Val(start) {
         source = jfmt_source_list_span_after(f, start, JFMT_DELIM_PAREN)
     }
-    // A final `fn` lambda hugs the parentheses when everything else in the
-    // list sits on the call's line: `xs.map(fn(n) {` … `})`.
-    hug: call_args.len() > 0 && jfmt_hugs_fn_lambda(tables, own, f, call_args[call_args.len() - 1], source)
+    // A final `fn` lambda or record literal hugs the parentheses when
+    // everything else in the list sits on the call's line: `xs.map(fn(n) {`
+    // … `})`, `rows.push(Row{` … `})`.
+    ^hug: false
+    if call_args.len() > 0 {
+        last_arg: call_args[call_args.len() - 1]
+        hug = jfmt_hugs_fn_lambda(tables, own, f, last_arg, source) || jfmt_hugs_record_arg(tables, own, f, last_arg, source)
+    }
     mark: jfmt_mark(f)
     jfmt_write(^f, "(")
     multiline: !hug && jfmt_comma_begin(^f, call_args.len(), source)
@@ -3628,6 +3697,23 @@ jfmt_hugs_fn_lambda: fn(tables: ASTTables, own: ASTTables, f: JetFmt, arg: CallA
     if !jfmt_lambda_fn_form(f, lambda) { return false }
     list: source ?? return true
     !jfmt_source_span_multiline(f, Span{start: list.span.start, end: lambda.span.start}) && !jfmt_source_span_multiline(f, Span{start: lambda.span.end, end: list.close_start})
+}
+
+// Whether `arg` is a record literal, `{a: 1}` or `Row{a: 1}`, that can hug
+// its call's parentheses on the terms a final `fn` lambda does
+// (jfmt_hugs_fn_lambda).
+jfmt_hugs_record_arg: fn(tables: ASTTables, own: ASTTables, f: JetFmt, arg: CallArg, source: JetFmtSourceList?) -> Bool {
+    if arg.label != None || arg.spread { return false }
+    kind: ast_over_expr_kind(tables, own, arg.expr)
+    is_record: if kind == .TypedLit {
+        ast_over_expr_typed_lit(tables, own, arg.expr).body == .Fields(_)
+    } else {
+        kind == .StructLit
+    }
+    if !is_record { return false }
+    list: source ?? return false
+    record: ast_over_expr_span(tables, own, arg.expr)
+    !jfmt_source_span_multiline(f, Span{start: list.span.start, end: jfmt_expr_start(tables, own, arg.expr)}) && !jfmt_source_span_multiline(f, Span{start: record.end, end: list.close_start})
 }
 
 jfmt_fmt_call_args_multiline: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, args: [CallArg], source: JetFmtSourceList?) {

@@ -1953,21 +1953,47 @@ jfmt_parse_decimal_i64: fn(text: String) -> Int? {
     Val(if negative { -value } else { value })
 }
 
-// A statement `if` chain: each branch sits in braces after its head.
+// A statement `if` chain: each branch sits in braces after its head. A chain
+// with `else` takes one shape: every branch on its head's line when each is
+// one simple statement or empty and the whole chain fits, else every branch
+// expanded. A lone `if` collapses on its own (jfmt_fmt_control_body).
 jfmt_fmt_classic_switch: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, arms: [SwitchArm], else_body: [StmtNode]?) {
     if arms.len() == 0 {
         return
     }
+    if arms.len() == 1 && else_body == None {
+        jfmt_fmt_classic_switch_branches(tables, own, ^f, arms, else_body, true)
+        return
+    }
+    if jfmt_classic_chain_collapsible(tables, own, f, arms, else_body) {
+        mark: jfmt_one_line_trial_begin(^f)
+        jfmt_fmt_classic_switch_branches(tables, own, ^f, arms, else_body, true)
+        if jfmt_one_line_trial_end(^f, mark) {
+            return
+        }
+    }
+    jfmt_fmt_classic_switch_branches(tables, own, ^f, arms, else_body, false)
+}
+
+jfmt_classic_chain_collapsible: fn(tables: ASTTables, own: ASTTables, f: JetFmt, arms: [SwitchArm], else_body: [StmtNode]?) -> Bool {
+    loop arm in arms {
+        if arm.body.len() > 0 && !jfmt_control_body_collapsible(tables, own, f, arm.body) { return false }
+    }
+    if else_body == .Val(body) { return body.len() == 0 || jfmt_control_body_collapsible(tables, own, f, body) }
+    true
+}
+
+jfmt_fmt_classic_switch_branches: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, arms: [SwitchArm], else_body: [StmtNode]?, collapse: Bool) {
     loop index in 0..<arms.len() {
         arm: arms[index]
         if index > 0 { jfmt_write(^f, " else if ") }
         jfmt_emit_classic_if_condition_trivia(^f, ast_over_expr_span(tables, own, arm.cond).start)
         jfmt_fmt_cond(tables, own, ^f, arm.cond)
-        jfmt_fmt_control_body_after_header(tables, own, ^f, arm.body, ast_over_expr_span(tables, own, arm.cond).end)
+        jfmt_fmt_chain_body_after_header(tables, own, ^f, arm.body, ast_over_expr_span(tables, own, arm.cond).end, collapse)
     }
     if else_body == .Val(body) {
         jfmt_write(^f, " else")
-        jfmt_fmt_control_body_after_header(tables, own, ^f, body, jfmt_classic_else_from(f, ast_over_expr_span(tables, own, arms[arms.len() - 1].cond).end))
+        jfmt_fmt_chain_body_after_header(tables, own, ^f, body, jfmt_classic_else_from(f, ast_over_expr_span(tables, own, arms[arms.len() - 1].cond).end), collapse)
     }
 }
 
@@ -2026,7 +2052,9 @@ jfmt_fmt_arm_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [Stmt
         jfmt_write(^f, " {{}}")
         return
     }
-    if statement_table && (jfmt_arm_body_was_braceless(tables, own, f, body) || jfmt_arm_body_is_written_exit(tables, own, f, body)) {
+    // A statement table's braceless arm stays braceless even when its
+    // statement spans lines, so a second pass keeps it too.
+    if statement_table && (jfmt_arm_body_was_braceless(tables, own, f, body, false) || jfmt_arm_body_is_written_exit(tables, own, f, body)) {
         jfmt_write(^f, " ")
         jfmt_fmt_stmt_inline(tables, own, ^f, body[0])
         return
@@ -2035,7 +2063,7 @@ jfmt_fmt_arm_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [Stmt
         jfmt_write(^f, " {{}}")
         return
     }
-    was_braceless: jfmt_arm_body_was_braceless(tables, own, f, body)
+    was_braceless: jfmt_arm_body_was_braceless(tables, own, f, body, true)
     // A direct return is already a complete arm boundary. Keeping it
     // braceless is the canonical shape and avoids making the enclosing
     // dispatch unreadable when the next arm starts with a leading dot.
@@ -2049,7 +2077,7 @@ jfmt_fmt_arm_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [Stmt
         jfmt_write(^f, " {{ ")
         jfmt_fmt_stmt_inline(tables, own, ^f, body[0])
         jfmt_write(^f, " }}")
-        if f.col <= JFMT_MAX_WIDTH {
+        if f.col <= JFMT_MAX_WIDTH && !jfmt_out_since_has_newline(f, mark.out_len) {
             return
         }
         jfmt_rollback(^f, mark)
@@ -2057,11 +2085,13 @@ jfmt_fmt_arm_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [Stmt
         jfmt_fmt_body_expanded(tables, own, ^f, body)
         return
     }
+    // A braceless arm stays on its arrow's line; one too wide for the line or
+    // broken across lines takes braces, as a second pass would.
     if was_braceless {
         mark: jfmt_mark(f)
         jfmt_write(^f, " ")
         jfmt_fmt_stmt_inline(tables, own, ^f, body[0])
-        if f.col <= JFMT_MAX_WIDTH {
+        if f.col <= JFMT_MAX_WIDTH && !jfmt_out_since_has_newline(f, mark.out_len) {
             return
         }
         jfmt_rollback(^f, mark)
@@ -2111,13 +2141,23 @@ jfmt_stmt_is_direct_exit: fn(tables: ASTTables, own: ASTTables, statement: StmtN
 // `open_from` is a source position at or before the body's `{`, or -1 when
 // unknown; an empty body found there stays `{}` (jfmt_fmt_empty_block).
 jfmt_fmt_control_body_after_header: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [StmtNode], open_from: Int) {
+    jfmt_fmt_chain_body_after_header(tables, own, ^f, body, open_from, true)
+}
+
+// A branch of an `if` chain; without `collapse` the body expands even when
+// one statement would fit on the header's line (jfmt_fmt_classic_switch).
+jfmt_fmt_chain_body_after_header: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [StmtNode], open_from: Int, collapse: Bool) {
     if body.len() == 0 && open_from >= 0 && jfmt_empty_block_after(f, open_from) == .Val(braces) {
         jfmt_write(^f, " {{")
         jfmt_fmt_empty_block(tables, own, ^f, braces)
         return
     }
     jfmt_write(^f, " {{")
-    jfmt_fmt_control_body(tables, own, ^f, body)
+    if collapse {
+        jfmt_fmt_control_body(tables, own, ^f, body)
+    } else {
+        jfmt_fmt_body_expanded(tables, own, ^f, body)
+    }
 }
 
 jfmt_arm_head_starts_with_dot: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> Bool {
@@ -2141,8 +2181,9 @@ jfmt_arm_head_starts_with_dot: fn(tables: ASTTables, own: ASTTables, cond: ExprN
 
 // The nearest source `->` belongs to this arm. No opening brace or line
 // break between it and the lone simple statement means the body was the
-// concise braceless form.
-jfmt_arm_body_was_braceless: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body: [StmtNode]) -> Bool {
+// concise braceless form; with `one_line` the statement also sits on one
+// line.
+jfmt_arm_body_was_braceless: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body: [StmtNode], one_line: Bool) -> Bool {
     if body.len() != 1 || !jfmt_is_simple_stmt(tables, own, body[0]) { return false }
     start: jfmt_stmt_start(tables, own, body[0])
     if start < 0 || start > f.src_bytes.len() { return false }
@@ -2159,8 +2200,10 @@ jfmt_arm_body_was_braceless: fn(tables: ASTTables, own: ASTTables, f: JetFmt, bo
     }
     source_end: jfmt_statement_source_end(tables, own, f, body[0])
     if !jfmt_src_range_valid(f, start, source_end) { return false }
-    loop index in start..<source_end {
-        if (Int{f.src_bytes[index]}) == 10 { return false }
+    if one_line {
+        loop index in start..<source_end {
+            if (Int{f.src_bytes[index]}) == 10 { return false }
+        }
     }
     !jfmt_span_has_comment(f, between_start, source_end)
 }

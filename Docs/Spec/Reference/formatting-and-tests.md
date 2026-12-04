@@ -49,6 +49,19 @@ the line break it means: `jet fmt` prints that line break and
 drops every `;`. Comments are retained and reattached by source span. A real
 parse error blocks formatting.
 
+The width is 100 columns: a body, branch, arm or arm table that does not fit
+on its line is expanded, while an expression itself is never split. An
+`if`/`else` chain takes one shape: when every branch is one simple statement
+and the whole chain fits, it sits on one line; otherwise every branch is
+expanded. A record, list, lambda or collecting loop written on one line keeps
+that line unless a value inside it would break the line; then the record or
+list takes one member per line, and the lambda's value or the loop's item
+takes its own line inside the body. A braceless arm whose statement would
+break the line takes braces. A last argument that is a `fn` lambda or a
+record literal hugs the call's parentheses: `rows.push(Row{` … `})`. In a
+table where a `return` or `break` follows an arrow, every braceless arm keeps
+its form, since braces there would change what the table means.
+
 Source-edit migrations reject out-of-range, overlapping, or reversed spans and
 spans that split a UTF-8 scalar. No edit is applied when the edit set is invalid.
 

@@ -2020,25 +2020,29 @@ jfmt_try_inline_value_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s
 }
 
 jfmt_fmt_control_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [StmtNode]) {
-    if body.len() == 1 {
-        statement: body[0]
-        ^comment_free: true
-        if jfmt_single_stmt_braces(tables, own, f, statement) == .Val(braces) {
-            comment_free = !jfmt_span_has_comment(f, braces.open, braces.close)
-        }
-        if jfmt_is_simple_stmt(tables, own, statement) && comment_free && !jfmt_is_table_value_stmt(tables, own, f, statement) {
-            mark: jfmt_one_line_trial_begin(^f)
-            jfmt_write(^f, " ")
-            jfmt_fmt_stmt_inline(tables, own, ^f, statement)
-            jfmt_write(^f, " }}")
-            // A statement can render multi-line even on the inline path; never
-            // keep a collapsed body whose content spans lines.
-            if jfmt_one_line_trial_end(^f, mark) {
-                return
-            }
+    if jfmt_control_body_collapsible(tables, own, f, body) {
+        mark: jfmt_one_line_trial_begin(^f)
+        jfmt_write(^f, " ")
+        jfmt_fmt_stmt_inline(tables, own, ^f, body[0])
+        jfmt_write(^f, " }}")
+        // A statement can render multi-line even on the inline path; never
+        // keep a collapsed body whose content spans lines.
+        if jfmt_one_line_trial_end(^f, mark) {
+            return
         }
     }
     jfmt_fmt_body_expanded(tables, own, ^f, body)
+}
+
+// A body that may sit on its header's line: one simple statement, no table
+// value, no comment between its braces.
+jfmt_control_body_collapsible: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body: [StmtNode]) -> Bool {
+    if body.len() != 1 { return false }
+    statement: body[0]
+    if jfmt_single_stmt_braces(tables, own, f, statement) == .Val(braces) {
+        if jfmt_span_has_comment(f, braces.open, braces.close) { return false }
+    }
+    jfmt_is_simple_stmt(tables, own, statement) && !jfmt_is_table_value_stmt(tables, own, f, statement)
 }
 
 // The braces of a block with no statements whose `{` is the first one at or
