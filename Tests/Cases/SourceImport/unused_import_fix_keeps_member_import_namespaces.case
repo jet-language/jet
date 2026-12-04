@@ -1,0 +1,28 @@
+# Claim: `jet fix` removes only a genuinely unused import. The namespaces
+# that dotted, grouped and forward-alias member imports need (aliased and
+# unaliased file imports, and a module import) are never reported, so no
+# safe fix touches them, and the fixed program checks clean and prints the
+# same.
+env: NO_COLOR=1
+write: math_lib.jet = "add_one: fn(x: Int) -> Int { x + 1 }\nsub_one: fn(x: Int) -> Int { x - 1 }\nmul_two: fn(x: Int) -> Int { x * 2 }\n"
+write: unused_lib.jet = "unused_fn: fn() -> Int { 0 }\n"
+write: main.jet = "use {\n    m_grouped: \"./math_lib\"\n    m_grouped.[add_one]\n    m_dotted: \"./math_lib\"\n    m_dotted.sub_one\n    m_alias: \"./math_lib\"\n    twice: m_alias.mul_two\n    \"./math_lib\"\n    twice_unaliased: math_lib.mul_two\n    m_core: core.math\n    magnitude: m_core.abs\n    unused_ns: \"./unused_lib\"\n}\n\nrun: fn() {\n    total: add_one(1) + sub_one(2) + twice(3) + twice_unaliased(4) + magnitude(-5)\n    print(\"{total}\")\n}\n"
+step: jet check main.jet
+exit: 0
+stderr: count "Jet.UnusedImport:" = 1 # only the unused namespace is reported
+stderr: ~ "Import `unused_ns` is never used."
+step: jet fix main.jet
+exit: 0
+stdout+stderr: ~ "main.jet: applied 1 fix" # one safe fix, for the unused import
+file: main.jet !~ "unused_ns" # the unused import is gone
+file: main.jet ~ "    m_grouped: \"./math_lib\"\n    m_grouped.[add_one]\n" # a grouped member import keeps its namespace
+file: main.jet ~ "    m_dotted: \"./math_lib\"\n    m_dotted.sub_one\n" # a dotted member import keeps its namespace
+file: main.jet ~ "    m_alias: \"./math_lib\"\n    twice: m_alias.mul_two\n" # a forward alias keeps its namespace
+file: main.jet ~ "    \"./math_lib\"\n    twice_unaliased: math_lib.mul_two\n" # an unaliased file import keeps its namespace
+file: main.jet ~ "    m_core: core.math\n    magnitude: m_core.abs\n" # a module import keeps its namespace
+step: jet check main.jet
+exit: 0
+stderr: !~ "Jet.UnusedImport" # nothing left to report
+step: jet run main.jet
+exit: 0
+stdout: = "22\n"

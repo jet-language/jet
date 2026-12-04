@@ -19,13 +19,14 @@ file's package, so a file that does not check keeps its text and reports why.
 The formatter also accepts `--lang`, `--simplify`, `--changed`, and
 `--explicit-copies`. `--simplify` opts into the
 ratified simplest spellings; the default output does not depend on it.
-Among them, `--simplify` writes a value block's old arm-table shapes in the
+Among them, `--simplify` writes a value block's old tail shapes in the
 current form: a fallback-free table whose arms each only `return` a value,
 followed by a default `return`, becomes one table with that default as its
-explicit `else` arm, and an arm of a value block's last-line table that ends
-in `return value` ends in the value. The block's own last-line `return` and
-every early return stay as written, and comments stay where they were. These
-are the shapes `jet check` reports as L0513 and L0530.
+explicit `else` arm, and a last-line `return value`, whether it ends the
+block itself or an arm of the block's last-line table, ends in the value.
+Every early return stays as written, and comments stay where they were.
+`jet check` reports the arm-table shape as L0513; a last-line `return` is
+no report, because this rewrite is its only treatment.
 It also writes a body that ends in a two-way `if`/`else`, one of whose
 branches is a single statement that leaves the function (`return`,
 `panic(…)`), as that statement's guard clause followed by the other
