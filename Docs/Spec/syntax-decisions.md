@@ -150,6 +150,23 @@ and the generated reference never list it. `core.files.toolchain` holds
 `run_in(spec, folder)` and `link_into(source, folder, name)`, typed calls with
 no `#Unsafe` region.
 
+### Update literals
+
+**D-STRUCT-UPDATE1=A — one trailing `...base`** *(ratified 2026-11-22, card
+#5085)*: an update literal writes one or more changed fields or puns, then one
+`, ...base` last: `Config{port: 9090, ...base}` for a struct and
+`{max: 100, ...bounds}` for a record. The written fields replace the base's,
+and every other stored field comes from `base`, which has the literal's exact
+struct or record type and is evaluated once, before the written fields. A
+computed field is worked out from the new value, so writing one stays E0339,
+and `state { … }` carries over from the base. Omitted fields keep their
+`priv` visibility. They move out of a base that is a temporary, ends at the
+literal, or is written `...base.move()`, and copy out of a base still in use;
+under `#Policy(copies: .Explicit)` that copy is written `...base.copy()`.
+`{...base}` and `Config{...base}` write no field and are E0303 (a plain copy
+is `base.copy()`), as are a base written before a field, a second base, and a
+base for an enum case's payload, which is always written whole.
+
 ### Guard-pinned rulings
 
 `Tests/Guards/syntax_reconciliation.jet` pins these rulings as they were

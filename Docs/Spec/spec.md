@@ -1183,6 +1183,11 @@ Structs and enums carry data; methods attach behavior. A struct literal is
 use `Type.Variant`; labeled payloads use `Type.Variant{label: value}` rather
 than call parentheses, and a grouped leaf keeps its group in the head
 (`Type.Group.Leaf{label: value}`). Every labeled field appears exactly once, in any order.
+An update literal writes one or more changed fields, then one `...base` last:
+`Config{port: 9090, ...base}` or `{max: 100, ...bounds}` builds a value of the
+base's exact struct or record type whose other stored fields come from `base`,
+evaluated once before the written fields; a base written first, alone, twice,
+or for an enum case is E0303.
 Pattern tests use `==`. Optional values use `T?`,
 `Val(value)`, and `None`. `None` needs an expected optional type, such as a
 return, field, or argument type; `Val(value)` uses that type to check its

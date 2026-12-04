@@ -839,17 +839,30 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[InternerDelta], ta
         members: [loop field in fields { TupleField{name: field.name, value: field.value} }]
         return sema_expression_tuple(^type_delta, tables, members, span, expected, program, environment, ^check)
     }
+    // An update literal writes its changed fields, then one `...base` last:
+    // `Config{port: 9090, ...base}`. The base supplies only the fields the
+    // literal leaves out, so at least one field is written before it.
     ^spread_field: ExprField?{None}
+    ^spread_index: -1
     ^written_fields: [ExprField]{}
-    loop field in fields {
+    loop (index, field) in fields {
         if sema_name_is(program, check.context, field.name, "...") {
             if spread_field != None {
-                check.diagnostics.push(sema_error("E0303", field.name_span, "struct literal may contain at most one `...` spread", "only one base value can supply omitted fields in a struct update literal", "remove the extra `...` spread"))
+                check.diagnostics.push(sema_error("E0303", field.name_span, "an update literal takes one `...` base", "one base value supplies the fields the literal leaves out", "remove the extra `...` base"))
                 return None
             }
             spread_field = Val(field.copy())
-        } else {
-            written_fields.push(field.copy())
+            spread_index = index
+        } else { written_fields.push(field.copy()) }
+    }
+    if spread_field == .Val(spread) {
+        if written_fields.len() == 0 {
+            check.diagnostics.push(sema_error("E0303", spread.name_span, "an update literal writes at least one field before its `...` base", "with no changed field the literal is only a copy of the base", "write the changed field before the base, as in `{{port: 9090, ...base}}`, or write `base.copy()`"))
+            return None
+        }
+        if spread_index != fields.len() - 1 {
+            check.diagnostics.push(sema_error("E0303", spread.name_span, "the `...` base comes after the written fields", "the written fields replace the base's, and the base supplies only the fields left out, so it is written last", "move the `...` base to the end of the literal, as in `{{port: 9090, ...base}}`"))
+            return None
         }
     }
     if !inferred && as_trait == None && spread_field == None {
@@ -867,9 +880,17 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[InternerDelta], ta
     }
     ^base_checked_opt: TExpr?{None}
     ^effective_expected: expected
-    if inferred && struct_name == "" && type_is_none(effective_expected) {
-        if spread_field == .Val(spread) {
-            checked_base: sema_check_expression(^type_delta, tables, spread.value, type_none(), program, environment, ^check) ?? return None
+    // A headless update literal with no struct expected takes its type from
+    // the base: a record base builds a record (sema_expression_record_update).
+    if inferred && struct_name == "" && spread_field == .Val(spread) {
+        expected_record: as_trait == None && !type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, expected, environment, program))) == .Tuple(_)
+        if type_is_none(expected) || expected_record {
+            base_expected: if expected_record { expected } else { type_none() }
+            checked_base: sema_check_expression(^type_delta, tables, spread.value, base_expected, program, environment, ^check) ?? return None
+            base_resolved: sema_expr_expected_type(^type_delta, checked_base.ty, environment, program)
+            if as_trait == None && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, base_resolved)) == .Tuple(rows) {
+                return sema_expression_record_update(^type_delta, tables, written_fields, spread, checked_base, rows, span, expected, program, environment, ^check)
+            }
             effective_expected = checked_base.ty
             base_checked_opt = Val(checked_base)
         }
@@ -1123,6 +1144,71 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[InternerDelta], ta
         }
     }
     sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+}
+
+// `{max: 100, ...bounds}` with a record base: the record of the base's type
+// with each written member checked against the base's member of that name, and
+// every other member read from the base. The base is evaluated once, first,
+// into a hidden local; written members follow in written order. A member the
+// base lacks, or one written twice, is E0303.
+priv sema_expression_record_update: fn(type_delta: ^[InternerDelta], tables: ASTTables, written_fields: [ExprField], spread: ExprField, checked_base: ^^TExpr, rows: [TypeIDTupleField], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    record_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: rows.copy()})
+    ^supplied: [Bool]{}
+    loop _ in rows { supplied.push(false) }
+    ^members: [TStructFieldValue]{}
+    loop source in written_fields {
+        name: sema_name_text(program, check.context, source.name)
+        found: loop (index, row) in rows {
+            if row.name == name { break index }
+        } ?? -1
+        if found < 0 {
+            suggestion: sema_suggest_field(name, [loop row in rows { row.name }])
+            fix: if suggestion == .Val(near) { "did you mean `{near}`?" } else { "write only the members the base record has" }
+            ^diagnostic: sema_error("E0303", source.name_span, "the base record has no member `{name}`", "an update literal builds the base's record type, so each written member is one the base has", fix)
+            if suggestion == .Val(near) {
+                diagnostic = diagnostic_with_edit(diagnostic, TextEdit{span: source.name_span, new_text: near})
+            }
+            check.diagnostics.push(diagnostic)
+            return None
+        }
+        if supplied[found] {
+            check.diagnostics.push(sema_error("E0303", source.name_span, "member `{name}` appears more than once", "each member may be written only once in an update literal", "remove the duplicate member"))
+            return None
+        }
+        supplied[found] = true
+        value: sema_check_expression(^type_delta, tables, source.value, rows[found].ty, program, environment, ^check) ?? return None
+        if !sema_copy_site_check_guard_owned(^type_delta, tables, value, program, environment, ^check, false) {
+            return None
+        }
+        if !sema_copy_site_refuse_borrowed_copy(^type_delta, tables, source.value, "the update literal", program, environment, ^check) {
+            return None
+        }
+        compatible: sema_expr_expected_assignable(^type_delta, rows[found].ty, value.ty, environment, program) ?? return None
+        if !compatible { return None }
+        members.push(TStructFieldValue{field: sema_expression_tuple_field_ref(name, rows[found].ty), value: value, boxed: false})
+    }
+    ^base_local: checked_generated_local("__jet_record_spread_{span.start}", spread.name_span, record_ty)
+    base_local.generated = true
+    base_local.place_borrow = true
+    loop (index, row) in rows {
+        if supplied[index] { skip }
+        copy_facts: sema_copy_classify(^type_delta, row.ty, SemaCopyIntent.Explicit, environment, program, check.context.generic_params, false)
+        if !copy_facts.accepted {
+            check.diagnostics.push(sema_error("E0201", span, "cannot copy non-copyable member `{row.name}` from `...` base", "member `{row.name}` has type `{type_name(types_syntax(program.registration_graph.interner, type_delta, row.ty))}`, which an update literal cannot copy from its base", "write `{row.name}: …` in the update literal"))
+            return None
+        }
+        reference: sema_expression_tuple_field_ref(row.name, row.ty)
+        base_ref: sema_tree_node(program.registration_graph.interner, type_delta, record_ty, TExprKind.Local{local: base_local}, span)
+        read: sema_tree_node(program.registration_graph.interner, type_delta, row.ty, TExprKind.Field{receiver: base_ref, field: reference}, span)
+        members.push(TStructFieldValue{field: reference, value: read, boxed: false})
+    }
+    literal: sema_tree_node(program.registration_graph.interner, type_delta, record_ty, TExprKind.StructLit{fields: members}, span)
+    body: [TStmt]{
+        TStmt.Let{local: base_local, let_ty: TLetTy.Inferred, init: checked_base.move(), span: ast_over_expr_span(tables, check.tables_own, spread.value)},
+        TStmt.ExprStmt{value: literal, span: span},
+    }
+    block: sema_tree_node(program.registration_graph.interner, type_delta, record_ty, TExprKind.InlineBlock{body: body}, span)
+    sema_expr_expected_owned(^type_delta, block, expected, environment, program, ^check.diagnostics)
 }
 
 // A headless `{name: value, …}` is a record, an unnamed struct, when its
@@ -1912,6 +1998,11 @@ sema_expression_enum_named_positional: fn(owner: String, variant: String, labels
 // value's name by becoming `h: height`. A label the source holds in neither
 // form keeps the report at its value, with no edit.
 sema_expression_unknown_payload_label: fn(tables: ASTTables, variant: String, label: String, declared: [String], args: [EnumLitArg], value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
+    // A `...` base names no payload field: only a struct or a record is
+    // built from a base, and a case's payload is written whole.
+    if label == "..." {
+        return sema_error("E0303", ast_over_expr_span(tables, check.tables_own, value), "a case of an enum is not built from a `...` base", "only a struct or a record takes its other fields from a base value; a case's payload is written whole", "write every payload field of `{variant}`")
+    }
     written: [loop declared_name in declared {
         ^found: false
         loop arg in args {

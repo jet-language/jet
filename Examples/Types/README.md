@@ -46,6 +46,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [TypeBehaviorMarkers](TypeBehaviorMarkers.jet) — Type-behavior markers state how a type's values behave, each on the type or function itself.
 - [TypeMarksSuffix](TypeMarksSuffix.jet) — `?` and `!` follow the type they mark.
 - [TypeState](TypeState.jet) — Typestate: order-of-events safety, checked at compile time.
+- [UpdateLiterals](UpdateLiterals.jet) — An update literal builds a new value from a base: the fields it writes replace the base's, and one `...base`, written last, supplies the rest.
 
 ## Generics
 
