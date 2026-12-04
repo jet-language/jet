@@ -267,7 +267,7 @@ never reaches. `remove` builds only the reached ones, and for `jet build`,
 `jet run`, a script and `jet dev` it lowers only those of the package's own
 modules: the ones its roots reach. The roots are the entry, its jobs, every
 function under a marker (`#Export(c)` among them) or that the compiler
-generates, and a foreign call's callback, `#Close` or `undo` function; a
+generates, and a foreign call's callback or `undo` function; a
 function passed as a value is reached through the body that names it. `keep`
 also builds every non-generic function of the package's own modules, so the
 image carries them (a generic function is still built only for the instances

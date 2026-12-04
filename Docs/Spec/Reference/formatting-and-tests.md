@@ -31,7 +31,7 @@ branches is a single statement that leaves the function (`return`,
 `panic(…)`), as that statement's guard clause followed by the other
 branch's statements: `if !ok { return err }`, then the work. A nested chain
 unwinds one guard at a time. A body is left as written when the work would
-bind a name the body already holds or holds a `defer`, or when a comment
+bind a name the body already holds or holds a `#Defer`, or when a comment
 sits in the part that moves.
 `--changed` selects changed project files. `--explicit-copies` keeps copy
 operations explicit where that mode requires them. As part of normal formatting
