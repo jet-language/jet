@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7088,
-    "rev": 116600,
+    "rev": 116625,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -10362,7 +10362,7 @@
       "parentId": "c03pc5la",
       "needsAcceptance": false,
       "created": "2026-09-28T00:06:24.292Z",
-      "updated": "2026-12-04T04:11:47.132Z",
+      "updated": "2026-12-04T04:44:39.551Z",
       "updatedBy": "orchestrator",
       "criteriaLastN": 22
     },
@@ -41830,8 +41830,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:22:53.996Z",
-      "updated": "2026-12-02T23:55:57.678Z",
-      "updatedBy": "jet-verify:f41fb216",
+      "updated": "2026-12-04T04:21:47.695Z",
+      "updatedBy": "orchestrator",
       "criteriaLastN": 15
     },
     {
@@ -42070,8 +42070,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:25:54.433Z",
-      "updated": "2026-12-02T06:50:18.141Z",
-      "updatedBy": "owner",
+      "updated": "2026-12-04T04:44:42.874Z",
+      "updatedBy": "ballots-0600-w3-reviewer-r2",
       "criteriaLastN": 20
     },
     {
@@ -55366,8 +55366,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:43.191Z",
-      "updated": "2026-12-04T04:16:43.917Z",
-      "updatedBy": "ballots-0600-w2"
+      "updated": "2026-12-04T04:16:46.293Z",
+      "updatedBy": "orchestrator"
     },
     {
       "id": "c0apcd3z",
@@ -57884,8 +57884,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:05.024Z",
-      "updated": "2026-12-03T22:20:38.742Z",
-      "updatedBy": "Claude Opus 5.5 Verifier",
+      "updated": "2026-12-04T04:21:51.939Z",
+      "updatedBy": "orchestrator",
       "criteriaLastN": 11
     },
     {
@@ -122327,10 +122327,1656 @@
         }
       ],
       "draftedBy": "ballots-0600-w2",
-      "reviewedBy": null,
-      "draft": true,
+      "reviewedBy": "ballots-0600-w2-reviewer-r2",
+      "draft": false,
       "status": "open",
       "created": "2026-12-04T04:16:43.917Z"
+    },
+    {
+      "id": "D-NET-DUPLEX1",
+      "cardId": "c0v54mn1",
+      "group": "library",
+      "title": "TCP, Unix and TLS streams split into an owned reader half and an owned writer half for full duplex",
+      "situation": "A chat server reads from a connection and writes to it at the same time, usually from two tasks. Today two children of one task group can share a plain socket, because its reads and writes do not need write access. An encrypted connection cannot do this, because a waiting read holds the session lock and blocks every write. Nothing stops two writers from mixing their bytes, and a shared stream cannot outlive its group. This vote decides the one way to use both directions at once, for plain and encrypted connections alike. We recommend splitting a stream into an owned reader half and an owned writer half.",
+      "gist": "Decide how a program reads and writes one TCP, Unix or TLS connection at the same time from two tasks.",
+      "lesson": "Full duplex means one task can wait for incoming bytes while another sends. That needs two things: the two directions must not block each other inside the stream, and the program must be able to hand each direction to a different task. Splitting gives each direction its own owned value. Sharing keeps one value and relies on the group to bound it.",
+      "explainer": "",
+      "story": "Jo writes a chat relay over TLS. One task waits for client messages and another pushes room updates. Today the pushes stall until a message arrives, because the waiting read holds the session. Under A she splits the stream, gives the reader to one task, and stores the writer in the room's member list. Under B both tasks share the stream inside one group, and the room list cannot hold it.",
+      "inWild": "Rust's tokio splits any stream into owned read and write halves with io::split, which locks the stream only for each step (https://docs.rs/tokio/latest/tokio/io/fn.split.html).\nGo lets goroutines share one net.Conn (https://pkg.go.dev/net#Conn). Its FD.Write takes a per-descriptor write lock (https://github.com/golang/go/blob/master/src/internal/poll/fd_unix.go).",
+      "detail": "What works today. A drafting probe on 2026-12-03 ran one TCPStream shared by two children of one task group. The reader child waited first, and the writer child still sent its bytes. jet run, jet build -O1 and jet build -O2 printed the same four lines and exited 0. This works because TCPStream methods take self, and group children may share read borrows. The probe covered TCP only.\n\nTLS is half duplex today. TLSStream holds its session in Shared<TLSState> (Core/Net/TLS.jet:124). read_bytes takes state.guard_edit() (TLS.jet:132) and keeps it while read_locked waits for the socket in await (TLS.jet:1371). read_into (TLS.jet:146) and write_bytes (TLS.jet:153) take the same guard. A parked TLS read therefore blocks every TLS write until bytes arrive or the read's deadline passes.\n\nWhat else is missing. The TCP write loop takes no turn, so two concurrent writers may interleave parts of their bytes. A shared stream cannot leave its group, so a registry of client writers in a long-lived service cannot hold one. Card #6884 criterion 1 asks TCP, Unix and TLS streams to share one law. Criterion 14's text says reads take &TCPStream, which is out of date.\n\nThe companion vote. D-NET-IO-WRITER1 decides how streams join Reader and Writer. If it chooses direct support, stream reads and writes take ^self, and two children can no longer share a stream at all. Then the halves of option A are the only way to get full duplex.\n\nOption A. stream.split() consumes a TCPStream, UnixStream or TLSStream and returns a record with a reader and a writer. The reader has the reads and read readiness, and implements Reader. The writer has the writes and write shutdown, and implements Writer. Each half is sendable and declared #!Copy, so copying one is E0211.\n\nHow A shares the socket. TCP and Unix halves hold the socket in a Shared<T>, one of the two counted handles D-NO-HIDDEN-COPY1=A′ keeps. No third counted kind is added. Each call reads the descriptor through Shared's read lock, uncontended in the normal case. Closing the writer sends end of stream to the peer, and the socket closes when both halves have dropped.\n\nHow A fixes TLS. TLS halves share the existing Shared<TLSState>. The session lock is held for each engine step and released while waiting for the socket, as tokio's io::split does. That change also gives a shared TLSStream full duplex. The writer's close sends close_notify.\n\nWhy not a private count. A private two-half count in the runtime would be a third counted kind, which needs an amendment to D-NO-HIDDEN-COPY1=A′. A does not use one.\n\nOption B. Keep sharing one stream inside a group. Add a per-direction write turn so one call's bytes stay together, as Go's write lock does. Apply the same per-step TLS lock as A, so TLS gains full duplex too. No type is added. A stream still cannot leave its group, and a second writer stays legal.\n\nOption C. stream.try_clone() duplicates the operating system descriptor for TCP and Unix streams. Each copy is a full stream that can go anywhere, and each uses another descriptor. A TLS session cannot be duplicated, so TLS stays half duplex under C. Nothing stops several writers.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Split into owned reader and writer halves",
+          "detail": "split() consumes a TCP, Unix or TLS stream and returns an owned reader and an owned writer. Each half can move to any task and outlive any group. TLS sessions lock per engine step, so a waiting read no longer blocks writes.",
+          "technical": "TCPStream.split(), UnixStream.split() and TLSStream.split() consume the stream and return {reader, writer}. Readers implement Reader, writers implement Writer, and all are sendable and #!Copy. TCP and Unix halves share the socket through Shared<T>, and the descriptor closes when both drop.\n\nTLS halves share the existing Shared<TLSState>. read_locked and write_all release the lock around each socket wait. Closing a writer shuts down writing, or sends close_notify for TLS. The lock order and the key-update path need their own review, recorded as a criterion on #6884.",
+          "code": "{^reader, ^writer}: stream.split()    // consumes stream\ntask.group relay {\n    inbound: task ^^reader { pump_in(^reader) }     // moves reader\n    outbound: task ^^writer { pump_out(^writer) }   // moves writer\n}\n// or keep a half past any group: members.push(writer)"
+        },
+        {
+          "key": "B",
+          "name": "Share one stream inside a group",
+          "detail": "Two group children share one stream, as they do today for TCP. A per-direction write turn keeps each write call's bytes together, and TLS gets the same per-step lock as A.",
+          "technical": "No new type. Reads and writes keep self receivers, and Core adds a per-direction write turn. TLS releases its session lock around each socket wait. This conflicts with direct Reader and Writer support in D-NET-IO-WRITER1, which needs ^self.",
+          "code": "task.group relay {\n    inbound: task { pump_in(stream) }\n    outbound: task { pump_out(stream) }\n}"
+        },
+        {
+          "key": "C",
+          "name": "Clone the operating system handle",
+          "detail": "try_clone() duplicates a TCP or Unix socket's descriptor. Each copy is a full stream that can go anywhere. TLS cannot clone a session, so it stays half duplex.",
+          "technical": "TCPStream.try_clone() and UnixStream.try_clone() return a new stream on a duplicated descriptor, or NetError. TLSStream has no clone. Any number of writers can exist.",
+          "code": "second: stream.try_clone()!\ntask.group relay {\n    inbound: task { pump_in(stream) }\n    outbound: task { pump_out(second) }\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "tokio::io::split works on any stream, TLS included, and returns owned halves (https://docs.rs/tokio/latest/tokio/io/fn.split.html).",
+          "code": "let (mut reader, mut writer) = tokio::io::split(stream);\ntokio::spawn(async move { pump_in(&mut reader).await });\npump_out(&mut writer).await;"
+        },
+        {
+          "lang": "Go",
+          "note": "Go shares one net.Conn across goroutines; FD.Write holds a per-descriptor write lock (https://github.com/golang/go/blob/master/src/internal/poll/fd_unix.go).",
+          "code": "go pumpIn(conn)\npumpOut(conn)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A gives TCP, Unix and TLS one full-duplex law, works under either answer to the companion trait vote, and lets each direction leave its group. It adds no new counted kind.",
+        "gains": [
+          "TCP, Unix and TLS streams get full duplex the same way.",
+          "Each direction can move to any task or outlive any group.",
+          "Only the writer half can write."
+        ],
+        "losses": [
+          {
+            "loss": "Each stream kind gains two half types.",
+            "mitigation": "The halves reuse the stream's method names and implement Reader and Writer, so generic code takes them unchanged."
+          },
+          {
+            "loss": "Each half call takes an uncontended read lock on the socket.",
+            "mitigation": "Shared's read lock is uncontended unless the socket is closing, and the call already enters the kernel."
+          },
+          {
+            "loss": "The TLS lock change touches the session's state machine.",
+            "mitigation": "Its lock order and key-update path get their own review and cases before it lands."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B cannot work if the companion vote gives streams ^self, a shared stream cannot leave its group, and a second writer stays legal."
+          },
+          {
+            "key": "C",
+            "reason": "C leaves TLS half duplex, uses another descriptor per clone, and allows any number of writers."
+          }
+        ],
+        "tradeoff": "Two small types per stream kind and one read lock per call, for one full-duplex law across every stream."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read card #6884 criteria 1, 14 and 15. Read TLSStream's read_bytes, read_into and write_bytes and read_locked in Core/Net/TLS.jet, where the session guard spans the socket wait. Read the TCPStream methods in Core/Net/Net.jet and the group borrow rules in Docs/Spec/spec.md. Read the companion ballot D-NET-IO-WRITER1.",
+      "surface": {
+        "gist": "How should two tasks read and write one connection at the same time?",
+        "lesson": "Full duplex means one task waits for incoming bytes while another sends. The two directions must not block each other, and each must be able to go to its own task. Today an encrypted read blocks writes, and a shared socket cannot leave its group.",
+        "trio": {
+          "current": {
+            "note": "TCP shares inside a group; a waiting TLS read blocks writes.",
+            "code": "task.group relay {\n    inbound: task { pump_in(stream) }\n    outbound: task { pump_out(stream) }  // stalls on TLS\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "tokio splits any stream into owned halves.",
+            "code": "let (reader, writer) = tokio::io::split(stream);"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Split into halves",
+            "gist": "A stream splits into an owned reader and an owned writer.",
+            "gains": [
+              "TCP, Unix and TLS work alike.",
+              "A half can outlive the group."
+            ],
+            "losses": [
+              "Two new types per stream kind.",
+              "One read lock per call."
+            ],
+            "proposed": {
+              "code": "{^reader, ^writer}: stream.split()\ntask.group relay {\n    inbound: task ^^reader { pump_in(^reader) }\n    outbound: task ^^writer { pump_out(^writer) }\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Share in a group",
+            "gist": "Two group children share one stream; writes take turns.",
+            "gains": [
+              "Already works for TCP on O0, O1 and O2.",
+              "No new types.",
+              "Matches Go's model."
+            ],
+            "losses": [
+              "Cannot leave the group.",
+              "Breaks if streams need write access."
+            ],
+            "proposed": {
+              "code": "task.group relay {\n    inbound: task { pump_in(stream) }\n    outbound: task { pump_out(stream) }\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Clone the handle",
+            "gist": "try_clone copies the socket handle into a second full stream.",
+            "gains": [
+              "Each clone goes anywhere."
+            ],
+            "losses": [
+              "TLS stays half duplex.",
+              "Any number of writers."
+            ],
+            "proposed": {
+              "code": "second: stream.try_clone()!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A gives every stream kind one full-duplex law, and each half can go to any task.",
+          "gains": [
+            "TLS gets full duplex too."
+          ],
+          "losses": [
+            {
+              "loss": "Two new types per stream kind.",
+              "mitigation": "They keep the stream's method names and implement Reader and Writer."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B fails if streams need write access."
+            },
+            {
+              "key": "C",
+              "reason": "C leaves TLS half duplex."
+            }
+          ],
+          "tradeoff": "Two small types per stream kind, for one law."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Each stream kind gains two half types.",
+          "attempts": [
+            "Return two streams of the same type. Rejected: each would carry both directions, so a second writer stays possible.",
+            "Use one generic half type per direction. Rejected: each stream kind reads through different runtime calls, so it saves names but not code."
+          ],
+          "resolution": "Mitigated: the halves reuse the stream's method names and the Reader and Writer traits."
+        },
+        {
+          "loss": "Each half call takes an uncontended read lock on the socket.",
+          "attempts": [
+            "Count the two halves privately in the runtime. Rejected: that is a third counted kind, which needs an amendment to D-NO-HIDDEN-COPY1=A′.",
+            "Require both halves to rejoin before closing. Rejected: a half that leaves on another task may never come back."
+          ],
+          "resolution": "Mitigated: Shared<T> is an existing counted handle, and its read lock is uncontended in the normal case."
+        },
+        {
+          "loss": "The TLS lock change touches the session's state machine.",
+          "attempts": [
+            "Leave TLS out of the split. Rejected: criterion 1 asks one law for TCP, Unix and TLS, and TLS is half duplex today.",
+            "Run a background task per TLS session. Rejected: that hides a task and its memory behind every connection."
+          ],
+          "resolution": "Mitigated: the engine already works one non-blocking step at a time, and a review plus key-update cases gate the change."
+        }
+      ],
+      "draftedBy": "ballots-0600-w2",
+      "reviewedBy": "ballots-0600-w2-reviewer-r3",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:21:38.804Z"
+    },
+    {
+      "id": "D-NET-IO-WRITER1",
+      "cardId": "c0v54mn1",
+      "group": "library",
+      "title": "Network streams implement Reader and Writer directly, with write access and the deadline block as their only time limit",
+      "situation": "Jet's generic byte code, such as a codec or a copy loop, takes any Reader or Writer. Network streams cannot be passed to it, because their read and write methods differ from the traits in three ways. They accept a time limit on each call, they take the stream without write access, and most fail with a network error instead of an I/O error. A trait implementation must match the trait exactly. This vote decides how streams join the traits. We recommend that streams implement them directly, which means every stream read and write needs write access and loses its per-call time limit.",
+      "gist": "Decide whether network streams implement Reader and Writer themselves, through a wrapper, or not at all.",
+      "lesson": "A trait works only when every implementation matches its methods exactly. Files already match Jet's Reader and Writer. Streams differ in their receiver, their per-call time limit and their error type. Making streams match costs a migration and changes how two tasks can share one connection. A wrapper avoids that migration but leaves two ways to move bytes on every socket.",
+      "explainer": "",
+      "story": "Ana writes a log shipper that compresses records into any Writer. Tests pass a file, and production passes a TCP stream. Today the stream is refused because its methods do not match the trait. Under A she passes ^stream with a #Deadline block around the call, and every stream variable she writes through becomes ^stream. Under B she wraps the stream once with net.io and passes the wrapper.",
+      "inWild": "Rust's TcpStream implements Read and Write, and Rust also implements both for &TcpStream so shared references can use them (https://doc.rust-lang.org/std/net/struct.TcpStream.html).\nGo's net.Conn implements io.Reader and io.Writer, with deadlines set on the connection (https://pkg.go.dev/net#Conn).",
+      "detail": "The traits. Compiler/Prelude/Traits.jet declares Reader as read_bytes(^self, limit) and read_into(^self, buffer, limit). Writer is write_bytes(^self, bytes) and flush(^self), with default write and write_line. All fail with IOError, and an impl must use the trait's exact receiver.\n\nTCPStream today. read, read_bytes, read_into, write, write_some and write_bytes take self, accept deadline: Duration?{None} and fail with NetError (Core/Net/Net.jet:98-128). shutdown, ready, peer_addr and local_addr also take self.\n\nUnixStream today. It has only read_bytes, read_into and write_bytes, each with a required deadline: Duration, failing with NetError (Net.jet:195-205). shutdown takes ^self. set_timeout (Net.jet:218) is a socket setter left over after D-DEADLINE-ONE1=A retired them. It has no read, write, write_some or flush.\n\nTLSStream today. read_bytes, read_into and write_bytes take self and a required deadline: Duration, and already fail with IOError (Core/Net/TLS.jet:126-155). ready, finish and close_write complete it. It has no read, write, write_some or flush.\n\nThe time limit. D-NETTASK1=A gave stream calls a named deadline: override. D-DEADLINE-ONE1=A made the #Deadline block the one way to bound waiting. On D-WAIT-WITHIN1 the owner wrote that #Deadline is the single timeout mechanism. Stream waits already honor an enclosing #Deadline block.\n\nOption A. TCPStream, UnixStream and TLSStream implement Reader and Writer. Their read and write methods take ^self, drop deadline: and fail with IOError. TCPStream's read, write and write_some change the same way, so one law holds on each stream. flush does nothing on TCP and Unix and flushes the engine's output on TLS.\n\nWhat A keeps. Connect, accept, listen and lookup keep NetError. ready and close_write keep their required wait limit, which D-DEADLINE-ONE1 kept for readiness. UnixStream.set_timeout is deleted. The differing shutdown receivers are left to card #6884 criterion 1. A amends D-NETTASK1=A for stream reads and writes.\n\nError mapping under A. Timeout becomes TimedOut. Closed, NotConnected and ConnectionReset become Closed. Canceled, InvalidInput, PermissionDenied and Unsupported keep their names. Protocol and TLS become Protocol, and every other kind becomes Other. IOContext keeps the address, the message and the OS code, so a reset stays visible through its OS code.\n\nThe write-access migration. Under A, every stream binding written through becomes ^name, every parameter that reads or writes becomes ^TCPStream or similar, and every call passes ^stream. At dev 462d6b0dc5e, 53 .jet files declare a stream-typed parameter on a fn line. 244 .jet files name a stream type or a connect call, and the edit lands among them.\n\nThe time-limit migration. 49 .jet files at dev 462d6b0dc5e have a line with both deadline: and a read or write call: Core 6, Examples 4, Jetpack 2, Tests 36, Tools 1. It also catches DTLS and UDP calls, which this vote does not change, so the stream subset is smaller. A and B both make this change, and C does not.\n\nThe link with full duplex. Under A, two group children can no longer share one stream, because writing needs ^self. Today they can share a TCP or Unix stream. TLS has no full duplex today, because a waiting TLS read holds the session lock. The companion D-NET-DUPLEX1 recommends split halves for all three kinds, but it is not yet ratified. A depends on it for duplex.\n\nOption B. net.io(^^stream) wraps an owned stream in a value that implements both traits and maps errors. Stream methods keep self receivers and NetError, so no ^ migration happens. Direct calls keep full NetError detail, and TCP and Unix sharing in a group keeps working. B also drops deadline: from direct calls, since that follows the owner's single-timeout comment, not the wrapper. A drafting probe confirmed such a wrapper type-checks today.\n\nThe cost of B. Every socket then has two ways to move bytes: direct calls with NetError, and the wrapper with IOError and ^self. Generic code needs the wrapper, which owns the stream, so trait-based duplex still needs halves.\n\nOption C. Nothing changes. Streams stay outside the traits and keep deadline:. Card #6884 criterion 15 is reworded by the owner, its two Reader and Writer rows in Tests/known-failing.tsv are deleted, and programs write their own wrapper.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Streams implement the traits directly",
+          "detail": "TCP, Unix and TLS stream reads and writes take ^self, drop deadline: and fail with IOError. A #Deadline block bounds them. Full duplex then needs the split halves from the companion vote.",
+          "technical": "TCPStream gains impl Reader and impl Writer. read, read_bytes, read_into, write, write_some and write_bytes take ^self, drop deadline: and return IOError with a mapped kind and IOContext. UnixStream does the same for read_bytes, read_into and write_bytes, gains flush, and loses set_timeout.\n\nTLSStream does the same for read_bytes, read_into and write_bytes and gains flush. Connect, accept, listen and lookup keep NetError, and ready and close_write keep their limit. Amends D-NETTASK1=A for stream reads and writes.",
+          "code": "^stream: net.tcp_connect(address)!\n#Deadline(5s) {\n    compress(^file, ^stream)!     // any Writer\n}"
+        },
+        {
+          "key": "B",
+          "name": "A wrapper implements the traits",
+          "detail": "net.io wraps an owned stream in a value that implements both traits. The stream keeps self receivers and its network error. Direct calls also drop deadline:.",
+          "technical": "net.io(^^stream) returns an owned value with impl Reader and impl Writer for TCP, Unix and TLS streams. It maps NetError to IOError with the same table as A. Direct stream calls keep self and NetError and drop deadline:. UnixStream.set_timeout is deleted. Amends D-NETTASK1=A for direct reads and writes.",
+          "code": "stream: net.tcp_connect(address)!\n^io: net.io(^^stream)\n#Deadline(5s) {\n    compress(^file, ^io)!\n}"
+        },
+        {
+          "key": "C",
+          "name": "Streams stay outside the traits",
+          "detail": "Streams keep their methods, their time limit and their error. Criterion 15 is reworded, and programs write their own wrapper.",
+          "technical": "No stream changes. The two known-failing rows for TCP and Unix Reader and Writer are deleted, and the owner rewords card #6884 criterion 15.",
+          "code": "stream: net.tcp_connect(address)!\nbytes: stream.read_bytes(4096, deadline: 5s)!\n// compress(^file, ^stream) stays refused"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "TcpStream implements Read and Write, and &TcpStream does too, so shared references can read and write (https://doc.rust-lang.org/std/net/struct.TcpStream.html).",
+          "code": "stream.set_write_timeout(Some(Duration::from_secs(5)))?;\nstd::io::copy(&mut file, &mut stream)?;"
+        },
+        {
+          "lang": "Go",
+          "note": "net.Conn implements io.Reader and io.Writer, with deadlines set on the connection (https://pkg.go.dev/net#Conn).",
+          "code": "conn.SetDeadline(time.Now().Add(5 * time.Second))\n_, err := io.Copy(conn, file)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A gives files and every stream one byte law, so generic code takes any of them with no wrapper. Each socket keeps one way to move bytes, and #Deadline stays the only time limit.",
+        "gains": [
+          "Generic byte code takes TCP, Unix and TLS streams.",
+          "Each socket has one read and write law.",
+          "#Deadline is the only time limit on stream waits."
+        ],
+        "losses": [
+          {
+            "loss": "Stream bindings, parameters and calls need write access.",
+            "mitigation": "Sema reports each spot with a fix that adds the mark, and a registered rewrite applies them."
+          },
+          {
+            "loss": "Two group children can no longer share one stream.",
+            "mitigation": "The companion vote's split halves give TCP, Unix and TLS full duplex; TLS has none today."
+          },
+          {
+            "loss": "Direct calls lose the network error's kind detail.",
+            "mitigation": "The I/O error keeps the address, the message and the OS code, so a reset stays visible."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B leaves two ways to move bytes on every socket, each with its own error and receiver, and generic duplex still needs halves."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps generic byte code away from every socket, and each program writes the same wrapper."
+          }
+        ],
+        "tradeoff": "One byte law for files and streams, paid for with a write-access migration and with duplex resting on split halves."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read card #6884 criteria 1, 14 and 15 and the Reader and Writer traits in Compiler/Prelude/Traits.jet. Read the TCPStream and UnixStream methods in Core/Net/Net.jet and TLSStream in Core/Net/TLS.jet. Read D-NETTASK1, D-DEADLINE-ONE1, D-WAIT-WITHIN1 and D-BYTE-TRAITS2, and the Reader and Writer rows in Tests/known-failing.tsv. Read the companion ballot D-NET-DUPLEX1.",
+      "surface": {
+        "gist": "Should network streams implement Reader and Writer directly, through a wrapper, or not at all?",
+        "lesson": "A trait works only when each type matches its methods exactly. Streams differ from Reader and Writer in their receiver, their per-call time limit and their error. Matching costs a write-access migration and changes how tasks share a connection. A wrapper avoids the migration but adds a second byte path.",
+        "trio": {
+          "current": {
+            "note": "A stream does not match the Writer trait.",
+            "code": "stream: net.tcp_connect(address)!\ncompress(^file, stream)!   // refused: not a Writer"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "net.Conn implements io.Writer, with deadlines on the connection.",
+            "code": "conn.SetDeadline(time.Now().Add(5 * time.Second))\n_, err := io.Copy(conn, file)"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Implement directly",
+            "gist": "Streams match the traits: write access, no per-call limit, I/O errors.",
+            "gains": [
+              "Generic code takes every stream.",
+              "One byte law per socket."
+            ],
+            "losses": [
+              "Write-access edits across stream code.",
+              "Duplex needs the split halves."
+            ],
+            "proposed": {
+              "code": "^stream: net.tcp_connect(address)!\n#Deadline(5s) {\n    compress(^file, ^stream)!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Wrap",
+            "gist": "A wrapper implements the traits; the stream keeps its methods.",
+            "gains": [
+              "No write-access migration.",
+              "TCP and Unix group sharing keeps working."
+            ],
+            "losses": [
+              "Two ways to move bytes per socket.",
+              "Generic duplex still needs halves."
+            ],
+            "proposed": {
+              "code": "^io: net.io(^^stream)\n#Deadline(5s) {\n    compress(^file, ^io)!\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Stay outside",
+            "gist": "Streams implement no byte traits; programs wrap them.",
+            "gains": [
+              "No change."
+            ],
+            "losses": [
+              "Generic byte code cannot take a socket."
+            ],
+            "proposed": {
+              "code": "// compress(^file, ^stream) stays refused"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A gives files and every stream one byte law, with one way to move bytes per socket.",
+          "gains": [
+            "Generic byte code takes any stream."
+          ],
+          "losses": [
+            {
+              "loss": "Streams need write access at every use.",
+              "mitigation": "Sema's fix adds the mark, and one rewrite applies them."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B leaves two byte paths per socket."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps sockets out of generic code."
+            }
+          ],
+          "tradeoff": "One byte law, for a write-access migration."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Stream bindings, parameters and calls need write access.",
+          "attempts": [
+            "Let an impl take a read receiver where the trait says ^self, as Rust implements Read for &TcpStream. Rejected: Jet has no reference types, and impls must match the trait's receiver exactly.",
+            "Make Reader and Writer take self. Rejected: buffered file readers and codecs change state on each read, so every one would need an inner lock."
+          ],
+          "resolution": "Mitigated: a weaker-receiver impl rule would change every trait and needs its own vote; here sema's fix and a registered rewrite add the marks."
+        },
+        {
+          "loss": "Two group children can no longer share one stream.",
+          "attempts": [
+            "Keep self receivers on direct calls. Rejected: that is option B, with two byte paths per socket.",
+            "Lock the stream inside every call. Rejected: write access is a compile-time rule, and a lock cannot lift it."
+          ],
+          "resolution": "Mitigated: D-NET-DUPLEX1's split halves give full duplex for all three stream kinds once ratified."
+        },
+        {
+          "loss": "Direct calls lose the network error's kind detail.",
+          "attempts": [
+            "Add a reset kind to IOError. Rejected: files never report it, so it widens every I/O match for one source.",
+            "Let the trait error be any error type. Rejected: generic callers could no longer match on the kind."
+          ],
+          "resolution": "Mitigated: IOContext keeps the address, the message and the OS code."
+        }
+      ],
+      "draftedBy": "ballots-0600-w2",
+      "reviewedBy": "ballots-0600-w2-reviewer-r2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:21:41.925Z"
+    },
+    {
+      "id": "D-STRING-SLICE-NOCOW1",
+      "cardId": "c000ls9h",
+      "group": "language",
+      "title": "A String slice borrows its source once Strings drop their shared count",
+      "situation": "Today a long slice of a String, such as a trimmed line or one field of a split, usually shares the original bytes through a shared count. The owner's no-hidden-copies rule removes that count from ordinary values, so a slice can no longer keep its source alive by itself. Each slice must then either borrow its source, copy its bytes, or become a separate view type. A and C change the earlier ruling that a String slice owns its bytes. B keeps it, but asks the owner to rule that a slice copy nobody writes is not hidden. This vote decides which one a slice does. We recommend that a slice borrow its source and stay a String, with a written copy wherever a program keeps it.",
+      "gist": "Decide whether a String slice borrows its source, copies its bytes when kept, or becomes a separate text view once the shared count goes.",
+      "lesson": "A borrowed slice costs nothing, but it cannot outlive its source. An owned slice lives on its own, but keeping a long one costs a copy. Jet already borrows split pieces and trimmed locals without copying. The question is what happens when a program keeps a slice: a written copy, a copy nobody writes, or a separate view type.",
+      "explainer": "",
+      "story": "Amara parses a large log line by line. She trims each line, splits it into fields and keeps only the request path of failed calls. Under A and B her loop copies only the paths she keeps. Under A she writes .copy() at the one line that keeps a path. Under B that copy happens with nothing written. Under C each field is a text view, and she converts the kept one to a String.",
+      "inWild": "Rust's `&str` is a borrowed slice that cannot outlive its source; `to_string()` makes an owned copy (https://doc.rust-lang.org/std/primitive.str.html).\nSwift's `Substring` is a separate UTF-8 text type that shares its source's storage, and Apple advises converting it to `String` for long-term storage (https://developer.apple.com/documentation/swift/substring).",
+      "detail": "The live rule. D-NO-HIDDEN-COPY1=A′ (ratified 2026-12-01) is the rule card #7061 criterion 11 implements. It superseded D-VERDICT-7061-1, which superseded the owner's verbatim words in D-VERDICT-7061-2. Every reuse is a move, a borrow or a written .copy(). Ordinary values carry no count, and only heap Int limbs and Shared<T> keep one.\n\nToday. A String slice up to 23 bytes is held in the value. A longer one shares its source's counted buffer when it is at least a quarter of that buffer; otherwise it already copies its bytes (spec.md String storage). The WP-6 handoff found that the shared range cannot stand without the count.\n\nWhat exists already. Binding trim, after or before to a local makes a zero-copy view when sema proves it cannot outlive its owner, and its type stays String. D-STR-VIEW-SPLIT1=A made split and rsplit yield borrowed pieces while the loop runs. A function that returns a View<T> without a from clause borrows the argument sema infers.\n\nThe ruling A amends, B keeps and C reverses. D-STR-VIEW-RETIRE1=A made every String result owning: it keeps its bytes alive on its own, by sharing or by copying. It rejected results that cannot outlive their source. Without the count, sharing is gone. A amends that ruling, B keeps it at the cost of copies nobody writes, and C reverses it.\n\nWhich methods are slices. A slice is any String method whose result bytes are a range of the receiver's bytes. In BuiltinMethods.jet these include, for example, trim, trim_start, trim_end, strip, lstrip, rstrip, trim_newlines, before, after, slice, byte_slice, remove_prefix, remove_suffix, removeprefix, removesuffix and match. Their pieces also count: split, rsplit, lines, splitlines, words, first_lines, last_lines and tsv_records give lists or iterators of slices. split_once, cut_last, partition and rpartition give tuples of slices.\n\nOption A. Every slice is a String that borrows its source. Writing to or dropping the source while a slice lives is refused. A slice reaching a field, a kept list, another task or a place past its source's scope needs a written .copy(). A returned slice borrows the argument sema infers, as an undeclared View return does, so no from clause comes back. This amends RETIRE1's owning meaning.\n\nA's edge cases. A list or tuple of slices is a loan on the same source and is bounded the same way. A list holding slices of several sources is bounded by all of them. Calling .copy() on such a list or tuple copies every piece into owned Strings. byte_slice can put U+FFFD at a cut scalar, so its result may own new bytes, but sema still treats it as a loan.\n\nA and the split mitigation. SPLIT1's ratified answer for changing a line while its pieces live was line.split(\",\").to_list(). Under A that list is still a loan on line, so it is not a hidden copy. To change line afterwards, a program writes line.split(\",\").to_list().copy(). This rewords SPLIT1's mitigation, not its outcome.\n\nOption B. Every slice method returns an owned String, a new value like replace or to_upper builds. Sema keeps today's invisible zero-copy for locals that do not escape and for split loop pieces. Only a slice that escapes, by being stored, returned or sent, copies its bytes. Up to 23 bytes fit in the value without a heap block.\n\nB and the owner's rule. D-NO-HIDDEN-COPY1's text governs reusing a value, as in b: a. Whether a slice method that builds an owned result counts as a hidden copy is the owner's call. RETIRE1=A already accepted that owned slices may copy or allocate. B is the reading closest to it.\n\nOption C. Slice methods return a UTF-8 text view, like Swift's Substring, here called TextView. It keeps the UTF-8 guarantee, counts scalars in len() and offers String's read methods. It borrows its source with an inferred source, and .to_string() makes an owned String. This brings back the second text type that RETIRE1=A removed.\n\nNot offered: a count kept on String buffers alone. That would reverse D-NO-HIDDEN-COPY1=A′ for the most common heap type, which needs its own amendment.\n\nSize. The WP-6 handoff counted 8,444 implicit copies in the Compiler's copy ledger. Under A, the stored slices among them need .copy(). Under B, the escaping slices among them copy unwritten. Core, Jetpack, Tools, Tests and Examples were not measured.",
+      "options": [
+        {
+          "key": "A",
+          "name": "A slice borrows its source and stays a String",
+          "detail": "Every slice is a loan on its source, checked by sema, and its type stays String. Keeping a slice longer than its source needs a written .copy(). This amends D-STR-VIEW-RETIRE1=A, which made slices owning.",
+          "technical": "Every String method whose result is a range of the receiver returns a loan, including the single-slice, list or iterator, and tuple methods listed above. Lists and tuples of slices are loans on the same source, and .copy() on them copies each piece.\n\nA returned slice uses the source inference that undeclared View returns use, with no from clause. A slice reaching an owning place needs .copy(), and the refusal carries a structured fix. E2309's text is reworded, because a String result can now borrow.",
+          "code": "^names: [String]{}\nloop line in text.lines() {\n    name: line.before(\":\")      // borrows text's bytes\n    print(name)\n    names.push(name.copy())     // keeping it needs a written copy\n}"
+        },
+        {
+          "key": "B",
+          "name": "A kept slice copies its bytes",
+          "detail": "Every slice is an owned String. Slices that stay local, and split loop pieces, remain zero-copy views. A slice that is stored, returned or sent copies its bytes with nothing written.",
+          "technical": "Sema keeps the local view rule and SPLIT1's borrowed loop pieces. A slice that escapes is materialized: up to 23 bytes inline, longer ones allocate and copy. No new loan is tracked across functions. The owner must rule that a slice method's owned result is not a hidden copy under D-NO-HIDDEN-COPY1.",
+          "code": "^names: [String]{}\nloop line in text.lines() {\n    name: line.before(\":\")      // a local view, no copy\n    print(name)\n    names.push(name)            // copies here, nothing written\n}"
+        },
+        {
+          "key": "C",
+          "name": "A slice is a separate text view",
+          "detail": "Slice methods return a UTF-8 text view tied to the source, like Swift's Substring. It reads like a String, and .to_string() makes an owned String.",
+          "technical": "Slice methods return TextView with an inferred source. TextView keeps UTF-8 validity, len() in scalars and String's read methods. .to_string() copies into a new String. APIs that take String must also take TextView, or callers convert. This reverses D-STR-VIEW-RETIRE1=A.",
+          "code": "^names: [String]{}\nloop line in text.lines() {\n    name: line.before(\":\")      // a TextView into text\n    print(name)\n    names.push(name.to_string())\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust's `&str` borrows its source, and keeping it needs an owned copy (https://doc.rust-lang.org/std/primitive.str.html).",
+          "code": "let name: &str = line.split(':').next().unwrap();\nnames.push(name.to_string());"
+        },
+        {
+          "lang": "Swift",
+          "note": "Swift uses a separate `Substring` text type and converts it to `String` to keep it (https://developer.apple.com/documentation/swift/substring).",
+          "code": "let name = line.split(separator: \":\")[0]  // Substring\nnames.append(String(name))"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A keeps one String type, keeps slices free across function calls, and makes every copy a program keeps a written one. That follows the owner's no-hidden-copies rule without asking for a new reading of it.",
+        "gains": [
+          "Every copy of slice bytes has a written site.",
+          "Helpers that return a slice stay zero-copy.",
+          "One String type, as the owner already chose."
+        ],
+        "losses": [
+          {
+            "loss": "Keeping a slice past its source needs a written copy.",
+            "mitigation": "The refusal's fix writes the copy, and a registered rewrite can apply it across the repository."
+          },
+          {
+            "loss": "A function that returns a slice ties its result to an argument.",
+            "mitigation": "Sema infers the source as it does for undeclared View returns, so nothing extra is written at the function."
+          },
+          {
+            "loss": "It amends the ruling that String slices own their bytes.",
+            "mitigation": "Only B avoids this, by copying kept slices with nothing written. A keeps RETIRE1's one-type and no-from-clause parts."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B copies every kept slice with nothing written, which rests on the owner ruling that a slice copy is not hidden. It also copies slices that helpers return."
+          },
+          {
+            "key": "C",
+            "reason": "C brings back a second text type that the owner removed, and every String API must take both types or convert."
+          }
+        ],
+        "tradeoff": "Slices stay free everywhere, and the price is a written copy wherever a program keeps one, plus new borrow errors."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read D-NO-HIDDEN-COPY1 and card #7061 criterion 11, then D-VERDICT-7061-1 and D-VERDICT-7061-2 for the chain. Read D-STR-VIEW-RETIRE1 and D-STR-VIEW-SPLIT1. Read the String storage and zero-copy string view sections of Docs/Spec/spec.md. Read the String rows of Compiler/JetFoundation/Source/Registry/BuiltinMethods.jet for the slice methods. Read Tests/Cases/DevPartsRoutine/ReturnedParameterViewMatchesAOTAndDefaultDev.fixture for an inferred View return.",
+      "surface": {
+        "gist": "What should a String slice be once Strings no longer share a counted buffer?",
+        "lesson": "A borrowed slice costs nothing but cannot outlive its source. An owned slice lives on its own, but keeping a long one costs a copy. The question is whether that copy is written, happens silently, or a separate view type shows the borrow.",
+        "trio": {
+          "current": {
+            "note": "Today a long slice usually shares its source's bytes through a count.",
+            "code": "name: line.before(\":\")   // shares line's buffer\nnames.push(name)         // keeps the buffer alive"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust borrows the slice and copies only what it keeps.",
+            "code": "let name: &str = line.split(':').next().unwrap();\nnames.push(name.to_string());"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Borrow, copy to keep",
+            "gist": "A slice is a loan on its source and stays a String.",
+            "gains": [
+              "Every kept copy is written.",
+              "Helpers that return slices stay free."
+            ],
+            "losses": [
+              "Kept slices need a written copy.",
+              "New borrow errors."
+            ],
+            "proposed": {
+              "code": "name: line.before(\":\")    // borrows line\nnames.push(name.copy())   // written copy to keep"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Copy when kept",
+            "gist": "Local slices stay free; a stored, returned or sent slice copies silently.",
+            "gains": [
+              "Slices can be stored and returned freely.",
+              "No new borrow errors."
+            ],
+            "losses": [
+              "Kept slices copy with nothing written.",
+              "Returned slices allocate."
+            ],
+            "proposed": {
+              "code": "name: line.before(\":\")    // local view\nnames.push(name)          // copies here"
+            }
+          },
+          {
+            "key": "C",
+            "name": "A text view type",
+            "gist": "A slice is a UTF-8 text view; a method makes a String.",
+            "gains": [
+              "The borrow shows in the type."
+            ],
+            "losses": [
+              "A second text type.",
+              "APIs must take both types."
+            ],
+            "proposed": {
+              "code": "name: line.before(\":\")    // a TextView\nnames.push(name.to_string())"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A keeps one String type and free slices, and every copy a program keeps is written.",
+          "gains": [
+            "Every kept copy has a written site."
+          ],
+          "losses": [
+            {
+              "loss": "Kept slices need a written copy.",
+              "mitigation": "The error's fix writes it, and a rewrite applies it everywhere."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B copies kept slices with nothing written."
+            },
+            {
+              "key": "C",
+              "reason": "C brings back a second text type."
+            }
+          ],
+          "tradeoff": "Free slices, paid for with a written copy where one is kept."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Keeping a slice past its source needs a written copy.",
+          "attempts": [
+            "Copy short slices silently and borrow long ones. Rejected: sema cannot know a length at compile time, so the check must be the same for both.",
+            "Let a kept slice extend its source's life. Rejected: that needs the shared count the owner removed."
+          ],
+          "resolution": "Mitigated: the refusal carries a structured fix, and the migration lands as one registered rewrite."
+        },
+        {
+          "loss": "A function that returns a slice ties its result to an argument.",
+          "attempts": [
+            "Make every returned slice an owned copy. Rejected: that is option B at every function boundary.",
+            "Ask authors to name the source. Rejected: the owner removed from clauses from text."
+          ],
+          "resolution": "Mitigated: sema infers the source as it already does for a View return without a from clause, so nothing is written."
+        },
+        {
+          "loss": "It amends the ruling that String slices own their bytes.",
+          "attempts": [
+            "Keep owning slices by sharing. Rejected: sharing needs the count that D-NO-HIDDEN-COPY1=A′ removed.",
+            "Keep owning slices by copying. Rejected: that is option B."
+          ],
+          "resolution": "Inherent to A: keeping RETIRE1's owning meaning without the count means option B's copies with nothing written. Only the owner can amend RETIRE1."
+        }
+      ],
+      "draftedBy": "ballots-0600-w2",
+      "reviewedBy": "ballots-0600-w2-reviewer-r3",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:21:49.247Z"
+    },
+    {
+      "id": "D-FILES-SET-MTIME1",
+      "cardId": "c0iiv9ft",
+      "group": "CoreLib",
+      "title": "Set a file's modified time with files.set_modified, and delete the unsafe sys.utime",
+      "situation": "Programs and tests sometimes need to set when a file was last changed, for example to make an old lock look stale. Today the only way is a low-level system call that must sit inside an unsafe block. It takes whole seconds and always overwrites the last-read time too, while the safe file library can only read file times. The recommendation adds two safe calls, one for a path and one for an open file, that set only the modified time at full precision, and deletes the unsafe call.",
+      "gist": "Add files.set_modified(path, at) and a matching file-handle method, and delete the unsafe sys.utime call.",
+      "lesson": "A file has a modified time and a last-read time. Tools that age or pin files change the modified time. Changing the last-read time as a side effect hides real reads from backup and cleanup tools.",
+      "explainer": "",
+      "story": "Priya writes a test that a stale lock gets cleaned up. Today she wraps one line in an unsafe block and passes the same number twice, because the call sets both times. With the new call she passes one date and needs no unsafe block.",
+      "inWild": "Rust added File::set_modified and File::set_times in Rust 1.75 (https://doc.rust-lang.org/std/fs/struct.File.html#method.set_modified). Rust 1.99 added path-based std::fs::set_times and set_times_nofollow (https://doc.rust-lang.org/std/fs/fn.set_times.html). Go has os.Chtimes(name, atime, mtime), where a zero time leaves that time unchanged (https://pkg.go.dev/os#Chtimes). Python has os.utime(path, times=None, ns=...) (https://docs.python.org/3/library/os.html#os.utime). POSIX utimensat takes UTIME_OMIT to leave one time unchanged (https://pubs.opengroup.org/onlinepubs/9799919799/functions/futimens.html).",
+      "detail": "Card #3593 c18 requires that core.files can set a file modification time. This ballot settles the API.\n\nToday `core.sys.utime(path, atime: Int, mtime: Int) -[FS, Env]> IOError!` is an `#Unsafe` function at Core/Sys/Sys.jet:1512-1518. Its runtime leaf `jet_sys_utime_raw` (Compiler/JetRuntime/Source/RouteSys.jet:606-630) calls utimensat with whole seconds. It writes 0 ns and sets both times. `files.touch` (Core/Files/Files.jet:2810-2818) only fsyncs an existing file. `Stat.modified` is a `DateTime` from core.time.\n\nEvery in-repo caller of sys.utime is a test, example or fixture. They are Jetpack/Store/Tests/Seal.jet:31-35 (used at :79, :83, :110, :159, :186), Jetpack/Store/Tests/ClosureGraph.jet:66 and Jetpack/Publication/Tests/Index.jet:347. The others are Examples/Systems/Process/SystemProjection.jet:22, the Core/Sys/Sys.jet test at :2455-2456 and Tests/Conformance/Corpus/Core/Sys/utime.jet. No Jetpack source file sets a file time.\n\nOptions A and B both delete sys.utime under the greenfield one-mechanism rule. Option C keeps it.",
+      "options": [
+        {
+          "key": "A",
+          "name": "files.set_modified only",
+          "detail": "Add `files.set_modified(path, at)` and `FileWriter.set_modified(at)`. Each sets the modified time to a `DateTime` at nanosecond precision and leaves the last-read time unchanged. A final symbolic link is followed, as `files.set_mode` follows it. Delete `core.sys.utime` and move every caller to the new call.",
+          "technical": "Signatures: `set_modified: fn(path: Path | String, at: DateTime) -[FS.Write]> IOError!` beside `set_mode` (Core/Files/Files.jet:1510). `FileWriter.set_modified: fn(self, at: DateTime) -[FS.Write]> IOError!` sits beside `FileWriter.set_mode` (:630). The `ReadOnlyHandle` marker list (:506) gains `set_modified`, so a read-only handle refuses it as it refuses `set_mode`. Compiler/Prelude/Core.rows:147-148 export `set_modified`.\n\nLinux uses utimensat(AT_FDCWD, path, {UTIME_OMIT, mtime}, 0) and futimens(fd, {UTIME_OMIT, mtime}). Windows will use SetFileTime with a NULL last-access pointer. FILETIME counts 100 ns, so finer digits truncate toward the earlier time. A `DateTime` outside the Int nanosecond range reports `IOError.InvalidInput`.\n\nCutover deletes: `utime` in Core/Sys/Sys.jet and its test (:2455-2456); `jet_sys_utime_raw` (RouteSys.jet:606-630); Compiler/JetRuntime/Source/Public/Sys.jet:223. It also deletes the rows RuntimeCExports.jet:2927, RuntimeInterface.jet:472 and Compiler/JetIR/Source/RuntimeRoutes.jet:859.\n\nCutover also removes `utime` from Compiler/Prelude/Core.rows:234-235, Tools/Agent/CoreSurfaceLedger.jet:745, Tools/Agent/UnsafeRatchet.jet:69 and Compiler/JetDevServer/Source/Canvas/QueryActions.jet:669. It deletes Tests/Conformance/Corpus/Core/Sys/utime.jet. Tools/Agent/LibcCensus.jet:228-229 points at core.files.set_modified instead.\n\nRegenerate Docs/Spec/safety.md with `jet Tools/Agent/UnsafeRatchet.jet --update`; the six utime rows leave each ledger table. The JSON rows are :7464, :7979, :8056, :8063, :8070 and :11381. The table rows are :13564, :13638, :13649, :13650, :13651 and :14124. Both Sys.jet rows already say line 1510, not 1512, so that ledger is stale today.\n\nThe four remaining callers (the Seal.jet helper at :31-35, ClosureGraph.jet:66, Publication/Tests/Index.jet:347 and SystemProjection.jet:22) move to the new call. The Seal.jet:1 comment about whole seconds goes.\n\nProof: cases `Files/set_mtime` on O0, O1 and O2 cover path and handle forms, a nanosecond round trip through `files.stat`, an unchanged last-read time, and NotFound for a missing file. They run on the Linux runtime only. The runtime is the Linux pack (Compiler/JetRuntime/Source/FilesPathOps.jet:678-679), so no case can prove the Windows SetFileTime mapping until a Windows runner exists.",
+          "code": "use {\n    files: core.files\n    time: core.time\n}\n\nage_lock: fn(lock: String) -[FS]> IOError! {\n    files.set_modified(lock, time.from_unix_seconds(1))!\n}"
+        },
+        {
+          "key": "B",
+          "name": "files.set_times with a required modified time",
+          "detail": "Add `files.set_times(path, modified:, accessed:)` and `FileWriter.set_times`. The modified time is required, and the last-read time is optional and stays unchanged when omitted. This is A plus one optional argument, in the spirit of Rust 1.99 std::fs::set_times. It covers tools that restore both times, such as archive extractors, with one call. Delete `core.sys.utime` as in A.",
+          "technical": "Signatures: `set_times: fn(path: Path | String, modified: DateTime, accessed: DateTime?{None}) -[FS.Write]> IOError!` and `FileWriter.set_times: fn(self, modified: DateTime, accessed: DateTime?{None}) -[FS.Write]> IOError!`. Every call changes the modified time, so no call is a no-op.\n\nAn omitted last-read time maps to UTIME_OMIT on Linux or a NULL last-access FILETIME pointer on Windows. The cutover list and proof are the same as A, plus a case that sets both times.\n\nGrowth: if a caller ever needs the last-read time, B already has it in the same call. A would then add a second setter beside set_modified. Today Jetpack archive code writes tar entries with fixed time 0 (Jetpack/Image/Source/OCI/Tar.jet:2) and never restores times on disk, so no in-repo caller passes `accessed`.",
+          "code": "use {\n    files: core.files\n    time: core.time\n}\n\nage_lock: fn(lock: String) -[FS]> IOError! {\n    files.set_times(lock, modified: time.from_unix_seconds(1))!\n}"
+        },
+        {
+          "key": "C",
+          "name": "Keep the unsafe sys.utime",
+          "detail": "Add nothing to core.files. Callers keep `sys.utime` inside an unsafe block, with whole seconds, and it keeps setting the last-read time. Card c18 would need rewording, because core.files still cannot set the time.",
+          "technical": "No code change. Card c18 names core.files, so this outcome needs replacement text. The text is: \"core.sys.utime is the one way to set file times; core.files does not set them.\" The `#Unsafe` sites stay in the six callers listed in detail.",
+          "code": "use sys: core.sys\n\nage_lock: fn(lock: String) -[FS, Env]> IOError! {\n    #Unsafe(\"the test owns the lock file it ages\") {\n        sys.utime(lock, 1, 1)!\n    }\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "File::set_modified sets one time on an open file; set_times takes a FileTimes builder for both (https://doc.rust-lang.org/std/fs/struct.File.html#method.set_times).",
+          "code": "use std::fs::File;\nuse std::time::{Duration, UNIX_EPOCH};\nlet f = File::options().write(true).open(\"stale.lock\")?;\nf.set_modified(UNIX_EPOCH + Duration::from_secs(1))?;"
+        },
+        {
+          "lang": "Go",
+          "note": "os.Chtimes always takes both times; a zero time.Time leaves that time unchanged (https://pkg.go.dev/os#Chtimes).",
+          "code": "err := os.Chtimes(\"stale.lock\", time.Time{}, time.Unix(1, 0))"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A gives the one operation every in-repo caller performs, safely and at full precision, with the same DateTime type that stat reads. It deletes the unsafe wrapper, so one mechanism remains. B is close: it is A plus an optional last-read time that no caller passes.",
+        "gains": [
+          "Four callers lose their unsafe blocks and the whole-second workaround.",
+          "Reading and writing a modified time use the same DateTime type.",
+          "Setting the modified time no longer overwrites the last-read time."
+        ],
+        "losses": [
+          {
+            "loss": "No safe way to set the last-read time.",
+            "mitigation": "No in-repo caller sets it; Jetpack archive code writes fixed time 0 and never restores times on disk."
+          },
+          {
+            "loss": "If a last-read setter is ever needed, A ends with two setters where B has one call.",
+            "mitigation": "That is A’s real one-mechanism cost, paid only if a caller appears; until then A has one name with one meaning."
+          },
+          {
+            "loss": "No way to set the time of a symbolic link itself.",
+            "mitigation": "No in-repo caller needs it; Jetpack source never sets file times. A `links:` parameter can be added later by ballot."
+          },
+          {
+            "loss": "The Windows mapping cannot be proved yet.",
+            "mitigation": "The runtime is the Linux pack today; the Windows row waits for a Windows runner, as every Windows file call does."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B is A plus an optional last-read time that no caller passes today. It ships a path with no caller, under a name about both times when every call sets one."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a common test operation unsafe, second-precision and side-effecting, and leaves core.files unable to do it."
+          }
+        ],
+        "tradeoff": "Callers get one safe, precise setter for the time they change, and give up a last-read setter nobody uses yet."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read card #3593 c18. On the dev worktree at 462d6b0dc5e, read `utime` at Core/Sys/Sys.jet:1512-1518 and `jet_sys_utime_raw` at Compiler/JetRuntime/Source/RouteSys.jet:606-630. Read `set_mode` (Core/Files/Files.jet:1510), `FileWriter.set_mode` (:630), the `ReadOnlyHandle` list (:506), `touch` (:2810-2818) and the `Stat` struct (:294-310).\n\nRun `git grep -nw utime -- Core Jetpack Examples Tests Tools Compiler Docs` and confirm the caller and cutover lists in option A. The Docs hits outside safety.md are Python and Ruby surface lists and a CPU-time note, which stay. Tools/Perf/CoreStrace/run.jet:101 is a syscall-name list and stays.\n\nPanes A and B compile on jet a0.0.46-dev with a local `files` module stub for the new call. The probes are $JET_SCRATCH_ROOT/tmp/orch/ballots-0600-w3-polish/probe/mtime_a.jet and mtime_b.jet. Pane C compiles and runs against core.sys (mtime_c.jet).",
+      "surface": {
+        "gist": "How should a program set when a file was last modified?",
+        "lesson": "A file has a modified time and a last-read time. Tools that age files change the modified time only. Today the only setter is unsafe and changes both.",
+        "trio": {
+          "current": {
+            "note": "Today a test ages a lock file through an unsafe system call, in whole seconds.",
+            "code": "#Unsafe(\"the test owns the lock file it ages\") {\n    sys.utime(lock, 1, 1)!\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust sets the modified time on an open file.",
+            "code": "let f = File::options().write(true).open(\"stale.lock\")?;\nf.set_modified(UNIX_EPOCH + Duration::from_secs(1))?;"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "set_modified only",
+            "gist": "One safe call sets the modified time.",
+            "gains": [
+              "No unsafe block, full precision.",
+              "The last-read time stays as it was."
+            ],
+            "losses": [
+              "No setter for the last-read time."
+            ],
+            "proposed": {
+              "code": "files.set_modified(lock, time.from_unix_seconds(1))!"
+            }
+          },
+          {
+            "key": "B",
+            "name": "set_times with a required time",
+            "gist": "One safe call sets the modified time, and optionally the last-read time.",
+            "gains": [
+              "Covers tools that restore both times.",
+              "One call, never a second setter later."
+            ],
+            "losses": [
+              "No current caller passes the last-read time."
+            ],
+            "proposed": {
+              "code": "files.set_times(lock, modified: time.from_unix_seconds(1))!"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep the unsafe call",
+            "gist": "Nothing new; keep the system call wrapper.",
+            "gains": [
+              "No new public name."
+            ],
+            "losses": [
+              "Stays unsafe and whole-second.",
+              "Still overwrites the last-read time."
+            ],
+            "proposed": {
+              "code": "#Unsafe(\"the test owns the lock file it ages\") {\n    sys.utime(lock, 1, 1)!\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A covers what every current caller does, safely and precisely, and removes the unsafe wrapper.",
+          "gains": [
+            "Callers lose their unsafe blocks.",
+            "Read and write use the same date type."
+          ],
+          "losses": [
+            {
+              "loss": "No setter for the last-read time.",
+              "mitigation": "No caller sets it today; a later vote can add one."
+            },
+            {
+              "loss": "A later last-read setter would make two setters.",
+              "mitigation": "Paid only if a caller ever needs the last-read time."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B adds a last-read time that nobody sets."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps a common test step unsafe."
+            }
+          ],
+          "tradeoff": "One safe setter now; a last-read setter only when someone needs it."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "No safe way to set the last-read time.",
+          "attempts": [
+            "Searched every Jet source for sys.utime callers: all six pass the same value for both times, so none needs a distinct last-read time.",
+            "Checked Jetpack archive code: it writes fixed time 0 into tar entries and never restores times on disk."
+          ],
+          "resolution": "Accepted: no caller needs it. If one appears, A ends with two setters where B would have one call; that is A’s one-mechanism cost."
+        },
+        {
+          "loss": "No way to set the time of a symbolic link itself.",
+          "attempts": [
+            "Searched Jetpack source for mtime writes: none, so the store does not normalize link times.",
+            "Considered following POSIX AT_SYMLINK_NOFOLLOW by default; that would differ from files.set_mode, which follows the final link."
+          ],
+          "resolution": "Accepted: following the final link matches files.set_mode. A `links:` parameter can be added later by ballot."
+        },
+        {
+          "loss": "The Windows mapping cannot be proved yet.",
+          "attempts": [
+            "Searched Compiler/JetRuntime for a Windows file runtime: FilesPathOps.jet:678-679 says it is the Linux pack.",
+            "Considered a Linux test that simulates FILETIME truncation; it would prove the arithmetic, not the SetFileTime call."
+          ],
+          "resolution": "Accepted: the Linux cases prove A on every native tier, and the Windows row waits for a Windows runner."
+        }
+      ],
+      "draftedBy": "ballots-0600-w3",
+      "reviewedBy": "ballots-0600-w3-reviewer-r2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:44:18.330Z"
+    },
+    {
+      "id": "D-DIR-LOCK1",
+      "cardId": "c0iiv9ft",
+      "group": "CoreLib",
+      "title": "Keep the directory lock, reshaped to match files.lock and files.try_lock",
+      "situation": "An open directory handle has a lock method that no decision approved. It fails at once when another program holds the lock, and reports that as an ordinary error. Its one caller, the compiler store, retries itself and treats any such error as a busy lock. The recommendation keeps the lock on the folder itself, with the approved file lock shapes for waiting or trying once, and deletes its separate lock type.",
+      "gist": "Keep Directory.lock, reshaped as lock(timeout:) and try_lock() returning the approved FileLock, and delete AdvisoryLock.",
+      "lesson": "A lock that fails at once forces every caller to write its own retry loop. The approved file lock already waits with a time limit, and its try form returns nothing only when someone else holds the lock.",
+      "explainer": "",
+      "story": "Omar runs two code fixes on one folder at the same time. The second one should wait briefly and then report a busy folder. Today a read error on the folder also reads as busy, so he waits ten seconds for the wrong message.",
+      "inWild": "Rust 1.89 added File::lock, which blocks, and File::try_lock, which reports contention as a distinct WouldBlock error (https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock).\nThe Go toolchain locks a separate file by path in its lockedfile package (https://pkg.go.dev/cmd/go/internal/lockedfile).\nLinux flock(2) locks whatever open descriptor it is given, a directory included (https://man7.org/linux/man-pages/man2/flock.2.html).\nWindows LockFileEx takes a file handle opened for reading or writing; its page says nothing about directories (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex).",
+      "detail": "Card #3593 c19 says `Directory.lock()` is ratified or removed by this ballot. The card cites Core/Files/Files.jet:644; on the dev worktree the method is at :863.\n\nToday `lock: fn(self) -[FS.Read, FS.Write]> AdvisoryLock IOError!` (:860-872) opens a fresh descriptor for the held directory with `rt.open_directory(self.handle, \".\")`. It calls flock with LOCK_EX and LOCK_NB. Contention returns an error, and `AdvisoryLock` (:487-495) is a separate owner type.\n\nThe ratified file lock is `files.lock(path, timeout: Duration?{None}) -[FS, Env]> FileLock IOError!` at :2592. `files.try_lock(path) -[FS, Env]> FileLock? IOError!` (:2614) returns None only for contention. `lock_open` (:2701) refuses any target that is not a regular file (:2707-2708). `lock_current` (:2713) revalidates `regular && !reparse` after each claim (:2725). `FileLock.pass_to` (:453) hands the held descriptor to a child.\n\nThe only caller is Compiler/JetCLI/Source/CLI/RootedStore.jet. Its `lock` (:181-199) retries every 5 ms up to 2000 times. Its `transaction_lock` (:359-361) reports any failure as \"another codemod holds\". `jet_cli_rooted_contended` (:440-444) treats every `IOError.Other` as contention. No Jetpack or Core file calls Directory.lock.\n\nIn-repo precedent for a lock file: Jetpack moved its own root lock off directory locking. Jetpack/Foundation/Source/ProjectLock.jet:1-11 says the managed root’s dedicated regular lock file is the one kernel domain. It names `.jetpack.lock` (:19), holds it as a `FileLock` and revalidates its Foundation authority (:35-48). Compiler/JetCLI/Source/CLI/RustForeign.jet:726 also locks `.jet-publication-lock` with `files.lock`.\n\nTwo ratified decisions name `AdvisoryLock`. D-CORE-PRIVATE-SEAM1=A (card #4896) has a seam-3 pane `pass_lock(spec: ProcessSpec, lock: AdvisoryLock, at: Int)`, and a #4896 log says RuntimeLock must own an AdvisoryLock from Directory.lock. That `pass_lock` is not built, and RuntimeLock already owns a `FileLock`. Under A and B, seam 3’s `pass_lock` takes `FileLock`, whose `pass_to` already exists. D-MAP-WRITE1=D lists `AdvisoryLock` among writer-coordination tools; under A and B that role is `FileLock`.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep it, shaped like the file lock",
+          "detail": "`Directory.lock(timeout:)` waits for the lock, up to an optional limit, and reports `TimedOut`. `Directory.try_lock()` returns None only when another owner holds it. Both return the approved `FileLock`, and `AdvisoryLock` is deleted. The lock is on the held directory itself, so no path is looked up again and no name is reserved.",
+          "technical": "Signatures: `lock: fn(self, timeout: Duration?{None}) -[FS, Env]> FileLock IOError!` and `try_lock: fn(self) -[FS, Env]> FileLock? IOError!` on `Directory`. They keep today’s fresh descriptor for the held directory and wait the way `files.lock` waits, with LOCK_NB for try_lock. Contention maps through the same `lock_contended` rule as `files.try_lock` (:2622, :2647).\n\nEffects: `-[FS, Env]>` because errors map through `lock_errno` (:2655), which reads the error text through `sys_rt.errno_text` (:2659). That runtime call is `-[Env]>` (Compiler/JetRuntime/Source/Public/Sys.jet:226); `lock_open` and `lock_current` carry the same row (:2701, :2713).\n\nFileLock gains a second kind: its `path` may name a directory. Directory locks never pass through `lock_open` or `lock_current`, so the regular-file refusal and revalidation stay true for path locks only. `pass_to` (:453) and CacheLease (Jetpack/Store/Source/Reuse/CacheLease.jet:389) use only the descriptor and keep working. Code reading `FileLock.path` must not assume a regular file.\n\nWindows: LockFileEx is documented only for file handles, so A may have no Windows mapping at all. Until a Windows runner proves one, the call reports `IOError.Unsupported` there, and the store would need B’s shape on Windows.\n\nCutover: delete `AdvisoryLock` (:487-495) and its export at Compiler/Prelude/Core.rows:147. RootedStore.jet `lock` becomes one `lock(timeout:)` call returning `FileLock`, and `transaction_lock` uses `try_lock`. Delete `jet_cli_rooted_contended` (:440-444) and `JET_CLI_ROOTED_LOCK_ATTEMPTS` (:15). The twelve `RootedStore.lock` callers keep their code: Bindings.jet:113, BudgetStore.jet:78, CHeaderBind.jet:386, DevCapture.jet:122 and ProveReport.jet:1916. RecordIndex.jet:341, :361, :382, :393 and ReplHistory.jet:105, :182, :222 complete the list.\n\nThe `transaction_lock` callers (Codemod.jet:1775, :1883, :1947, :2037; SourceTransaction.jet:302, :434, :476) bind a `FileLock` instead. Every caller that spells an effect row already carries `Env`.\n\nTests: in Tests/Cases/CoreFilesFoundations/CoreFilesGoldenDescriptorTransactions.fixture/files_descriptor_transactions.jet:91-105, four of the seven `lock()` calls stay as they are. The three contention asserts (:92, :95, :97) become `try_lock()! == None`, since a waiting `lock()` would hang. Rename Tests/Cases/ResourceClose/advisory_lock_closes_through_a_moved_value_on_every_tier.case and its fixture to a directory-lock name and return `FileLock` (main.jet:3-5). Drop `AdvisoryLock.close` from Tools/Agent/core-coverage-ratchet.json:1066 and reword the Compiler/JetRuntime/Source/Public/Files.jet:161 comment.\n\nProof for c19: `git grep -n -E \"^\\s+(try_)?lock: fn\\(self\" -- Core/Files/Files.jet` matches exactly the two new `Directory` lines. The card’s literal grep `lock: fn(self)` matches only the `try_lock: fn(self)` line.",
+          "code": "use files: core.files\n\nhold: fn(store: files.Directory) -[FS, Env]> files.FileLock IOError! {\n    store.lock(timeout: Val(10s))!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Remove it; lock a file through the held directory",
+          "detail": "Delete the directory lock and `AdvisoryLock`. Add `Directory.lock(name, timeout:)` and `Directory.try_lock(name)`, which lock a regular file opened through the held directory, so no path is looked up again. They mirror `files.lock(path)` the way `Directory.open` mirrors `files.open`. `FileLock` stays a regular-file lock, and Jetpack’s root lock already works this way.",
+          "technical": "Signatures: `lock: fn(self, name: String, timeout: Duration?{None}) -[FS, Env]> FileLock IOError!` and `try_lock: fn(self, name: String) -[FS, Env]> FileLock? IOError!` on `Directory`. The runtime opens `name` relative to the held handle with O_NOFOLLOW, creating it owner-only. It refuses a non-regular entry as `lock_open` does, and after each claim revalidates through the handle that the entry still names the locked inode.\n\nEffects are `-[FS, Env]>` for the same `lock_errno` reason as A. Windows uses the mapping `files.lock` already defines (`lock_contended` code 33); no Windows runtime exists yet to prove it.\n\nCutover: delete `Directory.lock` (:860-872), `AdvisoryLock` (:487-495) and its Core.rows:147 export. RootedStore.jet calls `self.handle.lock(\".lock\", timeout:)` and `try_lock(\".lock\")`, and deletes its retry loop, `jet_cli_rooted_contended` and `JET_CLI_ROOTED_LOCK_ATTEMPTS`. The test, ratchet, comment and caller rows are the same as A, and the contention asserts become `try_lock(\".lock\")! == None`.\n\nCosts: every locked directory reserves the `.lock` name. RootedStore’s `list` (:160-174) must skip it, and `jet_cli_rooted_validate_name` (:447-451) must refuse it as a store part. The new handle-relative lock call needs its own replacement check, while A locks the inode the store already holds. The lock file stays on disk; the kernel still releases the lock, so it is never stale.\n\nProof for c19: `git grep -n -E \"^\\s+(try_)?lock: fn\\(self\" -- Core/Files/Files.jet` matches the two new name-taking lines. The card’s literal grep `lock: fn(self)` matches nothing, because both methods take `name`.",
+          "code": "use files: core.files\n\nhold: fn(store: files.Directory) -[FS, Env]> files.FileLock IOError! {\n    store.lock(\".lock\", timeout: Val(10s))!\n}"
+        },
+        {
+          "key": "C",
+          "name": "Ratify today's method as it is",
+          "detail": "Keep `Directory.lock()` unchanged: it fails at once on contention and returns `AdvisoryLock`. No code changes, but callers cannot tell contention from other failures, and Core keeps two lock owner types.",
+          "technical": "No change to Core. RootedStore keeps its retry loop and its rule that every `IOError.Other` means contention (:440-444). That rule misreads any other failure that Core maps to `Other` as a busy lock. `AdvisoryLock` stays, so the seam-3 pane keeps its type.\n\nProof for c19: the card’s literal grep `lock: fn(self)` and `git grep -n -E \"^\\s+(try_)?lock: fn\\(self\" -- Core/Files/Files.jet` both match only today’s line :863.",
+          "code": "use files: core.files\n\nhold: fn(store: files.Directory) -[FS]> files.AdvisoryLock IOError! {\n    store.lock()!\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "File::try_lock returns Err(TryLockError::WouldBlock) for contention, distinct from other errors (https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock).",
+          "code": "match file.try_lock() {\n    Ok(()) => { /* held */ }\n    Err(TryLockError::WouldBlock) => { /* busy */ }\n    Err(TryLockError::Error(e)) => return Err(e),\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A gives the directory lock the approved wait and try shapes and one owner type. It locks the very folder the store holds, so it needs no reserved name and no new revalidation, and it fixes the misread failures.",
+        "gains": [
+          "Real failures stop looking like a busy lock.",
+          "The rooted store drops its hand-written retry loop.",
+          "Core keeps one lock owner type, FileLock."
+        ],
+        "losses": [
+          {
+            "loss": "Windows may have no directory-lock mapping at all, because LockFileEx is documented only for file handles.",
+            "mitigation": "Until a Windows runner proves one, the call reports Unsupported there and the store would need B’s lock-file shape on Windows. Today’s method has no Windows path either."
+          },
+          {
+            "loss": "FileLock gains a second kind whose path names a directory, breaking its regular-file-only rule.",
+            "mitigation": "Directory locks skip lock_open and lock_current, and pass_to and CacheLease use only the descriptor, so they keep working."
+          },
+          {
+            "loss": "Two receivers carry lock methods: a path and a held directory.",
+            "mitigation": "Both have the same names, waits, results and contention rule, so learning one teaches the other."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B is close: it keeps FileLock regular-only and reuses the file lock’s Windows rule. But it reserves a lock-file name in every locked folder, which the store must hide and refuse, and it needs a new revalidating lock-by-name call."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps contention indistinguishable from real failures and keeps a second lock owner type."
+          }
+        ],
+        "tradeoff": "One lock shape on two receivers and a folder kind inside FileLock, in exchange for locking the held folder itself with no reserved name."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read card #3593 c19. On the dev worktree at 462d6b0dc5e, read `Directory.lock` and `AdvisoryLock` (Core/Files/Files.jet:860-872, :487-495), `FileLock` (:446-457), and `files.lock` and `files.try_lock` (:2592, :2614). Read `lock_errno`, `lock_open` and `lock_current` (:2655-2725). Read Compiler/JetCLI/Source/CLI/RootedStore.jet:15, :160-199, :359-361 and :440-451.\n\nRun `git grep -n -E \"Directory\\.lock|\\.lock\\(\\)|AdvisoryLock\" -- .` and confirm the cutover rows in option A. The other hits are `compiler.lock()`, `tasks.lock()`, a Realtime gate, Rust mutex text and Tower records, all unrelated.\n\nRun `git grep -n -E \"^\\s+(try_)?lock: fn\\(self\" -- Core/Files/Files.jet`; today it matches only :863. Read Jetpack/Foundation/Source/ProjectLock.jet:1-48 and the D-CORE-PRIVATE-SEAM1 seam-3 pane.\n\nPane C compiles and runs against core.files on jet a0.0.46-dev. Panes A and B compile and run over a local stub struct standing in for files.Directory, a closed Core type. The probes are $JET_SCRATCH_ROOT/tmp/orch/ballots-0600-w3-polish/probe/dirlock_ab.jet and dirlock_c.jet.",
+      "surface": {
+        "gist": "Should the unapproved directory lock stay, reshaped like the file lock, or go?",
+        "lesson": "A lock that fails at once makes callers write retry loops. The approved file lock waits with a limit, and its try form returns nothing only when busy.",
+        "trio": {
+          "current": {
+            "note": "Today the store retries itself and treats any failure as busy (abridged).",
+            "code": "held: self.handle.lock() !! {\n    if !jet_cli_rooted_contended(err) { return Err(jet_cli_read_error(\"could not lock {what}: …\")) }\n    cli_time.sleep(5ms)\n    skip\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust's try_lock reports a busy lock apart from real errors.",
+            "code": "match file.try_lock() {\n    Err(TryLockError::WouldBlock) => { /* busy */ }\n    _ => {}\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Keep, like the file lock",
+            "gist": "Wait with a limit, or try once.",
+            "gains": [
+              "No retry loop; real errors stay errors.",
+              "One lock owner type."
+            ],
+            "losses": [
+              "Windows may have no mapping at all.",
+              "File locks may now name a folder."
+            ],
+            "proposed": {
+              "code": "held: store.lock(timeout: Val(10s))!"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Remove; lock a file in the folder",
+            "gist": "Lock a regular file opened through the held folder.",
+            "gains": [
+              "File locks stay for regular files only.",
+              "Uses the file lock’s existing Windows rule."
+            ],
+            "losses": [
+              "Every locked folder reserves a lock-file name.",
+              "Needs a new lock-by-name call that rechecks the file."
+            ],
+            "proposed": {
+              "code": "held: store.lock(\".lock\", timeout: Val(10s))!"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep as it is",
+            "gist": "Approve today's fail-at-once lock.",
+            "gains": [
+              "No code changes."
+            ],
+            "losses": [
+              "Busy and broken still look the same.",
+              "Two lock owner types."
+            ],
+            "proposed": {
+              "code": "held: store.lock()!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A matches the approved file lock, locks the held folder itself with no reserved name, and stops real failures from reading as busy.",
+          "gains": [
+            "The store loses its retry loop."
+          ],
+          "losses": [
+            {
+              "loss": "Windows may have no folder-lock mapping at all.",
+              "mitigation": "It reports Unsupported there; a Windows runner decides, and the lock-file shape stays available."
+            },
+            {
+              "loss": "File locks may now name a folder.",
+              "mitigation": "Lock handoff uses only the open descriptor, so it keeps working."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B is close, but it reserves a lock-file name in every locked folder."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps busy and broken looking the same."
+            }
+          ],
+          "tradeoff": "Two places to lock, one shape, and no reserved names."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Windows may have no directory-lock mapping at all, because LockFileEx is documented only for file handles.",
+          "attempts": [
+            "Checked Compiler/JetRuntime for a Windows file runtime: there is none (FilesPathOps.jet:678-679), so no Windows lock exists for directories today either.",
+            "Considered locking a hidden file inside the directory on Windows only; that would give one call two meanings across platforms."
+          ],
+          "resolution": "Accepted with a stated fallback: the call reports IOError.Unsupported on Windows until a runner proves a mapping. If none exists, the owner can move the store to B’s shape."
+        },
+        {
+          "loss": "FileLock gains a second kind whose path names a directory, breaking its regular-file-only rule.",
+          "attempts": [
+            "Considered a separate DirectoryLock owner type; that keeps today’s two owner types under a new name.",
+            "Considered B’s lock file through the handle; it keeps FileLock regular-only but reserves a name in every locked folder."
+          ],
+          "resolution": "Accepted: directory locks bypass lock_open and lock_current, and every FileLock consumer uses only the descriptor."
+        },
+        {
+          "loss": "Two receivers carry lock methods: a path and a held directory.",
+          "attempts": [
+            "Option B also keeps two receivers, a path and a held directory, so it does not remove this loss.",
+            "Removing the directory receiver entirely would send the store back to path lookups, which it avoids (RootedStore.jet:79, :118, :391-405)."
+          ],
+          "resolution": "Accepted: both receivers share names, results and the contention rule, and return the same FileLock type."
+        }
+      ],
+      "draftedBy": "ballots-0600-w3",
+      "reviewedBy": "ballots-0600-w3-reviewer-r2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:44:24.333Z"
+    },
+    {
+      "id": "D-STAT-REPARSE1",
+      "cardId": "c0iiv9ft",
+      "group": "CoreLib",
+      "title": "Report a Windows reparse point on Stat as reparse_tag: Int?",
+      "situation": "On Windows, a file or folder can be a reparse point, a marker that redirects or changes how the system opens it. Junctions, symbolic links, cloud placeholder files and deduplicated files are all reparse points, but only junctions and links lead elsewhere. The file description cannot say whether a path is a reparse point, so the build sandbox cannot refuse a junction as its error message promises. The recommendation adds the reparse type number, empty on other systems, and stops reporting a junction as a folder.",
+      "gist": "Add reparse_tag: Int? to Stat, holding the Windows reparse tag and None everywhere else.",
+      "lesson": "A reparse point is a Windows marker on a file or folder. Its tag says what kind it is. A junction leads elsewhere, while a deduplicated file is ordinary data stored in a shared form.",
+      "explainer": "",
+      "story": "Wei's build sandbox copies a source tree and must refuse anything that leads outside it. On Windows a folder junction leads outside but does not count as a symbolic link. With the tag, the sandbox refuses every reparse point, as its error message already promises. The tag also lets a later caller allow deduplicated files, which a yes-or-no fact cannot do.",
+      "inWild": "Python os.stat_result has st_reparse_tag on Windows (https://docs.python.org/3/library/os.html#os.stat_result.st_reparse_tag). It holds the tag when the reparse-point attribute is set, and 0 otherwise.\nGo 1.23 never reports a symlink or mount point as a directory, and marks reparse points other than symlinks, Unix sockets and dedup files irregular (https://go.dev/doc/go1.23).\nIn Go source, a name-surrogate tag never gets ModeDir (https://github.com/golang/go/blob/go1.23.0/src/os/types_windows.go#L149-L231).\nRust exposes the raw attribute bits through MetadataExt::file_attributes (https://doc.rust-lang.org/std/os/windows/fs/trait.MetadataExt.html#tymethod.file_attributes).",
+      "detail": "Card #3593 c20 requires that Stat reports a Windows reparse-point fact that the Jetpack registry needs. This ballot settles the shape, and the proof runs on a Windows runner.\n\nToday `Stat` (Core/Files/Files.jet:294-310) has `kind: String`, `is_file`, `is_dir` and `is_symlink`, with no reparse fact. Compiler/JetRuntime has no Windows stat at all; FilesPathOps.jet:678-679 says this runtime is the Linux pack. Every option needs the Windows file runtime that c17 also needs.\n\nCore already carries a private reparse fact: `LockIdentity.reparse: Bool` (Core/Builtins/Builtins.jet:556), filled by Compiler/JetRuntime/Source/HostFileLock.jet:4 and :173-213 and read through Public/Files.jet:232-234. On Linux the runtime leaves it false. `lock_open` and `lock_current` consume it (Core/Files/Files.jet:2707, :2725). Under every option the Windows runtime reads FileAttributeTagInfo once and fills both `Stat` and `LockIdentity` from it, so one source owns the fact. That Bool is in-repo precedent for B's shape.\n\nNo registry file reads a reparse fact today. Registry real-directory checks test only `is_symlink || !is_dir`, as in Jetpack/Publication/Source/Registry/Artifact.jet:17 and Cache.jet:130. Today's consumers are the Recipe sandbox and the Windows test at Jetpack/Recipe/Tests/BuildSandbox.jet:144.\n\nJetpack/Recipe/Source/Build/ConfinedFS.jet refuses a \"symlink or reparse point\" at :354, :366, :490 and :506, but each site checks only `is_symlink`. Jetpack/Store/Tests/Ingest.jet:1 lists the unported Windows test `windows_contract_opens_reparse_points_and_tracks_stable_identity`.\n\nShared rule under A and B: a name-surrogate reparse point (tag bit 0x20000000) reports `is_dir` and `is_file` false. IO_REPARSE_TAG_SYMLINK keeps `is_symlink` true and kind \"symlink\"; a junction or mount point reports kind \"other\". This follows Go 1.23 and needs no new kind value. The 248 Jetpack `is_symlink || !is_dir`-style checks then refuse junctions with no edit. Without the rule, a junction would report `is_dir` true and pass those checks. Deduplicated and cloud files keep their file or folder kind.",
+      "options": [
+        {
+          "key": "A",
+          "name": "reparse_tag: Int?",
+          "detail": "`Stat.reparse_tag` is None on Unix and on a Windows file with no reparse point. Otherwise it holds the reparse tag, such as the junction or cloud-file tag. Callers that only need yes or no test it against None. Junctions follow the shared rule and stop reporting as folders.",
+          "technical": "Field: `reparse_tag: Int?{None}` on `Stat`, so existing struct literals keep building. Windows fills it from GetFileInformationByHandleEx(FileAttributeTagInfo) when FILE_ATTRIBUTE_REPARSE_POINT is set. `LockIdentity.reparse` becomes `reparse_tag != None` from the same read. The shared rule sets `is_dir`, `is_file` and kind for name surrogates.\n\nConfinedFS.jet:354, :366, :490 and :506 refuse when `is_symlink || reparse_tag != None`, matching their messages. That refuses dedup and cloud files too, exactly as B would; the tag serves later callers. Proof: case `Files/stat_reparse_point` on a Windows runner covers a junction, a symbolic link, a deduplicated or cloud file, and a plain file. A Unix case pins None.",
+          "code": "use files: core.files\n\nleads_elsewhere: fn(path: String) -[FS.Read]> Bool IOError! {\n    info: files.stat(path)!\n    info.is_symlink || info.reparse_tag != None\n}"
+        },
+        {
+          "key": "B",
+          "name": "is_reparse_point: Bool",
+          "detail": "`Stat.is_reparse_point` is true when Windows marks the file as a reparse point and false everywhere else. It is the simplest fact, matches the private Bool Core already keeps for locks, and is enough for refusing every reparse point. It cannot tell a junction from a cloud or deduplicated file. Junctions follow the shared rule.",
+          "technical": "Field: `is_reparse_point: Bool{false}` on `Stat`, from FILE_ATTRIBUTE_REPARSE_POINT, the same bit `LockIdentity.reparse` holds. ConfinedFS.jet:354, :366, :490 and :506 refuse `is_symlink || is_reparse_point`.\n\nB serves today's only caller exactly as well as A. A later caller that must allow deduplicated or cloud files cannot, because the tag is not exposed. Go 1.23 keeps dedup files regular for that reason. The proof case is the same as A.",
+          "code": "use files: core.files\n\nleads_elsewhere: fn(path: String) -[FS.Read]> Bool IOError! {\n    info: files.stat(path)!\n    info.is_symlink || info.is_reparse_point\n}"
+        },
+        {
+          "key": "C",
+          "name": "A new kind text for redirecting points",
+          "detail": "Add no field. `Stat.kind` reports \"reparse\" for a reparse point that redirects to another name but is not a symbolic link, such as a junction or mount point. Those entries report `is_dir` and `is_file` false, as Go 1.23 does. Deduplicated and cloud files keep kind \"file\" or \"dir\", so ordinary files keep their meaning.",
+          "technical": "`kind` gains the value \"reparse\" for name-surrogate tags (bit 0x20000000) other than IO_REPARSE_TAG_SYMLINK. Existing `is_symlink || !is_dir` checks then refuse junctions with no edit, and ConfinedFS adds `info.kind == \"reparse\"` beside `is_symlink`.\n\nGo goes further and marks cloud files irregular; C stops short of that so cloud files stay files. The cost: Stat reports no fact for non-redirecting reparse points, so a cloud placeholder looks like a plain file. Code that switches on `kind` gains a fifth value to handle.",
+          "code": "use files: core.files\n\nleads_elsewhere: fn(path: String) -[FS.Read]> Bool IOError! {\n    info: files.stat(path)!\n    info.is_symlink || info.kind == \"reparse\"\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "st_reparse_tag holds the tag, or 0 with no reparse point; stat.IO_REPARSE_TAG_* names the values (https://docs.python.org/3/library/stat.html#stat.IO_REPARSE_TAG_SYMLINK).",
+          "code": "import os, stat\ninfo = os.lstat(path)\nis_junction = info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A keeps the whole Windows fact in one field. The sandbox refuses every reparse point today, as its message promises, which B would also do. Unlike B, A lets a later caller allow deduplicated or cloud files without a second field.",
+        "gains": [
+          "A later caller can tell a junction from a cloud or deduplicated file.",
+          "Unix programs see None and change nothing.",
+          "Matches Python's field, which uses 0 where A uses None."
+        ],
+        "losses": [
+          {
+            "loss": "Callers that care about one kind compare against raw Windows numbers.",
+            "mitigation": "Named constants can follow by ballot. Every current caller needs just the None test."
+          },
+          {
+            "loss": "Today's only caller gains nothing over B's yes-or-no fact.",
+            "mitigation": "The tag costs one field read from the same Windows call, and Python already exposes it."
+          },
+          {
+            "loss": "None of the options can be proven until Jet has a Windows file runtime.",
+            "mitigation": "The card's proof already names a Windows runner, and c17 needs the same runtime."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B serves today's sandbox just as well, but it throws away the tag, so a later caller cannot allow deduplicated or cloud files."
+          },
+          {
+            "key": "C",
+            "reason": "C needs no field, but it reports nothing for cloud or deduplicated files, so the fact the card asks for exists only for redirecting points."
+          }
+        ],
+        "tradeoff": "A number instead of a yes or no, in exchange for keeping the full Windows fact."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read card #3593 c20. On the dev worktree at 462d6b0dc5e, read `Stat` (Core/Files/Files.jet:294-310) and `stat_kind` (:1145-1150). Read Jetpack/Recipe/Source/Build/ConfinedFS.jet:352-367 and :488-508, where four sites check only `is_symlink`.\n\nRead `LockIdentity` at Core/Builtins/Builtins.jet:556 and its uses at Core/Files/Files.jet:2707 and :2725. Run `git grep -n -E 'reparse' -- Jetpack/Publication` and find no registry reader. Search Compiler/JetRuntime for GetFileInformationByHandleEx and find none. Read Go 1.23 src/os/types_windows.go:149-231 for the name-surrogate rule.\n\nPane C compiles against core.files on jet a0.0.46-dev. Panes A, B and C also compile over a local stub Stat carrying each field ($JET_SCRATCH_ROOT/tmp/orch/ballots-0600-w3-polish/probe/reparse_abc.jet).",
+      "surface": {
+        "gist": "How should a file's description report a Windows reparse point?",
+        "lesson": "A reparse point is a Windows marker on a file or folder. Its tag says the kind. A junction leads elsewhere; a deduplicated file is ordinary data.",
+        "trio": {
+          "current": {
+            "note": "Today the sandbox can only check for symbolic links.",
+            "code": "info: files.stat(from)!\nif info.is_symlink {\n    return Err(RecipeError.PermissionDenied(\"symlink or reparse point `{from}`\"))\n}"
+          },
+          "wild": {
+            "lang": "Python",
+            "note": "Python's file description carries the tag, or 0.",
+            "code": "info = os.lstat(path)\njunction = info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "The tag number",
+            "gist": "Empty, or the reparse kind.",
+            "gains": [
+              "Tells a junction from a cloud file."
+            ],
+            "losses": [
+              "Kinds are raw Windows numbers."
+            ],
+            "proposed": {
+              "code": "info.is_symlink || info.reparse_tag != None"
+            }
+          },
+          {
+            "key": "B",
+            "name": "A yes or no",
+            "gist": "True for any reparse point.",
+            "gains": [
+              "Simplest to read.",
+              "Matches the fact Core keeps for locks."
+            ],
+            "losses": [
+              "Cannot allow deduplicated files later."
+            ],
+            "proposed": {
+              "code": "info.is_symlink || info.is_reparse_point"
+            }
+          },
+          {
+            "key": "C",
+            "name": "A new kind",
+            "gist": "Junctions report the kind reparse.",
+            "gains": [
+              "No new field.",
+              "Cloud and deduplicated files stay files."
+            ],
+            "losses": [
+              "Cloud files look like plain files.",
+              "The tag is lost."
+            ],
+            "proposed": {
+              "code": "info.is_symlink || info.kind == \"reparse\""
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A keeps the full fact. The sandbox refuses every reparse point today, and a later caller can still allow deduplicated files.",
+          "gains": [
+            "Unix code changes nothing."
+          ],
+          "losses": [
+            {
+              "loss": "Kinds are raw Windows numbers.",
+              "mitigation": "Named constants can follow; today's callers only test for empty."
+            },
+            {
+              "loss": "Today's sandbox gains nothing over a yes or no.",
+              "mitigation": "The tag comes from the same Windows call."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B cannot allow deduplicated files later."
+            },
+            {
+              "key": "C",
+              "reason": "C reports nothing for cloud or deduplicated files."
+            }
+          ],
+          "tradeoff": "A number, not a yes or no, to keep the whole fact."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Callers that care about one kind compare against raw Windows numbers.",
+          "attempts": [
+            "Considered a Jet enum of tags; Windows defines dozens of tags and vendors add more, so an enum would need an Other case and frequent updates.",
+            "Considered named constants for the junction, symlink, dedup and cloud tags now; no caller reads a specific tag yet, so they would ship untested."
+          ],
+          "resolution": "Accepted: the raw tag matches Python. Named constants for common tags can be added by a later ballot without changing the field."
+        },
+        {
+          "loss": "Today's only caller gains nothing over B's yes-or-no fact.",
+          "attempts": [
+            "Considered letting the sandbox allow the dedup tag now; that needs a named constant and widens what the sandbox copies, which its message forbids.",
+            "Considered B's Bool with a later tag field; that would leave two fields for one Windows fact."
+          ],
+          "resolution": "Accepted: one field now avoids a second field later, and the tag comes from the same Windows read."
+        },
+        {
+          "loss": "None of the options can be proven until Jet has a Windows file runtime.",
+          "attempts": [
+            "Searched Compiler/JetRuntime for GetFileInformationByHandleEx: no Windows stat exists.",
+            "Considered a simulated Windows stat in a Linux test; it would prove the field mapping but not the Windows call, so it cannot meet c20's Windows-runner proof."
+          ],
+          "resolution": "Accepted: the card already requires a Windows runner proof, and c17 needs the same runtime."
+        }
+      ],
+      "draftedBy": "ballots-0600-w3",
+      "reviewedBy": "ballots-0600-w3-reviewer-r2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:44:30.199Z"
+    },
+    {
+      "id": "D-PATH-COMPONENTS1",
+      "cardId": "c0iiv9ft",
+      "group": "CoreLib",
+      "title": "Add a path components cursor whose rest() view borrows the cursor",
+      "situation": "Code that walks a path piece by piece, such as a store opening one folder at a time, needs the unread rest. Today the path library only returns copied names, dropping dots and empty pieces, with no position, so it cannot say where a walk stopped. The store-grade file work asks for a remainder that borrows the original bytes at the exact position. The recommendation adds a cursor holding one copy of the path that lends its remainder, with the compiler stopping misuse.",
+      "gist": "Add Path.components(), a cursor over path pieces, with rest() lending the unread bytes from the cursor itself.",
+      "lesson": "A borrowed view reads someone else's bytes without copying them. The owner must stay unchanged while the view lives. Jet checks that at compile time, so a cursor cannot move on while its remainder is still in use.",
+      "explainer": "",
+      "story": "Kofi's store opens `/srv/store/abc/lib` one folder at a time and must report which part is missing. With the cursor he opens each piece in turn. When an open fails, rest() gives the exact unread part without copying it.",
+      "inWild": "Rust’s as_path borrows the original path, so next() may continue while the remainder lives, as in option B (https://doc.rust-lang.org/std/path/struct.Components.html#method.as_path).\nPython’s PurePath.parts returns a tuple of copied strings (https://docs.python.org/3/library/pathlib.html#pathlib.PurePath.parts).\nSwift System’s FilePath.components is a ComponentView of the non-root components that make up the path (https://developer.apple.com/documentation/system/filepath/components).",
+      "detail": "Card #3593 c15 requires that borrowed remaining-path projections keep the source lifetime and the exact cursor position. The ReadDir half of c14 has its own ballot.\n\n`Path` is `struct { priv raw: String, … }` (Core/Files/Path.jet:27-41) with a closed method surface, so a free function cannot be called as `p.name()`. Today `parts(path) -> [String]` (:166-177) returns copied names: the anchor first, then each piece, dropping empty pieces and `.`. It reports no position. `path.parts(path.of(\"/srv/store/abc\"))` prints `[/, srv, store, abc]`.\n\nOther path scanning stays separate under every option. That is `drive`, `is_absolute`, `root` and `anchor` (Path.jet:184-201), `collapse` (:228), and `files.split_slash`, `collapse` and `is_absolute` (Core/Files/Files.jet:1638, :1674, :2774).\n\nA private Rust std::path port exists in Core/Files/Runtime/KernelPathComponents.jet, with `components` (:187), `next` (:235) and `remaining_span(path: OSPath, original: Components) -> PathSpan` (:308). That last one borrows from the source, which is B’s shape.\n\nProbes on jet a0.0.46-dev showed four facts. A struct that owns `[U8]` can return `View<U8> from self`, and advancing while the view lives is refused with Jet.OwnerMovedWhileViewed. A method over a `[U8]` field can return `View<U8> from self`, while the same over a `String` field is refused with Jet.ViewOutlivesOwner. A struct field of type View needs `#Unsafe` (Core/Crypto/Vault.jet:270-283), so a Rust-style cursor that holds a borrow of the Path is not safely expressible.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Cursor owns a copy; rest() borrows it",
+          "detail": "`Path.components()` returns a cursor holding one copy of the path bytes. Each step yields a piece with its kind: prefix, root, current, parent or normal. `rest()` returns the unread bytes as a view into the cursor, and the compiler refuses to advance the cursor while that view lives.",
+          "technical": "The API lives in Core/Files/Path.jet. `components: fn(self) -> PathComponents` is declared inside `Path: struct { … }`, so `p.components()` is legal on the closed surface. `PathComponents` is an `Iterator` with `Item: PathComponent`, and its `rest: fn(self) -> View<U8> from self` lends the unread bytes. A piece is `PathComponent{kind: PathComponentKind, text: String}`, and `PathComponentKind{Prefix, Root, Current, Parent, Normal}` maps from the kernel `ComponentKind`.\n\nThe cost is one copy of the path per cursor, bounded by the path length. Unlike Rust, a caller that keeps a remainder while advancing must copy it, because the view borrows the cursor. `parts` stays as the normalized name list and is rebuilt on the cursor, so parts and the cursor share one parser; the scanners listed in detail keep their own.\n\nA reads \"source\" as the cursor bytes, so c15 gets this replacement text. \"A path components cursor lends its unread bytes with rest(), at the exact cursor position, and the compiler refuses to advance the cursor while that view lives.\"\n\nProof: golden `Systems/Files/PathComponents`, with the c14 rows, on every tier.",
+          "code": "show: fn(p: Path) -[IO]> {\n    ^cursor: p.components()\n    first: cursor.next()\n    left: cursor.rest()\n    print(\"{first?.text ?? \"\"} then {left.len()} bytes\")\n}"
+        },
+        {
+          "key": "B",
+          "name": "rest() borrows the caller's Path",
+          "detail": "`Path.components()` returns plain pieces with their byte positions. `Path.rest(after:)` returns a view into the caller’s own Path, so nothing is copied, the caller can keep walking the pieces while it lives, and c15 holds word for word. This is Rust’s shape. Path must change how it stores its text inside, which touches most Path functions.",
+          "technical": "API inside `Path: struct { … }`: `components: fn(self) -> [PathComponent]` with `PathComponent{kind, text, start: Int, end: Int}`, and `rest: fn(self, after: PathComponent) -> View<U8> from self`. The kernel port `remaining_span` already has this shape over `[U8]`.\n\nToday a view into a `String` field is refused (Jet.ViewOutlivesOwner). So `Path` changes its private storage from `String` to `[U8]`: 91 `.raw` uses on 75 lines in 61 functions of Core/Files/Path.jet move from String operations to byte operations. The alternative is a compiler change that lets a String lend a byte view, which is new borrow-checker surface.\n\nB returns a list with positions rather than a borrowing cursor, because a View field in a struct needs `#Unsafe`. c15 text stays as written.",
+          "code": "show: fn(p: Path) -[IO]> {\n    pieces: p.components()\n    left: p.rest(after: pieces[0])\n    print(\"{left.len()} bytes after the first piece\")\n}"
+        },
+        {
+          "key": "C",
+          "name": "Owned copies, no borrowing",
+          "detail": "`Path.components()` returns plain pieces, and `Path.rest(after:)` returns a new Path holding a copy of the remainder. Nothing borrows, so there is no lifetime to learn. Each call copies up to the path length, and c15 drops the word borrowed.",
+          "technical": "API inside `Path: struct { … }`: `components: fn(self) -> [PathComponent]` and `rest: fn(self, after: PathComponent) -> Path`. c15 gets this replacement text. \"Path.rest(after:) returns the exact remaining path after a component as a new Path.\"\n\nPython pathlib returns copies the same way.",
+          "code": "show: fn(p: Path) -[IO]> {\n    pieces: p.components()\n    left: p.rest(after: pieces[0])\n    print(\"{left} after the first piece\")\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "as_path borrows the original path, so next() may continue while it lives, as in option B (https://doc.rust-lang.org/std/path/struct.Components.html#method.as_path).",
+          "code": "let mut it = Path::new(\"/srv/store/abc\").components();\nit.next();\nlet rest: &Path = it.as_path(); // \"srv/store/abc\""
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "Rust lends the remainder from the source path, which is B and the better end state. Jet cannot express that today without rewriting Path’s storage or the borrow checker. A gives a borrow-checked remainder at the exact position now, for one bounded copy.",
+        "gains": [
+          "Works with today’s borrow rules; the probe compiled and ran.",
+          "Advancing while the remainder is in use is a compile error.",
+          "parts and the cursor share one parser, the existing kernel port."
+        ],
+        "losses": [
+          {
+            "loss": "One copy of the path per cursor.",
+            "mitigation": "The copy is bounded by the path length, and every rest() after it is free."
+          },
+          {
+            "loss": "Unlike Rust, a caller that keeps a remainder while advancing must copy it.",
+            "mitigation": "The common walk reads the remainder only after a failed open, when it stops; a caller that keeps going copies the view."
+          },
+          {
+            "loss": "c15’s \"source\" becomes the cursor, which needs the owner’s replacement text.",
+            "mitigation": "The exact replacement text is in option A’s technical notes."
+          },
+          {
+            "loss": "Two ways to split a path: parts and the cursor.",
+            "mitigation": "parts stays the normalized list and is built on the cursor, so those two share one parser."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B is Rust’s shape and copies nothing, but it moves 61 Path functions onto bytes, or changes the borrow checker, to save one bounded copy."
+          },
+          {
+            "key": "C",
+            "reason": "C copies on every remainder and drops the borrowed contract the card asked for."
+          }
+        ],
+        "tradeoff": "One bounded copy per cursor, in exchange for no storage or compiler change."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read card #3593 c15 and the c15 section of the #3593 worker handoff. On the dev worktree at 462d6b0dc5e, read `Path` and `parts` (Core/Files/Path.jet:27-41, :160-177), the scanners at :184-228, and Core/Files/Runtime/KernelPathComponents.jet (:187, :235, :308).\n\nRun `git grep -h -o -E \"\\.raw([^A-Za-z0-9_]|$)\" -- Core/Files/Path.jet | wc -l` and get 91. Read Core/Crypto/Vault.jet:270-283 for the View field rule.\n\nProbes ran on jet a0.0.46-dev under $JET_SCRATCH_ROOT/tmp/orch/ballots-0600-w3-polish/probe. path_a.jet runs pane A over a local Path stub and prints `srv then 9 bytes`. path_a_neg.jet fails with Jet.OwnerMovedWhileViewed. path_b.jet runs pane B over `[U8]` storage, and path_b_string.jet fails with Jet.ViewOutlivesOwner. path_c.jet runs pane C. path_trio.jet runs the trio pane against core and prints `[/, srv, store, abc]`.",
+      "surface": {
+        "gist": "How should a path cursor hand out the unread rest of a path?",
+        "lesson": "A borrowed view reads bytes without copying them, and its owner must stay unchanged meanwhile. Jet checks that when it compiles.",
+        "trio": {
+          "current": {
+            "note": "Today you get copied names, without dots or a position.",
+            "code": "names: path.parts(p)"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust lends the remaining path from the original.",
+            "code": "let mut it = path.components();\nit.next();\nlet rest = it.as_path();"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Borrow the cursor",
+            "gist": "Cursor keeps one copy; rest() lends it.",
+            "gains": [
+              "Works with today's rules.",
+              "Misuse is a compile error."
+            ],
+            "losses": [
+              "One copy per cursor.",
+              "Keeping the rest while walking needs a copy."
+            ],
+            "proposed": {
+              "code": "^cursor: p.components()\nfirst: cursor.next()\nleft: cursor.rest()"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Borrow the path",
+            "gist": "rest() lends the caller's own path.",
+            "gains": [
+              "No copy at all.",
+              "Rust’s shape: keep walking while borrowing."
+            ],
+            "losses": [
+              "Path's insides or the compiler must change."
+            ],
+            "proposed": {
+              "code": "left: p.rest(after: pieces[0])"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Copy the rest",
+            "gist": "rest() returns a new path.",
+            "gains": [
+              "No lifetimes to learn."
+            ],
+            "losses": [
+              "Copies on every call."
+            ],
+            "proposed": {
+              "code": "left: p.rest(after: pieces[0])"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A borrows safely with what Jet supports today, for one short copy. Rust’s shape, B, needs Path’s insides rewritten first.",
+          "gains": [
+            "No storage or compiler change."
+          ],
+          "losses": [
+            {
+              "loss": "One copy per cursor.",
+              "mitigation": "Bounded by the path length; later remainders are free."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B, Rust’s shape, rewrites Path’s insides or the compiler."
+            },
+            {
+              "key": "C",
+              "reason": "C copies every time."
+            }
+          ],
+          "tradeoff": "One short copy, and no deep changes."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "One copy of the path per cursor.",
+          "attempts": [
+            "Probed a view straight into Path’s String field: refused with Jet.ViewOutlivesOwner.",
+            "Option B removes the copy by changing Path storage or the compiler."
+          ],
+          "resolution": "Accepted: the copy is bounded by the path length, and B’s cost is a rewrite of 61 functions."
+        },
+        {
+          "loss": "Unlike Rust, a caller that keeps a remainder while advancing must copy it.",
+          "attempts": [
+            "Probed advancing while rest() lives: refused with Jet.OwnerMovedWhileViewed.",
+            "Considered a cursor field that borrows the Path, as Rust does: a View field in a struct needs #Unsafe (Core/Crypto/Vault.jet:270-283)."
+          ],
+          "resolution": "Accepted: such a caller copies the view. B removes this loss at B’s storage cost."
+        },
+        {
+          "loss": "c15’s \"source\" becomes the cursor, which needs the owner’s replacement text.",
+          "attempts": [
+            "Read c15 for a reading where the cursor is the source; it is plausible but not certain.",
+            "Considered B’s reading, where the source is the caller’s Path; it keeps c15 word for word but needs B’s storage change."
+          ],
+          "resolution": "Accepted: option A gives exact replacement text so the owner rules on it."
+        },
+        {
+          "loss": "Two ways to split a path: parts and the cursor.",
+          "attempts": [
+            "Considered deleting parts; it is the normalized list pathlib users expect, and the cursor reports roots and dots as kinds.",
+            "Considered folding drive, root, anchor and collapse into the cursor too; that is a wider rewrite this card does not ask for."
+          ],
+          "resolution": "Accepted: parts is rebuilt on the cursor, so those two share one parser; the other scanners stay as they are."
+        }
+      ],
+      "draftedBy": "ballots-0600-w3",
+      "reviewedBy": "ballots-0600-w3-reviewer-r2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-04T04:44:36.003Z"
+    },
+    {
+      "id": "D-FMT-DECIMAL-TIES1",
+      "cardId": "c0r8ohhq",
+      "group": "stdlib",
+      "title": "Fixed-decimal formatting keeps rounding halves away from zero; reword the open criterion that asks for ties to even",
+      "situation": "When a number is printed with a fixed count of decimals, an exact half must go one way; an earlier owner vote chose away from zero, so 0.125 prints 0.13. An open work item asks for ties to even, which prints 0.12, and a worker already switched the code. The owner’s latest formatting ballot, ratified in December, also listed ties to even as owed. The recommendation keeps away from zero, which matches how math.round rounds halves, and so reverses that owed note.",
+      "gist": "Keep halves rounding away from zero in fixed-decimal formatting, and reword the open criterion that asks for ties to even.",
+      "lesson": "Only true halves are affected, such as 0.125, 0.375 or 2.5, whose binary value is exactly halfway. A value like 2.675 is stored just below its half, so both rules print 2.67.",
+      "explainer": "",
+      "story": "Sam prints prices with two decimals and rounds totals with math.round. Under ties to even, a price of 0.125 prints as 0.12, while math.round of 12.5 cents gives 13. Keeping halves away from zero makes both say 13.",
+      "inWild": "JavaScript’s toFixed picks the larger candidate on a tie, so (0.125).toFixed(2) is \"0.13\" (https://tc39.es/ecma262/#sec-number.prototype.tofixed).\nRust rounds exact ties to even; 1.67 fixed the one exception, {:.0} of 0.5, in PR #102935 (https://github.com/rust-lang/rust/pull/102935).\nPython’s format(0.125, \".2f\") gives \"0.12\" (https://docs.python.org/3/library/string.html#format-specification-mini-language).\nC Annex F makes printf correctly rounded in the current rounding mode, which starts as round to nearest (https://port70.net/~nsz/c/c11/n1570.html#F.5).\nIEEE 754 makes round to nearest, ties to even, the default for binary floating point (https://en.wikipedia.org/wiki/IEEE_754#Rounding_rules).",
+      "detail": "Two owner records point different ways. D-FMT-ROWS1 (owner, ratified A, 2026-10-05, card c0787h9a) chose \"decimal(0.125,2) = 0.13\" and \"half away from zero, not ties to even\". It rejected option C, which had ties to even.\n\nCard #6885 c3 still says \"fmt.decimal and the :Fixed(N) selector round the exact binary value ties-to-even (62.5 to 62 ...)\". D-FMT-METHODS1 (owner, ratified A, 2026-12-02) says in its lesson that \"ties-to-even decimal rounding stay owed\". That ballot also retired the `:Fixed(N)` selector in favor of `.fixed(n)`, so c3 names a removed form.\n\nOn dev, Core/Text/Fmt.jet rounds halves away from zero (:531-539), as does Compiler/JetRuntime/Source/TextFmt.jet. `math.round` is TiesToAway (Core/Math/Math.jet:3044) and `math.round_even` is TiesToEven (:3615). The #6885 worker tree switched decimal, fixed, grouped and percent to ties to even but left `sci` away from zero. Docs/Spec/spec.md:5361 says print style rounds half away from zero, and spec.md:5825 says the same for `math.round`.\n\nUnder A, Core has no exact ties-to-even formatter. On the dev compiler, `fmt.decimal(math.round_even(2.675 * 100.0) / 100.0, 2)` prints 2.68, and the same for 1.115 prints 1.12. Exact ties to even gives 2.67 and 1.11, because 2.675 is stored below its half while `2.675 * 100.0` is exactly 267.5.\n\nNegative zero is not on this ballot. D-FMT-ROWS1 also set \"decimal(-0.0001,2) = 0.00\". Dev prints -0.00 for that input (Fmt.jet:11-12, tests :678-679), from #5072 c51, decided by Main on 2026-11-11. That conflicts with the owner row; no open card tracks it, and neither option here changes it.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep halves away from zero",
+          "detail": "Fixed-decimal formats keep rounding true halves away from zero, as the owner chose earlier. The open criterion gets the exact replacement text below, and the worker’s switch to ties to even is not landed. `math.round` and fixed formatting agree on every half.",
+          "technical": "Scope: `fmt.decimal`, `.fixed(n)`, `fmt.grouped`, `fmt.percent`, `fmt.sci` and print style `float_digits`, all on the exact binary value. No tie-rule change on dev. Core then offers no exact ties-to-even text; rounding with `math.round_even` first double-rounds.\n\nThe #6885 worker diff to Core/Text/Fmt.jet tie handling and its golden flips are dropped. These include Tests/Run/TextUnicode/FmtContract.out 0.13 to 0.12 and the text_members golden `-1` to `-0`.\n\nReplacement text for #6885 c3, in the next paragraph.\n\nfmt.decimal and the `.fixed(n)` method round the exact binary value with ties away from zero. At 2 places 0.125 is \"0.13\" and 2.675 is \"2.67\"; at 0 places 62.5 is \"63\". Proof: `jet test Compiler --profile golden --filter TextUnicode/FmtContract` passes.",
+          "code": "use fmt: core.text.fmt\n\nrun: fn() {\n    print(fmt.decimal(0.125, 2))   // 0.13\n    print(fmt.decimal(2.5, 0))     // 3\n    print(fmt.decimal(2.675, 2))   // 2.67: below its half\n}"
+        },
+        {
+          "key": "B",
+          "name": "Switch to ties to even",
+          "detail": "Fixed-decimal formats round true halves to the even digit, as Rust, Python and C print them. IEEE 754 makes ties to even the default rounding for binary floating point, and C Annex F applies the current mode to printf. Ties to even is also unbiased when formatted values are summed. This amends the owner’s earlier row, honors the latest owed note, and lands the worker’s change, with `sci` switching too.",
+          "technical": "Scope: the same six formats as A, on the exact binary value, including `fmt.sci`, which the worker tree left away from zero. D-FMT-ROWS1's row becomes \"decimal(0.125,2) = 0.12\". The negative-zero row stays.\n\nCompiler/JetRuntime/Source/TextFmt.jet (:80, :121, :141) moves to ties to even. Docs/Spec/spec.md:5361 changes, while `math.round` keeps ties away from zero (spec.md:5825). Goldens flip as the #6885 handoff lists, plus every `sci` tie row.\n\nc3 replacement text, so that it names the current method, in the next paragraph.\n\nfmt.decimal and the `.fixed(n)` method round the exact binary value with ties to even. At 2 places 0.125 is \"0.12\"; at 0 places 62.5 is \"62\". Proof: `jet test Compiler --profile golden --filter TextUnicode/FmtContract` with the corrected rows.",
+          "code": "use fmt: core.text.fmt\n\nrun: fn() {\n    print(fmt.decimal(0.125, 2))   // 0.12\n    print(fmt.decimal(2.5, 0))     // 2\n    print(fmt.decimal(2.675, 2))   // 2.67: below its half\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust rounds exact ties to even; 1.67 fixed {:.0} of 0.5 (https://github.com/rust-lang/rust/pull/102935).",
+          "code": "println!(\"{:.2}\", 0.125); // 0.12\nprintln!(\"{:.0}\", 2.5);   // 2"
+        },
+        {
+          "lang": "JavaScript",
+          "note": "toFixed picks the larger candidate on a tie, and handles the sign separately (https://tc39.es/ecma262/#sec-number.prototype.tofixed).",
+          "code": "(0.125).toFixed(2)  // \"0.13\"\n(2.5).toFixed(0)    // \"3\""
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A keeps the owner’s explicit row and keeps fixed formatting in step with math.round on every half. It needs no tie-rule change on dev. It does reverse the owed note in the latest formatting ballot, and Core then has no exact ties-to-even formatter.",
+        "gains": [
+          "Fixed formatting and math.round agree on every half.",
+          "No tie-rule change on dev.",
+          "Matches JavaScript and school rounding for prices and reports."
+        ],
+        "losses": [
+          {
+            "loss": "Differs from Rust, Python and C on true halves, and Core offers no exact ties-to-even text.",
+            "mitigation": "None in Core: math.round_even before formatting double-rounds, so 2.675 gives 2.68, not 2.67. A caller needing exact ties-to-even text must write its own exact formatter."
+          },
+          {
+            "loss": "Reverses the ‘stay owed’ statement in D-FMT-METHODS1’s lesson.",
+            "mitigation": "That lesson explained the ballot and set no acceptance term; this ballot puts the choice to the owner directly."
+          },
+          {
+            "loss": "The #6885 worker’s ties-to-even edits and golden flips are thrown away.",
+            "mitigation": "The edits are unlanded in a worker tree; the rest of that worker’s patch is unaffected."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B matches IEEE 754’s default and Rust, Python and C, and its ties are unbiased when summed. But it reverses an explicit owner row and makes fixed formatting disagree with math.round on halves."
+          }
+        ],
+        "tradeoff": "Agreement with math.round and the explicit owner row, over the IEEE default and matching Rust, Python and C on exact halves."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Read D-FMT-ROWS1 option A technical text (history/decisions-002.json) and the D-FMT-METHODS1 lesson. Read card #6885 c3 and #5072 c51 (history/cards-004.json). On the dev worktree at 462d6b0dc5e, read Core/Text/Fmt.jet:6-13, :531-539 and its tests at :671-698, and Core/Math/Math.jet:3044 and :3615. Read Docs/Spec/spec.md:5361 and :5825.\n\nRead the #6885 handoff sections on c1/c3 and goldens. The worker tree is $JET_SCRATCH_ROOT/tmp/orch/wt-7077-2s, with Core/Text/Fmt.jet ties to even at :11, :382 and :661, and sci still away at :311 and :373.\n\nThe probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots-0600-w3-polish/probe. On jet a0.0.46-dev, fmt_facts.jet printed 2.68 and 1.12 for the round-first mitigation, 2.67 and 1.11 plain, and -0.00 for decimal(-0.0001, 2). It also printed math.round(2.5) 3.0 and confirmed 2.675 * 100.0 == 267.5. fmt_a.jet runs pane A verbatim and prints 0.13, 3 and 2.67.\n\nShell printf on glibc printed 0.12, 2 and 0 for %.2f of 0.125 and %.0f of 2.5 and 0.5. Read Rust RELEASES.md 1.67.0, C11 N1570 F.5 and F.8.3, and IEEE 754-2019 section 4.3.3 as quoted on the cited page.",
+      "surface": {
+        "gist": "Should fixed-decimal formatting round exact halves away from zero or to even?",
+        "lesson": "Only exact halves differ, such as 0.125 or 2.5. A value like 2.675 is stored below its half, so both rules print 2.67.",
+        "trio": {
+          "current": {
+            "note": "Today halves round away from zero, as the owner chose.",
+            "code": "fmt.decimal(0.125, 2)  // 0.13\nfmt.decimal(2.5, 0)    // 3"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust rounds halves to even.",
+            "code": "println!(\"{:.2}\", 0.125); // 0.12\nprintln!(\"{:.0}\", 2.5);   // 2"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Away from zero",
+            "gist": "Keep the earlier owner choice.",
+            "gains": [
+              "Matches math.round.",
+              "No tie-rule change."
+            ],
+            "losses": [
+              "Differs from Rust and Python on halves.",
+              "No exact even-tie formatting in Core."
+            ],
+            "proposed": {
+              "code": "fmt.decimal(0.125, 2)  // 0.13\nfmt.decimal(2.5, 0)    // 3"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Ties to even",
+            "gist": "Round halves to the even digit.",
+            "gains": [
+              "Matches Rust, Python and C.",
+              "The floating-point standard’s default; unbiased when summed."
+            ],
+            "losses": [
+              "Disagrees with math.round.",
+              "Reverses an earlier owner choice."
+            ],
+            "proposed": {
+              "code": "fmt.decimal(0.125, 2)  // 0.12\nfmt.decimal(2.5, 0)    // 2"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A keeps the owner’s explicit choice and keeps formatting and math.round in step, though it drops a later owed note.",
+          "gains": [
+            "No tie-rule change on dev."
+          ],
+          "losses": [
+            {
+              "loss": "No exact even-tie formatting in Core.",
+              "mitigation": "None today; rounding first rounds twice, so such a caller writes its own formatter."
+            },
+            {
+              "loss": "Reverses the owed note in the latest formatting ballot.",
+              "mitigation": "That note explained a ballot; this vote decides it."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B follows the floating-point standard but makes formatting and math.round disagree."
+            }
+          ],
+          "tradeoff": "Consistency inside Jet over matching Rust and the standard on halves."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Differs from Rust, Python and C on true halves, and Core offers no exact ties-to-even text.",
+          "attempts": [
+            "Probed math.round_even before fmt.decimal on the dev compiler: 2.675 gives 2.68 and 1.115 gives 1.12. Exact ties to even gives 2.67 and 1.11.",
+            "Weighed a `ties:` parameter on the fixed formats, such as fmt.decimal(x, 2, ties: .Even). It gives exact even ties, but it is new public API that mirrors math.round and math.round_even with a third spelling."
+          ],
+          "resolution": "Accepted for now: no in-repo caller needs exact even-tie text. A `ties:` parameter is the honest fix if one appears, and it needs its own ballot as new public API."
+        },
+        {
+          "loss": "Reverses the ‘stay owed’ statement in D-FMT-METHODS1’s lesson.",
+          "attempts": [
+            "Read the latest formatting ballot: the owed note sits in its lesson, not in its options or acceptance terms.",
+            "Considered B, which honors the note but reverses the earlier explicit row instead."
+          ],
+          "resolution": "Accepted: one of the two owner signals must yield, and this ballot asks the owner which."
+        },
+        {
+          "loss": "The #6885 worker’s ties-to-even edits and golden flips are thrown away.",
+          "attempts": [
+            "Checked the worker handoff: its tie edits and the golden flips they cause are separable from its other changes.",
+            "Considered landing the tie edits ahead of this vote; that would land code before the owner rules."
+          ],
+          "resolution": "Accepted: drop the tie edits and land the rest."
+        }
+      ],
+      "draftedBy": "ballots-0600-w3",
+      "reviewedBy": "ballots-0600-w3-reviewer-r2",
+      "draft": true,
+      "status": "open",
+      "created": "2026-12-04T04:44:41.297Z"
     }
   ],
   "questions": [
@@ -124554,6 +126200,181 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-04T04:44:42.874Z",
+      "by": "ballots-0600-w3-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-FMT-DECIMAL-TIES1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:44:41.297Z",
+      "by": "ballots-0600-w3",
+      "action": "decision.add",
+      "ref": "D-FMT-DECIMAL-TIES1",
+      "note": "Fixed-decimal formatting keeps rounding halves away from zero; reword the open criterion that asks for ties to even (draft)"
+    },
+    {
+      "at": "2026-12-04T04:44:39.551Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-PATH-COMPONENTS1",
+      "note": "reviewed by ballots-0600-w3-reviewer-r2"
+    },
+    {
+      "at": "2026-12-04T04:44:37.823Z",
+      "by": "ballots-0600-w3-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-PATH-COMPONENTS1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:44:36.003Z",
+      "by": "ballots-0600-w3",
+      "action": "decision.add",
+      "ref": "D-PATH-COMPONENTS1",
+      "note": "Add a path components cursor whose rest() view borrows the cursor (draft)"
+    },
+    {
+      "at": "2026-12-04T04:44:34.281Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-STAT-REPARSE1",
+      "note": "reviewed by ballots-0600-w3-reviewer-r2"
+    },
+    {
+      "at": "2026-12-04T04:44:32.398Z",
+      "by": "ballots-0600-w3-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-STAT-REPARSE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:44:30.199Z",
+      "by": "ballots-0600-w3",
+      "action": "decision.add",
+      "ref": "D-STAT-REPARSE1",
+      "note": "Report a Windows reparse point on Stat as reparse_tag: Int? (draft)"
+    },
+    {
+      "at": "2026-12-04T04:44:28.213Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-DIR-LOCK1",
+      "note": "reviewed by ballots-0600-w3-reviewer-r2"
+    },
+    {
+      "at": "2026-12-04T04:44:26.288Z",
+      "by": "ballots-0600-w3-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-DIR-LOCK1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:44:24.333Z",
+      "by": "ballots-0600-w3",
+      "action": "decision.add",
+      "ref": "D-DIR-LOCK1",
+      "note": "Keep the directory lock, reshaped to match files.lock and files.try_lock (draft)"
+    },
+    {
+      "at": "2026-12-04T04:44:22.152Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-FILES-SET-MTIME1",
+      "note": "reviewed by ballots-0600-w3-reviewer-r2"
+    },
+    {
+      "at": "2026-12-04T04:44:20.165Z",
+      "by": "ballots-0600-w3-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-FILES-SET-MTIME1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:44:18.330Z",
+      "by": "ballots-0600-w3",
+      "action": "decision.add",
+      "ref": "D-FILES-SET-MTIME1",
+      "note": "Set a file's modified time with files.set_modified, and delete the unsafe sys.utime (draft)"
+    },
+    {
+      "at": "2026-12-04T04:21:51.939Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-STRING-SLICE-NOCOW1",
+      "note": "reviewed by ballots-0600-w2-reviewer-r3"
+    },
+    {
+      "at": "2026-12-04T04:21:50.729Z",
+      "by": "ballots-0600-w2-reviewer-r3",
+      "action": "decision.review",
+      "ref": "D-STRING-SLICE-NOCOW1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:21:49.247Z",
+      "by": "ballots-0600-w2",
+      "action": "decision.add",
+      "ref": "D-STRING-SLICE-NOCOW1",
+      "note": "A String slice borrows its source once Strings drop their shared count (draft)"
+    },
+    {
+      "at": "2026-12-04T04:21:47.695Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-NET-IO-WRITER1",
+      "note": "reviewed by ballots-0600-w2-reviewer-r2"
+    },
+    {
+      "at": "2026-12-04T04:21:45.712Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-NET-DUPLEX1",
+      "note": "reviewed by ballots-0600-w2-reviewer-r3"
+    },
+    {
+      "at": "2026-12-04T04:21:44.242Z",
+      "by": "ballots-0600-w2-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-NET-IO-WRITER1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:21:41.925Z",
+      "by": "ballots-0600-w2",
+      "action": "decision.add",
+      "ref": "D-NET-IO-WRITER1",
+      "note": "Network streams implement Reader and Writer directly, with write access and the deadline block as their only time limit (draft)"
+    },
+    {
+      "at": "2026-12-04T04:21:40.295Z",
+      "by": "ballots-0600-w2-reviewer-r3",
+      "action": "decision.review",
+      "ref": "D-NET-DUPLEX1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-04T04:21:38.804Z",
+      "by": "ballots-0600-w2",
+      "action": "decision.add",
+      "ref": "D-NET-DUPLEX1",
+      "note": "TCP, Unix and TLS streams split into an owned reader half and an owned writer half for full duplex (draft)"
+    },
+    {
+      "at": "2026-12-04T04:16:46.293Z",
+      "by": "orchestrator",
+      "action": "decision.post",
+      "ref": "D-TRANSIENT-SUBCASES1",
+      "note": "reviewed by ballots-0600-w2-reviewer-r2"
+    },
+    {
+      "at": "2026-12-04T04:16:45.319Z",
+      "by": "ballots-0600-w2-reviewer-r2",
+      "action": "decision.review",
+      "ref": "D-TRANSIENT-SUBCASES1",
+      "note": "passed"
+    },
     {
       "at": "2026-12-04T04:16:43.917Z",
       "by": "ballots-0600-w2",
@@ -128018,713 +129839,6 @@
       "action": "card.criteria-meet",
       "ref": "c0v54mn1",
       "note": "#2"
-    },
-    {
-      "at": "2026-12-02T08:58:43.666Z",
-      "by": "jet-verify-316852b6",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-02T08:58:42.148Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0pdkpef",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-02T08:38:54.557Z",
-      "by": "jet-verify-316852b6",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-02T08:38:53.548Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0pdkpef",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-02T08:24:04.845Z",
-      "by": "jet-verify-621af9e2",
-      "action": "card.criteria-verify",
-      "ref": "c0rqtmrp",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-02T08:24:02.614Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0rqtmrp",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-02T08:20:29.326Z",
-      "by": "jet-verify-621af9e2",
-      "action": "card.criteria-verify",
-      "ref": "c0rqtmrp",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-02T08:20:28.506Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0rqtmrp",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-02T08:00:37.735Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#11"
-    },
-    {
-      "at": "2026-12-02T08:00:36.908Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0pdkpef",
-      "note": "#11"
-    },
-    {
-      "at": "2026-12-02T08:00:36.076Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0sttk1s",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T08:00:35.235Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0sttk1s",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T08:00:34.401Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0sttk1s",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T08:00:33.569Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0sttk1s",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T08:00:32.728Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0sttk1s",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-02T08:00:31.885Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0sttk1s",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-02T07:49:00.025Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-02T07:48:59.082Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0pdkpef",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-02T07:48:58.232Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zii3oj",
-      "note": "#11"
-    },
-    {
-      "at": "2026-12-02T07:48:57.389Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zii3oj",
-      "note": "#11"
-    },
-    {
-      "at": "2026-12-02T07:48:56.569Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zii3oj",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T07:48:55.450Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zii3oj",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T07:48:54.623Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#19"
-    },
-    {
-      "at": "2026-12-02T07:48:53.803Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#19"
-    },
-    {
-      "at": "2026-12-02T07:38:17.910Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#27"
-    },
-    {
-      "at": "2026-12-02T07:38:17.065Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#27"
-    },
-    {
-      "at": "2026-12-02T07:38:16.234Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#26"
-    },
-    {
-      "at": "2026-12-02T07:38:15.387Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#26"
-    },
-    {
-      "at": "2026-12-02T07:38:14.558Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#24"
-    },
-    {
-      "at": "2026-12-02T07:38:13.712Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#24"
-    },
-    {
-      "at": "2026-12-02T07:38:12.849Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#23"
-    },
-    {
-      "at": "2026-12-02T07:38:12.001Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#23"
-    },
-    {
-      "at": "2026-12-02T07:38:11.162Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#22"
-    },
-    {
-      "at": "2026-12-02T07:38:10.327Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#22"
-    },
-    {
-      "at": "2026-12-02T07:38:09.495Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0iiv9ft",
-      "note": "#16"
-    },
-    {
-      "at": "2026-12-02T07:38:08.624Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0iiv9ft",
-      "note": "#16"
-    },
-    {
-      "at": "2026-12-02T07:38:07.785Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0iiv9ft",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-02T07:38:06.968Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0iiv9ft",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-02T07:28:57.270Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0iiv9ft",
-      "note": "#13"
-    },
-    {
-      "at": "2026-12-02T07:28:56.459Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0iiv9ft",
-      "note": "#13"
-    },
-    {
-      "at": "2026-12-02T07:13:02.248Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-02T07:13:01.422Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0ejfsdq",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-02T07:13:00.586Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0v54mn1",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-02T07:12:59.774Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0v54mn1",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-02T07:12:58.958Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0v54mn1",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T07:12:58.102Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0v54mn1",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T07:12:56.975Z",
-      "by": "Main",
-      "action": "card.update",
-      "ref": "c0s2gaqp",
-      "note": "phase,logEntry"
-    },
-    {
-      "at": "2026-12-02T07:12:55.414Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0s2gaqp",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T07:12:54.579Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0s2gaqp",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-FMT-METHODS1",
-      "note": "A"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0r8ohhq",
-      "note": "20 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0r8ohhq",
-      "note": "#20 snapshots re-blessed"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0r8ohhq",
-      "note": "19 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0r8ohhq",
-      "note": "#19 editor grammars regenerated (jet self devtools grammars)"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0r8ohhq",
-      "note": "18 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0r8ohhq",
-      "note": "#18 syntax-decisions.md log entry"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0r8ohhq",
-      "note": "17 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-12-02T06:50:18.141Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0r8ohhq",
-      "note": "#17 Data/Syntax registry entry updated"
-    },
-    {
-      "at": "2026-12-02T06:49:29.551Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0rqtmrp",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-02T06:49:28.717Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0rqtmrp",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-02T06:49:27.893Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0rqtmrp",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-02T06:49:27.072Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0rqtmrp",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-02T06:49:26.237Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0rqtmrp",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-02T06:49:25.417Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0rqtmrp",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-02T06:49:24.588Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0rqtmrp",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-02T06:49:23.755Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0rqtmrp",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-02T06:49:22.901Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#32"
-    },
-    {
-      "at": "2026-12-02T06:49:22.078Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#32"
-    },
-    {
-      "at": "2026-12-02T06:49:21.208Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#31"
-    },
-    {
-      "at": "2026-12-02T06:49:20.376Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#31"
-    },
-    {
-      "at": "2026-12-02T06:49:19.560Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#30"
-    },
-    {
-      "at": "2026-12-02T06:49:18.740Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#30"
-    },
-    {
-      "at": "2026-12-02T06:49:17.921Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#29"
-    },
-    {
-      "at": "2026-12-02T06:49:17.087Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#29"
-    },
-    {
-      "at": "2026-12-02T06:49:16.273Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#13"
-    },
-    {
-      "at": "2026-12-02T06:49:15.448Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0ejfsdq",
-      "note": "#13"
-    },
-    {
-      "at": "2026-12-02T06:49:14.636Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-02T06:49:13.800Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0ejfsdq",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-02T06:46:58.961Z",
-      "by": "owner",
-      "action": "done.clear",
-      "ref": null,
-      "note": "2026-12-02T06:46:58.961Z"
-    },
-    {
-      "at": "2026-12-02T06:41:31.380Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-02T06:41:29.849Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T06:41:27.655Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T06:41:25.564Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0zutf08",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-02T06:41:07.569Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-02T06:41:05.317Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-02T06:41:03.012Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T06:41:00.735Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0zutf08",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-02T06:37:43.875Z",
-      "by": "Main",
-      "action": "card.update",
-      "ref": "c0mhdm27",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-02T06:37:43.104Z",
-      "by": "Main",
-      "action": "card.update",
-      "ref": "c0x3j5om",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-02T06:37:42.322Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0vwlomv",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T06:37:41.514Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0vwlomv",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-02T06:37:40.681Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0vwlomv",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-02T06:37:39.865Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0vwlomv",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-02T05:49:24.768Z",
-      "by": "jet-verify",
-      "action": "card.criteria-verify",
-      "ref": "c0v54mn1",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-02T05:49:23.128Z",
-      "by": "Main",
-      "action": "card.criteria-meet",
-      "ref": "c0v54mn1",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-02T05:48:13.283Z",
-      "by": "Main",
-      "action": "card.update",
-      "ref": "c0v54mn1",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-02T04:40:04.865Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0on083p",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-02T04:26:11.705Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-ROLE-FACTS1",
-      "note": "Pin the closed kernel type allow-list and retire Core-only Type(...) constructor magic"
-    },
-    {
-      "at": "2026-12-02T04:20:57.448Z",
-      "by": "Orchestrator",
-      "action": "question.add",
-      "ref": "q0qqs723",
-      "note": ""
-    },
-    {
-      "at": "2026-12-02T04:20:55.512Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0d4kf8m",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-02T03:54:16.327Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c03ewpy6",
-      "note": "phase"
     }
   ],
   "nextNum": 368,
