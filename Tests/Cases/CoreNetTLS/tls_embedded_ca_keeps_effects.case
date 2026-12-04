@@ -1,0 +1,37 @@
+# A TLS client whose only trust root is a CA embedded in the program keeps
+# every host-read effect of the TLS client:
+# - narrow: a row that leaves out Env.Read and FS.Read because the CA is embedded
+#   is refused.
+# - deny_fs, deny_env: `--deny` of the trust-store reads refuses the program
+#   even though it names no CA file and no environment variable.
+# - run_o0, run_o2: with every effect allowed, the embedded CA verifies the
+#   server; SSL_CERT_FILE names a missing file, so no file-based root helps.
+requires: tool:openssl
+fixture: TLSEmbeddedCAKeepsEffects.fixture
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.cert.pem server.cert.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.key.pem server.key.pem
+env: NO_COLOR=1
+env: SSL_CERT_FILE={work}/no-such-ca.pem
+step narrow: jet check narrow.jet
+exit: 1
+stderr: ~ "`dial` uses the effect `Env.Read, FS.Read`, which its signature doesn't allow" # the embedded CA keeps the trust-store reads
+session tls raw: openssl s_server -quiet -www -accept {free-port:tls} -cert server.cert.pem -key server.key.pem
+sleep: 250ms
+write: main.jet TLSEmbeddedCAKeepsEffects.fixture/main.template
+step deny_fs: jet run --deny FS main.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied: Application authority denies `FS.Read`" # the conservative CA bundle read stays
+step deny_env: jet run --deny Env main.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied: Application authority denies `Env.Read`" # the conservative SSL_CERT_FILE read stays
+step run_o0: jet run -O0 main.jet
+exit: 0
+stdout: = "embedded CA verified localhost\n"
+step build_o2: jet build -O2 main.jet
+exit: 0
+step run_o2: built
+exit: 0
+stdout: = "embedded CA verified localhost\n"
+signal tls: KILL
+close tls
+exit: any # s_server is killed by the case; its exit status is not part of the contract

@@ -1,0 +1,53 @@
+# A denial of any host read the TLS stack makes refuses the program with the
+# registered effect diagnostic, and a denied CA override never falls back:
+# - deny_fs, deny_rand, deny_env: the default HTTPS client reads the CA bundle
+#   (FS.Read), draws OS entropy (Rand) and reads SSL_CERT_FILE (Env.Read), so
+#   `--deny` of any one of them refuses it before it runs.
+# - netonly: a package whose `allow` row names Net and Time alone refuses
+#   the same client for each read it leaves out.
+# - server_deny_rand: an HTTPS server draws OS entropy for each handshake.
+# - scoped: a row that denies `secrets/` alone verifies the server through
+#   the system trust store, then refuses an override whose CA bundle is under
+#   `secrets/`, even though the system roots it would add verify the server.
+requires: tool:openssl
+fixture: TLSHostReadsDenials.fixture
+copy: {root}/Tests/Fixtures/TLS/custom-root.ca.cert.pem ca.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.ca.cert.pem secrets/ca.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.cert.pem server.cert.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.key.pem server.key.pem
+env: NO_COLOR=1
+env: SSL_CERT_FILE={work}/ca.pem
+session tls raw: openssl s_server -quiet -www -accept {free-port:tls} -cert server.cert.pem -key server.key.pem
+sleep: 250ms
+write: client.jet TLSHostReadsDenials.fixture/client.template
+step deny_fs: jet run --deny FS client.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied: Application authority denies `FS.Read`" # the CA bundle read
+step deny_rand: jet run --deny Rand client.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied: Application authority denies `Rand`" # the handshake's entropy draw
+step deny_env: jet run --deny Env client.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied: Application authority denies `Env.Read`" # the SSL_CERT_FILE read
+step netonly: jet check netonly/main.jet
+exit: 1
+stderr: ~ "`main.run` reaches the `Env.Read` effect, which the package's `authority: { allow: […] }` row doesn't list" # the SSL_CERT_FILE read
+stderr: ~ "`main.run` reaches the `FS.Read` effect, which the package's `authority: { allow: […] }` row doesn't list" # the CA bundle read
+stderr: ~ "`main.run` reaches the `Rand` effect, which the package's `authority: { allow: […] }` row doesn't list" # the entropy draw
+step server_deny_rand: jet run --deny Rand server.jet
+exit: 1
+stderr: ~ "Jet.ApplicationAuthorityDenied: Application authority denies `Rand`" # the server handshake's entropy draw
+write: scoped.jet TLSHostReadsDenials.fixture/scoped.template
+step scoped_o0: jet run -O0 scoped.jet
+exit: 0
+stdout: ~ "system: verified localhost" # the system trust store outside `secrets/` verifies the server
+stdout: ~ "override: refused: TLS could not read certificate roots from `secrets/ca.pem`" # the denied override stops the handshake
+step scoped_build_o2: jet build -O2 scoped.jet
+exit: 0
+step scoped_o2: built
+exit: 0
+stdout: ~ "system: verified localhost" # the system trust store outside `secrets/` verifies the server
+stdout: ~ "override: refused: TLS could not read certificate roots from `secrets/ca.pem`" # the denied override stops the handshake
+signal tls: KILL
+close tls
+exit: any # s_server is killed by the case; its exit status is not part of the contract

@@ -3,6 +3,8 @@ use {
     builtin: jet_builtins
     net: core.net
     crypto: core.crypto
+    random: core.crypto.random
+    files: core.files
     ssldefs: __core_net_ssl_defs
     ssltls: __core_net_ssl_tls
     sslmsg: __core_net_ssl_msg
@@ -17,6 +19,7 @@ use {
     cipher: __core_crypto_cipher
     rt: jet.runtime.time
     net_rt: jet.runtime.net
+    sys_rt: jet.runtime.sys
 }
 
 // core.net.tls — TLS 1.2/1.3 byte streams over the Jet port of Mbed TLS
@@ -275,9 +278,13 @@ priv Got: struct {
     bytes: [U8],
 }
 
+// A failed TLS setup step. `denied` marks a trust-store read the program's
+// effect scopes or the OS refused: the handshake stops with that refusal as
+// NetError.PermissionDenied and never falls back to another bundle.
 #Error
 priv TLSFailure: struct {
     message: String,
+    denied: Bool{false},
 
     impl Display {
         display: fn(self) -> String { "Secure connection failed." }
@@ -289,6 +296,13 @@ priv TLSFailure: struct {
 }
 
 priv fail: fn(message: String) -> TLSFailure { TLSFailure{message: message} }
+
+// The NetError a failed context setup for `operation` stops with: a refused
+// trust-store read stays a permission error.
+priv setup_error: fn(operation: String, failure: TLSFailure) -> NetError {
+    if failure.denied { return NetError.PermissionDenied(tls_error_detail(operation, failure.message)) }
+    net_error(operation, failure.message)
+}
 
 // Mbed TLS 3.6 status codes this policy acts on; the engine's errors map to
 // them through ssldefs.ssl_error_code.
@@ -327,7 +341,7 @@ priv C_TRUNCATION: "TLS protocol truncation: peer closed connection without send
 
 // Dials a TCP connection to `host:port` and runs a TLS client handshake
 // verifying `host` with default client settings.
-connect: fn(host: String, port: Int) -[Net, Time.Wait, State.Replace]> TLSStream IOError! {
+connect: fn(host: String, port: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream IOError! {
     if !valid_host(host) {
         return Err(tls_error("connect", host, "host is empty or contains invalid endpoint syntax"))
     }
@@ -346,14 +360,14 @@ connect: fn(host: String, port: Int) -[Net, Time.Wait, State.Replace]> TLSStream
 
 // Consumes a connected TCP stream and runs a TLS client handshake verifying
 // `server_name` against `config` within `deadline`.
-client: fn(stream: ^^TCPStream, /, *, server_name: String, config: ClientConfig{ClientConfig{}}, deadline: Duration{Duration{ns: C_NO_DEADLINE}}) -[Net, Time.Wait, State.Replace]> TLSStream NetError! {
+client: fn(stream: ^^TCPStream, /, *, server_name: String, config: ClientConfig{ClientConfig{}}, deadline: Duration{Duration{ns: C_NO_DEADLINE}}) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream NetError! {
     client_connect(stream, server_name, config, deadline)!
 }
 
-priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: ClientConfig, deadline: Duration) -[Net, Time.Wait, State.Replace]> TLSStream NetError! {
+priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: ClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream NetError! {
     tcp: stream.move()
     end_ns: deadline_end(deadline, "tls handshake") !! return Err(err)
-    context: client_tls_context(server_name, config) !! return Err(net_error("tls handshake", err.message))
+    context: client_tls_context(server_name, config) !! return Err(setup_error("tls handshake", err))
     ^state: open(context, tcp, server_name) !! return Err(net_error("tls handshake", "TLS handshake with `{server_name}` failed: {ssl_text(err)}"))
     _: run_handshake(^state, server_name, end_ns) !! return Err(err)
     peer: verified_peer_identity(state.ssl, server_name) !! return Err(NetError.TLS(tls_error_detail("tls peer identity", err.message)))
@@ -363,7 +377,7 @@ priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: Client
 
 // Internal server handshake for Core's own TLS servers and loopback proofs.
 // The client certificate is not requested, so the stream has no peer identity.
-priv __server: fn(stream: ^^TCPStream, cert_pem: String, key_pem: String, alpn: [String], deadline: Duration) -[Net, Time.Wait, State.Replace]> TLSStream NetError! {
+priv __server: fn(stream: ^^TCPStream, cert_pem: String, key_pem: String, alpn: [String], deadline: Duration) -[Net, Time, Rand, State.Replace]> TLSStream NetError! {
     tcp: stream.move()
     end_ns: deadline_end(deadline, "tls accept") !! return Err(err)
     ^context: server_tls_context(cert_pem, key_pem) !! return Err(net_error("tls accept", err.message))
@@ -541,7 +555,7 @@ identity: fn(cert: String, key: String) -> ClientIdentity {
 roots: fn(path: String) -> RootCertificates { RootCertificates{path: path} }
 
 // The legacy host carrier connects with its ALPN list and default trust.
-connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time.Wait, State.Replace]> TLSStream IOError! {
+connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream IOError! {
     if !valid_host(cfg.host) {
         return Err(tls_error("connect_host", cfg.host, "host is empty or contains invalid endpoint syntax"))
     }
@@ -689,13 +703,9 @@ ascii_lower: fn(text: String) -> String {
 // ---- contexts, trust and identity -------------------------------------------
 
 // A fresh configuration for `endpoint` (SSL_IS_CLIENT or SSL_IS_SERVER)
-// whose generator is seeded from the system entropy source.
+// whose generator is seeded from the OS entropy source (`Rand`).
 priv context_new: fn(endpoint: Int) -> TLSContext TLSFailure! {
-    ^seed: net_rt.tls_entropy(C_SEED_BYTES) ?? return Err(fail("TLS could not create a context: the system entropy source failed"))
-    if seed.len() != C_SEED_BYTES {
-        crypto.wipe(^seed)
-        return Err(fail("TLS could not create a context: the system entropy source failed"))
-    }
+    ^seed: random.bytes(C_SEED_BYTES) !! return Err(fail("TLS could not create a context: the system entropy source failed"))
     context_seeded(endpoint, ^seed)!
 }
 
@@ -784,7 +794,7 @@ priv client_tls_context: fn(server_name: String, config: ClientConfig) -> TLSCon
         return Err(fail("invalid TLS server name `{server_name}`"))
     }
     ^context: context_new(ssldefs.SSL_IS_CLIENT) !! return Err(err)
-    _: load_trust(^context, config.trust) !! return Err(err)
+    _: trust_roots(^context.ca, config.trust, "TLS") !! return Err(err)
     if config.identity == .Val(identity) {
         if __has_nul(identity.cert) || __has_nul(identity.key) {
             return Err(fail("TLS client identity is invalid: PEM text contains a NUL byte"))
@@ -839,42 +849,47 @@ priv add_alpn: fn(context: ^TLSContext, protocols: [String]) TLSFailure! {
     Ok()
 }
 
-priv load_trust: fn(context: ^TLSContext, trust: TLSClientTrust) TLSFailure! {
+// Appends the roots `trust` names to `ca`; `product` ("TLS" or "DTLS") starts
+// each message. Every trust-store read is an ordinary host read: the
+// variables are `Env.Read`, the bundle files and directories `FS.Read`
+// through core.files, so a scoped denial of a path refuses its read before
+// any content is read, and a refused read stops the load.
+priv trust_roots: fn(ca: ^[x509crt.X509Crt], trust: TLSClientTrust, product: String) TLSFailure! {
     if trust == {
-        .System -> { _: load_system_roots(^context, true) !! return Err(err) }
+        .System -> { _: load_system_roots(^ca, true, product) !! return Err(err) }
         .SystemPlus(roots) -> {
-            _: load_system_roots(^context, false) !! return Err(err)
-            _: load_custom_roots(^context, roots) !! return Err(err)
+            _: load_system_roots(^ca, false, product) !! return Err(err)
+            _: load_custom_roots(^ca, roots, product) !! return Err(err)
         }
-        .CustomOnly(roots) -> { _: load_custom_roots(^context, roots) !! return Err(err) }
+        .CustomOnly(roots) -> { _: load_custom_roots(^ca, roots, product) !! return Err(err) }
     }
     Ok()
 }
 
-priv load_custom_roots: fn(context: ^TLSContext, roots: RootCertificates) TLSFailure! {
-    before: context.ca.len()
+priv load_custom_roots: fn(ca: ^[x509crt.X509Crt], roots: RootCertificates, product: String) TLSFailure! {
+    before: ca.len()
     if {
         roots.pem != "" -> {
             if __has_nul(roots.pem) {
-                return Err(fail("TLS custom CA PEM must contain only certificate blocks"))
+                return Err(fail("{product} custom CA PEM must contain only certificate blocks"))
             }
-            status: ca_parse(^context.ca, roots.pem.bytes())
+            status: ca_parse(^ca, roots.pem.bytes())
             if status != 0 {
-                return Err(fail("TLS could not use a custom certificate root: {ca_status_text(status)}"))
+                return Err(fail("{product} could not use a custom certificate root: {ca_status_text(status)}"))
             }
         }
         roots.path != "" -> {
             if __has_nul(roots.path) {
-                return Err(fail("TLS could not load custom certificate roots from `{roots.path}`: the path contains a NUL byte"))
+                return Err(fail("{product} could not load custom certificate roots from `{roots.path}`: the path contains a NUL byte"))
             }
-            status: ca_file(^context.ca, roots.path)
+            status: ca_file(^ca, roots.path, product)!
             if status != 0 {
-                return Err(fail("TLS could not load custom certificate roots from `{roots.path}`: {ca_status_text(status)}"))
+                return Err(fail("{product} could not load custom certificate roots from `{roots.path}`: {ca_status_text(status)}"))
             }
         }
     }
-    if context.ca.len() == before {
-        return Err(fail("TLS custom CA PEM did not contain a certificate"))
+    if ca.len() == before {
+        return Err(fail("{product} custom CA PEM did not contain a certificate"))
     }
     Ok()
 }
@@ -893,69 +908,78 @@ priv ca_parse: fn(ca: ^[x509crt.X509Crt], bytes: [U8]) -> Int {
     }
 }
 
-// Appends the roots of one bundle file (mbedtls_x509_crt_parse_file).
-priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
-    bytes: net_rt.tls_read_bytes(path) !! return C_PK_FILE_IO_ERROR
-    ca_parse(^ca, bytes)
+// Appends the roots of one bundle file (mbedtls_x509_crt_parse_file): the
+// status as `ca_parse` gives it, C_PK_FILE_IO_ERROR when the file cannot be
+// read, or the refusal when the read is denied.
+priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String, product: String) -> Int TLSFailure! {
+    bytes: files.read_bytes(path) !! {
+        if trust_refusal(err, path, product) == .Val(refused) { return Err(refused) }
+        return Ok(C_PK_FILE_IO_ERROR)
+    }
+    Ok(ca_parse(^ca, bytes))
 }
 
 // Appends the roots of every file in one directory
 // (mbedtls_x509_crt_parse_path): each file that fails counts one, and each
-// other file adds its skipped certificates.
-priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
-    handle: net_rt.tls_open_directory(-1, path) !! return C_X509_FILE_IO_ERROR
-    rows: net_rt.tls_list_directory(handle) !! {
-        net_rt.tls_close_directory(handle)
-        return C_X509_FILE_IO_ERROR
+// other file adds its skipped certificates. A denied listing or file read
+// stops the load with its refusal.
+priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String, product: String) -> Int TLSFailure! {
+    entries: files.list_dir(path) !! {
+        if trust_refusal(err, path, product) == .Val(refused) { return Err(refused) }
+        return Ok(C_X509_FILE_IO_ERROR)
     }
-    net_rt.tls_close_directory(handle)
     ^count: 0
-    loop row in rows {
-        // The first byte is 1 for a directory; the name follows.
-        if row.len() < 2 || row[0] == (U8{1}) { skip }
-        name: String.from_bytes(byte_range(row, 1, row.len())) !! {
-            count += 1
-            skip
-        }
-        status: ca_file(^ca, "{path}/{name}")
+    loop entry in entries {
+        if entry.is_dir { skip }
+        status: ca_file(^ca, entry.path, product)!
         if status < 0 { count += 1 } else { count += status }
     }
-    count
+    Ok(count)
+}
+
+// The failure a refused trust-store read stops the load with; None for any
+// other read error, which leaves that file or directory unread.
+priv trust_refusal: fn(err: IOError, path: String, product: String) -> TLSFailure? {
+    if err == .PermissionDenied(context) {
+        cause: context.cause ?? "permission denied"
+        return Val(TLSFailure{message: "{product} could not read certificate roots from `{path}`: {cause}", denied: true})
+    }
+    None
 }
 
 // System roots follow the OpenSSL convention rustls-native-certs used:
 // SSL_CERT_FILE / SSL_CERT_DIR when either is set, otherwise the first
 // distribution bundle that loads, then the hashed /etc/ssl/certs directory.
-// The variables are read as process facts of the trust store, not as program
-// configuration, so they add no Env effect to the handshake.
-priv load_system_roots: fn(context: ^TLSContext, required: Bool) TLSFailure! {
+// A refused read stops the load: a bundle the program may not read never
+// falls back to another one.
+priv load_system_roots: fn(ca: ^[x509crt.X509Crt], required: Bool, product: String) TLSFailure! {
     file: env_text("SSL_CERT_FILE")!
     dirs: env_text("SSL_CERT_DIR")!
     if {
         file != "" || dirs != "" -> {
-            if file != "" && !__has_nul(file) { _: ca_file(^context.ca, file) }
+            if file != "" && !__has_nul(file) { _: ca_file(^ca, file, product)! }
             loop dir in split_colon(dirs) {
-                if dir != "" && !__has_nul(dir) { _: ca_dir(^context.ca, dir) }
+                if dir != "" && !__has_nul(dir) { _: ca_dir(^ca, dir, product)! }
             }
         }
         else -> {
             loop path in system_root_files() {
-                if context.ca.len() > 0 { break }
-                _: ca_file(^context.ca, path)
+                if ca.len() > 0 { break }
+                _: ca_file(^ca, path, product)!
             }
-            if context.ca.len() == 0 { _: ca_dir(^context.ca, "/etc/ssl/certs") }
+            if ca.len() == 0 { _: ca_dir(^ca, "/etc/ssl/certs", product)! }
         }
     }
-    if required && context.ca.len() == 0 {
-        return Err(fail("TLS could not find system certificate roots"))
+    if required && ca.len() == 0 {
+        return Err(fail("{product} could not find system certificate roots"))
     }
     Ok()
 }
 
-// The environment variable's value, "" when it is unset; a value that is not
-// UTF-8 is refused rather than read as unset.
+// The variable's value (`Env.Read`), "" when it is unset; a value that is
+// not UTF-8 is refused rather than read as unset.
 priv env_text: fn(name: String) -> String TLSFailure! {
-    bytes: net_rt.tls_env_value(name) ?? return Ok("")
+    bytes: sys_rt.env_value(name) ?? return Ok("")
     Ok(String.from_bytes(bytes) !! return Err(fail("{name} is not UTF-8: {err:Debug}")))
 }
 
@@ -1276,7 +1300,7 @@ priv engine_read_status: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: 
 
 // A failed handshake frees the engine and wipes the buffers before its error
 // goes back, as close does.
-priv run_handshake: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
+priv run_handshake: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time, State.Replace]> NetError! {
     if handshake_steps(^tls, server_name, end_ns) == .Err(error) {
         release(^tls)
         return Err(error)
@@ -1284,7 +1308,7 @@ priv run_handshake: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, 
     Ok()
 }
 
-priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
+priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time, State.Replace]> NetError! {
     loop {
         ^status: 0
         if ssltls.ssl_handshake(^tls.ssl, ^tls.rng) == .Err(e) { status = engine_status(e) }

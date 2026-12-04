@@ -406,7 +406,7 @@ Remote: struct<S> {
     // `E`. The compiler lowers each such call here: `direct` runs it on the
     // service the Remote holds; otherwise `args`, the encoded arguments, go to
     // the server, and `fail` gives a `CallError` as the method's own error.
-    __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time, State]> R E! {
+    __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time, Rand, Env.Read, FS.Read, State]> R E! {
         if links_cut(self.client) { return fail(links_unreachable(self.client, method))! }
         if self.service == .Val(service) { return remote_direct(service, direct, fail)! }
         if queue_on() { _: queue_drain(self.client) }
@@ -418,7 +418,7 @@ Remote: struct<S> {
     }
 
     // A call of the endpoint method `method` of `S`, which can't fail.
-    __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R) -[Net, Time, State]> R CallError! {
+    __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R) -[Net, Time, Rand, Env.Read, FS.Read, State]> R CallError! {
         if links_cut(self.client) { return Err(links_unreachable(self.client, method)) }
         if self.service == .Val(service) { return remote_direct_value(service, direct)! }
         if queue_on() { _: queue_drain(self.client) }
@@ -434,7 +434,7 @@ Remote: struct<S> {
     // once, when its client is cut off, when the client's earlier writes
     // are still queued, or when no answer comes (`queue_post`); otherwise
     // it runs as `__call` runs a call.
-    __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time, State]> E! {
+    __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time, Rand, Env.Read, FS.Read, State]> E! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
         if !queues && links_cut(self.client) { return fail(links_unreachable(self.client, method))! }
@@ -450,7 +450,7 @@ Remote: struct<S> {
     }
 
     // A write of the endpoint method `method` of `S`, which can't fail.
-    __write_value: fn(self, method: String, args: [String], direct: fn(S)) -[Net, Time, State]> CallError! {
+    __write_value: fn(self, method: String, args: [String], direct: fn(S)) -[Net, Time, Rand, Env.Read, FS.Read, State]> CallError! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
         if !queues && links_cut(self.client) { return Err(links_unreachable(self.client, method)) }
@@ -762,7 +762,7 @@ disconnect: fn(client: String) { links_set(client, true) }
 // Restores the link `disconnect` cut: the client's next call reaches the
 // server again, and the writes the client queued meanwhile are sent now, in
 // order (`queue_drain`).
-reconnect: fn(client: String) -[Net, Time, State]> {
+reconnect: fn(client: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     links_set(client, false)
     _: queue_drain(client)
 }
@@ -966,7 +966,7 @@ priv queue_release: fn(client: String) {
 // screen may be long gone. No answer, `.SignedOut` or `.UpdateRequired`
 // stops the sending and keeps the write. True when the client's queue is
 // empty after.
-priv queue_drain: fn(client: String) -[Net, Time, State]> Bool {
+priv queue_drain: fn(client: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> Bool {
     if !queue_claim(client) { return false }
     sent: queue_send(client)
     queue_release(client)
@@ -976,7 +976,7 @@ priv queue_drain: fn(client: String) -[Net, Time, State]> Bool {
 // Sends every client's queued writes (`queue_drain`), each client's in
 // order, when the app comes back (`app_resume_run`): the link they waited
 // on may be back.
-priv queue_resume: fn() -[Net, Time, State]> {
+priv queue_resume: fn() -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     ^clients: [String]{}
     loop write in queue_decode(queue_load()) {
         if !clients.contains(write.client) { clients.push(write.client.copy()) }
@@ -984,7 +984,7 @@ priv queue_resume: fn() -[Net, Time, State]> {
     loop client in clients { _: queue_drain(client) }
 }
 
-priv queue_send: fn(client: String) -[Net, Time, State]> Bool {
+priv queue_send: fn(client: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> Bool {
     loop {
         if links_cut(client) { return false }
         write: queue_first(client) ?? return true
@@ -1025,7 +1025,7 @@ priv queue_invalid: fn(fields: [FieldError]) -> String {
 // the client is cut off, when its earlier writes are still queued, or when
 // no answer comes; else the reply it got, which is never empty. Sent or
 // queued, the write keeps one request key.
-priv queue_post: fn(client: String, address: String, local: Bool, method: String, args: [String]) -[Net, Time, State]> String CallError! {
+priv queue_post: fn(client: String, address: String, local: Bool, method: String, args: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     write: QueuedWrite{client: client, address: address, local: local, method: method, body: "[{args.join(",")}]", key: remote_key(address, method)}
     if links_cut(client) || !queue_drain(client) {
         queue_add(write)
@@ -1092,7 +1092,7 @@ priv REMOTE_RESEND_MS: 200
 
 // One remote call: POST the JSON array of `args` to `{address}/{method}`
 // under a fresh request key (`remote_send`).
-priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time, State]> String CallError! {
+priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))!
 }
 
@@ -1111,7 +1111,7 @@ priv remote_key: fn(address: String, method: String) -> String {
 // this process under the same key (`graph_post`). A call to a server the
 // app signed in to (`sign_in`) carries the session's access token, renewed
 // first when it has ended, and once more when the server refuses it.
-priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time, State]> String CallError! {
+priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     if local { return graph_post("{address}/{method}", key, body)! }
     origin: session_origin(address)
     bearer: session_access(origin) !! return Err(err)
@@ -1127,7 +1127,7 @@ priv remote_send: fn(address: String, local: Bool, method: String, body: String,
 
 // `remote_send`'s sends of one call, carrying `bearer` as its
 // `Authorization` unless it is "".
-priv remote_send_as: fn(address: String, method: String, body: String, key: String, bearer: String) -[Net, Time, State]> String CallError! {
+priv remote_send_as: fn(address: String, method: String, body: String, key: String, bearer: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     seed: "{rt.clock_mono_ns()}:{trace_next()}:{key}"
     trace: make_trace_id("trace:{seed}", 16)
     ^headers: [http.Header]{
@@ -1167,7 +1167,7 @@ priv RemoteReply: struct {
 // One send of a remote call: POST `body` to `url` with `headers`. A page
 // sends it through the browser's fetch (`remote_send_page`), every other
 // target through core.http (`remote_send_http`).
-priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[Net, Time, State]> RemoteReply {
+priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
     #if #build.target.os == {
         .Linux -> { return remote_send_http(url, headers, body) }
         .MacOS -> { return remote_send_http(url, headers, body) }
@@ -1178,7 +1178,7 @@ priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[N
     }
 }
 
-priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time, State]> RemoteReply {
+priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
     ^sent: http.__request("POST", url).__with_body(body)
     loop header in headers { sent = sent.__with_header(header.name, header.value) }
     response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
@@ -1274,7 +1274,7 @@ priv AppSessionRefresh: struct {
 // Remote of that server carries the session. Fails `.SignedOut` when the
 // server refuses the credentials, and `.Unreachable` when the server or
 // the Secret Service doesn't answer.
-sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time, State]> CallError! {
+sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time, Rand, FS.Read, State]> CallError! {
     held: session_start(session_origin(server)) !! return Err(err)
     body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) !! return Err(.Unreachable("the sign-in can't be encoded: {err:Debug}"))
     tokens: session_post(held.origin, "sign-in", body) !! return Err(err)
@@ -1354,7 +1354,7 @@ priv session_drop: fn(origin: String) {
 
 // The access token a call to `origin` carries: "" with no session, the
 // held one while it lasts, else the one a refresh buys (`session_renew`).
-priv session_access: fn(origin: String) -[Net, Time, State]> String CallError! {
+priv session_access: fn(origin: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     held: session_held(origin) ?? return Ok("")
     if held.access != "" && rt.clock_mono_ns() < held.access_until_ns { return Ok(held.access) }
     session_renew(origin)!
@@ -1364,7 +1364,7 @@ priv session_access: fn(origin: String) -[Net, Time, State]> String CallError! {
 // next pair of tokens, keeps them, and gives the access token. A refresh
 // the server refuses deletes the kept token and drops the session:
 // `.SignedOut`.
-priv session_renew: fn(origin: String) -[Net, Time, State]> String CallError! {
+priv session_renew: fn(origin: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     held: session_held(origin) ?? return Err(.SignedOut)
     refresh: session_secret(held, .Lookup) !! return Err(err)
     if refresh == "" {
@@ -1441,7 +1441,7 @@ priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net,
 
 // POSTs `body` to `{origin}{SESSION_PATH}/{step}` and gives the tokens
 // the server answers; 401 is `.SignedOut`.
-priv session_post: fn(origin: String, step: String, body: String) -[Net, Time, State]> AppSessionTokens CallError! {
+priv session_post: fn(origin: String, step: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> AppSessionTokens CallError! {
     address: "{origin}{SESSION_PATH}/{step}"
     response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() !! return Err(.Unreachable("{address}: {err:Debug}"))
     text: response.body.text(REMOTE_MAX_REPLY) !! return Err(.Unreachable("{address}: {err:Debug}"))
@@ -2677,7 +2677,7 @@ priv(package) push: module {
 
     // Sets up the push services `settings` names, in place of the ones set
     // up before.
-    configure: fn(settings: push_wire.PushSettings) -[Net, State]> push_wire.PushError! {
+    configure: fn(settings: push_wire.PushSettings) -[Net, Rand, State]> push_wire.PushError! {
         push_wire.push_configure(settings)!
     }
 
@@ -2693,7 +2693,7 @@ priv(package) push: module {
     // when the graph names none, and otherwise why the start is refused,
     // ending in the `.push` call's place. It reads no variable itself, so a
     // server whose graph names no push services never reaches `Env`.
-    start: fn() -[Net, State]> String {
+    start: fn() -[Net, Rand, State]> String {
         named: app_push_named() ?? return ""
         place: "\n  --> {named.at.file}:{named.at.line} in {named.at.function}"
         if named.again == .Val(again) {
@@ -2899,7 +2899,7 @@ App: struct {
     // with screens opens the page's address and draws its screen into the
     // page, again after each of the page's turns that changed what it shows
     // (`app_launch_page`); it is true.
-    launch: fn(self) -[Browser, Env, Exec.Args, Exec.Exit, FS, Net, Time, State]> Bool {
+    launch: fn(self) -[Browser, Env, Exec.Args, Exec.Exit, FS, Net, Time, Rand, State]> Bool {
         #if #build.target.os == {
             .Linux -> { return app_launch_desktop(self) }
             .MacOS -> { return app_launch_desktop(self) }
@@ -3319,9 +3319,9 @@ App: struct {
     // dropped, and when the service says the device is gone, the device is
     // forgotten. Each skip and failure is counted (`jet.push.skipped`,
     // `jet.push.failed`) and kept with its service, account and reason
-    // (`push.outcomes`): the published signature declares only Net, so no
-    // log record can carry them.
-    __notify: fn(to: auth.AccountID, title: String, body: String, open_route: String) -[Net, State]> {
+    // (`push.outcomes`): the published signature declares no log effect, so
+    // no log record can carry them.
+    __notify: fn(to: auth.AccountID, title: String, body: String, open_route: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
         account: to.raw()
         devices: push.devices(account)
         if devices.len() == 0 {
@@ -4403,7 +4403,7 @@ priv C_APP_HANDOFF_WAIT_NS: 5000000000
 
 // `App.launch` on a desktop: hands the launch's link to the running copy
 // and is false, or becomes that copy, starts its run and opens its window.
-priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS, Net, Time, State]> Bool {
+priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS, Net, Time, Rand, State]> Bool {
     ^link: ""
     loop given in process.args() {
         if app_link_address(given) == None { skip }
@@ -4432,7 +4432,7 @@ priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS, Net, Ti
 // address, unless a screen is open already, draws that screen into the
 // page, and has the page run its draw hook after each of its turns
 // (`app_page_redraw`).
-priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time, State]> Bool {
+priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time, Rand, Env.Read, State]> Bool {
     app_lifecycle_start(true)
     hook: ui.button("", fn() { app_page_moments() })
     _: ui_rt.device(WEB_DEVICE_LIFECYCLE, "{hook.__click_slot()}")
@@ -4745,7 +4745,7 @@ priv app_lifecycle_graph: fn() {
 // with its visibility unknown until the window's first frame, or hidden
 // with no window. A graph without `App.lifecycle` still resumes when the
 // app comes back, with no code of its own (`app_resume_run`).
-priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time, State]> {
+priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     ^held: APP_LIFECYCLE.guard_edit()
     held.value.runs += 1
     visibility: if windowed { Visibility.Unknown } else { Visibility.Hidden }
@@ -4878,7 +4878,7 @@ priv app_visibility: fn(shown: Bool?) -> Visibility {
 // Resumes the app in a task of its own, so the window's frames and the
 // sleep watch never wait on it (`app_resume_run`), with the graph's
 // `on_resume` (`App.lifecycle`) when it gave one.
-priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, State]> {
+priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     running: task { app_resume_run(resume) }
     running.detach()
 }
@@ -4890,7 +4890,7 @@ priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, State]> {
 // there is one, runs once. The notice it fails with shows at the top of
 // the window (`app_window_resumed`), or joins the notice list without
 // one.
-priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time, State]> {
+priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     queue_resume()
     live_invalidate(None, None, None, 0)
     on_resume: resume ?? return

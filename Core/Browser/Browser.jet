@@ -1062,14 +1062,14 @@ priv verify_driver: fn(entry: BrowserLocked) -[FS]> BrowserError! {
 // "missing driver" when none is pinned. The profile directory's one owner is
 // the engine: it outlives this call (the engine keeps its storage there), and
 // the session's last owner, or close, stops the engine and removes it.
-launch: fn(engine: String) -[Exec, FS, IO, Net, Time, Time.Wait, State]> Browser BrowserError! {
+launch: fn(engine: String) -[Exec, FS, IO, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
     launch_within(engine, BrowserTimeout{milliseconds: 30000})!
 }
 
 // `launch` with `t` as the session's deadline for each command, the BiDi
 // handshake's included. The engine's start itself waits on its event: the
 // port it announces, or its exit.
-priv launch_within: fn(engine: String, t: BrowserTimeout) -[Exec, FS, IO, Net, Time, Time.Wait, State]> Browser BrowserError! {
+priv launch_within: fn(engine: String, t: BrowserTimeout) -[Exec, FS, IO, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
     pin: locked(engine)!
     p: profile(pin.protocol)!
     if pin.engine == "chromium" { return launch_chromium(pin, p, t)! }
@@ -1098,7 +1098,7 @@ priv launch_within: fn(engine: String, t: BrowserTimeout) -[Exec, FS, IO, Net, T
 // BiDi socket is the connection. The session already exists, so the
 // connection skips `session.new`. chromedriver's BiDi mapper serves
 // `goog:cdp.*`, so `protocol("cdp")` is available.
-priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile, t: BrowserTimeout) -[Exec, FS, Net, Time, Time.Wait, State]> Browser BrowserError! {
+priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile, t: BrowserTimeout) -[Exec, FS, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
     if pin.driver == "" { return Err(BrowserError{kind: "missing driver"}) }
     dir: files.mkdtemp("jet-browser-") !! return Err(BrowserError{kind: "transport"})
     child: process.cmd([String]{pin.driver, "--port=0"}).stdout(.Capture).stderr(.Capture).spawn() !! {
@@ -2004,7 +2004,7 @@ priv test_endpoint: fn(engine: String) -[Env]> String? BrowserError! {
 // events a report records. Every command, the BiDi handshake's included,
 // waits up to the run's own `timeout-ms`. A failed page open closes the
 // context and browser it opened.
-begin_named: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source_path: String, line: Int, column: Int) -[Env, Exec, FS, IO, Net, Time, Time.Wait, State]> BrowserTestFixture BrowserError! {
+begin_named: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source_path: String, line: Int, column: Int) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestFixture BrowserError! {
     entry: locked(engine)!
     if test_endpoint(engine)! == .Val(endpoint) {
         return fixture_open(connect_profile(endpoint, profile(if entry.protocol.starts_with("bidi-") { entry.protocol } else { "bidi-2025.5" })!, config.timeout)!)!
@@ -2040,7 +2040,7 @@ fixture_page: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture.__page }
 // `config.retries` more times. The test's source position is the call's. A
 // test the filter doesn't select, or any test of a run with the browser
 // tests off, runs nothing.
-run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!, at: SourceLocation{#caller}) -[Env, Exec, FS, IO, Net, Time, Time.Wait, State]> BrowserTestCase {
+run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!, at: SourceLocation{#caller}) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestCase {
     ^case: BrowserTestCase{name: test.copy(), selected: config.enabled && selected(config, test), attempts: [BrowserTestAttempt]{}}
     if !case.selected { return case }
     source: BrowserTestSource{path: at.file.copy(), line: source_position(at.line), column: source_position(at.column)}
@@ -2057,7 +2057,7 @@ run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[En
 
 // One attempt on a fresh page: whether `body` passed, what failed, and, when
 // the attempt records, what it recorded.
-priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source: BrowserTestSource, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!) -[Env, Exec, FS, IO, Net, Time, Time.Wait, State]> BrowserTestAttempt {
+priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source: BrowserTestSource, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestAttempt {
     started: time.instant()
     ^out: BrowserTestAttempt{test: test.copy(), engine: engine.copy(), attempt: attempt, passed: false, expected_failure: false, duration_ms: 0, source: source.copy(), actions: [BrowserTestAction]{}, snapshots: [BrowserTestSnapshot]{}, events: [BrowserTestEventFact]{}, artifacts: [BrowserTestArtifact]{}, trace: [String]{}, error: ""}
     fixture: begin_named(config, test, engine, attempt, source.path, source.line, source.column) !! {

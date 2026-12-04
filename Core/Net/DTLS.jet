@@ -4,6 +4,7 @@ use {
     tls: core.net.tls
     core.net.tls.[ClientIdentity, RootCertificates]
     crypto: core.crypto
+    random: core.crypto.random
     ssldefs: __core_net_ssl_defs
     ssltls: __core_net_ssl_tls
     sslmsg: __core_net_ssl_msg
@@ -19,7 +20,6 @@ use {
     hashes: __core_crypto_md
     cipher: __core_crypto_cipher
     rt: jet.runtime.time
-    net_rt: jet.runtime.net
 }
 
 // core.net.dtls — DTLS 1.2 (RFC 6347) client and server datagram sessions
@@ -286,7 +286,7 @@ DTLSListener: struct {
 
     // Waits for a client handshake (performing HelloVerifyRequest cookie
     // exchange when enabled) and returns the established DTLS 1.2 session.
-    accept: fn(self, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> DTLSSession IOError! {
+    accept: fn(self, /, *, deadline: Duration) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
         end_ns: dtls_deadline_end(deadline, "dtls accept") !! return Err(dtls_net_to_io(err))
         state: listener_state(self) ?? return Err(dtls_io_error(.Accept, "DTLS listener is closed"))
         snap: dtls_listener_snapshot(state) !! return Err(err)
@@ -407,9 +407,13 @@ priv dtls_listener_release: fn(listener: ^DTLSListenerState) -[Net, State.Replac
     }
 }
 
+// A failed DTLS setup step. `denied` marks a refused trust-store read: the
+// handshake stops with that permission error and never falls back to another
+// bundle.
 #Error
 priv DTLSFailure: struct {
     message: String,
+    denied: Bool{false},
 
     impl Display {
         display: fn(self) -> String { "Secure datagram connection failed." }
@@ -421,6 +425,13 @@ priv DTLSFailure: struct {
 }
 
 priv dtls_fail: fn(message: String) -> DTLSFailure { DTLSFailure{message: message} }
+
+// The IOError a failed context setup for `operation` stops with: a refused
+// trust-store read stays a permission error.
+priv dtls_setup_error: fn(operation: IOOperation, failure: DTLSFailure) -> IOError {
+    if failure.denied { return IOError.PermissionDenied(dtls_io_context(operation, failure.message)) }
+    dtls_io_error(operation, failure.message)
+}
 
 priv C_DTLS_WANT_READ: -26880  // MBEDTLS_ERR_SSL_WANT_READ -0x6900
 
@@ -437,10 +448,6 @@ priv C_DTLS_NET_CONN_RESET: -80
 priv C_DTLS_NET_RECV_FAILED: -76
 
 priv C_DTLS_NET_SEND_FAILED: -78
-
-priv C_DTLS_PK_FILE_IO_ERROR: -15872
-
-priv C_DTLS_X509_FILE_IO_ERROR: -10496
 
 priv C_DTLS_NO_DEADLINE: 9223372036854775807
 
@@ -460,7 +467,7 @@ version_name: fn() -> String { "DTLSv1.2" }
 
 // Binds an ephemeral UDP socket matching `address`'s family and performs a
 // DTLS 1.2 client handshake verifying `server_name` against `config.trust`.
-connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time.Wait, State.Replace]> DTLSSession IOError! {
+connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls connect") !! return Err(dtls_net_to_io(err))
     bind_addr: if net.socket_host(address).contains(":") { "[::]:0" } else { "0.0.0.0:0" }
     socket: net.udp_bind(bind_addr) !! return Err(dtls_net_to_io(err))
@@ -469,7 +476,7 @@ connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientCo
 
 // Consumes a caller-bound UDP socket and performs a DTLS 1.2 client handshake
 // with `peer`, verifying `server_name` against `config.trust`.
-client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time.Wait, State.Replace]> DTLSSession IOError! {
+client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls client") !! {
         owned: socket.move()
         dtls_close_udp(owned)
@@ -481,8 +488,8 @@ client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, con
 
 // Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
 // a stateless HMAC-SHA-256 DTLS cookie context from system entropy.
-listen: fn(addr: String, config: DTLSServerConfig) -[Net, State.Replace]> DTLSListener IOError! {
-    _: validate_server_config(config) !! return Err(dtls_config_error("listen", err.message))
+listen: fn(addr: String, config: DTLSServerConfig) -[Net, Rand, FS.Read, State.Replace]> DTLSListener IOError! {
+    _: validate_server_config(config) !! return Err(if err.denied { dtls_setup_error(.Accept, err) } else { dtls_config_error("listen", err.message) })
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) !! return Err(dtls_io_error(.Accept, err.message))
     socket: net.udp_bind(addr) !! {
         sslcookie.ssl_cookie_free(^cookie)
@@ -493,8 +500,8 @@ listen: fn(addr: String, config: DTLSServerConfig) -[Net, State.Replace]> DTLSLi
 
 // Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
 // a stateless HMAC-SHA-256 DTLS cookie context from system entropy.
-listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, State.Replace]> DTLSListener IOError! {
-    _: validate_server_config(config) !! return Err(dtls_config_error("listen_addr", err.message))
+listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, Rand, FS.Read, State.Replace]> DTLSListener IOError! {
+    _: validate_server_config(config) !! return Err(if err.denied { dtls_setup_error(.Accept, err) } else { dtls_config_error("listen_addr", err.message) })
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) !! return Err(dtls_io_error(.Accept, err.message))
     socket: net.udp_bind_addr(addr) !! {
         sslcookie.ssl_cookie_free(^cookie)
@@ -505,7 +512,7 @@ listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, State.Replace
 
 // Consumes a caller-bound UDP socket and completes one DTLS 1.2 server
 // handshake on it.
-server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> DTLSSession IOError! {
+server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Duration) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
     owned: socket.move()
     end_ns: dtls_deadline_end(deadline, "dtls server") !! {
         dtls_close_udp(owned)
@@ -599,11 +606,7 @@ priv dtls_timeout_problem: fn(min_ms: Int, max_ms: Int) -> String {
 // ---- contexts, cookies, trust and identity ----------------------------------
 
 priv dtls_cookie_new: fn(timeout_sec: Int) -> sslcookie.SSLCookieContext DTLSFailure! {
-    ^seed: net_rt.tls_entropy(C_DTLS_SEED_BYTES) ?? return Err(dtls_fail("DTLS could not initialize cookie generator: the system entropy source failed"))
-    if seed.len() != C_DTLS_SEED_BYTES {
-        crypto.wipe(^seed)
-        return Err(dtls_fail("DTLS could not initialize cookie generator: the system entropy source failed"))
-    }
+    ^seed: random.bytes(C_DTLS_SEED_BYTES) !! return Err(dtls_fail("DTLS could not initialize cookie generator: the system entropy source failed"))
     custom: "jet_dtls_cookie".bytes()
     ^material: [U8]{}
     cipher.reserve(^material, seed.len() + custom.len())
@@ -623,11 +626,7 @@ priv dtls_cookie_new: fn(timeout_sec: Int) -> sslcookie.SSLCookieContext DTLSFai
 }
 
 priv dtls_context_new: fn(endpoint: Int) -> DTLSContext DTLSFailure! {
-    ^seed: net_rt.tls_entropy(C_DTLS_SEED_BYTES) ?? return Err(dtls_fail("DTLS could not create a context: the system entropy source failed"))
-    if seed.len() != C_DTLS_SEED_BYTES {
-        crypto.wipe(^seed)
-        return Err(dtls_fail("DTLS could not create a context: the system entropy source failed"))
-    }
+    ^seed: random.bytes(C_DTLS_SEED_BYTES) !! return Err(dtls_fail("DTLS could not create a context: the system entropy source failed"))
     dtls_context_seeded(endpoint, ^seed)!
 }
 
@@ -738,7 +737,7 @@ priv dtls_server_context: fn(config: DTLSServerConfig, cookie: Shared<sslcookie.
     }
     _: dtls_add_alpn(^context, config.alpn) !! return Err(err)
     if config.client_roots == .Val(roots) {
-        _: dtls_load_custom_roots(^context, roots) !! return Err(err)
+        _: tls.load_custom_roots(^context.ca, roots, "DTLS") !! return Err(DTLSFailure{message: err.message, denied: err.denied})
         context.conf.authmode = if config.require_client_cert { ssldefs.SSL_VERIFY_REQUIRED } else { ssldefs.SSL_VERIFY_OPTIONAL }
     } else {
         if config.require_client_cert {
@@ -822,137 +821,11 @@ priv dtls_add_alpn: fn(context: ^DTLSContext, protocols: [String]) DTLSFailure! 
     Ok()
 }
 
+// The roots `trust` names, loaded by core.net.tls's trust store: a refused
+// trust-store read stops the load as it does for TLS.
 priv dtls_load_trust: fn(context: ^DTLSContext, trust: TLSClientTrust) DTLSFailure! {
-    if trust == {
-        .System -> { _: dtls_load_system_roots(^context, true) !! return Err(err) }
-        .SystemPlus(roots) -> {
-            _: dtls_load_system_roots(^context, false) !! return Err(err)
-            _: dtls_load_custom_roots(^context, roots) !! return Err(err)
-        }
-        .CustomOnly(roots) -> { _: dtls_load_custom_roots(^context, roots) !! return Err(err) }
-    }
+    _: tls.trust_roots(^context.ca, trust, "DTLS") !! return Err(DTLSFailure{message: err.message, denied: err.denied})
     Ok()
-}
-
-priv dtls_load_custom_roots: fn(context: ^DTLSContext, roots: RootCertificates) DTLSFailure! {
-    before: context.ca.len()
-    if {
-        roots.pem != "" -> {
-            if dtls_has_nul(roots.pem) {
-                return Err(dtls_fail("DTLS custom CA PEM must contain only certificate blocks"))
-            }
-            status: dtls_ca_parse(^context.ca, roots.pem.bytes())
-            if status != 0 {
-                return Err(dtls_fail("DTLS could not use a custom certificate root: {dtls_ca_status_text(status)}"))
-            }
-        }
-        roots.path != "" -> {
-            if dtls_has_nul(roots.path) {
-                return Err(dtls_fail("DTLS could not load custom certificate roots from `{roots.path}`: the path contains a NUL byte"))
-            }
-            status: dtls_ca_file(^context.ca, roots.path)
-            if status != 0 {
-                return Err(dtls_fail("DTLS could not load custom certificate roots from `{roots.path}`: {dtls_ca_status_text(status)}"))
-            }
-        }
-    }
-    if context.ca.len() == before {
-        return Err(dtls_fail("DTLS custom CA PEM did not contain a certificate"))
-    }
-    Ok()
-}
-
-priv dtls_ca_status_text: fn(status: Int) -> String {
-    if status > 0 { return "{status} certificate(s) could not be parsed" }
-    dtls_mbedtls_text(status)
-}
-
-priv dtls_ca_parse: fn(ca: ^[x509crt.X509Crt], bytes: [U8]) -> Int {
-    if x509crt.x509_crt_parse(^ca, bytes) == {
-        .Ok(skipped) -> skipped
-        .Err(e) -> ssldefs.x509_code(e)
-    }
-}
-
-priv dtls_ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
-    bytes: net_rt.tls_read_bytes(path) !! return C_DTLS_PK_FILE_IO_ERROR
-    dtls_ca_parse(^ca, bytes)
-}
-
-priv dtls_ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
-    handle: net_rt.tls_open_directory(-1, path) !! return C_DTLS_X509_FILE_IO_ERROR
-    rows: net_rt.tls_list_directory(handle) !! {
-        net_rt.tls_close_directory(handle)
-        return C_DTLS_X509_FILE_IO_ERROR
-    }
-    net_rt.tls_close_directory(handle)
-    ^count: 0
-    loop row in rows {
-        if row.len() < 2 || row[0] == (U8{1}) { skip }
-        name: String.from_bytes(dtls_byte_range(row, 1, row.len())) !! {
-            count += 1
-            skip
-        }
-        status: dtls_ca_file(^ca, "{path}/{name}")
-        if status < 0 { count += 1 } else { count += status }
-    }
-    count
-}
-
-priv dtls_load_system_roots: fn(context: ^DTLSContext, required: Bool) DTLSFailure! {
-    file: dtls_env_text("SSL_CERT_FILE")!
-    dirs: dtls_env_text("SSL_CERT_DIR")!
-    if {
-        file != "" || dirs != "" -> {
-            if file != "" && !dtls_has_nul(file) { _: dtls_ca_file(^context.ca, file) }
-            loop dir in dtls_split_colon(dirs) {
-                if dir != "" && !dtls_has_nul(dir) { _: dtls_ca_dir(^context.ca, dir) }
-            }
-        }
-        else -> {
-            loop path in dtls_system_root_files() {
-                if context.ca.len() > 0 { break }
-                _: dtls_ca_file(^context.ca, path)
-            }
-            if context.ca.len() == 0 { _: dtls_ca_dir(^context.ca, "/etc/ssl/certs") }
-        }
-    }
-    if required && context.ca.len() == 0 {
-        return Err(dtls_fail("DTLS could not find system certificate roots"))
-    }
-    Ok()
-}
-
-// The environment variable's value, "" when it is unset; a value that is not
-// UTF-8 is refused rather than read as unset.
-priv dtls_env_text: fn(name: String) -> String DTLSFailure! {
-    bytes: net_rt.tls_env_value(name) ?? return Ok("")
-    Ok(String.from_bytes(bytes) !! return Err(dtls_fail("{name} is not UTF-8: {err:Debug}")))
-}
-
-priv dtls_system_root_files: fn() -> [String] {
-    [String]{
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/pki/tls/certs/ca-bundle.crt",
-        "/etc/ssl/ca-bundle.pem",
-        "/etc/pki/tls/cacert.pem",
-        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-        "/etc/ssl/cert.pem",
-    }
-}
-
-priv dtls_split_colon: fn(text: String) -> [String] {
-    ^parts: [String]{}
-    raw: text.bytes()
-    ^start: 0
-    loop at in 0..<raw.len() {
-        if raw[at] == (U8{58}) {
-            parts.push(String.from_bytes(dtls_byte_range(raw, start, at)) !! panic("core.net.dtls.dtls_split_colon: Core-built text is not UTF-8: {err:Debug}"))
-            start = at + 1
-        }
-    }
-    parts.push(String.from_bytes(dtls_byte_range(raw, start, raw.len())) !! panic("core.net.dtls.dtls_split_colon: Core-built text is not UTF-8: {err:Debug}"))
-    parts
 }
 
 priv dtls_identity_message: fn(status: Int) -> String {
@@ -965,10 +838,10 @@ priv dtls_identity_message: fn(status: Int) -> String {
 
 // ---- handshake and datagram transport ---------------------------------------
 
-priv dtls_client_handshake: fn(socket: UDPSocket, peer_addr: SocketAddr, server_name: String, config: DTLSClientConfig, owns_socket: Bool, end_ns: Int) -[Net, Time.Wait, State.Replace]> DTLSSession IOError! {
+priv dtls_client_handshake: fn(socket: UDPSocket, peer_addr: SocketAddr, server_name: String, config: DTLSClientConfig, owns_socket: Bool, end_ns: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> DTLSSession IOError! {
     context: dtls_client_context(server_name, config) !! {
         if owns_socket { dtls_close_udp(socket) }
-        return Err(dtls_io_error(.Connect, err.message))
+        return Err(dtls_setup_error(.Connect, err))
     }
     ^state: dtls_open(context, socket, peer_addr, owns_socket, server_name, config.mtu) !! {
         if owns_socket { dtls_close_udp(socket) }
@@ -986,7 +859,7 @@ priv dtls_client_handshake: fn(socket: UDPSocket, peer_addr: SocketAddr, server_
     Ok(DTLSSession{state: Val(Shared{state})})
 }
 
-priv dtls_accept_on: fn(socket: UDPSocket, config: DTLSServerConfig, cookie: Shared<sslcookie.SSLCookieContext>, owns_socket: Bool, end_ns: Int) -[Net, Time.Wait, State.Replace]> DTLSSession IOError! {
+priv dtls_accept_on: fn(socket: UDPSocket, config: DTLSServerConfig, cookie: Shared<sslcookie.SSLCookieContext>, owns_socket: Bool, end_ns: Int) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
     // Wait for the initial epoch-0 ClientHello datagram from a peer, skipping
     // trailing alerts or non-ClientHello datagrams left over from prior sessions.
     first: dtls_wait_client_hello(socket, end_ns) !! {
@@ -997,7 +870,7 @@ priv dtls_accept_on: fn(socket: UDPSocket, config: DTLSServerConfig, cookie: Sha
     peer_id: net.socket_to_string(peer_addr).bytes()
     context: dtls_server_context(config, Val(cookie)) !! {
         if owns_socket { dtls_close_udp(socket) }
-        return Err(dtls_io_error(.Accept, err.message))
+        return Err(dtls_setup_error(.Accept, err))
     }
     ^state: dtls_open(context, socket, peer_addr, owns_socket, "", config.mtu) !! {
         if owns_socket { dtls_close_udp(socket) }
@@ -1053,7 +926,7 @@ priv dtls_wait_client_hello: fn(socket: UDPSocket, end_ns: Int) -[Net, Time.Wait
     }
 }
 
-priv dtls_run_client_handshake: fn(dtls: ^DTLSState, server_name: String, end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
+priv dtls_run_client_handshake: fn(dtls: ^DTLSState, server_name: String, end_ns: Int) -[Net, Time, State.Replace]> NetError! {
     if dtls_client_handshake_steps(^dtls, server_name, end_ns) == .Err(error) {
         dtls_release(^dtls)
         return Err(error)
@@ -1061,7 +934,7 @@ priv dtls_run_client_handshake: fn(dtls: ^DTLSState, server_name: String, end_ns
     Ok()
 }
 
-priv dtls_client_handshake_steps: fn(dtls: ^DTLSState, server_name: String, end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
+priv dtls_client_handshake_steps: fn(dtls: ^DTLSState, server_name: String, end_ns: Int) -[Net, Time, State.Replace]> NetError! {
     loop {
         ^status: 0
         if ssltls.ssl_handshake(^dtls.ssl, ^dtls.rng) == .Err(e) { status = dtls_engine_status(e) }
@@ -1076,7 +949,7 @@ priv dtls_client_handshake_steps: fn(dtls: ^DTLSState, server_name: String, end_
     }
 }
 
-priv dtls_run_server_handshake: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
+priv dtls_run_server_handshake: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int) -[Net, Time, State.Replace]> NetError! {
     if dtls_server_handshake_steps(^dtls, peer_id, end_ns) == .Err(error) {
         dtls_release(^dtls)
         return Err(error)
@@ -1084,7 +957,7 @@ priv dtls_run_server_handshake: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int)
     Ok()
 }
 
-priv dtls_server_handshake_steps: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
+priv dtls_server_handshake_steps: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int) -[Net, Time, State.Replace]> NetError! {
     loop {
         ^status: 0
         if ssltls.ssl_handshake(^dtls.ssl, ^dtls.rng) == .Err(e) { status = dtls_engine_status(e) }

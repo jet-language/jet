@@ -1,0 +1,38 @@
+# Every host read the TLS client makes (wall clock, OS entropy, SSL_CERT_FILE
+# and SSL_CERT_DIR, the CA bundle) is an inferred effect of each TLS and
+# HTTPS call that reaches it, carried through `!`, callbacks and tasks:
+# - narrow: rows naming only Net and Time.Wait are refused at each path.
+# - wide: rows naming every read check, and the same calls verify a live
+#   server through the system trust store on O0, O1 and O2.
+requires: tool:openssl
+fixture: TLSHostReadsPropagate.fixture
+copy: {root}/Tests/Fixtures/TLS/custom-root.ca.cert.pem ca.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.cert.pem server.cert.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.key.pem server.key.pem
+env: NO_COLOR=1
+env: SSL_CERT_FILE={work}/ca.pem
+step narrow: jet check narrow.jet
+exit: 1
+stderr: ~ "`through_error` uses the effect `Env.Read, FS.Read, Rand, Time`, which its signature doesn't allow" # through `!`
+stderr: ~ "This callback uses the effect `FS.Read, Time, Rand, Env.Read`, which the parameter doesn't allow" # through a callback
+stderr: ~ "`through_task` uses the effect `Env.Read, FS.Read, Rand, Time`, which its signature doesn't allow" # through a task block
+stderr: ~ "`through_http` uses the effect `Env.Read, FS.Read, Rand, Time`, which its signature doesn't allow" # through the HTTPS client
+session tls raw: openssl s_server -quiet -www -accept {free-port:tls} -cert server.cert.pem -key server.key.pem
+sleep: 250ms
+write: main.jet TLSHostReadsPropagate.fixture/wide.template
+step run_o0: jet run -O0 main.jet
+exit: 0
+stdout: = "handshake verified localhost\nhttps status 200\n"
+step build_o1: jet build -O1 main.jet
+exit: 0
+step run_o1: built
+exit: 0
+stdout: = "handshake verified localhost\nhttps status 200\n"
+step build_o2: jet build -O2 main.jet
+exit: 0
+step run_o2: built
+exit: 0
+stdout: = "handshake verified localhost\nhttps status 200\n"
+signal tls: KILL
+close tls
+exit: any # s_server is killed by the case; its exit status is not part of the contract

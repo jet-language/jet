@@ -2045,31 +2045,6 @@ ssl_check_record: fn(ssl: ^ssldefs.SSLContext, buf: ^[U8], buflen: Int) ssldefs.
 // ---------------------------------------------------------------------------
 // Application data.
 
-// memcmp's sign over a[aoff..<aoff+len] and b[boff..<boff+len].
-ssl_bytes_cmp: fn(a: [U8], aoff: Int, b: [U8], boff: Int, len: Int) -> Int {
-    loop i in 0..<len {
-        x: Int{a[aoff + i]}
-        y: Int{b[boff + i]}
-        if x != y { return x - y }
-    }
-    0
-}
-
-// Renegotiate when a record counter passes renego_period
-// (ssl_check_ctr_renegotiate).
-ssl_check_ctr_renegotiate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ep_len: ssl_ep_len(ssl)
-    if !ssl_is_handshake_over(ssl) || ssl.renego_status == ssldefs.SSL_RENEGOTIATION_PENDING || ssl.conf.disable_renegotiation == ssldefs.SSL_RENEGOTIATION_DISABLED {
-        return
-    }
-    in_ctr_cmp: ssl_bytes_cmp(ssl.in_buf, ssl.in_ctr + ep_len, ssl.conf.renego_period, ep_len, ssldefs.SSL_SEQUENCE_NUMBER_LEN - ep_len)
-    out_ctr_cmp: ssl_bytes_cmp(ssl.cur_out_ctr, ep_len, ssl.conf.renego_period, ep_len, ssldefs.SSL_SEQUENCE_NUMBER_LEN - ep_len)
-    if in_ctr_cmp <= 0 && out_ctr_cmp <= 0 {
-        return
-    }
-    ssltls.ssl_renegotiate(^ssl, ^rng)!
-}
-
 // Whether the handshake message read is a TLS 1.3 NewSessionTicket
 // (ssl_tls13_is_new_session_ticket).
 ssl_tls13_is_new_session_ticket: fn(ssl: ssldefs.SSLContext) -> Bool {
@@ -2091,9 +2066,11 @@ ssl_tls13_handle_hs_message_post_handshake: fn(ssl: ^ssldefs.SSLContext) ssldefs
     Err(.UnexpectedMessage)
 }
 
-// A TLS 1.2 handshake message after the handshake, which may only start a
+// A TLS 1.2 handshake message after the handshake, which may only ask for a
 // renegotiation: HelloRequest to a client, ClientHello to a server; others
 // fail TLS and are dropped for DTLS (ssl_tls12_handle_hs_message_post_handshake).
+// No configuration enables renegotiation, so the request is refused with a
+// no_renegotiation warning and the connection goes on.
 ssl_tls12_handle_hs_message_post_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     hs_type: ssldefs.ssl_u8(ssl.in_buf, ssl.in_msg)
     if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT && (hs_type != ssldefs.SSL_HS_HELLO_REQUEST || ssl.in_hslen != ssl_hs_hdr_len(ssl)) {
@@ -2109,26 +2086,7 @@ ssl_tls12_handle_hs_message_post_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext,
         }
         return Err(.UnexpectedMessage)
     }
-    refuse: ssl.conf.disable_renegotiation == ssldefs.SSL_RENEGOTIATION_DISABLED || (ssl.secure_renegotiation == ssldefs.SSL_LEGACY_RENEGOTIATION && ssl.conf.allow_legacy_renegotiation == ssldefs.SSL_LEGACY_NO_RENEGOTIATION)
-    if refuse {
-        ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_WARNING, ssldefs.SSL_ALERT_MSG_NO_RENEGOTIATION, ^rng) !! return Err(err)
-        return
-    }
-    // A DTLS client must know the renegotiation is the server's.
-    if ssl_is_dtls(ssl) && ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT {
-        ssl.renego_status = ssldefs.SSL_RENEGOTIATION_PENDING
-    }
-    // The ClientHello is kept for ssl_parse_client_hello.
-    if ssl.conf.endpoint == ssldefs.SSL_IS_SERVER { ssl.keep_current_message = 1 }
-    if ssltls.ssl_start_renegotiation(^ssl, ^rng) == {
-        .Err(e) -> {
-            if e == {
-                .WaitingServerHelloRenego -> {}
-                .CryptoInProgress | .FeatureUnavailable | .BadInputData | .InvalidMac | .InvalidRecord | .ConnEOF | .DecodeError | .NoRNG | .NoClientCertificate | .UnsupportedExtension | .NoApplicationProtocol | .PrivateKeyRequired | .CAChainRequired | .UnexpectedMessage | .FatalAlertMessage | .UnrecognizedName | .PeerCloseNotify | .BadCertificate | .ReceivedNewSessionTicket | .CannotReadEarlyData | .ReceivedEarlyData | .CannotWriteEarlyData | .CacheEntryNotFound | .AllocFailed | .HwAccelFailed | .HwAccelFallthrough | .BadProtocolVersion | .HandshakeFailure | .SessionTicketExpired | .PKTypeMismatch | .UnknownIdentity | .InternalError | .CounterWrapping | .HelloVerifyRequired | .BufferTooSmall | .WantRead | .WantWrite | .Timeout | .ClientReconnect | .UnexpectedRecord | .NonFatal | .IllegalParameter | .ContinueProcessing | .AsyncInProgress | .EarlyMessage | .UnexpectedCID | .VersionMismatch | .BadConfig | .CertificateVerificationWithoutHostname | .CorruptionDetected | .GenericError | .RandomFailed | .Cipher(_) | .PK(_) | .X509(_) | .ECP(_) | .DHM(_) | .Mpi(_) | .Callback(_) -> return Err(e)
-            }
-        }
-        .Ok(_) -> {}
-    }
+    ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_WARNING, ssldefs.SSL_ALERT_MSG_NO_RENEGOTIATION, ^rng)!
 }
 
 // ssl_handle_hs_message_post_handshake, by protocol version.
@@ -2159,37 +2117,16 @@ ssl_read_application_data: fn(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int) ->
 }
 
 /// Read up to `len` bytes of application data into buf[0..<len]
-/// (mbedtls_ssl_read): the count read, 0 at the end of the connection. The
-/// handshake, or a renegotiation, is carried on first.
+/// (mbedtls_ssl_read): the count read, 0 at the end of the connection.
+/// core.net.tls and core.net.dtls finish the handshake before they read and
+/// no configuration enables renegotiation, so a read runs no handshake step:
+/// before the handshake is over it is BadInputData.
 ssl_read: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int, rng: ^R) -> Int ssldefs.SSLError! {
-    if !ssl.has_conf { return Err(.BadInputData) }
+    if !ssl.has_conf || ssl.state != ssldefs.SSL_HANDSHAKE_OVER { return Err(.BadInputData) }
     if ssl_is_dtls(ssl) {
         ssl_flush_output(^ssl) !! return Err(err)
         if ssl.has_handshake && ssl.handshake.retransmit_state == ssldefs.SSL_RETRANS_SENDING {
             ssl_flight_transmit(^ssl, ^rng) !! return Err(err)
-        }
-    }
-    // A renegotiation, or the handshake, runs first; a client that meets
-    // something else while it waits for the ServerHello of a renegotiation
-    // (WaitingServerHelloRenego) goes on to it.
-    if ssl_check_ctr_renegotiate(^ssl, ^rng) == {
-        .Err(e) -> {
-            if e == {
-                .WaitingServerHelloRenego -> {}
-                .CryptoInProgress | .FeatureUnavailable | .BadInputData | .InvalidMac | .InvalidRecord | .ConnEOF | .DecodeError | .NoRNG | .NoClientCertificate | .UnsupportedExtension | .NoApplicationProtocol | .PrivateKeyRequired | .CAChainRequired | .UnexpectedMessage | .FatalAlertMessage | .UnrecognizedName | .PeerCloseNotify | .BadCertificate | .ReceivedNewSessionTicket | .CannotReadEarlyData | .ReceivedEarlyData | .CannotWriteEarlyData | .CacheEntryNotFound | .AllocFailed | .HwAccelFailed | .HwAccelFallthrough | .BadProtocolVersion | .HandshakeFailure | .SessionTicketExpired | .PKTypeMismatch | .UnknownIdentity | .InternalError | .CounterWrapping | .HelloVerifyRequired | .BufferTooSmall | .WantRead | .WantWrite | .Timeout | .ClientReconnect | .UnexpectedRecord | .NonFatal | .IllegalParameter | .ContinueProcessing | .AsyncInProgress | .EarlyMessage | .UnexpectedCID | .VersionMismatch | .BadConfig | .CertificateVerificationWithoutHostname | .CorruptionDetected | .GenericError | .RandomFailed | .Cipher(_) | .PK(_) | .X509(_) | .ECP(_) | .DHM(_) | .Mpi(_) | .Callback(_) -> return Err(e)
-            }
-        }
-        .Ok(_) -> {}
-    }
-    if ssl.state != ssldefs.SSL_HANDSHAKE_OVER {
-        if ssltls.ssl_handshake(^ssl, ^rng) == {
-            .Err(e) -> {
-                if e == {
-                    .WaitingServerHelloRenego -> {}
-                    .CryptoInProgress | .FeatureUnavailable | .BadInputData | .InvalidMac | .InvalidRecord | .ConnEOF | .DecodeError | .NoRNG | .NoClientCertificate | .UnsupportedExtension | .NoApplicationProtocol | .PrivateKeyRequired | .CAChainRequired | .UnexpectedMessage | .FatalAlertMessage | .UnrecognizedName | .PeerCloseNotify | .BadCertificate | .ReceivedNewSessionTicket | .CannotReadEarlyData | .ReceivedEarlyData | .CannotWriteEarlyData | .CacheEntryNotFound | .AllocFailed | .HwAccelFailed | .HwAccelFallthrough | .BadProtocolVersion | .HandshakeFailure | .SessionTicketExpired | .PKTypeMismatch | .UnknownIdentity | .InternalError | .CounterWrapping | .HelloVerifyRequired | .BufferTooSmall | .WantRead | .WantWrite | .Timeout | .ClientReconnect | .UnexpectedRecord | .NonFatal | .IllegalParameter | .ContinueProcessing | .AsyncInProgress | .EarlyMessage | .UnexpectedCID | .VersionMismatch | .BadConfig | .CertificateVerificationWithoutHostname | .CorruptionDetected | .GenericError | .RandomFailed | .Cipher(_) | .PK(_) | .X509(_) | .ECP(_) | .DHM(_) | .Mpi(_) | .Callback(_) -> return Err(e)
-                }
-            }
-            .Ok(_) -> {}
         }
     }
     loop ssl.in_offt < 0 {
@@ -2267,11 +2204,9 @@ ssl_write_real: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: [U8], len0: Int, rng: 
 
 /// Write application data from buf[0..<len] (mbedtls_ssl_write): the count
 /// written, which may be less than `len` for TLS. Zero-length records may
-/// be sent (RFC 5246 6.2.1).
+/// be sent (RFC 5246 6.2.1). As for `ssl_read`, the handshake is over first.
 ssl_write: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: [U8], len: Int, rng: ^R) -> Int ssldefs.SSLError! {
-    if !ssl.has_conf { return Err(.BadInputData) }
-    ssl_check_ctr_renegotiate(^ssl, ^rng) !! return Err(err)
-    if ssl.state != ssldefs.SSL_HANDSHAKE_OVER { ssltls.ssl_handshake(^ssl, ^rng) !! return Err(err) }
+    if !ssl.has_conf || ssl.state != ssldefs.SSL_HANDSHAKE_OVER { return Err(.BadInputData) }
     ssl_write_real(^ssl, buf, len, ^rng)!
 }
 

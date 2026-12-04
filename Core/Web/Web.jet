@@ -802,11 +802,11 @@ App: struct {
     // chooses: `JET_APP_PORT`, else `port`, else 8080. One ready line names
     // the address once the socket listens. A port it can't listen on stops
     // the program at `at`, the call that served (app_stop).
-    serve: fn(self, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, State]> {
+    serve: fn(self, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
         app_serve(self, __app_port(port, at), at)
     }
 
-    serve_on: fn(self, port: Int, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, State]> {
+    serve_on: fn(self, port: Int, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
         app_serve(self, __app_port(Val(port), at), at)
     }
 
@@ -816,7 +816,7 @@ App: struct {
     // it adds the rows of the app's endpoints, webhooks and mounts and of the
     // app graph's screens, whose handlers may read files when they answer.
     // It sets up the push services the graph names (`app_push_route`).
-    bind: fn(self, address: String, *, tls: HTTPServerTLS?{None}, deadline: Duration?{None}) -[Net, FS.Read, State]> HTTPServer HTTPError! {
+    bind: fn(self, address: String, *, tls: HTTPServerTLS?{None}, deadline: Duration?{None}) -[Net, FS.Read, Rand, State]> HTTPServer HTTPError! {
         app_request_route(self)
         app_image_route(self)
         app_push_route(self)
@@ -830,7 +830,7 @@ App: struct {
 
     // Answer the one connection `listener` accepts next. The first call
     // sets up the push services the graph names, as `bind` does.
-    serve_once: fn(self, listener: TCPListener) -[Net, FS.Read, Time, State]> HTTPError! {
+    serve_once: fn(self, listener: TCPListener) -[Net, FS.Read, Time, Rand, State]> HTTPError! {
         app_request_route(self)
         app_image_route(self)
         app_push_route(self)
@@ -945,7 +945,7 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
 // `build` makes from it as `App.serve(port)` does. Settings that do not decode,
 // or a `build` that fails, stop the program before any socket binds
 // (app_settings, app_build_failure); a stop names `at`, the serving call.
-serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, State]> {
+serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
     settings: app_settings<Settings>(prefix, at)
     app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_serve(app, __app_port(port, at), at)
@@ -954,7 +954,7 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, 
 // `web.bind<Settings>(address, prefix:, build:)`: `serve`'s settings step,
 // then `App.bind` of the app `build` makes on `address`, with the trace
 // export `serve` starts (`app_trace_start`).
-bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, State]> HTTPServer HTTPError! {
+bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
     app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_request_route(app)
@@ -1126,7 +1126,7 @@ priv C_APP_DEFAULT_PORT: 8080
 // program's own answers it. Stderr names the port and what chose it
 // (__app_port) before the ready line. The spans still queued for export when
 // serving stops are sent before it returns.
-priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time, State]> {
+priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
     dev: __app_dev()
     if dev {
         ^guard: app.__state.guard_edit()
@@ -1380,7 +1380,7 @@ priv C_APP_PUSH_DEVICES: "/__jet/push/devices"
 // app did this before. Push services that can't start stop the program
 // before it listens (E2416, exit 78), naming the variable and the `.push`
 // call.
-priv app_push_route: fn(app: App) -[Net, State]> {
+priv app_push_route: fn(app: App) -[Net, Rand, State]> {
     table: app_table(app)
     loop route in http_server.mux_routes(table) {
         if route.method == "POST" && route.pattern == C_APP_PUSH_DEVICES {
@@ -3643,7 +3643,7 @@ priv AppTraceQueue: struct {
 
 // Reads the export variables and, when they name a collector, puts the
 // tracing layer on the app's table and starts the export task.
-priv app_trace_start: fn(app: App) -[Env, Net, FS.Read, Time, State]> AppTraceExport? {
+priv app_trace_start: fn(app: App) -[Env, Net, FS.Read, Time, Rand, State]> AppTraceExport? {
     settings: app_trace_settings(__app_trace_env()) ?? return None
     export: app_trace_install(app, settings, core.time.unix_ns() - rt.clock_mono_ns())
     held: export.copy()
@@ -3805,7 +3805,7 @@ priv app_trace_take: fn(export: AppTraceExport) -> [TraceSpan] {
 }
 
 // The export task: every schedule delay, the queue goes out.
-priv app_trace_export_loop: fn(export: AppTraceExport) -[Net, Time.Wait, State]> {
+priv app_trace_export_loop: fn(export: AppTraceExport) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     loop {
         core.time.sleep(core.time.duration_ms(export.settings.delay_ms))
         app_trace_flush(export)
@@ -3815,7 +3815,7 @@ priv app_trace_export_loop: fn(export: AppTraceExport) -[Net, Time.Wait, State]>
 // Sends the queued spans, one batch a request. A batch the collector does
 // not take with a 2xx is dropped and counted, so a collector that is down
 // never holds more than the queue's bound.
-priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time.Wait, State]> {
+priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     loop {
         batch: app_trace_take(export)
         size: batch.len()
@@ -3833,7 +3833,7 @@ priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time.Wait, State]> {
     }
 }
 
-priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time.Wait, State]> Bool {
+priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time, Rand, Env.Read, FS.Read, State]> Bool {
     body: log.otlp_traces_json(settings.service, batch)
     sent: web_http.__request("POST", settings.url).__with_header("content-type", "application/json").__with_body(body)
     answer: sent.send() !! return false
@@ -4888,7 +4888,7 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
 
 // One run of a job whose delivery is `key`: a push of each task of `order`
 // to its assignee, opening the task. The run rolls back, as one that failed.
-priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net, State]> {
+priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     call: calls.transactions.begin() ?? panic("the test runs in no call")
     calls.transactions.deliver(call, calls.CallDelivery{id: key, at: 0})
     loop id in order {

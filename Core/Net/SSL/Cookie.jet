@@ -4,10 +4,11 @@
 //
 // A port of mbedtls 3.6.7's ssl_cookie.c under the default
 // mbedtls_config.h (no USE_PSA_CRYPTO, HAVE_TIME on, SHA-256 present): a
-// cookie is the 4-byte time it was made, big-endian seconds since the epoch,
-// and the first 28 bytes of HMAC-SHA-256 over that time and the client's
-// transport ID, under a key drawn at setup. A cookie checks when its HMAC
-// matches, compared in constant time, and it is no older than the timeout.
+// cookie is the 4-byte time it was made, big-endian seconds of the monotonic
+// clock, and the first 28 bytes of HMAC-SHA-256 over that time and the
+// client's transport ID, under a key drawn at setup. A cookie checks when its
+// HMAC matches, compared in constant time, and it is no older than the
+// timeout.
 //
 // C's callbacks write into the caller's buffer up to `end`; here the writer
 // returns the cookie and the record layer checks it fits. The context is
@@ -20,6 +21,7 @@ use {
     hashes: __core_crypto_md
     ctime: __core_crypto_ctime
     ssldefs: __core_net_ssl_defs
+    time_rt: jet.runtime.time
 }
 
 /// MBEDTLS_SSL_COOKIE_TIMEOUT: a minute, in seconds.
@@ -81,12 +83,17 @@ ssl_cookie_hmac: fn(ctx: SSLCookieContext, time: [U8], off: Int, cli_id: [U8]) -
     }
 }
 
+// The seconds a cookie's time counts: the monotonic clock, which a waiting
+// endpoint already reads (`Time.Wait`). A cookie only checks under the key
+// its own context drew, so it never outlives this process's clock.
+ssl_cookie_time: fn() -> Int { time_rt.clock_mono_ns() /% 1000000000 }
+
 /// A cookie for the client with transport ID `cli_id`
 /// (mbedtls_ssl_cookie_write).
 ssl_cookie_write: fn(ctx: SSLCookieContext, cli_id: [U8]) -> [U8] ssldefs.SSLError! {
     ^cookie: ssldefs.ssl_zeros(4)
     // C keeps the low 32 bits of the time.
-    ssldefs.ssl_put_u32(^cookie, 0, ssldefs.ssl_time())
+    ssldefs.ssl_put_u32(^cookie, 0, ssl_cookie_time())
     hmac: ssl_cookie_hmac(ctx, cookie, 0, cli_id) !! return Err(err)
     ssldefs.ssl_push_all(^cookie, hmac)
     Ok(cookie)
@@ -106,7 +113,7 @@ ssl_cookie_check: fn(ctx: SSLCookieContext, cookie: [U8], cli_id: [U8]) -> Bool 
     differs: ctime.memcmp(cookie, 4, ref_hmac, 0, SSL_COOKIE_HMAC_LEN) != 0
     ssldefs.ssl_wipe(^ref_hmac)
     if differs { return Ok(false) }
-    cur_time: ssldefs.ssl_time()
+    cur_time: ssl_cookie_time()
     cookie_time: ssldefs.ssl_get_u32(cookie, 0)
     // C subtracts unsigned: a cookie from the future is past any timeout.
     age: cur_time - cookie_time

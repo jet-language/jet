@@ -36,7 +36,7 @@ NIX_INDEX_TEMP_SEQUENCE: Shared{ProcessSequence{next: 1}}
 // whose destination rule pins every host's checked addresses for the
 // client's lifetime; tests supply fixed responses.
 NixIndexTransport: struct {
-    get_bounded: fn(String, Int) -[Net, Time.Wait, State]> [U8] NixIndexError!,
+    get_bounded: fn(String, Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> [U8] NixIndexError!,
 }
 
 NixIndexClock: enum {
@@ -61,7 +61,7 @@ NixIndexClient: struct {
     priv clock: NixIndexClock,
     priv transport: NixIndexTransport,
 
-    from_roots: fn(roots: HangarRoots) -[FS, Env, Net, State]> NixIndexClient NixIndexError! {
+    from_roots: fn(roots: HangarRoots) -[FS, Env, Net, Time, Rand, State]> NixIndexClient NixIndexError! {
         NixIndexClient.from_roots_with_mode(roots, false)!
     }
 
@@ -71,7 +71,7 @@ NixIndexClient: struct {
 
     // The configured official index: an explicit endpoint and trust key must
     // both be installed under the Hangar root, and the test key is refused.
-    from_roots_with_mode: fn(roots: HangarRoots, offline: Bool) -[FS, Env, Net, State]> NixIndexClient NixIndexError! {
+    from_roots_with_mode: fn(roots: HangarRoots, offline: Bool) -[FS, Env, Net, Time, Rand, State]> NixIndexClient NixIndexError! {
         nix_index_ensure_real_directory(roots.root)!
         trust_path: files.join(roots.root, NIX_INDEX_TRUST_CONFIG)
         endpoint_path: files.join(roots.root, NIX_INDEX_ENDPOINT_CONFIG)
@@ -113,7 +113,7 @@ NixIndexClient: struct {
         }
         nix_index_ensure_real_directory(catalog)!
         transport: NixIndexTransport{
-            get_bounded: fn(url: String, max_bytes: Int) -[Net, Time.Wait]> {
+            get_bounded: fn(url: String, max_bytes: Int) -[Net, Time, Rand, Env.Read, FS.Read]> {
                 nix_index_unconfigured_get(url, max_bytes)!
             },
         }
@@ -127,7 +127,7 @@ NixIndexClient: struct {
         Ok(NixIndexClient{endpoint: parsed, root: root, key_id: key_id, public_key: Val(key), local_catalog: false, offline: offline, clock: clock, transport: transport.move()})
     }
 
-    resolve: fn(self, key: NixIndexKey) -[FS, Env, Net, Time, Time.Wait, State]> NixVerifiedIndexRecord NixIndexError! {
+    resolve: fn(self, key: NixIndexKey) -[FS, Env, Net, Time, Rand, State]> NixVerifiedIndexRecord NixIndexError! {
         nix_index_validate_key(key)!
         if self.local_catalog { return self.resolve_local_catalog(key)! }
         now: self.clock.now_unix()
@@ -195,7 +195,7 @@ NixIndexClient: struct {
 
     // A cached manifest while it is unexpired; otherwise a fresh signed one.
     // Offline, a missing or expired manifest is an offline refusal.
-    current_manifest: fn(self, channel_value: String, now: Int) -[FS, Env, Net, Time.Wait, State]> NixIndexCachedManifest NixIndexError! {
+    current_manifest: fn(self, channel_value: String, now: Int) -[FS, Env, Net, Time, Rand, State]> NixIndexCachedManifest NixIndexError! {
         if self.load_manifest(channel_value) == {
             .Ok(found) -> {
                 if found == {
@@ -387,7 +387,7 @@ NixIndexClient: struct {
         Ok(Val(NixIndexCachedManifest{manifest: manifest, bytes: bytes, signature_bytes: signature_bytes}))
     }
 
-    fetch_manifest: fn(self, channel_value: String) -[FS, Net, Time.Wait, State]> NixIndexCachedManifest NixIndexError! {
+    fetch_manifest: fn(self, channel_value: String) -[FS, Env.Read, Net, Time, Rand, State]> NixIndexCachedManifest NixIndexError! {
         base: "{self.endpoint}/v1/{channel_value}/manifest.json"
         bytes: self.transport.get_bounded(base, NIX_INDEX_MAX_MANIFEST_BYTES)!
         signature_bytes: self.transport.get_bounded("{base}.sig.json", NIX_INDEX_MAX_SIGNATURE_BYTES)!
@@ -512,14 +512,14 @@ nix_index_native_transport: fn(endpoint: String) -> NixIndexTransport NixIndexEr
     scheme: configured.scheme
     Ok(
         NixIndexTransport{
-            get_bounded: fn(url: String, max_bytes: Int) -[Net, Time.Wait, State]> {
+            get_bounded: fn(url: String, max_bytes: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
                 nix_index_native_get(scheme, url, max_bytes)!
             },
         },
     )
 }
 
-nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Time.Wait, State]> [U8] NixIndexError! {
+nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> [U8] NixIndexError! {
     requested: nix_index_parse_network_url(url)!
     if requested.scheme != scheme {
         return Err(NixIndexError.Transport("signed nix index target changes the endpoint scheme"))

@@ -626,6 +626,26 @@ An App's route, mount and middleware registrations lower to its Jet `__http_*`
 methods after the existing escaping-callback admission. The original effects and
 resource conventions remain in force.
 
+TLS and DTLS read the host through the ordinary leaves of each read's own
+effect, so the rows say what a handshake touches and every denial form refuses
+it. The engine's certificate and session clock is the wall clock (`Time`), its
+DRBG seed is OS entropy (`Rand`, `core.crypto.random`), and a client's trust
+store reads `SSL_CERT_FILE` and `SSL_CERT_DIR` (`Env.Read`) and the CA bundle
+files and directories (`FS.Read`, through `core.files`). A client entry point
+(`tls.connect`, `tls.client`, `dtls.connect`, every `core.http` request)
+therefore declares `-[Net, Time, Rand, Env.Read, FS.Read, State.Replace]>`,
+and a server one `-[Net, Time, Rand, State.Replace]>` (`FS.Read` too when a
+DTLS server loads client roots from a file). These are conservative static
+rows: a configuration with only in-memory roots keeps them. Denying one of
+these effects (`--deny`, a package `authority` row, a dependency's grants)
+refuses the program at check time. A scoped `!FS.Read("…")` that covers a CA
+path stops the handshake at run time with a `PermissionDenied` error naming
+the path; the client never falls back to another bundle. Stream reads and
+writes stay `-[Net, Time.Wait]>`: the engine never renegotiates, so no read or
+write starts a handshake. A DTLS HelloVerifyRequest cookie dates itself with
+the monotonic clock, so a server's record reads stay under `Time.Wait` as
+well.
+
 Network streams (`TCPStream`, `UnixStream`, `TLSStream`, `DTLSSession`,
 `DTLSListener`, and `WsConn`) implement infallible `Close` (`close(handle)` and
 scope-exit cleanup) with zero network or wait effects leaked at scope exit, and

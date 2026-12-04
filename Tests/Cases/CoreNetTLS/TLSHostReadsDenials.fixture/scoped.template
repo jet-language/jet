@@ -1,0 +1,27 @@
+// A row that denies `secrets/` alone: the TLS client may read any other CA
+// bundle, but a bundle under `secrets/` is refused before its content is
+// read, and the refusal stops the handshake. It never falls back to another
+// bundle, even one this row could read that would verify the server.
+use {
+    net: core.net
+    tls: core.net.tls
+}
+
+verdict: fn(failure: NetError) -> String {
+    if failure == .PermissionDenied(detail) { return "refused: {detail.message}" }
+    "failed: {failure}"
+}
+
+handshake: fn(config: ClientConfig) -[Net, FS.Read, Time, Rand, Env.Read, State, !FS.Read("secrets/")]> String {
+    tcp: net.tcp_connect("127.0.0.1:{free-port:tls}") !! panic("connect")
+    secure: tls.client(tcp, server_name: "localhost", config: config, deadline: 5s) !! return verdict(err)
+    name: secure.peer_identity().verified_server_name
+    secure.finish() !! panic("close: {err}")
+    "verified {name}"
+}
+
+run: fn() {
+    print("system: {handshake(tls.ClientConfig.default())}")
+    override: tls.ClientConfig.default().with_trust(.SystemPlus(tls.roots("secrets/ca.pem"))) !! panic("trust policy")
+    print("override: {handshake(override)}")
+}
