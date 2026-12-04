@@ -63,7 +63,7 @@ JobError: struct {
     /// Builds a two-audience job failure from any `Display` + `Debug` error:
     /// `reason` (exposed on `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`)
     /// carries only `"{error}"` (`Display`), while `detail` carries `"{error:Debug}"` (`Debug`) for operators.
-    from_describe: fn<E: [Display, Debug]>(type_id: String, error: E) -> JobError {
+    from_error: fn<E: [Display, Debug]>(type_id: String, error: E) -> JobError {
         JobError{type_id: type_id, reason: "{error}", detail: Val("{error:Debug}")}
     }
 
@@ -313,14 +313,14 @@ JobQueue: struct {
     /// Records a job failure from any `Display` + `Debug` error: caller-facing receipt
     /// and event `reason` receive only `"{error}"` (`Display`), while the operator
     /// record's `error.detail` preserves `"{error:Debug}"` (`Debug`) with its cause chain.
-    fail_described: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Time]> JobQueueReceipt ServiceError! {
-        self.fail(claim, JobError.from_describe(type_id, error))!
+    fail_with_error: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Time]> JobQueueReceipt ServiceError! {
+        self.fail(claim, JobError.from_error(type_id, error))!
     }
 
-    /// Same as `fail_described`, and also emits a structured `core.log` record
+    /// Same as `fail_with_error`, and also emits a structured `core.log` record
     /// carrying `"{error:Debug}"` (`Debug`) for operators.
-    fail_described_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time]> JobQueueReceipt ServiceError! {
-        failure: JobError.from_describe(type_id, error)
+    fail_with_error_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time]> JobQueueReceipt ServiceError! {
+        failure: JobError.from_error(type_id, error)
         detail_text: failure.detail ?? ""
         log.error_fields(
             "job execution failed",
@@ -2200,7 +2200,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     secret_sql: "SELECT token FROM sessions"
     inner: Err("open {secret_path}: EACCES")
     wrapped: Err("query {secret_sql} failed", code: "ERR_JOB_500", cause: inner)
-    failure: JobError.from_describe("SyncJobError", wrapped)
+    failure: JobError.from_error("SyncJobError", wrapped)
     failed: queue_fail_on_driver(driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err:Debug}")
 
     reason: failed.receipt.error_reason ?? panic("missing receipt.error_reason")

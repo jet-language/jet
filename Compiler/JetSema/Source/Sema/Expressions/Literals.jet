@@ -1770,7 +1770,8 @@ sema_expression_view_subrange_type: fn(type_table: Interner, type_delta: ^[Inter
 
 // A nominal type whose `Display` comes from a derive: a
 // `#Display` marker, or the auto-derived `Display` the
-// declaration-marker rule selects for it. A Core runtime handle the IR lays
+// declaration-marker rule selects for it (sema_type_item_auto_display, so an
+// `#Error` type has none). A Core runtime handle the IR lays
 // out opaquely, with no form that renders it, derives none: its declared
 // fields are not what the value holds.
 sema_expression_interpolation_derived: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
@@ -1791,7 +1792,8 @@ sema_expression_interpolation_derived: fn(type_delta: ^[InternerDelta], ty: Type
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
-        return sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display && !sema_comparability_rendering_blocked(^type_delta, graph, resolved.target_module_identity, item, "Display")
+        selected: sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display
+        return sema_type_item_auto_display(^type_delta, graph, resolved.target_module_identity, item, selected)
     }
     false
 }
@@ -1954,7 +1956,15 @@ sema_expression_interpolation_display: fn(type_delta: ^[InternerDelta], value: T
         fixes.push("use `{{{written}:Debug}}` for debug output")
     }
     fix: if fixes.len() > 0 { fixes.join(", or ") } else { "show a part of `{written}` that has `Display`, or write the text yourself instead of interpolating it" }
-    check.diagnostics.push(sema_error("E0915", value.span, "{sema_type_show(program.registration_graph.interner, type_delta, ty)} has no `Display` implementation", "bare `{{value}}` interpolation calls `Display` — there is no default for user types", fix))
+    // An ordinary struct or enum derives `Display`; an `#Error` type never
+    // does (sema_type_item_auto_display), so the Why names the rule that
+    // refused this one.
+    why: if sema_program_error_nominal(^type_delta, ty, environment, program) {
+        "bare `{{value}}` interpolation calls `Display`, and an `#Error` type has it only through an explicit `impl Display`, so its internal fields never leak into caller-facing text"
+    } else {
+        "bare `{{value}}` interpolation calls `Display`, which a struct or enum derives only when every field has one and no `#!Display` opts it out"
+    }
+    check.diagnostics.push(sema_error("E0915", value.span, "{sema_type_show(program.registration_graph.interner, type_delta, ty)} has no `Display` implementation", why, fix))
     false
 }
 

@@ -2316,10 +2316,10 @@ and separate caller and operator audiences:
   `"{error:Debug}"`, request ID, method, path, and status) to operator `on_error`
   sinks and `error_records()`.
 - **CLI (`core.args`):** `CLIErrorReport.from_error` and `ArgsSpec.report_error`
-  / `fail_described` write `"{error}"` (`Display`) to stderr for the caller and
+  / `fail_with_error` write `"{error}"` (`Display`) to stderr for the caller and
   preserve/log `"{error:Debug}"` (`Debug`) for operators.
-- **Jobs (`core.jobs`):** `JobError.from_describe` and
-  `JobQueue.fail_described` / `fail_described_logged` store `"{error}"`
+- **Jobs (`core.jobs`):** `JobError.from_error` and
+  `JobQueue.fail_with_error` / `fail_with_error_logged` store `"{error}"`
   (`Display`) on caller-visible `JobQueueReceipt.error_reason` and
   `JobQueueEvent.reason`, and `"{error:Debug}"` (`Debug`) on operator-visible
   `JobQueueRecord.error.detail`.

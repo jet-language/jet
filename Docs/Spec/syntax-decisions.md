@@ -230,6 +230,41 @@ it to `#!Name`.
 removed; methods live only inside the type body or inside `impl Type { … }`.
 Writing `Type.method: fn(...)` produces `E0003` pointing at the two valid sites.
 
+**D-DISPLAY-DERIVE1=A — `Display` carries the structural derive** *(ratified
+2026-11-28, card #7065)*: the text traits are `Display`, `Debug`, `Encode` and
+`Decode`. A struct or enum whose fields all have `Display` derives it
+(`"at {p}"`), a hand-written `impl Display` wins, and `#!Display` opts one type
+out. No `Printable` trait or alias remains.
+
+**D-DESCRIBE-KEEP1=B — error text lives in `Display` and `Debug`** *(ratified
+2026-11-28, card #7065)*: an error's caller-safe text is its `Display`
+(`"{error}"`) and its operator detail, causes included, is its `Debug`
+(`"{error:Debug}"`); no separate `Describe` trait exists. An `#Error` type never
+derives `Display`: a `Display` bound (E0905), a bare `{e}` or a failure
+handler's `{err}` (E0915), and `print` all need its explicit `impl Display`, so
+its internal fields never leak, while `{e:Debug}` keeps the derived operator
+record. Core's boundaries take `<E: [Display, Debug]>` (`JobError.from_error`,
+`JobQueue.fail_with_error`, `ArgsSpec.fail_with_error`).
+
+**D-AUTODERIVE-POLICY1=B — only per-type derive choices** *(ratified
+2026-11-28, card #7065)*: the package `deny: [auto_derive]` policy is gone; a
+signed marker on the type (`#[!Debug, !Codable]`) is the only derive refusal.
+
+**D-MOVEONLY-OPTOUT1=C — `#!Copy` and `#Linear`** *(ratified 2026-11-28, card
+#7065)*: `#!Copy` replaces `#MoveOnly` (values move and never copy, E0211), and
+`#SingleUse` is renamed `#Linear` (each value consumed exactly once,
+E0140-E0142). Move-only and exactly-once stay two separate facts.
+
+**D-REPLAYABLE-DROP1=C — `#Repeatable` replaces `#Replayable`** *(ratified
+2026-11-28, card #7065)*: replayability folds into the `#Repeatable` family;
+non-repeatable work it reaches is diagnosed (E0778) instead of being claimed
+equivalent.
+
+**D-UNITFAMILY-FORM1=A — unit families keep their model** *(ratified
+2026-11-28, card #7065)*: the unit-family declaration, its dimension checker and
+its public model stay as they are; no generated sealed `Unit` trait exists, and
+generic code keeps quantity bounds.
+
 ## Enforcement
 
 `Tests/Guards/decisions.jet` keeps decision IDs out of Compiler, Core and

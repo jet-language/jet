@@ -2045,30 +2045,30 @@ sema_expression_enum_payload_replace_mismatch: fn(type_delta: ^[InternerDelta], 
     check.diagnostics[mismatch_index] = sema_expression_enum_payload_mismatch(^type_delta, enum_name, variant, field, declared, offered.ty, value_span, program, environment, check)
 }
 
-sema_expression_typed_literal_printable_bound: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_expression_typed_literal_display_bound: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     sema_type_bound_satisfied_at(^type_delta, graph, ty, "Display", sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
 }
 
 // Whether a trait value prints when its box holds a `held`: a secret-bearing
 // type never prints, any other prints as itself or through its display.
-sema_expression_trait_held_printable: fn(type_delta: ^[InternerDelta], held: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_expression_trait_held_displayable: fn(type_delta: ^[InternerDelta], held: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, held) { return false }
-    sema_expression_typed_literal_printable(^type_delta, held, environment, program) || sema_call_reflection_is_displayable(^type_delta, held, environment, program)
+    sema_expression_typed_literal_displayable(^type_delta, held, environment, program) || sema_call_reflection_is_displayable(^type_delta, held, environment, program)
 }
 
-sema_expression_typed_literal_printable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_expression_typed_literal_displayable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) || sema_call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) {
         return false
     }
     if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .String | .Char | .Quantity(_, _) -> return true
-        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> return sema_expression_typed_literal_printable(^type_delta, inner, environment, program)
-        .Result(ok, err) -> return sema_expression_typed_literal_printable(^type_delta, ok, environment, program) && sema_expression_typed_literal_printable(^type_delta, err, environment, program)
-        .Map(key, _, value) -> return sema_expression_typed_literal_printable(^type_delta, key, environment, program) && sema_expression_typed_literal_printable(^type_delta, value, environment, program)
+        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> return sema_expression_typed_literal_displayable(^type_delta, inner, environment, program)
+        .Result(ok, err) -> return sema_expression_typed_literal_displayable(^type_delta, ok, environment, program) && sema_expression_typed_literal_displayable(^type_delta, err, environment, program)
+        .Map(key, _, value) -> return sema_expression_typed_literal_displayable(^type_delta, key, environment, program) && sema_expression_typed_literal_displayable(^type_delta, value, environment, program)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_expression_typed_literal_printable(^type_delta, field.ty, environment, program) {
+                if !sema_expression_typed_literal_displayable(^type_delta, field.ty, environment, program) {
                     return false
                 }
             }
@@ -2076,7 +2076,7 @@ sema_expression_typed_literal_printable: fn(type_delta: ^[InternerDelta], ty: Ty
         }
         .Union(members) -> {
             loop member in members {
-                if !sema_expression_typed_literal_printable(^type_delta, member, environment, program) {
+                if !sema_expression_typed_literal_displayable(^type_delta, member, environment, program) {
                     return false
                 }
             }
@@ -2086,12 +2086,12 @@ sema_expression_typed_literal_printable: fn(type_delta: ^[InternerDelta], ty: Ty
             graph: program.registration_graph
             holders: sema_call_reflection_trait_holders(graph, bounds) ?? return false
             loop reference in holders.impls {
-                if !sema_expression_trait_held_printable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, environment, program) {
+                if !sema_expression_trait_held_displayable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, environment, program) {
                     return false
                 }
             }
             loop reference in holders.nominals {
-                if !sema_expression_trait_held_printable(^type_delta, graph.modules[reference.module_index].nominals[reference.row].ty, environment, program) {
+                if !sema_expression_trait_held_displayable(^type_delta, graph.modules[reference.module_index].nominals[reference.row].ty, environment, program) {
                     return false
                 }
             }
@@ -2106,17 +2106,17 @@ sema_expression_typed_literal_printable: fn(type_delta: ^[InternerDelta], ty: Ty
                 if program.checked_types[row].linear { return false }
                 if program.checked_types[row].auto_display { return true }
             }
-            return sema_expression_typed_literal_printable_bound(^type_delta, ty, environment, program)
+            return sema_expression_typed_literal_display_bound(^type_delta, ty, environment, program)
         }
         .Apply(name, args) -> {
             if name == "KeyRef" { return true }
             if sema_stmt_string_view_type(program.registration_graph.interner, type_delta, ty) { return true }
             loop argument in args {
-                if !sema_expression_typed_literal_printable(^type_delta, argument, environment, program) {
+                if !sema_expression_typed_literal_displayable(^type_delta, argument, environment, program) {
                     return false
                 }
             }
-            return sema_expression_typed_literal_printable_bound(^type_delta, ty, environment, program)
+            return sema_expression_typed_literal_display_bound(^type_delta, ty, environment, program)
         }
     }
     false

@@ -95,6 +95,11 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
     ^errors: [String]{}
     ^definitions: [SemDefinitionFact]?{None}
     ^parse_failed: false
+    // A generic syntax error (E0001-E0003) leaves no tree to trust, so the
+    // file then offers no fixes. A parse that stops only at coded errors
+    // still offers their own edits (`#Copy` to `#!Copy`), each checked like
+    // any other fix (jet_cli_fix_checked).
+    ^unparseable: false
     ^parse_other: [Diagnostic]{}
     canonical: jet_cli_overlay_path(file)
     if jet_cli_fix_compile(file, source, files, texts)! == {
@@ -110,14 +115,13 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
             loop diagnostic in jet_driver_present_diagnostics(result.advice, snapshot, result.generated_source_files) {
                 found.push(diagnostic)
             }
-            if !parse_failed {
-                loop diagnostic in found {
-                    if diagnostic.severity == DIAGNOSTIC_ERROR && (diagnostic.code == "E0001" || diagnostic.code == "E0002" || diagnostic.code == "E0003") {
-                        parse_failed = true
-                        break
-                    }
+            loop diagnostic in found {
+                if diagnostic.severity == DIAGNOSTIC_ERROR && (diagnostic.code == "E0001" || diagnostic.code == "E0002" || diagnostic.code == "E0003") {
+                    unparseable = true
+                    break
                 }
             }
+            parse_failed = parse_failed || unparseable
             loop diagnostic in found.move() {
                 if jet_cli_fix_elsewhere(diagnostic, canonical, source) {
                     in_scope: jet_cli_fix_swept(scope, diagnostic, result.generated_source_files)
@@ -163,8 +167,8 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
         }
     }
     offset: errors.len() - failed.len()
-    repairs: if parse_failed { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(jet_cli_fix_fresh(^^failed, jet_cli_fix_new_errors(errors, fresh_against), offset)) }
-    fixes: if parse_failed { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(^^diagnostics) }
+    repairs: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(jet_cli_fix_fresh(^^failed, jet_cli_fix_new_errors(errors, fresh_against), offset)) }
+    fixes: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(^^diagnostics) }
     JetCLIFixQuery.Fixes{fixes: if all { fixes } else { jet_cli_safe_fixes(fixes) }, errors: errors.move(), repairs: if all { repairs } else { jet_cli_safe_fixes(repairs) }, definitions: definitions.move(), parse_error: parse_error.move()}
 }
 

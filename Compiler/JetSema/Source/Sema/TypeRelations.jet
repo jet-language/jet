@@ -3473,16 +3473,15 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
                 }
             }
         }
-        // An eligible non-`#Error` type with no authored `Display` has the
-        // derived one, unless it is secret-bearing, one-pass, an unrendered
-        // opaque Core runtime handle, or holds a blocked field. `#Error` types
-        // must write an explicit `impl Display` (or explicit `#Display`) to
-        // satisfy a `Display` bound so caller-facing error boundaries never
-        // silently leak internal fields through structural auto-derivation.
+        // An eligible type with no authored `Display` has the derived one,
+        // unless it is secret-bearing, one-pass, an unrendered opaque Core
+        // runtime handle, an `#Error` type, or holds a blocked field
+        // (sema_type_item_auto_display).
         if bound_name == "Display" {
-            if !sema_type_item_is_error(graph.interner.names, item) && !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Display") {
+            if !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Display") {
                 if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
-                    if sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display && !sema_comparability_rendering_blocked(^type_delta, graph, nominal.symbol.module_identity, item, "Display") {
+                    selected: sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display
+                    if sema_type_item_auto_display(^type_delta, graph, nominal.symbol.module_identity, item, selected) {
                         return Val(true)
                     }
                 }
@@ -3493,6 +3492,16 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
         return None
     }
     Val(false)
+}
+
+// Whether `item`, declared in `module_identity`, has the auto-derived
+// `Display`: the declaration-marker rule selects it (`selected`), no field
+// blocks it, and it is not an `#Error` type. An `#Error` type shows only
+// through an explicit `impl Display` or `#Display`, so caller-facing text
+// (a `Display` bound, a bare `{e}`, a failure handler's `{err}`, `print`)
+// never leaks its internal fields. The one rule every `Display` check reads.
+sema_type_item_auto_display: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, selected: Bool) -> Bool {
+    selected && !sema_type_item_is_error(graph.interner.names, item) && !sema_comparability_rendering_blocked(^type_delta, graph, module_identity, item, "Display")
 }
 
 // Whether `nominal` is a Core opaque runtime handle (`FileReader`, `TempFile`,
