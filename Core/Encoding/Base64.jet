@@ -23,6 +23,14 @@ Base64Error: struct {
         debug: fn(self) -> String { "base64 error: {self.reason}" }
     }
 
+    /// An error carrying `reason`; its display is fixed, its debug names it.
+    ///
+    /// ```jet
+    /// err: Base64Error.new("bad padding")
+    /// err.display() // => Invalid base64 data.
+    /// err.debug() // => base64 error: bad padding
+    /// err.transient() // => false
+    /// ```
     new: fn(reason: String) -> Base64Error { Base64Error{reason: reason} }
 
     // The same text never decodes on a second try.
@@ -39,61 +47,180 @@ priv rewrap: fn(reason: String) -> Base64Error { Base64Error{reason: reason} }
 
 priv u8_int: fn(b: U8) -> Int { Int{b} }
 
+/// `data` in the RFC 4648 standard alphabet, padded.
+///
+/// ```jet
+/// encode("hi".bytes()) // => aGk=
+/// encode([U8]{251, 255}) // => +/8=
+/// ```
 encode: fn(data: [U8]) -> String {
     encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", true)
 }
 
+/// `data` in the RFC 4648 URL alphabet (`-` and `_`), unpadded.
+///
+/// ```jet
+/// encode_url([U8]{251, 255}) // => -_8
+/// ```
 encode_url: fn(data: [U8]) -> String {
     encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false)
 }
 
+/// Strict standard-alphabet decoding: canonical padding, no whitespace.
+///
+/// ```jet
+/// (decode("aGk=") !! [U8]{}) == "hi".bytes() // => true
+/// decode("aGk") == .Err(_) // => true
+/// ```
 decode: fn(text: String) -> [U8] Base64Error! { decode_strict(text, false, false, false)! }
 
+/// Strict URL-alphabet decoding.
+///
+/// ```jet
+/// (decode_url("-_8") !! [U8]{}) == [U8]{251, 255} // => true
+/// ```
 decode_url: fn(text: String) -> [U8] Base64Error! { decode_strict(text, true, false, false)! }
 
+/// Python `base64.b64encode`: `encode`.
+///
+/// ```jet
+/// b64encode("hi".bytes()) // => aGk=
+/// ```
 b64encode: fn(data: [U8]) -> String { encode(data) }
 
+/// Python `base64.standard_b64encode`: `encode`.
+///
+/// ```jet
+/// standard_b64encode("hi".bytes()) // => aGk=
+/// ```
 standard_b64encode: fn(data: [U8]) -> String { encode(data) }
 
+/// Python `base64.urlsafe_b64encode`: `encode_url`.
+///
+/// ```jet
+/// urlsafe_b64encode([U8]{251, 255}) // => -_8
+/// ```
 urlsafe_b64encode: fn(data: [U8]) -> String { encode_url(data) }
 
+/// Python `base64.b64decode`: `decode`.
+///
+/// ```jet
+/// (b64decode("aGk=") !! [U8]{}) == "hi".bytes() // => true
+/// ```
 b64decode: fn(text: String) -> [U8] Base64Error! { decode(text)! }
 
+/// Python `base64.standard_b64decode`: `decode`.
+///
+/// ```jet
+/// (standard_b64decode("aGk=") !! [U8]{}) == "hi".bytes() // => true
+/// ```
 standard_b64decode: fn(text: String) -> [U8] Base64Error! { decode(text)! }
 
+/// Python `base64.urlsafe_b64decode`: `decode_url`.
+///
+/// ```jet
+/// (urlsafe_b64decode("-_8") !! [U8]{}) == [U8]{251, 255} // => true
+/// ```
 urlsafe_b64decode: fn(text: String) -> [U8] Base64Error! { decode_url(text)! }
 
+/// Python `base64.b16encode`: uppercase hex.
+///
+/// ```jet
+/// b16encode([U8]{171, 1}) // => AB01
+/// ```
 b16encode: fn(data: [U8]) -> String { hex.encode_upper(data) }
 
+/// Python `base64.b16decode`.
+///
+/// ```jet
+/// (b16decode("AB01") !! [U8]{}) == [U8]{171, 1} // => true
+/// b16decode("ABC") == .Err(_) // => true
+/// ```
 b16decode: fn(text: String) -> [U8] Base64Error! { decode_hex(text)! }
 
+/// Python `base64.b32encode`.
+///
+/// ```jet
+/// b32encode("f".bytes()) // => MY======
+/// ```
 b32encode: fn(data: [U8]) -> String { base32.encode(data) }
 
+/// Python `base64.b32decode`.
+///
+/// ```jet
+/// (b32decode("MY======") !! [U8]{}) == "f".bytes() // => true
+/// ```
 b32decode: fn(text: String) -> [U8] Base64Error! { decode_base32(text)! }
 
+/// Python `base64.b32hexencode`.
+///
+/// ```jet
+/// b32hexencode("f".bytes()) // => CO======
+/// ```
 b32hexencode: fn(data: [U8]) -> String { base32.b32hexencode(data) }
 
+/// Python `base64.b32hexdecode`.
+///
+/// ```jet
+/// (b32hexdecode("CO======") !! [U8]{}) == "f".bytes() // => true
+/// ```
 b32hexdecode: fn(text: String) -> [U8] Base64Error! { decode_base32hex(text)! }
 
 /// Adobe Ascii85 without optional `<~` framing.
+///
+/// ```jet
+/// a85encode("Man ".bytes()) // => 9jqo^
+/// a85encode([U8]{0, 0, 0, 0}) // => z
+/// ```
 a85encode: fn(data: [U8]) -> String { ascii85_encode(data) }
 
+/// Adobe Ascii85 text decoded; `z` stands for four zero bytes.
+///
+/// ```jet
+/// (a85decode("9jqo^") !! [U8]{}) == "Man ".bytes() // => true
+/// (a85decode("z") !! [U8]{}) == [U8]{0, 0, 0, 0} // => true
+/// ```
 a85decode: fn(text: String) -> [U8] Base64Error! { ascii85_decode(text)! }
 
 /// RFC 1924 Base85.
+///
+/// ```jet
+/// (b85encode("hello".bytes()) !! "") // => Xk~0{Zv
+/// ```
 b85encode: fn(data: [U8]) -> String Base64Error! { base85_encode(data, C_B85_ALPHABET, false)! }
 
+/// RFC 1924 Base85 text decoded.
+///
+/// ```jet
+/// (b85decode("Xk~0{{Zv") !! [U8]{}) == "hello".bytes() // => true
+/// ```
 b85decode: fn(text: String) -> [U8] Base64Error! { base85_decode(text, C_B85_ALPHABET, false)! }
 
 /// ZeroMQ Z85. Z85 intentionally requires complete 4-byte/5-character
 /// quanta; silently padding a key would change its value.
+///
+/// ```jet
+/// (z85encode([U8]{134, 79, 210, 111, 181, 89, 247, 91}) !! "") // => HelloWorld
+/// z85encode([U8]{1}) == .Err(_) // => true
+/// ```
 z85encode: fn(data: [U8]) -> String Base64Error! { base85_encode(data, C_Z85_ALPHABET, true)! }
 
+/// ZeroMQ Z85 text decoded; its length must be a multiple of 5.
+///
+/// ```jet
+/// (z85decode("HelloWorld") !! [U8]{}) == [U8]{134, 79, 210, 111, 181, 89, 247, 91} // => true
+/// ```
 z85decode: fn(text: String) -> [U8] Base64Error! { base85_decode(text, C_Z85_ALPHABET, true)! }
 
 /// POSIX radix-64 text of a 32-bit value, as C `l64a`: up to six characters
 /// from `./0-9A-Za-z`, least significant digit first; 0 is empty text. A value
 /// outside 0 through 4294967295 is an error, where C keeps the low 32 bits.
+///
+/// ```jet
+/// (l64a(64) !! "") // => ./
+/// (l64a(0) !! "?") // =>
+/// l64a(-1) == .Err(_) // => true
+/// ```
 l64a: fn(value: Int) -> String Base64Error! {
     if value < 0 || value > 4294967295 {
         return Err(rewrap("l64a needs a value from 0 through 4294967295, got {value}"))
@@ -112,6 +239,11 @@ l64a: fn(value: Int) -> String Base64Error! {
 /// characters from `./0-9A-Za-z`, least significant digit first; empty text
 /// is 0. A character outside the alphabet, more than six characters, or a
 /// value above 4294967295 is an error, where C stops early or truncates.
+///
+/// ```jet
+/// (a64l("./") !! -1) // => 64
+/// a64l("!") == .Err(_) // => true
+/// ```
 a64l: fn(text: String) -> Int Base64Error! {
     raw: text.bytes()
     if raw.len() > 6 { return Err(rewrap("a64l takes at most six characters, got {raw.len()}")) }
@@ -124,6 +256,12 @@ a64l: fn(text: String) -> Int Base64Error! {
     Ok(value)
 }
 
+/// Python `base64.encodebytes`: standard Base64 in lines of at most 76
+/// characters, each ending in a newline.
+///
+/// ```jet
+/// encodebytes("hi".bytes()) == "aGk=\n" // => true
+/// ```
 encodebytes: fn(data: [U8]) -> String {
     encoded: encode(data).bytes()
     ^out: [U8]{}
@@ -134,10 +272,25 @@ encodebytes: fn(data: [U8]) -> String {
     String.from_bytes(out) !! panic("core.encoding.base64.encodebytes: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Python `base64.decodebytes`: standard Base64 with line breaks allowed.
+///
+/// ```jet
+/// (decodebytes("aGk=\n") !! [U8]{}) == "hi".bytes() // => true
+/// ```
 decodebytes: fn(text: String) -> [U8] Base64Error! { decode_strict(text, false, true, false)! }
 
+/// Python `binascii.b2a_base64`: one standard Base64 line.
+///
+/// ```jet
+/// b2a_base64("hi".bytes()) == "aGk=\n" // => true
+/// ```
 b2a_base64: fn(data: [U8]) -> String { "{encode(data)}\n" }
 
+/// Python `binascii.a2b_base64`: `decodebytes`.
+///
+/// ```jet
+/// (a2b_base64("aGk=\n") !! [U8]{}) == "hi".bytes() // => true
+/// ```
 a2b_base64: fn(text: String) -> [U8] Base64Error! { decodebytes(text)! }
 
 priv decode_hex: fn(text: String) -> [U8] Base64Error! {
@@ -147,6 +300,12 @@ priv decode_hex: fn(text: String) -> [U8] Base64Error! {
     }
 }
 
+/// Strict padded Base32 decoding, failing with a `Base64Error`.
+///
+/// ```jet
+/// (decode_base32("MY======") !! [U8]{}) == "f".bytes() // => true
+/// decode_base32("my") == .Err(_) // => true
+/// ```
 decode_base32: fn(text: String) -> [U8] Base64Error! {
     if base32.decode(text) == {
         .Ok(value) -> return Ok(value)
@@ -161,10 +320,21 @@ priv decode_base32hex: fn(text: String) -> [U8] Base64Error! {
     }
 }
 
+/// `data` in the RFC 4648 URL alphabet, padded.
+///
+/// ```jet
+/// encode_url_padded([U8]{251, 255}) // => -_8=
+/// ```
 encode_url_padded: fn(data: [U8]) -> String {
     encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", true)
 }
 
+/// `text` with `=` appended up to a multiple of 4 bytes.
+///
+/// ```jet
+/// pad("aGk") // => aGk=
+/// pad("aGk=") // => aGk=
+/// ```
 pad: fn(text: String) -> String {
     remainder: text.bytes().len() %% 4
     if remainder == 0 { return text.copy() }
@@ -173,6 +343,11 @@ pad: fn(text: String) -> String {
     out
 }
 
+/// `text` without its trailing `=` padding.
+///
+/// ```jet
+/// unpad("aGk=") // => aGk
+/// ```
 unpad: fn(text: String) -> String {
     raw: text.bytes()
     ^end: raw.len()
@@ -180,6 +355,12 @@ unpad: fn(text: String) -> String {
     String.from_bytes(raw[0..<end]) !! panic("core.encoding.base64.unpad: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Whether `text` decodes as strict padded standard Base64.
+///
+/// ```jet
+/// is_base64("aGk=") // => true
+/// is_base64("aGk") // => false
+/// ```
 is_base64: fn(text: String) -> Bool { decode(text) == .Ok(_) }
 
 priv C_B85_ALPHABET: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{{|}}~"

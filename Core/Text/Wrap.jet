@@ -15,11 +15,22 @@ use unicode: core.text
 //
 // Python `textwrap` plus display-column-safe width, indentation, and escaping.
 // Width is measured in terminal display columns using `core.text`.
+
+/// The words of `text` filled into lines of at most `width` columns.
+///
+/// ```jet
+/// wrap("the quick brown fox", 10) == [String]{"the quick", "brown fox"} // => true
+/// ```
 wrap: fn(text: String, width: Int) -> [String] {
     spec: wrapper(width)
     wrap_with(text, spec)
 }
 
+/// `wrap`'s lines joined with `\n`.
+///
+/// ```jet
+/// fill("the quick brown fox", 10) == "the quick\nbrown fox" // => true
+/// ```
 fill: fn(text: String, width: Int) -> String {
     lines: wrap(text, width)
     ^s: ""
@@ -31,12 +42,24 @@ fill: fn(text: String, width: Int) -> String {
     s
 }
 
+/// `text` when it fits `width` columns, else its leading whole words and
+/// `placeholder` within `width`.
+///
+/// ```jet
+/// shorten("Hello world, how are you", 12, "...") // => Hello...
+/// shorten("short", 12, "...") // => short
+/// ```
 shorten: fn(text: String, width: Int, placeholder: String) -> String {
     if width <= 0 { return "" }
     if unicode.display_width(text) <= width { return text.copy() }
     shorten_text(text, width, placeholder, false)
 }
 
+/// Each line of `text` prefixed with `prefix`.
+///
+/// ```jet
+/// indent("a\nb", "> ") == "> a\n> b" // => true
+/// ```
 indent: fn(text: String, prefix: String) -> String {
     lines: split_lines(text)
     ^s: ""
@@ -49,6 +72,11 @@ indent: fn(text: String, prefix: String) -> String {
     s
 }
 
+/// `text` without the leading spaces and tabs every non-blank line shares.
+///
+/// ```jet
+/// dedent("  a\n    b") == "a\n  b" // => true
+/// ```
 dedent: fn(text: String) -> String {
     lines: split_lines(text)
     ^margin: -1
@@ -71,6 +99,12 @@ dedent: fn(text: String) -> String {
     s
 }
 
+/// Tabs replaced by spaces up to the next multiple of `tabsize` display
+/// columns (8 when `tabsize` is not positive); a line break resets the column.
+///
+/// ```jet
+/// expand_tabs("a\tb", 4) == "a   b" // => true
+/// ```
 expand_tabs: fn(text: String, tabsize: Int) -> String {
     ^size: tabsize
     if size <= 0 { size = 8 }
@@ -97,6 +131,12 @@ expand_tabs: fn(text: String, tabsize: Int) -> String {
     out
 }
 
+/// `&`, `<` and `>` as entities, and the quotes too when `quote` is true.
+///
+/// ```jet
+/// html_escape("<a href='x'>", true) // => &lt;a href=&#x27;x&#x27;&gt;
+/// html_escape("a & 'b'", false) // => a &amp; 'b'
+/// ```
 html_escape: fn(text: String, quote: Bool) -> String {
     ^out: ""
     loop scalar in unicode.scalars(text) {
@@ -109,6 +149,11 @@ html_escape: fn(text: String, quote: Bool) -> String {
     out
 }
 
+/// The entities `html_escape` writes (and `&apos;`) decoded.
+///
+/// ```jet
+/// html_unescape("&lt;p&gt; &amp; &apos;") // => <p> & '
+/// ```
 html_unescape: fn(text: String) -> String {
     ^s: replace_all(text, "&amp;", "&")
     s = replace_all(s, "&lt;", "<")
@@ -239,6 +284,13 @@ Wrapper: struct {
     tabsize: Int,
 }
 
+/// The `textwrap` defaults at `width`: whitespace dropped, long words and
+/// hyphens broken, no line limit, tabs of 8 and placeholder ` [...]`.
+///
+/// ```jet
+/// wrapper(20).width // => 20
+/// wrapper(20).max_lines // => 0
+/// ```
 wrapper: fn(width: Int) -> Wrapper {
     {
         width: width,
@@ -254,6 +306,14 @@ wrapper: fn(width: Int) -> Wrapper {
     }
 }
 
+/// `text` wrapped by every setting of `spec`; past `max_lines`, the last kept
+/// line ends with the placeholder.
+///
+/// ```jet
+/// ^spec: wrapper(10)
+/// spec.max_lines = 1
+/// wrap_with("the quick brown fox", spec) == [String]{"the [...]"} // => true
+/// ```
 wrap_with: fn(text: String, spec: Wrapper) -> [String] {
     if spec.width <= 0 { return [String]{text} }
     ^body: text
@@ -329,8 +389,20 @@ wrap_with: fn(text: String, spec: Wrapper) -> [String] {
     out
 }
 
+/// `wrap_with`'s lines joined with `\n`.
+///
+/// ```jet
+/// fill_with("the quick brown fox", wrapper(10)) == "the quick\nbrown fox" // => true
+/// ```
 fill_with: fn(text: String, spec: Wrapper) -> String { join_lines(wrap_with(text, spec)) }
 
+/// Each line of `text` prefixed with `prefix`, or only the non-blank lines
+/// when `predicate_nonblank` is true.
+///
+/// ```jet
+/// indent_with("a\n\nb", "> ", true) == "> a\n\n> b" // => true
+/// indent_with("a\n\nb", "> ", false) == "> a\n> \n> b" // => true
+/// ```
 indent_with: fn(text: String, prefix: String, predicate_nonblank: Bool) -> String {
     lines: split_lines(text)
     ^s: ""
@@ -344,6 +416,12 @@ indent_with: fn(text: String, prefix: String, predicate_nonblank: Bool) -> Strin
     s
 }
 
+/// Each blank-line-separated paragraph filled to `width`, joined by a blank
+/// line.
+///
+/// ```jet
+/// wrap_paragraphs("one two three\n\nfour", 7) == "one two\nthree\n\nfour" // => true
+/// ```
 wrap_paragraphs: fn(text: String, width: Int) -> String {
     paras: split_paragraphs(text)
     ^s: ""
@@ -356,6 +434,12 @@ wrap_paragraphs: fn(text: String, width: Int) -> String {
     s
 }
 
+/// `text` filled to `width` with `first` before the first line and `rest`
+/// before each later one.
+///
+/// ```jet
+/// hanging_indent("one two three", "1. ", "   ", 10) == "1. one two\n   three" // => true
+/// ```
 hanging_indent: fn(text: String, first: String, rest: String, width: Int) -> String {
     spec: Wrapper{
         width: width,

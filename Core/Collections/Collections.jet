@@ -48,6 +48,12 @@ Row: struct<T> {
     __slot: U32,
 
     /// The row's position in its table: 0 for the first `add`.
+    ///
+    /// ```jet
+    /// ^table: Rows<String>{}
+    /// _first: table.add("a")
+    /// table.add("b").index() // => 1
+    /// ```
     index: fn(self) -> Int { Int{self.__slot} }
 }
 
@@ -59,6 +65,13 @@ Rows: struct<T> {
     __rows: [T]{[]},
 
     /// Appends `value` and returns its handle. Panics past 4294967295 rows.
+    ///
+    /// ```jet
+    /// ^table: Rows<String>{}
+    /// row: table.add("a")
+    /// row.index() // => 0
+    /// table[row] // => a
+    /// ```
     add: fn(^self, value: ^^T) -> Row<T> {
         count: self.__rows.len()
         if count >= 4294967295 { panic("Rows.add: a table holds at most 4294967295 rows") }
@@ -68,8 +81,23 @@ Rows: struct<T> {
     }
 
     /// How many rows the table holds.
+    ///
+    /// ```jet
+    /// ^table: Rows<Int>{}
+    /// _row: table.add(7)
+    /// table.len() // => 1
+    /// ```
     len: fn(self) -> Int { self.__rows.len() }
 
+    /// Whether the table holds no rows.
+    ///
+    /// ```jet
+    /// empty: Rows<Int>{}
+    /// empty.is_empty() // => true
+    /// ^table: Rows<Int>{}
+    /// _row: table.add(7)
+    /// table.is_empty() // => false
+    /// ```
     is_empty: fn(self) -> Bool { self.__rows.len() == 0 }
 }
 
@@ -206,8 +234,20 @@ priv counter_entries: fn(c: Counter) -> Int {
     n
 }
 
+/// An empty counter.
+///
+/// ```jet
+/// total(counter()) // => 0
+/// ```
 counter: fn() -> Counter { Counter{keys: [String]{}, counts: [Int]{}} }
 
+/// One count per occurrence of each key, keys in first-seen order.
+///
+/// ```jet
+/// c: counter_from([String]{"a", "b", "a"})
+/// get(c, "a") // => 2
+/// names(c) == [String]{"a", "b"} // => true
+/// ```
 counter_from: fn(keys: [String]) -> Counter {
     ^out_keys: [String]{}
     ^out_counts: [Int]{}
@@ -228,6 +268,13 @@ counter_from: fn(keys: [String]) -> Counter {
     Counter{keys: out_keys, counts: out_counts}
 }
 
+/// `c` with `n` added to `key`'s count; a count that reaches 0 drops its key.
+///
+/// ```jet
+/// c: add(counter_from([String]{"a", "b"}), "b", 3)
+/// get(c, "b") // => 4
+/// names(add(c, "a", -1)) == [String]{"b"} // => true
+/// ```
 add: fn(c: Counter, key: String, n: Int) -> Counter {
     entries: counter_entries(c)
     ^target_count: n
@@ -262,10 +309,27 @@ add: fn(c: Counter, key: String, n: Int) -> Counter {
     Counter{keys: keys, counts: counts}
 }
 
+/// `c` with one more `key`.
+///
+/// ```jet
+/// get(inc(counter(), "x"), "x") // => 1
+/// ```
 inc: fn(c: Counter, key: String) -> Counter { add(c, key, 1) }
 
+/// `c` with one less `key`; a count that reaches 0 drops its key.
+///
+/// ```jet
+/// get(dec(counter_from([String]{"x", "x"}), "x"), "x") // => 1
+/// names(dec(counter_from([String]{"x"}), "x")).len() // => 0
+/// ```
 dec: fn(c: Counter, key: String) -> Counter { add(c, key, -1) }
 
+/// `key`'s count, 0 for an unseen key.
+///
+/// ```jet
+/// get(counter_from([String]{"a", "a"}), "a") // => 2
+/// get(counter_from([String]{"a"}), "z") // => 0
+/// ```
 get: fn(c: Counter, key: String) -> Int {
     ^acc: 0
     ^found: false
@@ -282,11 +346,21 @@ get: fn(c: Counter, key: String) -> Int {
     0
 }
 
+/// `c` with `key`'s count set to `n`.
+///
+/// ```jet
+/// get(set_count(counter_from([String]{"a"}), "a", 5), "a") // => 5
+/// ```
 set_count: fn(c: Counter, key: String, n: Int) -> Counter {
     cur: get(c, key)
     add(c, key, n - cur)
 }
 
+/// The sum of every count.
+///
+/// ```jet
+/// total(counter_from([String]{"a", "b", "a"})) // => 3
+/// ```
 total: fn(c: Counter) -> Int {
     ^acc: 0
     entries: counter_entries(c)
@@ -298,6 +372,11 @@ total: fn(c: Counter) -> Int {
     acc
 }
 
+/// The keys in insertion order.
+///
+/// ```jet
+/// names(counter_from([String]{"b", "a", "b"})) == [String]{"b", "a"} // => true
+/// ```
 names: fn(c: Counter) -> [String] {
     ^out: [String]{}
     entries: counter_entries(c)
@@ -309,6 +388,11 @@ names: fn(c: Counter) -> [String] {
     out
 }
 
+/// Each key repeated by its count, keys in insertion order.
+///
+/// ```jet
+/// elements(counter_from([String]{"a", "b", "a"})) == [String]{"a", "a", "b"} // => true
+/// ```
 elements: fn(c: Counter) -> [String] {
     ^out: [String]{}
     ^i: 0
@@ -324,7 +408,12 @@ elements: fn(c: Counter) -> [String] {
     out
 }
 
-/// Highest counts first. Ties keep insertion order.
+/// Highest counts first. Ties keep insertion order. A negative `k` keeps all.
+///
+/// ```jet
+/// top: most_common(counter_from([String]{"a", "b", "b", "c"}), 2)
+/// names(top) == [String]{"b", "a"} // => true
+/// ```
 most_common: fn(c: Counter, k: Int) -> Counter {
     entries: counter_entries(c)
     if k == 0 { return Counter{keys: [String]{}, counts: [Int]{}} }
@@ -393,6 +482,13 @@ priv counter_copy: fn(c: Counter) -> Counter {
     Counter{keys: keys, counts: counts}
 }
 
+/// `a` with each count of `b` taken away; a count that reaches 0 drops its key.
+///
+/// ```jet
+/// c: subtract(counter_from([String]{"a", "a", "b"}), counter_from([String]{"a", "b"}))
+/// get(c, "a") // => 1
+/// names(c) == [String]{"a"} // => true
+/// ```
 subtract: fn(a: Counter, b: Counter) -> Counter {
     out: counter_copy(a)
     ^keys: out.keys
@@ -406,6 +502,13 @@ subtract: fn(a: Counter, b: Counter) -> Counter {
     Counter{keys: keys, counts: counts}
 }
 
+/// `a` with each count of `b` added.
+///
+/// ```jet
+/// c: merge_add(counter_from([String]{"a"}), counter_from([String]{"a", "b"}))
+/// get(c, "a") // => 2
+/// get(c, "b") // => 1
+/// ```
 merge_add: fn(a: Counter, b: Counter) -> Counter {
     out: counter_copy(a)
     ^keys: out.keys
@@ -419,6 +522,11 @@ merge_add: fn(a: Counter, b: Counter) -> Counter {
     Counter{keys: keys, counts: counts}
 }
 
+/// An empty counter.
+///
+/// ```jet
+/// total(clear_counter(counter_from([String]{"a"}))) // => 0
+/// ```
 clear_counter: fn(_c: Counter) -> Counter { counter() }
 
 priv sift_down: fn(xs: ^[Int], start: Int, end: Int) {
@@ -458,6 +566,11 @@ priv sift_up: fn(xs: ^[Int], start: Int) {
     }
 }
 
+/// A copy of `xs` arranged as a binary min-heap.
+///
+/// ```jet
+/// heapify([Int]{5, 3, 1}) == [Int]{1, 3, 5} // => true
+/// ```
 heapify: fn(xs: [Int]) -> [Int] {
     ^out: copy_ints(xs)
     n: out.len()
@@ -472,6 +585,11 @@ heapify: fn(xs: [Int]) -> [Int] {
     out
 }
 
+/// A copy of the heap `xs` with `value` added.
+///
+/// ```jet
+/// heappush([Int]{1, 3, 5}, 0) == [Int]{0, 1, 5, 3} // => true
+/// ```
 heappush: fn(xs: [Int], value: Int) -> [Int] {
     ^out: copy_ints(xs)
     out.push(value)
@@ -480,6 +598,15 @@ heappush: fn(xs: [Int], value: Int) -> [Int] {
     out
 }
 
+/// The smallest value of the heap `xs` and the heap without it; an empty
+/// heap gives None.
+///
+/// ```jet
+/// popped: heappop([Int]{1, 3, 5})
+/// popped.value == Val(1) // => true
+/// popped.heap == [Int]{3, 5} // => true
+/// heappop([Int]{}).value == None // => true
+/// ```
 heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} {
     if xs.len() == 0 { return {heap: [Int]{}, value: None} }
     if xs.len() == 1 { return {heap: [Int]{}, value: Val(xs[0])} }
@@ -495,6 +622,15 @@ heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} {
     {heap: rest, value: Val(xs[0])}
 }
 
+/// Push `value`, then pop the smallest: `value` itself when it is no larger
+/// than the heap's top.
+///
+/// ```jet
+/// heappushpop([Int]{1, 3, 5}, 0).value // => 0
+/// swapped: heappushpop([Int]{1, 3, 5}, 4)
+/// swapped.value // => 1
+/// swapped.heap == [Int]{3, 4, 5} // => true
+/// ```
 heappushpop: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int} {
     if xs.len() == 0 || value <= xs[0] { return {heap: copy_ints(xs), value: value} }
     popped: xs[0]
@@ -509,6 +645,14 @@ heappushpop: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int} {
     {heap: rest, value: popped}
 }
 
+/// Pop the smallest, then push `value`; an empty heap pops None.
+///
+/// ```jet
+/// replaced: heapreplace([Int]{1, 3, 5}, 4)
+/// replaced.value == Val(1) // => true
+/// replaced.heap == [Int]{3, 4, 5} // => true
+/// heapreplace([Int]{}, 7).value == None // => true
+/// ```
 heapreplace: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int?} {
     if xs.len() == 0 { return {heap: [Int]{value}, value: None} }
     popped: xs[0]
@@ -592,6 +736,11 @@ priv max_heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} {
     {heap: rest, value: Val(popped)}
 }
 
+/// The `n` smallest values of `xs`, ascending.
+///
+/// ```jet
+/// nsmallest(2, [Int]{5, 1, 4, 2}) == [Int]{1, 2} // => true
+/// ```
 nsmallest: fn(n: Int, xs: [Int]) -> [Int] {
     if n <= 0 { return [Int]{} }
     ^h: [Int]{}
@@ -619,6 +768,11 @@ nsmallest: fn(n: Int, xs: [Int]) -> [Int] {
     out
 }
 
+/// The `n` largest values of `xs`, descending.
+///
+/// ```jet
+/// nlargest(2, [Int]{5, 1, 4, 2}) == [Int]{5, 4} // => true
+/// ```
 nlargest: fn(n: Int, xs: [Int]) -> [Int] {
     if n <= 0 { return [Int]{} }
     ^h: [Int]{}
@@ -647,6 +801,11 @@ nlargest: fn(n: Int, xs: [Int]) -> [Int] {
     out
 }
 
+/// The ascending lists `left` and `right` merged into one ascending list.
+///
+/// ```jet
+/// merge_sorted([Int]{1, 4}, [Int]{2, 3, 5}) == [Int]{1, 2, 3, 4, 5} // => true
+/// ```
 merge_sorted: fn(left: [Int], right: [Int]) -> [Int] {
     ^out: [Int]{}
     ^i: 0
@@ -671,6 +830,11 @@ merge_sorted: fn(left: [Int], right: [Int]) -> [Int] {
     out
 }
 
+/// Where `value` goes in the ascending `xs`, before any equal values.
+///
+/// ```jet
+/// bisect_left([Int]{1, 2, 2, 3}, 2) // => 1
+/// ```
 bisect_left: fn(xs: [Int], value: Int) -> Int {
     ^lo: 0
     ^hi: xs.len()
@@ -681,6 +845,11 @@ bisect_left: fn(xs: [Int], value: Int) -> Int {
     lo
 }
 
+/// Where `value` goes in the ascending `xs`, after any equal values.
+///
+/// ```jet
+/// bisect_right([Int]{1, 2, 2, 3}, 2) // => 3
+/// ```
 bisect_right: fn(xs: [Int], value: Int) -> Int {
     ^lo: 0
     ^hi: xs.len()
@@ -691,6 +860,11 @@ bisect_right: fn(xs: [Int], value: Int) -> Int {
     lo
 }
 
+/// A copy of the ascending `xs` with `value` inserted at `bisect_left`.
+///
+/// ```jet
+/// insort_left([Int]{1, 3}, 2) == [Int]{1, 2, 3} // => true
+/// ```
 insort_left: fn(xs: [Int], value: Int) -> [Int] {
     i: bisect_left(xs, value)
     ^out: [Int]{}
@@ -707,6 +881,11 @@ insort_left: fn(xs: [Int], value: Int) -> [Int] {
     out
 }
 
+/// A copy of the ascending `xs` with `value` inserted at `bisect_right`.
+///
+/// ```jet
+/// insort_right([Int]{1, 2, 3}, 2) == [Int]{1, 2, 2, 3} // => true
+/// ```
 insort_right: fn(xs: [Int], value: Int) -> [Int] {
     i: bisect_right(xs, value)
     ^out: [Int]{}
@@ -727,6 +906,11 @@ insort_right: fn(xs: [Int], value: Int) -> [Int] {
 /// and JavaScript's `slice` and `subarray` take them: a negative bound counts
 /// from the end, a bound past either end stops there, and an end that is not
 /// past the start gives an empty list.
+///
+/// ```jet
+/// slice_clamped([Int]{1, 2, 3, 4, 5}, -2, 99) == [Int]{4, 5} // => true
+/// slice_clamped([Int]{1, 2, 3}, 2, 1).len() // => 0
+/// ```
 slice_clamped: fn<T>(items: [T], start: Int, end: Int) -> [T] {
     from: clamped_bound(start, items.len())
     to: clamped_bound(end, items.len())
@@ -782,8 +966,20 @@ priv layer_from: fn(keys: [String], values: [String]) -> Layer {
     Layer{keys: out_keys, values: out_values}
 }
 
+/// An empty ordered map.
+///
+/// ```jet
+/// map_len(ordered_map()) // => 0
+/// ```
 ordered_map: fn() -> OrderedMap { OrderedMap{keys: [String]{}, values: [String]{}} }
 
+/// `key`'s value, or None.
+///
+/// ```jet
+/// m: map_set(ordered_map(), "a", "1")
+/// map_get(m, "a") == Val("1") // => true
+/// map_get(m, "z") == None // => true
+/// ```
 map_get: fn(m: OrderedMap, key: String) -> String? {
     ^i: 0
     entries: map_entries(m)
@@ -794,6 +990,13 @@ map_get: fn(m: OrderedMap, key: String) -> String? {
     None
 }
 
+/// `m` with `key` set to `value`; a replaced key keeps its position.
+///
+/// ```jet
+/// m: map_set(map_set(map_set(ordered_map(), "b", "1"), "a", "2"), "b", "3")
+/// map_keys(m) == [String]{"b", "a"} // => true
+/// map_values(m) == [String]{"3", "2"} // => true
+/// ```
 map_set: fn(m: OrderedMap, key: String, value: String) -> OrderedMap {
     ^keys: [String]{}
     ^values: [String]{}
@@ -820,6 +1023,12 @@ map_set: fn(m: OrderedMap, key: String, value: String) -> OrderedMap {
     OrderedMap{keys: keys, values: values}
 }
 
+/// `m` without `key`.
+///
+/// ```jet
+/// m: map_set(map_set(ordered_map(), "a", "1"), "b", "2")
+/// map_keys(map_remove(m, "a")) == [String]{"b"} // => true
+/// ```
 map_remove: fn(m: OrderedMap, key: String) -> OrderedMap {
     ^keys: [String]{}
     ^values: [String]{}
@@ -835,6 +1044,11 @@ map_remove: fn(m: OrderedMap, key: String) -> OrderedMap {
     OrderedMap{keys: keys, values: values}
 }
 
+/// The keys in insertion order.
+///
+/// ```jet
+/// map_keys(map_set(map_set(ordered_map(), "z", "1"), "a", "2")) == [String]{"z", "a"} // => true
+/// ```
 map_keys: fn(m: OrderedMap) -> [String] {
     ^out: [String]{}
     ^i: 0
@@ -846,6 +1060,11 @@ map_keys: fn(m: OrderedMap) -> [String] {
     out
 }
 
+/// The values in key insertion order.
+///
+/// ```jet
+/// map_values(map_set(map_set(ordered_map(), "z", "1"), "a", "2")) == [String]{"1", "2"} // => true
+/// ```
 map_values: fn(m: OrderedMap) -> [String] {
     ^out: [String]{}
     ^i: 0
@@ -857,18 +1076,50 @@ map_values: fn(m: OrderedMap) -> [String] {
     out
 }
 
+/// Whether `m` holds `key`.
+///
+/// ```jet
+/// map_contains(map_set(ordered_map(), "a", "1"), "a") // => true
+/// map_contains(ordered_map(), "a") // => false
+/// ```
 map_contains: fn(m: OrderedMap, key: String) -> Bool { map_get(m, key) != None }
 
+/// How many keys `m` holds.
+///
+/// ```jet
+/// map_len(map_set(map_set(ordered_map(), "a", "1"), "a", "2")) // => 1
+/// ```
 map_len: fn(m: OrderedMap) -> Int { map_entries(m) }
 
+/// An empty chain.
+///
+/// ```jet
+/// chain_contains(chain(), "a") // => false
+/// ```
 chain: fn() -> Chain { Chain{layers: [Layer]{}} }
 
+/// `c` with a new front layer of `keys` paired with `values`; a repeated key
+/// keeps its first value.
+///
+/// ```jet
+/// base: chain_push(chain(), [String]{"k", "b"}, [String]{"base", "1"})
+/// top: chain_push(base, [String]{"k"}, [String]{"top"})
+/// chain_get(top, "k") == Val("top") // => true
+/// chain_get(top, "b") == Val("1") // => true
+/// ```
 chain_push: fn(c: Chain, keys: [String], values: [String]) -> Chain {
     ^layers: [Layer]{layer_from(keys, values)}
     loop layer in c.layers { layers.push(layer_from(layer.keys, layer.values)) }
     Chain{layers: layers}
 }
 
+/// `key`'s value in the first layer that holds it, or None.
+///
+/// ```jet
+/// c: chain_push(chain(), [String]{"a"}, [String]{"1"})
+/// chain_get(c, "a") == Val("1") // => true
+/// chain_get(c, "z") == None // => true
+/// ```
 chain_get: fn(c: Chain, key: String) -> String? {
     loop layer in c.layers {
         ^i: 0
@@ -882,6 +1133,11 @@ chain_get: fn(c: Chain, key: String) -> String? {
     None
 }
 
+/// Whether any layer of `c` holds `key`.
+///
+/// ```jet
+/// chain_contains(chain_push(chain(), [String]{"a"}, [String]{"1"}), "a") // => true
+/// ```
 chain_contains: fn(c: Chain, key: String) -> Bool { chain_get(c, key) != None }
 
 #Test("slice_clamped holds its bounds inside the list, as a Python slice does") {

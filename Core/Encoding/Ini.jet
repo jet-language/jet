@@ -24,6 +24,14 @@ INIError: struct {
     line: Int,
     reason: String,
 
+    /// An error at `line` for `reason`; its display is fixed, its debug names
+    /// both.
+    ///
+    /// ```jet
+    /// err: INIError.new(3, "missing ]")
+    /// err.display() // => Invalid INI configuration.
+    /// err.debug() // => ini error at line 3: missing ]
+    /// ```
     new: fn(line: Int, reason: String) -> INIError { INIError{line: line, reason: reason} }
 
     impl Display {
@@ -49,8 +57,21 @@ Ini: struct {
     sections: [Section],
 }
 
+/// A document with no sections.
+///
+/// ```jet
+/// sections(empty()).len() // => 0
+/// ```
 empty: fn() -> Ini { Ini{sections: [Section]{}} }
 
+/// INI text as ordered sections; keys before any header land in `DEFAULT`.
+///
+/// ```jet
+/// doc: parse("top = 1\n[db]\nhost = local ; comment\nport = \"5432\"") !! panic("{err}")
+/// sections(doc) == [String]{"DEFAULT", "db"} // => true
+/// get(doc, "db", "host") == Val("local") // => true
+/// get(doc, "db", "port") == Val("5432") // => true
+/// ```
 parse: fn(text: String) -> Ini INIError! {
     parsed_items: ini_syntax.ini_parse_items(text) !! return Err(INIError{line: err.line, reason: err.reason})
     ^doc: empty()
@@ -67,6 +88,12 @@ parse: fn(text: String) -> Ini INIError! {
     Ok(doc)
 }
 
+/// The document as INI text, one blank line after each section; a value
+/// with spaces, quotes or comment characters is quoted.
+///
+/// ```jet
+/// to_string(set(empty(), "a", "k", "v w")) == "[a]\nk = \"v w\"\n\n" // => true
+/// ```
 to_string: fn(doc: Ini) -> String {
     ^out: ""
     loop section in doc.sections {
@@ -77,12 +104,23 @@ to_string: fn(doc: Ini) -> String {
     out
 }
 
+/// The section names in source order.
+///
+/// ```jet
+/// sections(set(set(empty(), "b", "k", "1"), "a", "k", "2")) == [String]{"b", "a"} // => true
+/// ```
 sections: fn(doc: Ini) -> [String] {
     ^names: [String]{}
     loop s in doc.sections { names.push(s.name) }
     names
 }
 
+/// Whether `doc` has a section called `name`.
+///
+/// ```jet
+/// has_section(set(empty(), "a", "k", "v"), "a") // => true
+/// has_section(empty(), "a") // => false
+/// ```
 has_section: fn(doc: Ini, name: String) -> Bool {
     loop s in doc.sections {
         if s.name == name { return true }
@@ -90,10 +128,22 @@ has_section: fn(doc: Ini, name: String) -> Bool {
     false
 }
 
+/// Whether `section` holds `key`.
+///
+/// ```jet
+/// has_option(set(empty(), "a", "k", "v"), "a", "k") // => true
+/// has_option(set(empty(), "a", "k", "v"), "a", "z") // => false
+/// ```
 has_option: fn(doc: Ini, section: String, key: String) -> Bool {
     get(doc, section, key) != None
 }
 
+/// `key`'s value in `section`, or None.
+///
+/// ```jet
+/// get(set(empty(), "a", "k", "v"), "a", "k") == Val("v") // => true
+/// get(empty(), "a", "k") == None // => true
+/// ```
 get: fn(doc: Ini, section: String, key: String) -> String? {
     loop s in doc.sections {
         if s.name == section {
@@ -105,15 +155,33 @@ get: fn(doc: Ini, section: String, key: String) -> String? {
     None
 }
 
+/// `key`'s value in `section`, or `fallback`.
+///
+/// ```jet
+/// get_or(empty(), "a", "k", "none") // => none
+/// ```
 get_or: fn(doc: Ini, section: String, key: String, fallback: String) -> String {
     get(doc, section, key) ?? fallback
 }
 
+/// `key`'s value as an Int, or None when missing or not an integer.
+///
+/// ```jet
+/// get_int(set(empty(), "a", "n", "42"), "a", "n") == Val(42) // => true
+/// get_int(set(empty(), "a", "n", "x"), "a", "n") == None // => true
+/// ```
 get_int: fn(doc: Ini, section: String, key: String) -> Int? {
     text: get(doc, section, key) ?? return None
     parse_int(text)
 }
 
+/// `key`'s value as a Bool: `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`
+/// in any case; anything else is None.
+///
+/// ```jet
+/// get_bool(set(empty(), "a", "on", "Yes"), "a", "on") == Val(true) // => true
+/// get_bool(set(empty(), "a", "on", "maybe"), "a", "on") == None // => true
+/// ```
 get_bool: fn(doc: Ini, section: String, key: String) -> Bool? {
     text: get(doc, section, key) ?? return None
     t: ascii_lower(trim(text))
@@ -124,11 +192,23 @@ get_bool: fn(doc: Ini, section: String, key: String) -> Bool? {
     }
 }
 
+/// `key`'s value as a Float, or None.
+///
+/// ```jet
+/// get_float(set(empty(), "a", "f", "2.5"), "a", "f") == Val(2.5) // => true
+/// ```
 get_float: fn(doc: Ini, section: String, key: String) -> Float? {
     text: get(doc, section, key) ?? return None
     parse_float(text)
 }
 
+/// The key/value pairs of `section` in source order; none when missing.
+///
+/// ```jet
+/// pairs: items(set(set(empty(), "a", "x", "1"), "a", "y", "2"), "a")
+/// pairs.len() // => 2
+/// pairs[1].value // => 2
+/// ```
 items: fn(doc: Ini, section: String) -> [Pair] {
     loop s in doc.sections {
         if s.name == section { return s.pairs }
@@ -136,12 +216,25 @@ items: fn(doc: Ini, section: String) -> [Pair] {
     [Pair]{}
 }
 
+/// The keys of `section` in source order.
+///
+/// ```jet
+/// options(set(set(empty(), "a", "x", "1"), "a", "y", "2"), "a") == [String]{"x", "y"} // => true
+/// ```
 options: fn(doc: Ini, section: String) -> [String] {
     ^keys: [String]{}
     loop p in items(doc, section) { keys.push(p.key) }
     keys
 }
 
+/// `doc` with `key` in `section` set to `value`; a new section or key is
+/// appended, a replaced key keeps its position.
+///
+/// ```jet
+/// doc: set(set(set(empty(), "a", "x", "1"), "a", "y", "2"), "a", "x", "3")
+/// options(doc, "a") == [String]{"x", "y"} // => true
+/// get(doc, "a", "x") == Val("3") // => true
+/// ```
 set: fn(doc: Ini, section: String, key: String, value: String) -> Ini {
     ^sections: [Section]{}
     ^found_section: false
@@ -166,6 +259,11 @@ set: fn(doc: Ini, section: String, key: String, value: String) -> Ini {
     Ini{sections: sections}
 }
 
+/// `doc` without `key` in `section`.
+///
+/// ```jet
+/// has_option(remove_option(set(empty(), "a", "x", "1"), "a", "x"), "a", "x") // => false
+/// ```
 remove_option: fn(doc: Ini, section: String, key: String) -> Ini {
     ^sections: [Section]{}
     loop s in doc.sections {
@@ -180,6 +278,11 @@ remove_option: fn(doc: Ini, section: String, key: String) -> Ini {
     Ini{sections: sections}
 }
 
+/// `doc` without `section`.
+///
+/// ```jet
+/// has_section(remove_section(set(empty(), "a", "x", "1"), "a"), "a") // => false
+/// ```
 remove_section: fn(doc: Ini, section: String) -> Ini {
     ^sections: [Section]{}
     loop s in doc.sections {
@@ -188,6 +291,11 @@ remove_section: fn(doc: Ini, section: String) -> Ini {
     Ini{sections: sections}
 }
 
+/// The pairs of the `DEFAULT` section.
+///
+/// ```jet
+/// (defaults(parse("k = v") !! panic("{err}")))[0].key // => k
+/// ```
 defaults: fn(doc: Ini) -> [Pair] { items(doc, "DEFAULT") }
 
 priv ensure_section: fn(doc: Ini, name: String) -> Ini {

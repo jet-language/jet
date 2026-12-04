@@ -20,10 +20,19 @@ HexError: encoding.HexError
 priv u8_int: fn(b: U8) -> Int { Int{b} }
 
 /// Encode `data` as lowercase hexadecimal text.
+///
+/// ```jet
+/// encode([U8]{0, 15, 255}) // => 000fff
+/// ```
 encode: fn(data: [U8]) -> String { encoding.bytes_to_hex(data) }
 
 /// Decode hexadecimal text into bytes. Fails when the length is odd or a digit
 /// is outside `0-9A-Fa-f`.
+///
+/// ```jet
+/// (decode("aF00") !! [U8]{}) == [U8]{175, 0} // => true
+/// decode("f") == .Err(_) // => true
+/// ```
 decode: fn(text: String) -> [U8] HexError! { encoding.hex_to_bytes(text)! }
 
 priv digit: fn(b: U8) -> Int? {
@@ -34,6 +43,11 @@ priv digit: fn(b: U8) -> Int? {
     None
 }
 
+/// Encode `data` as uppercase hexadecimal text.
+///
+/// ```jet
+/// encode_upper([U8]{10, 255}) // => 0AFF
+/// ```
 encode_upper: fn(data: [U8]) -> String {
     ^out: [U8]{}
     loop b in data {
@@ -44,8 +58,20 @@ encode_upper: fn(data: [U8]) -> String {
     String.from_bytes(out) !! panic("core.encoding.hex.encode_upper: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// `encode` with a `0x` prefix.
+///
+/// ```jet
+/// encode_prefixed([U8]{1, 171}) // => 0x01ab
+/// ```
 encode_prefixed: fn(data: [U8]) -> String { "0x{encode(data)}" }
 
+/// Whether `text` is a non-empty, even-length run of hex digits.
+///
+/// ```jet
+/// is_hex("aF") // => true
+/// is_hex("abc") // => false
+/// is_hex("") // => false
+/// ```
 is_hex: fn(text: String) -> Bool {
     raw: text.bytes()
     if raw.len() == 0 || raw.len() %% 2 != 0 { return false }
@@ -61,18 +87,45 @@ priv nibble_upper: fn(n: Int) -> U8 {
 }
 
 /// Python `binascii.hexlify`.
+///
+/// ```jet
+/// hexlify("hi".bytes()) // => 6869
+/// ```
 hexlify: fn(data: [U8]) -> String { encode(data) }
 
 /// Python `binascii.unhexlify`.
+///
+/// ```jet
+/// (unhexlify("6869") !! [U8]{}) == "hi".bytes() // => true
+/// ```
 unhexlify: fn(text: String) -> [U8] HexError! { decode(text)! }
 
+/// Python `binascii.b2a_hex`.
+///
+/// ```jet
+/// b2a_hex([U8]{222, 173}) // => dead
+/// ```
 b2a_hex: fn(data: [U8]) -> String { encode(data) }
 
+/// Python `binascii.a2b_hex`.
+///
+/// ```jet
+/// (a2b_hex("DEAD") !! [U8]{}) == [U8]{222, 173} // => true
+/// ```
 a2b_hex: fn(text: String) -> [U8] HexError! { decode(text)! }
 
 /// Python `binascii.b2a_base64`: one unwrapped standard Base64 line.
+///
+/// ```jet
+/// b2a_base64("hi".bytes()) == "aGk=\n" // => true
+/// ```
 b2a_base64: fn(data: [U8]) -> String { "{core.encoding.base64.encode(data)}\n" }
 
+/// Python `binascii.a2b_base64`: standard Base64 text decoded.
+///
+/// ```jet
+/// (a2b_base64("aGk=") !! [U8]{}) == "hi".bytes() // => true
+/// ```
 a2b_base64: fn(text: String) -> [U8] HexError! {
     if base64.decodebytes(text) == {
         .Ok(value) -> return Ok(value)
@@ -81,6 +134,10 @@ a2b_base64: fn(text: String) -> [U8] HexError! {
 }
 
 /// Python `binascii.crc_hqx` (CRC-CCITT).
+///
+/// ```jet
+/// crc_hqx("123456789".bytes(), 0) // => 12739
+/// ```
 crc_hqx: fn(data: [U8], value: Int) -> Int {
     ^crc: value & 65535
     loop b in data {
@@ -95,9 +152,17 @@ crc_hqx: fn(data: [U8], value: Int) -> Int {
 }
 
 /// Python `binascii.crc32` (ISO 3309, non-negative result).
+///
+/// ```jet
+/// crc32("123456789".bytes()) // => 3421780262
+/// ```
 crc32: fn(data: [U8]) -> Int { zlib.crc32(data) }
 
 /// Python `binascii.b2a_qp` basic text form.
+///
+/// ```jet
+/// b2a_qp("a=b".bytes()) // => a=3Db
+/// ```
 b2a_qp: fn(data: [U8]) -> String {
     ^out: ""
     loop byte in data {
@@ -113,6 +178,12 @@ b2a_qp: fn(data: [U8]) -> String {
     out
 }
 
+/// Python `binascii.a2b_qp`: `=XX` escapes decoded and soft line breaks
+/// removed.
+///
+/// ```jet
+/// a2b_qp("a=3Db") == "a=b".bytes() // => true
+/// ```
 a2b_qp: fn(text: String) -> [U8] {
     raw: text.bytes()
     ^out: [U8]{}
@@ -143,6 +214,11 @@ a2b_qp: fn(text: String) -> [U8] {
     out
 }
 
+/// Python `binascii.b2a_uu`: uuencoded lines of at most 45 bytes each.
+///
+/// ```jet
+/// b2a_uu("Cat".bytes()) == "#0V%T\n" // => true
+/// ```
 b2a_uu: fn(data: [U8]) -> String {
     ^out: [U8]{}
     ^i: 0
@@ -169,6 +245,11 @@ b2a_uu: fn(data: [U8]) -> String {
     String.from_bytes(out) !! panic("core.encoding.hex.b2a_uu: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Python `binascii.a2b_uu`: uuencoded lines decoded.
+///
+/// ```jet
+/// a2b_uu("#0V%T\n") == "Cat".bytes() // => true
+/// ```
 a2b_uu: fn(text: String) -> [U8] {
     raw: text.bytes()
     ^out: [U8]{}
@@ -207,7 +288,9 @@ a2b_uu: fn(text: String) -> [U8] {
     out
 }
 
-priv qp_hex: fn(n: Int) -> U8 { nibble_upper(n) }
+priv qp_hex: fn(n: Int) -> String {
+    String.from_bytes([U8]{nibble_upper(n)}) !! panic("core.encoding.hex.qp_hex: Core-built text is not UTF-8: {err:Debug}")
+}
 
 priv uu_char: fn(n: Int) -> U8 {
     if n == 0 { return (U8{96}) }
@@ -220,6 +303,11 @@ priv uu_value: fn(byte: U8) -> Int {
     ((n - 32)) & 63
 }
 
+/// Lowercase hex digits of each byte, with `sep` between bytes.
+///
+/// ```jet
+/// encode_sep([U8]{0, 255, 16}, ":") // => 00:ff:10
+/// ```
 encode_sep: fn(data: [U8], sep: String) -> String {
     ^out: [U8]{}
     separator: sep.bytes()
@@ -235,6 +323,11 @@ encode_sep: fn(data: [U8], sep: String) -> String {
 }
 
 /// 16-byte rows of offset, hex, and ASCII. Unprintable bytes become `.`.
+///
+/// ```jet
+/// dump([U8]{}) // =>
+/// dump([U8]{72, 105, 10}).starts_with("00000000  48 69 0a") // => true
+/// ```
 dump: fn(data: [U8]) -> String {
     ^out: [U8]{}
     ^offset: 0

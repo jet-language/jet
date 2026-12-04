@@ -16,8 +16,21 @@ use {
 
 // XML-safe escaping and bounded entity decoding. Decoding preserves literal
 // UTF-8 and unknown entities; tag stripping is a span operation, not a parser.
+
+/// `text` with `&`, `<`, `>` and both quotes as entities.
+///
+/// ```jet
+/// escape("<a title=\"x\">") // => &lt;a title=&quot;x&quot;&gt;
+/// ```
 escape: fn(text: String) -> String { escape_quote(text, true) }
 
+/// `text` with `&`, `<` and `>` as entities, and both quotes too when `quote`
+/// is true.
+///
+/// ```jet
+/// escape_quote("'a' & b", false) // => 'a' &amp; b
+/// escape_quote("'a'", true) // => &#x27;a&#x27;
+/// ```
 escape_quote: fn(text: String, quote: Bool) -> String {
     ^out: ""
     loop ch in unicode.scalars(text) {
@@ -30,6 +43,12 @@ escape_quote: fn(text: String, quote: Bool) -> String {
     out
 }
 
+/// `text` with named entities and decimal or hex character references
+/// decoded; an unknown entity stays as written.
+///
+/// ```jet
+/// unescape("&lt;p&gt; &amp; &#65;&#x42; &bogus;") // => <p> & AB &bogus;
+/// ```
 unescape: fn(text: String) -> String {
     raw: text.bytes()
     ^out: [U8]{}
@@ -61,6 +80,12 @@ unescape: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// `text` without every `<…>` span; an unclosed `<` stays.
+///
+/// ```jet
+/// strip_tags("<p>Hi <b>there</b></p>") // => Hi there
+/// strip_tags("a < b") // => a < b
+/// ```
 strip_tags: fn(text: String) -> String {
     raw: text.bytes()
     ^out: [U8]{}
@@ -83,10 +108,25 @@ strip_tags: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// `text` with its tags stripped, then its entities decoded.
+///
+/// ```jet
+/// unescape_and_strip("<i>Tom &amp; Jerry</i>") // => Tom & Jerry
+/// ```
 unescape_and_strip: fn(text: String) -> String { unescape(strip_tags(text)) }
 
+/// `text` escaped for an attribute value: quotes become entities too.
+///
+/// ```jet
+/// attr_escape("say \"hi\"") // => say &quot;hi&quot;
+/// ```
 attr_escape: fn(text: String) -> String { escape_quote(text, true) }
 
+/// `text` escaped for element content: quotes stay.
+///
+/// ```jet
+/// text_escape("\"5 > 3\"") == "\"5 &gt; 3\"" // => true
+/// ```
 text_escape: fn(text: String) -> String { escape_quote(text, false) }
 
 /// Where a hole sits inside a checked `HTML{…}` literal, chosen at build time
@@ -145,8 +185,24 @@ HTML: struct {
 }
 
 impl HTML {
+    /// The markup.
+    ///
+    /// ```jet
+    /// HTML{<b>hi</b>}.text() // => <b>hi</b>
+    /// HTML{<b>hi</b>}.display() // => <b>hi</b>
+    /// HTML{<hr>}.debug() // => <hr>
+    /// HTML{<hr>}.equal(HTML{<hr>}) // => true
+    /// HTML{<hr>}.equal(HTML{<br>}) // => false
+    /// ```
     text: fn(self) -> String { self.markup.copy() }
 
+    /// `text` as markup, unescaped and unchecked: the audited escape hatch.
+    ///
+    /// ```jet
+    /// ^page: HTML{<hr>}
+    /// #Unsafe("doc example: trusted literal markup") { page = HTML.raw("<b>ok</b>") }
+    /// page.text() // => <b>ok</b>
+    /// ```
     raw: fn(text: String) -> HTML { HTML{markup: text.copy()} }
 }
 
@@ -155,6 +211,15 @@ impl HTML.DSL {
     Slot: HTMLSlot,
     Shape: [String],
 
+    /// The literal's text split at its holes, each hole's slot classified by
+    /// the HTML grammar; malformed markup is an error.
+    ///
+    /// ```jet
+    /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").errors.len() // => 0
+    /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").holes[0].slot == HTMLSlot.URLQuotedStart // => true
+    /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").holes[1].slot == HTMLSlot.Text // => true
+    /// HTML.parse("<div><span></div>").errors.len() > 0 // => true
+    /// ```
     parse: fn(raw: String) -[]> DSLParseResult<[String], HTMLSlot> {
         split: DSLSpan.split_holes(raw, false, false, false, false)
         tokens: html_dsl_tokens(raw, split.hole_spans)
@@ -178,6 +243,12 @@ impl HTML.DSL {
         DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
     }
 
+    /// Why a hole cannot sit in `slot`, or None when it can.
+    ///
+    /// ```jet
+    /// HTML.accepts(HTMLSlot.Text, String) == None // => true
+    /// HTML.accepts(HTMLSlot.TagName, String) != None // => true
+    /// ```
     accepts: fn(slot: HTMLSlot, _hole: Type) -[]> String? {
         if slot == {
             .TagName -> Val("a hole cannot be an HTML tag name; write the tag name literally")
@@ -187,6 +258,14 @@ impl HTML.DSL {
         }
     }
 
+    /// `value` escaped for `slot`; an `HTML` value in text stays raw markup.
+    ///
+    /// ```jet
+    /// HTML.encode_hole("a<b", HTMLSlot.Text) // => a&lt;b
+    /// HTML.encode_hole(HTML{<b>x</b>}, HTMLSlot.Text) // => <b>x</b>
+    /// HTML.encode_hole("say \"hi\"", HTMLSlot.QuotedAttr) // => say &quot;hi&quot;
+    /// HTML.encode_hole("javascript:alert(1)", HTMLSlot.URLQuotedStart) // => about:invalid#jet
+    /// ```
     encode_hole: fn<T: Display>(value: T, slot: HTMLSlot) -[]> String {
         if slot == .Text {
             if T == {
@@ -207,6 +286,13 @@ impl HTML.DSL {
         }
     }
 
+    /// The literal's parts with each encoded hole between them.
+    ///
+    /// ```jet
+    /// ^page: HTML{<hr>}
+    /// #Unsafe("doc example: parts and holes already encoded") { page = HTML.build([String]{"<p>", "</p>"}, [String]{"a &amp; b"}) }
+    /// page.text() // => <p>a &amp; b</p>
+    /// ```
     build: fn(parts: [String], holes: [String]) -[]> HTML {
         ^pieces: [String]{parts[0].copy()}
         loop index in 0..<holes.len() {

@@ -20,6 +20,13 @@ use {
 // These sit beside Unicode segmentation in `core.text`. Python's `str.split`
 // `partition`, `find`, `replace`, `int()`, and `float()` are the bar; Jet
 // returns `None` instead of raising on a bad number.
+
+/// `text` split at every `sep`; an empty `sep` splits into scalars.
+///
+/// ```jet
+/// split("a,b,,c", ",") == [String]{"a", "b", "", "c"} // => true
+/// split("ab", "") == [String]{"a", "b"} // => true
+/// ```
 split: fn(text: String, sep: String) -> [String] {
     if sep.bytes().len() == 0 { return chars(text) }
     ^out: [String]{}
@@ -40,6 +47,12 @@ split: fn(text: String, sep: String) -> [String] {
     out
 }
 
+/// `split`, then the leftmost parts rejoined so at most `maxsplit` splits
+/// remain, counted from the right; a negative `maxsplit` keeps every split.
+///
+/// ```jet
+/// rsplit("a,b,c", ",", 1) == [String]{"a,b", "c"} // => true
+/// ```
 rsplit: fn(text: String, sep: String, maxsplit: Int) -> [String] {
     parts: split(text, sep)
     if maxsplit < 0 || parts.len() <= maxsplit + 1 { return parts }
@@ -59,24 +72,50 @@ rsplit: fn(text: String, sep: String, maxsplit: Int) -> [String] {
     out
 }
 
+/// The text before and after the first `sep`, and whether it was found.
+///
+/// ```jet
+/// split_once("k=v=w", "=").tail // => v=w
+/// split_once("kv", "=").found // => false
+/// ```
 split_once: fn(text: String, sep: String) -> {found: Bool, head: String, tail: String} {
     i: find(text, sep) ?? return {head: text, tail: "", found: false}
     n: sep.bytes().len()
     {head: slice_str(text, 0, i), tail: slice_str(text, i + n, text.bytes().len()), found: true}
 }
 
+/// Python `str.partition`: head, `sep` and tail around the first `sep`; the
+/// whole text is the head when `sep` is absent.
+///
+/// ```jet
+/// partition("key=value", "=").head // => key
+/// partition("plain", "=").head // => plain
+/// ```
 partition: fn(text: String, sep: String) -> {head: String, sep: String, tail: String} {
     i: find(text, sep) ?? return {head: text, sep: "", tail: ""}
     n: sep.bytes().len()
     {head: slice_str(text, 0, i), sep: sep, tail: slice_str(text, i + n, text.bytes().len())}
 }
 
+/// Python `str.rpartition`: split at the last `sep`; the whole text is the
+/// tail when `sep` is absent.
+///
+/// ```jet
+/// rpartition("a.b.c", ".").tail // => c
+/// rpartition("a.b.c", ".").head // => a.b
+/// ```
 rpartition: fn(text: String, sep: String) -> {head: String, sep: String, tail: String} {
     i: rfind(text, sep) ?? return {head: "", sep: "", tail: text}
     n: sep.bytes().len()
     {head: slice_str(text, 0, i), sep: sep, tail: slice_str(text, i + n, text.bytes().len())}
 }
 
+/// The byte offset of the first `needle`, or None.
+///
+/// ```jet
+/// find("hello", "l") == Val(2) // => true
+/// find("hello", "z") == None // => true
+/// ```
 find: fn(text: String, needle: String) -> Int? {
     if needle.bytes().len() == 0 { return 0 }
     raw: text.bytes()
@@ -88,6 +127,11 @@ find: fn(text: String, needle: String) -> Int? {
     None
 }
 
+/// The byte offset of the last `needle`, or None.
+///
+/// ```jet
+/// rfind("hello", "l") == Val(3) // => true
+/// ```
 rfind: fn(text: String, needle: String) -> Int? {
     if needle.bytes().len() == 0 { return text.bytes().len() }
     raw: text.bytes()
@@ -101,6 +145,12 @@ rfind: fn(text: String, needle: String) -> Int? {
     None
 }
 
+/// Non-overlapping occurrences of `needle`; an empty needle counts every gap.
+///
+/// ```jet
+/// count("banana", "an") // => 2
+/// count("abc", "") // => 4
+/// ```
 count: fn(text: String, needle: String) -> Int {
     if needle.bytes().len() == 0 { return text.bytes().len() + 1 }
     ^n: 0
@@ -113,6 +163,13 @@ count: fn(text: String, needle: String) -> Int {
     }
 }
 
+/// `text` with the first `count` occurrences of `old` replaced by `new`; a
+/// negative `count` replaces every one.
+///
+/// ```jet
+/// replace("a-b-c", "-", "+", 1) // => a+b-c
+/// replace("a-b-c", "-", "+", -1) // => a+b+c
+/// ```
 replace: fn(text: String, old: String, new: String, count: Int) -> String {
     if old.bytes().len() == 0 { return text.copy() }
     ^out: ""
@@ -128,6 +185,10 @@ replace: fn(text: String, old: String, new: String, count: Int) -> String {
     }
 }
 
+/// ```jet
+/// starts_with("prefix_x", "prefix") // => true
+/// starts_with("x", "xy") // => false
+/// ```
 starts_with: fn(text: String, prefix: String) -> Bool {
     a: text.bytes()
     b: prefix.bytes()
@@ -138,6 +199,9 @@ starts_with: fn(text: String, prefix: String) -> Bool {
     true
 }
 
+/// ```jet
+/// ends_with("file.txt", ".txt") // => true
+/// ```
 ends_with: fn(text: String, suffix: String) -> Bool {
     a: text.bytes()
     b: suffix.bytes()
@@ -149,11 +213,22 @@ ends_with: fn(text: String, suffix: String) -> Bool {
     true
 }
 
+/// `text` without `prefix` when it starts with it, else `text`.
+///
+/// ```jet
+/// strip_prefix("v1.2", "v") // => 1.2
+/// strip_prefix("1.2", "v") // => 1.2
+/// ```
 strip_prefix: fn(text: String, prefix: String) -> String {
     if starts_with(text, prefix) { return slice_str(text, prefix.bytes().len(), text.bytes().len()) }
     return text.copy()
 }
 
+/// `text` without `suffix` when it ends with it, else `text`.
+///
+/// ```jet
+/// strip_suffix("file.txt", ".txt") // => file
+/// ```
 strip_suffix: fn(text: String, suffix: String) -> String {
     if ends_with(text, suffix) {
         return slice_str(text, 0, text.bytes().len() - suffix.bytes().len())
@@ -161,11 +236,28 @@ strip_suffix: fn(text: String, suffix: String) -> String {
     return text.copy()
 }
 
+/// A base-10 integer with an optional sign, or None.
+///
+/// ```jet
+/// parse_int("-12") == Val(-12) // => true
+/// parse_int("12px") == None // => true
+/// ```
 parse_int: fn(text: String) -> Int? { parse_int_base(text, 10) }
 
 /// Parse the canonical integer representation used by String.parse.
+///
+/// ```jet
+/// parse("42") == Val(42) // => true
+/// ```
 parse: fn(text: String) -> Int? { parse_int(text) }
 
+/// An integer in `base` (2 through 36, letters either case) with an optional
+/// sign, or None.
+///
+/// ```jet
+/// parse_int_base("ff", 16) == Val(255) // => true
+/// parse_int_base("2", 2) == None // => true
+/// ```
 parse_int_base: fn(text: String, base: Int) -> Int? {
     if base < 2 || base > 36 { return None }
     raw: text.bytes()
@@ -193,6 +285,13 @@ parse_int_base: fn(text: String, base: Int) -> Int? {
     Val(sign * n)
 }
 
+/// A decimal float with optional sign, fraction and exponent, or None.
+///
+/// ```jet
+/// parse_float("2.5") == Val(2.5) // => true
+/// parse_float("1e3") == Val(1000.0) // => true
+/// parse_float("1.2.3") == None // => true
+/// ```
 parse_float: fn(text: String) -> Float? {
     raw: text.bytes()
     if raw.len() == 0 { return None }
@@ -261,6 +360,12 @@ parse_float: fn(text: String) -> Float? {
     Val(sign * acc)
 }
 
+/// Every byte is an ASCII digit. Empty text is false.
+///
+/// ```jet
+/// is_digit("123") // => true
+/// is_digit("12.5") // => false
+/// ```
 is_digit: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -270,6 +375,12 @@ is_digit: fn(text: String) -> Bool {
     true
 }
 
+/// Every byte is an ASCII letter or digit. Empty text is false.
+///
+/// ```jet
+/// is_alnum("abc123") // => true
+/// is_alnum("a b") // => false
+/// ```
 is_alnum: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -310,6 +421,11 @@ priv digit_value: fn(b: U8) -> Int {
     return -1
 }
 
+/// `parts` joined with `sep` between each pair.
+///
+/// ```jet
+/// join([String]{"a", "b", "c"}, "/") // => a/b/c
+/// ```
 join: fn(parts: [String], sep: String) -> String {
     ^s: ""
     ^i: 0
@@ -320,6 +436,13 @@ join: fn(parts: [String], sep: String) -> String {
     s
 }
 
+/// The lines of `text`, split at LF, CR or CRLF; `keepends` keeps each
+/// line's ending.
+///
+/// ```jet
+/// splitlines("a\r\nb", false) == [String]{"a", "b"} // => true
+/// splitlines("a\r\nb", true) == [String]{"a\r\n", "b"} // => true
+/// ```
 splitlines: fn(text: String, keepends: Bool) -> [String] {
     raw: text.bytes()
     ^out: [String]{}
@@ -344,6 +467,11 @@ splitlines: fn(text: String, keepends: Bool) -> [String] {
     out
 }
 
+/// `text` without leading ASCII spaces, tabs, CRs and LFs.
+///
+/// ```jet
+/// lstrip("  hi ") == "hi " // => true
+/// ```
 lstrip: fn(text: String) -> String {
     raw: text.bytes()
     ^i: 0
@@ -355,6 +483,11 @@ lstrip: fn(text: String) -> String {
     ""
 }
 
+/// `text` without trailing ASCII spaces, tabs, CRs and LFs.
+///
+/// ```jet
+/// rstrip(" hi\n") == " hi" // => true
+/// ```
 rstrip: fn(text: String) -> String {
     raw: text.bytes()
     ^i: raw.len()
@@ -366,8 +499,19 @@ rstrip: fn(text: String) -> String {
     ""
 }
 
+/// `text` without leading and trailing ASCII spaces, tabs, CRs and LFs.
+///
+/// ```jet
+/// strip("  hi \n") == "hi" // => true
+/// ```
 strip: fn(text: String) -> String { lstrip(rstrip(text)) }
 
+/// Pad on the right to `width` bytes with the first byte of `fill` (a space
+/// when `fill` is empty).
+///
+/// ```jet
+/// ljust("a", 3, "_") // => a__
+/// ```
 ljust: fn(text: String, width: Int, fill: String) -> String {
     pad: fill_to(fill)
     n: width - text.bytes().len()
@@ -375,6 +519,11 @@ ljust: fn(text: String, width: Int, fill: String) -> String {
     "{text}{repeat_char(pad, n)}"
 }
 
+/// Pad on the left to `width` bytes with the first byte of `fill`.
+///
+/// ```jet
+/// rjust("7", 3, "0") // => 007
+/// ```
 rjust: fn(text: String, width: Int, fill: String) -> String {
     pad: fill_to(fill)
     n: width - text.bytes().len()
@@ -382,6 +531,12 @@ rjust: fn(text: String, width: Int, fill: String) -> String {
     "{repeat_char(pad, n)}{text}"
 }
 
+/// Pad both sides to `width` bytes with the first byte of `fill`; an odd
+/// remainder goes to the right.
+///
+/// ```jet
+/// center("a", 4, "_") // => _a__
+/// ```
 center: fn(text: String, width: Int, fill: String) -> String {
     pad: fill_to(fill)
     n: width - text.bytes().len()
@@ -390,6 +545,11 @@ center: fn(text: String, width: Int, fill: String) -> String {
     "{repeat_char(pad, left)}{text}{repeat_char(pad, n - left)}"
 }
 
+/// Pad with zeros on the left to `width` bytes, after any sign.
+///
+/// ```jet
+/// zfill("-42", 5) // => -0042
+/// ```
 zfill: fn(text: String, width: Int) -> String {
     raw: text.bytes()
     ^sign: ""
@@ -403,6 +563,11 @@ zfill: fn(text: String, width: Int) -> String {
     "{sign}{repeat_char("0", n)}{rest}"
 }
 
+/// The first ASCII byte uppercased and the rest lowercased.
+///
+/// ```jet
+/// capitalize("hELLO") // => Hello
+/// ```
 capitalize: fn(text: String) -> String {
     raw: text.bytes()
     if raw.len() == 0 { return text.copy() }
@@ -416,6 +581,11 @@ capitalize: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// Each ASCII word starts uppercase and continues lowercase.
+///
+/// ```jet
+/// title("hELLO wORLD") // => Hello World
+/// ```
 title: fn(text: String) -> String {
     raw: text.bytes()
     ^out: [U8]{}
@@ -435,6 +605,10 @@ title: fn(text: String) -> String {
 }
 
 /// Python `string.capwords`: collapse whitespace and capitalize each word.
+///
+/// ```jet
+/// capwords("  hello   wORLD ") // => Hello World
+/// ```
 capwords: fn(text: String) -> String {
     ^parts: split_ws(text)
     ^i: 0
@@ -445,6 +619,11 @@ capwords: fn(text: String) -> String {
     join(parts, " ")
 }
 
+/// ASCII upper and lower case swapped.
+///
+/// ```jet
+/// swapcase("Hello") // => hELLO
+/// ```
 swapcase: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
@@ -458,6 +637,11 @@ swapcase: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// ASCII letters lowercased; other bytes unchanged.
+///
+/// ```jet
+/// lower("HeLLo É") // => hello É
+/// ```
 lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
@@ -467,6 +651,11 @@ lower: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// ASCII letters uppercased; other bytes unchanged.
+///
+/// ```jet
+/// upper("hello é") // => HELLO é
+/// ```
 upper: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
@@ -476,6 +665,12 @@ upper: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// Every byte is an ASCII space, tab, CR or LF. Empty text is false.
+///
+/// ```jet
+/// is_space(" \t\n") // => true
+/// is_space("") // => false
+/// ```
 is_space: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -486,6 +681,11 @@ is_space: fn(text: String) -> Bool {
 }
 
 /// Every byte is an ASCII space or tab, as C `isblank`. Empty text is false.
+///
+/// ```jet
+/// is_blank(" \t") // => true
+/// is_blank("\n") // => false
+/// ```
 is_blank: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -496,6 +696,11 @@ is_blank: fn(text: String) -> Bool {
 }
 
 /// Every byte is visible ASCII, `!` through `~`, as C `isgraph`. Empty text is false.
+///
+/// ```jet
+/// is_graphic("a!~") // => true
+/// is_graphic("a b") // => false
+/// ```
 is_graphic: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -507,6 +712,11 @@ is_graphic: fn(text: String) -> Bool {
 
 /// Every byte is visible ASCII that is neither a letter nor a digit, as C
 /// `ispunct`: symbols such as `$`, `+` and `~` count. Empty text is false.
+///
+/// ```jet
+/// is_punctuation("$+~") // => true
+/// is_punctuation("a!") // => false
+/// ```
 is_punctuation: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -519,6 +729,11 @@ is_punctuation: fn(text: String) -> Bool {
 
 /// Every byte is a hexadecimal digit, `0-9`, `a-f` or `A-F`, as C `isxdigit`.
 /// Empty text is false.
+///
+/// ```jet
+/// is_hex_digit("09afAF") // => true
+/// is_hex_digit("0x1") // => false
+/// ```
 is_hex_digit: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -531,6 +746,13 @@ is_hex_digit: fn(text: String) -> Bool {
     true
 }
 
+/// Some ASCII letter and no uppercase ASCII letter.
+///
+/// ```jet
+/// is_lower("abc1") // => true
+/// is_lower("aBc") // => false
+/// is_lower("123") // => false
+/// ```
 is_lower: fn(text: String) -> Bool {
     ^any: false
     loop b in text.bytes() {
@@ -541,6 +763,12 @@ is_lower: fn(text: String) -> Bool {
     any
 }
 
+/// Some ASCII letter and no lowercase ASCII letter.
+///
+/// ```jet
+/// is_upper("ABC1") // => true
+/// is_upper("AbC") // => false
+/// ```
 is_upper: fn(text: String) -> Bool {
     ^any: false
     loop b in text.bytes() {
@@ -552,6 +780,12 @@ is_upper: fn(text: String) -> Bool {
 }
 
 /// A titlecased word starts upper/title and continues lower; uncased text alone is false.
+///
+/// ```jet
+/// is_title("Hello World") // => true
+/// is_title("Hello world") // => false
+/// is_title("123") // => false
+/// ```
 is_title: fn(text: String) -> Bool {
     ^has_cased: false
     ^expect_upper: true
@@ -569,6 +803,12 @@ is_title: fn(text: String) -> Bool {
     has_cased
 }
 
+/// Every byte is ASCII. Empty text is true.
+///
+/// ```jet
+/// is_ascii("abc") // => true
+/// is_ascii("é") // => false
+/// ```
 is_ascii: fn(text: String) -> Bool {
     loop b in text.bytes() {
         n: b
@@ -577,6 +817,12 @@ is_ascii: fn(text: String) -> Bool {
     true
 }
 
+/// An ASCII letter or `_`, then letters, digits and `_`.
+///
+/// ```jet
+/// is_identifier("_name1") // => true
+/// is_identifier("1name") // => false
+/// ```
 is_identifier: fn(text: String) -> Bool {
     raw: text.bytes()
     if raw.len() == 0 { return false }
@@ -595,18 +841,47 @@ is_identifier: fn(text: String) -> Bool {
 }
 
 /// Python `str` spellings over the same UTF-8 byte-preserving primitives.
+///
+/// ```jet
+/// startswith("prefix_x", "prefix") // => true
+/// ```
 startswith: fn(text: String, prefix: String) -> Bool { starts_with(text, prefix) }
 
+/// ```jet
+/// endswith("file.txt", ".txt") // => true
+/// ```
 endswith: fn(text: String, suffix: String) -> Bool { ends_with(text, suffix) }
 
+/// ```jet
+/// removeprefix("prefix_x", "prefix_") // => x
+/// ```
 removeprefix: fn(text: String, prefix: String) -> String { strip_prefix(text, prefix) }
 
+/// ```jet
+/// removesuffix("file.txt", ".txt") // => file
+/// ```
 removesuffix: fn(text: String, suffix: String) -> String { strip_suffix(text, suffix) }
 
+/// The byte offset of the last `needle`, or None, as `rfind`.
+///
+/// ```jet
+/// rindex("a.b.c", ".") == Val(3) // => true
+/// ```
 rindex: fn(text: String, needle: String) -> Int? { rfind(text, needle) }
 
+/// The UTF-8 bytes of `text`.
+///
+/// ```jet
+/// encode("hé") == [U8]{U8{104}, U8{195}, U8{169}} // => true
+/// ```
 encode: fn(text: String) -> [U8] { text.bytes() }
 
+/// Every byte is an ASCII letter. Empty text is false.
+///
+/// ```jet
+/// isalpha("abc") // => true
+/// isalpha("ab1") // => false
+/// ```
 isalpha: fn(text: String) -> Bool {
     if text.bytes().len() == 0 { return false }
     loop b in text.bytes() {
@@ -616,26 +891,63 @@ isalpha: fn(text: String) -> Bool {
     true
 }
 
+/// ```jet
+/// isdecimal("123") // => true
+/// ```
 isdecimal: fn(text: String) -> Bool { is_digit(text) }
 
+/// ```jet
+/// isnumeric("42") // => true
+/// isnumeric("4.2") // => false
+/// ```
 isnumeric: fn(text: String) -> Bool { is_digit(text) }
 
+/// ```jet
+/// isalnum("a1") // => true
+/// ```
 isalnum: fn(text: String) -> Bool { is_alnum(text) }
 
+/// ```jet
+/// isascii("~") // => true
+/// ```
 isascii: fn(text: String) -> Bool { is_ascii(text) }
 
+/// ```jet
+/// isdigit("7") // => true
+/// ```
 isdigit: fn(text: String) -> Bool { is_digit(text) }
 
+/// ```jet
+/// isidentifier("x_1") // => true
+/// ```
 isidentifier: fn(text: String) -> Bool { is_identifier(text) }
 
+/// ```jet
+/// islower("abc") // => true
+/// ```
 islower: fn(text: String) -> Bool { is_lower(text) }
 
+/// ```jet
+/// isspace(" ") // => true
+/// ```
 isspace: fn(text: String) -> Bool { is_space(text) }
 
+/// ```jet
+/// istitle("Title Case") // => true
+/// ```
 istitle: fn(text: String) -> Bool { is_title(text) }
 
+/// ```jet
+/// isupper("ABC") // => true
+/// ```
 isupper: fn(text: String) -> Bool { is_upper(text) }
 
+/// Every byte is printable ASCII, space through `~`. Empty text is true.
+///
+/// ```jet
+/// isprintable("plain text") // => true
+/// isprintable("tab\there") // => false
+/// ```
 isprintable: fn(text: String) -> Bool {
     loop b in text.bytes() {
         n: b
@@ -645,6 +957,10 @@ isprintable: fn(text: String) -> Bool {
 }
 
 /// Expand tab stops in decoded-scalar columns, resetting at either CR or LF.
+///
+/// ```jet
+/// expandtabs("a\tb", 4) == "a   b" // => true
+/// ```
 expandtabs: fn(text: String, tabsize: Int) -> String {
     ^out: ""
     ^column: 0
@@ -668,6 +984,11 @@ expandtabs: fn(text: String, tabsize: Int) -> String {
     out
 }
 
+/// The byte offset of the first `needle` at or after `start`, or None.
+///
+/// ```jet
+/// find_from("a.b.c", ".", 2) == Val(3) // => true
+/// ```
 find_from: fn(text: String, needle: String, start: Int) -> Int? {
     ^s: start
     if s < 0 { s = 0 }
@@ -676,16 +997,38 @@ find_from: fn(text: String, needle: String, start: Int) -> Int? {
     s + j
 }
 
+/// The byte offset of the last `needle` that ends by byte `end`, or None.
+///
+/// ```jet
+/// rfind_from("a.b.c", ".", 3) == Val(1) // => true
+/// ```
 rfind_from: fn(text: String, needle: String, end: Int) -> Int? {
     ^e: end
     if e > text.bytes().len() { e = text.bytes().len() }
     rfind(slice_str(text, 0, e), needle)
 }
 
+/// The byte offset of the first `needle`, or None, as `find`.
+///
+/// ```jet
+/// index("abc", "c") == Val(2) // => true
+/// ```
 index: fn(text: String, needle: String) -> Int? { find(text, needle) }
 
+/// ```jet
+/// contains("haystack", "st") // => true
+/// contains("haystack", "x") // => false
+/// ```
 contains: fn(text: String, needle: String) -> Bool { find(text, needle) != None }
 
+/// `true`, `1`, `yes`, `on` or their opposites, any ASCII case, surrounding
+/// whitespace ignored; None for anything else.
+///
+/// ```jet
+/// parse_bool(" Yes ") == Val(true) // => true
+/// parse_bool("off") == Val(false) // => true
+/// parse_bool("maybe") == None // => true
+/// ```
 parse_bool: fn(text: String) -> Bool? {
     stripped: strip(text) !! return None
     t: lower(stripped) !! return None
@@ -696,12 +1039,24 @@ parse_bool: fn(text: String) -> Bool? {
     }
 }
 
+/// A `key sep value` pair, both sides stripped; `ok` is false when `sep` is
+/// absent.
+///
+/// ```jet
+/// parse_kv(" port = 8080 ", "=").value // => 8080
+/// parse_kv("flag", "=").ok // => false
+/// ```
 parse_kv: fn(text: String, sep: String) -> {key: String, ok: Bool, value: String} {
     p: partition(text, sep)
     if p.sep.bytes().len() == 0 { return {key: strip(text), value: "", ok: false} }
     {key: strip(p.head), value: strip(p.tail), ok: true}
 }
 
+/// The runs of `text` between ASCII spaces, tabs, CRs and LFs.
+///
+/// ```jet
+/// split_ws("  a \t b\nc ") == [String]{"a", "b", "c"} // => true
+/// ```
 split_ws: fn(text: String) -> [String] {
     raw: text.bytes()
     ^out: [String]{}
@@ -727,6 +1082,12 @@ split_ws: fn(text: String) -> [String] {
     out
 }
 
+/// `text` with C escapes `\n`, `\t`, `\r`, `\\` and `\"` decoded; any other
+/// escaped byte stands for itself.
+///
+/// ```jet
+/// unescape_c("a\\nb") == "a\nb" // => true
+/// ```
 unescape_c: fn(text: String) -> String {
     raw: text.bytes()
     ^out: [U8]{}
@@ -751,6 +1112,11 @@ unescape_c: fn(text: String) -> String {
     String.from_bytes(out) !! text
 }
 
+/// `text` with LF, tab, CR, backslash and double quote written as C escapes.
+///
+/// ```jet
+/// escape_c("tab\there") == "tab\\there" // => true
+/// ```
 escape_c: fn(text: String) -> String {
     // Escapes replace ASCII bytes only, so every other byte copies through and
     // each scalar of `text` stays whole.

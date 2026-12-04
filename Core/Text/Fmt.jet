@@ -11,15 +11,45 @@ use {
 // (owner ruling #4588) and keep a negative value's sign when it rounds to
 // zero (#5072 c51, "-0.00");
 // non-finite Floats keep their ordinary display.
+
+/// `n` with its digits grouped by commas in threes.
+///
+/// ```jet
+/// number(1234567) // => 1,234,567
+/// number(-1000) // => -1,000
+/// ```
 number: fn(n: Int) -> String { grouped_int(n) }
 
+/// Binary digits of `n`; a negative `n` keeps its sign.
+///
+/// ```jet
+/// bin(5) // => 101
+/// bin(-5) // => -101
+/// ```
 bin: fn(n: Int) -> String { __radix_signed_width(n, 2, 0) }
 
+/// Octal digits of `n`; a negative `n` keeps its sign.
+///
+/// ```jet
+/// oct(64) // => 100
+/// ```
 oct: fn(n: Int) -> String { __radix_signed_width(n, 8, 0) }
 
 /// `width` is the minimum digit count, zero-padded. Negative `n` keeps sign.
+///
+/// ```jet
+/// hex(255, 4) // => 00ff
+/// hex(-255, 0) // => -ff
+/// ```
 hex: fn(n: Int, width: Int) -> String { __radix_signed_width(n, 16, width) }
 
+/// `n` grouped, then its English ordinal suffix (11th through 13th use `th`).
+///
+/// ```jet
+/// ordinal(1) // => 1st
+/// ordinal(12) // => 12th
+/// ordinal(1023) // => 1,023rd
+/// ```
 ordinal: fn(n: Int) -> String {
     abs: abs_int(n)
     suffix: if {
@@ -32,30 +62,73 @@ ordinal: fn(n: Int) -> String {
     "{grouped_int(n)}{suffix}"
 }
 
+/// `n` grouped, then `singular` when `n` is 1 or -1, else `many`.
+///
+/// ```jet
+/// plural(1, "file", "files") // => 1 file
+/// plural(1000, "file", "files") // => 1,000 files
+/// ```
 plural: fn(n: Int, singular: String, many: String) -> String {
     word: if abs_int(n) == 1 { singular } else { many }
     "{grouped_int(n)} {word}"
 }
 
 /// An empty `fill` pads with spaces; the fill pattern restarts on each side.
+///
+/// ```jet
+/// pad_left("7", 3, "0") // => 007
+/// pad_left("x", 3, "") == "  x" // => true
+/// ```
 pad_left: fn(text: String, width: Int, fill: String) -> String {
     pad_mode(text, width, fill, 0)
 }
 
+/// Pad on the right to `width` scalars, cycling through `fill`.
+///
+/// ```jet
+/// pad_right("ab", 5, "-.") // => ab-.-
+/// ```
 pad_right: fn(text: String, width: Int, fill: String) -> String {
     pad_mode(text, width, fill, 1)
 }
 
+/// Pad both sides to `width` scalars; an odd remainder goes to the right.
+///
+/// ```jet
+/// pad_center("x", 6, "ab") // => abxaba
+/// ```
 pad_center: fn(text: String, width: Int, fill: String) -> String {
     pad_mode(text, width, fill, 2)
 }
 
+/// `pad_right`.
+///
+/// ```jet
+/// pad("x", 3, ".") // => x..
+/// ```
 pad: fn(text: String, width: Int, fill: String) -> String { pad_right(text, width, fill) }
 
+/// `decimal` text with its whole digits grouped by commas in threes.
+///
+/// ```jet
+/// grouped(1234567.891, 2) // => 1,234,567.89
+/// ```
 grouped: fn(n: Float, frac: Int) -> String { group_decimal(float_fixed(n, frac)) }
 
+/// `n` with `frac` places, rounded half away from zero.
+///
+/// ```jet
+/// decimal(2.5, 0) // => 3
+/// decimal(0.125, 2) // => 0.13
+/// ```
 decimal: fn(n: Float, frac: Int) -> String { float_fixed(n, frac) }
 
+/// `n` times 100 as `grouped` text with `frac` places, then `%`.
+///
+/// ```jet
+/// percent(0.25, 0) // => 25%
+/// percent(12.5, 1) // => 1,250.0%
+/// ```
 percent: fn(n: Float, frac: Int) -> String { "{grouped(n * 100.0, frac)}%" }
 
 // The numeric interpolation styles. `{value:Hex(n)}` is `value.hex(n)`, and
@@ -240,6 +313,12 @@ impl IEEE.PercentFormat {
 
 // Compiler interpolation helpers reuse the source-owned formatting policy.
 // Ported from aa45bf8fc Core/Text/Runtime/kernel_fmt.jet; no C ABI adapter.
+/// The display of `n`, without a trailing `.0`.
+///
+/// ```jet
+/// quantity(2.0) // => 2
+/// quantity(0.5) // => 0.5
+/// ```
 quantity: fn(n: Float) -> String {
     text: "{n}"
     if text.ends_with(".0") { slice(text, 0, unicode.scalar_count(text) - 2) } else { text }
@@ -287,6 +366,14 @@ priv decimal_spelling: fn(value: String) -> Int? {
 // Owner ruling #4588: the mantissa rounds half away from zero, like
 // `decimal`, and a zero prints no sign. The mantissa is the exact decimal
 // expansion of the binary value, so a carry renormalizes (9.999 -> 1.00e1).
+
+/// Scientific text: one leading digit, `frac` mantissa places, then `e` and
+/// the exponent.
+///
+/// ```jet
+/// sci(1234.5, 2) // => 1.23e3
+/// sci(0.125, 1) // => 1.3e-1
+/// ```
 sci: fn(n: Float, frac: Int) -> String {
     if !math.is_finite(n) { return "{n}" }
     precision: if frac < 0 { 0 } else { frac }
@@ -346,6 +433,14 @@ priv round_ratio_half_away: fn(numerator: Int, denominator: Int) -> Int {
 // Expand only one complete outer fragment, with quoted delimiters ignored and
 // commas split only at the current structural depth; each item but the last
 // keeps its comma.
+
+/// Debug-style text laid out one item per line: the outer `{…}`, `[…]` or
+/// `(…)` is expanded and each nested one is indented two more spaces.
+///
+/// ```jet
+/// pretty("[1, 2]") == "[\n  1,\n  2\n]" // => true
+/// pretty("plain") // => plain
+/// ```
 pretty: fn(value: String) -> String { pretty_fragment(value, 0) }
 
 priv pretty_fragment: fn(value: String, indent: Int) -> String {
@@ -455,6 +550,12 @@ priv byte_slice: fn(value: String, start: Int, end: Int) -> String {
 
 /// SI units (1000), one decimal below 10 and rounded at or above 10, half
 /// away from zero, in exact Int arithmetic: no magnitude passes through Float.
+///
+/// ```jet
+/// bytes(999) // => 999 B
+/// bytes(1500) // => 1.5 KB
+/// bytes(12345678) // => 12 MB
+/// ```
 bytes: fn(n: Int) -> String {
     sign: if n < 0 { "-" } else { "" }
     units: ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
@@ -479,6 +580,12 @@ bytes: fn(n: Int) -> String {
 }
 
 /// `n` is milliseconds. Composite output is bounded to three non-zero units.
+///
+/// ```jet
+/// duration(250) // => 250ms
+/// duration(90061000) // => 1d 1h 1m
+/// duration(-61000) // => -1m 1s
+/// ```
 duration: fn(n: Int) -> String {
     ^sign: ""
     ^rest: n
