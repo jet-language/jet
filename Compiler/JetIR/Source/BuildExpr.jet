@@ -447,7 +447,18 @@ ir_stmt: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int) {
     depth: b.statement_depth
     first: b.f.code_line.len()
     b.statement_depth = b.f.open.len()
+    // The hardened sentry's lends (ir_sentry_lend) end with their statement,
+    // and an enclosing statement's end ends them too, after an early exit.
+    nest: b.sentry_nest
+    lends: b.sentry_lends
+    b.sentry_nest = nest + 1
+    b.sentry_lends = 0
+    if b.sentry_lending { ir_sentry_statement(^m, ^b, b.sentry_nest) }
     ir_stmt_body(^m, p, ^b, statement)
+    opened: b.sentry_lends > 0
+    if opened && !ir_failed(b) { ir_sentry_statement(^m, ^b, b.sentry_nest) }
+    b.sentry_nest = nest
+    b.sentry_lends = if opened { lends + 1 } else { lends }
     b.statement_depth = depth
     ir_release_statement_guards(m, ^b, mark)
     span: ir_body_stmt_span(p, b, statement)
@@ -3488,6 +3499,14 @@ ir_core_view_from_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int]
     word_row: ir_word_row(^m)
     first: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Copy, first, pointer, -1, -1, b.line)
+    // A read through the view sees no raw access, so under the hardened
+    // sentry its bytes count as written from here on.
+    if ir_sentry_hardened(p) {
+        element_row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
+        width: ir_word_const(^m, ^b, ir_list_stride(m, element_row))
+        bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
+        ir_sentry_initialize(^m, p, ^b, first, bytes)
+    }
     view: ir_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, view, 24, 8, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, view, 0, length, b.line)
@@ -5624,7 +5643,8 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
         return address
     }
     // `ptr.*` as a write place (`ptr.*.method()` on a `^self` method): the
-    // pointee's own storage at the pointer, once the sentry passes the write.
+    // pointee's own storage at the pointer, once the sentry passes the write;
+    // the hardened sentry lends it for the statement (ir_sentry_lend).
     if node.kind == .Deref(pointer) {
         row: ir_value_type(^m, p, place_ty) ?? return ir_type_fail(m, p, ^b, span, place_ty)
         ^target: -1
@@ -5633,7 +5653,7 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
         } else {
             raw: ir_expr(^m, p, ^b, pointer)
             if ir_failed(b) || raw < 0 { return -1 }
-            target = ir_sentry_access(^m, p, ^b, raw, row, "write", span)
+            target = if ir_sentry_hardened(p) { ir_sentry_lend(^m, p, ^b, raw, row, span) } else { ir_sentry_access(^m, p, ^b, raw, row, "write", span) }
         }
         if ir_failed(b) || target < 0 { return -1 }
         pointer_row: ir_pointer_row(^m)

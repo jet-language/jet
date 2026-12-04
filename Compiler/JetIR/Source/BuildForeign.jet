@@ -300,6 +300,12 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     ^backs: [IRWriteBack]{}
     ^length_address: -1
     ^length_row: -1
+    // Under the hardened sentry: each parameter's C word, when it crosses
+    // as one, and the raw pointer parameters with their words, which the
+    // sentry checks before the call (ir_foreign_sentry).
+    ^param_words: [loop _ in args { -1 }]
+    ^raw_params: [Int]{}
+    ^raw_words: [Int]{}
     loop (index, arg) in args {
         param: foreign.params[index]
         written: param.convention == AccessConvention.Write
@@ -366,10 +372,19 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
         if m.types[row].kind == {
             .Int -> {
                 values.push(value)
-                lowered.push(ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row))
+                word: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row)
+                param_words[index] = word
+                lowered.push(word)
             }
             .Word | .Bool | .Float | .Float32 | .Char -> {
                 values.push(value)
+                if m.types[row].kind == .Word {
+                    param_words[index] = value
+                    if ir_sentry_hardened(p) && ir_foreign_raw_element(m, p, param.ty) != None {
+                        raw_params.push(index)
+                        raw_words.push(value)
+                    }
+                }
                 lowered.push(value)
             }
             .Pointer -> {
@@ -471,6 +486,9 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     if result_element >= 0 && length_address < 0 {
         return ir_fail_slot(^b, span, "foreign C result {foreign.name} has no written length parameter")
     }
+    loop (at, index) in raw_params {
+        ir_foreign_sentry(^m, p, ^b, foreign, index, raw_words[at], param_words, span)
+    }
     ^dst: -1
     kind: if result_row < 0 { IRTypeKind.Unit } else { m.types[result_row].kind }
     if kind == {
@@ -534,6 +552,50 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     }
 
     dst
+}
+
+// The element type of a raw pointer parameter type `*T` (`mem.Ptr<T>`),
+// else None.
+ir_foreign_raw_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID? {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, type_args) {
+        if name == "Ptr" && type_args.len() == 1 { return type_args[0] }
+    }
+    None
+}
+
+// The hardened sentry's fence of raw pointer argument `index` of a call of
+// `foreign` (its C word `pointer`; `words` each parameter's C word, -1 when
+// it crosses otherwise): before C runs, the bytes it may reach must lie in
+// storage the run still owns (jet_rt_sentry_foreign), else the run stops
+// naming the edge's component. They are the element's stride times the
+// first later integer parameter that names an array length
+// (sema_checked_foreign_array_length_name), else one element.
+ir_foreign_sentry: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCheckedForeignFunction, index: Int, pointer: Int, words: [Int], span: Span) {
+    ^width: 1
+    ^alignment: 1
+    element: ir_foreign_raw_element(m, p, foreign.params[index].ty) ?? return
+    if ir_value_type(^m, p, element) == .Val(row) {
+        if m.types[row].kind != .Unit {
+            width = ir_list_stride(m, row)
+            alignment = m.types[row].align
+        }
+    }
+    ^length: -1
+    loop at in index + 1..<foreign.params.len() {
+        param: foreign.params[at]
+        if words[at] >= 0 && param.convention != AccessConvention.Write && sema_checked_foreign_array_length_name(param.name) {
+            length = words[at]
+            break
+        }
+    }
+    width_slot: ir_word_const(^m, ^b, width)
+    bytes: if length >= 0 { ir_word_op(p, ^m, ^b, IROp.Mul, length, width_slot) } else { width_slot }
+    align: ir_word_const(^m, ^b, alignment)
+    operation: ir_static_text(p, ^m, ^b, foreign.symbol)
+    component: ir_static_text(p, ^m, ^b, foreign.module_name)
+    site: ir_sentry_site(^m, p, ^b, span)
+    pointer_row: ir_pointer_row(^m)
+    _: ir_runtime(^m, ^b, "jet_rt_sentry_foreign", [Int]{pointer, bytes, align, operation[0], operation[1], component[0], component[1], site}, pointer_row)
 }
 
 // Nonzero when the String value at `value` may cross to C as its own bytes

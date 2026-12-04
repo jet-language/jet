@@ -1,22 +1,50 @@
 // . Gate/fence/frame stack are per-thread at TCB128..184.
-// Process112: mutex0 hardened8 release16 nextFrame24 nextSeq32 heapList40
-// expiredStackList64 liveFrameList88. Heap rows5: start,len,live,owner,seq.
+// Process168: mutex0 hardened8 release16 nextFrame24 nextSeq32 heapList40
+// expiredStackList64 liveFrameList88 shadowList112 lendList136
+// generation160. Heap rows5: start,len,live,owner,seq.
 // Frame32: unique id0 and triple (start,len,seq) native word List at8.
 // Expired stack ranges deduplicate by (start,len), retaining the newest seq.
 // Source literals borrowed by gate scopes remain alive with the calling image.
 // S36 metadata and the stop boundary share this fault status.
+//
+// The hardened profile (jet_rt_sentry_set_hardened) also watches raw heap
+// storage (jet_rt_sentry_register_raw). Shadow rows4: start,len,shadow,size;
+// the shadow block holds one written byte per storage byte (8 per 8-byte
+// granule), then per granule 32 bytes: writer,writerGeneration,reader,
+// readerGeneration. Lend rows5: start,end,actor,frameId,depth, one per
+// `ptr.*` place lent to a written parameter until its statement ends
+// (jet_rt_sentry_lend_end) or its frame leaves. The generation word counts
+// synchronization events (sentry_sync): two accesses by different tasks to
+// one granule in the same generation, one of them a write, are a data race.
 SENTRY_RUNTIME_EXIT_CODE: EXIT_RUNTIME_PANIC
 
+SENTRY_ROOT_BYTES: I64{168}
+
+// Raw access modes: a read checks that its bytes were written, a write
+// marks them written, a release ends the storage, and a copy source moves
+// bytes whether or not they were written.
+SENTRY_MODE_READ: I64{0}
+
+SENTRY_MODE_WRITE: I64{1}
+
+SENTRY_MODE_RELEASE: I64{2}
+
+SENTRY_MODE_COPY: I64{3}
+
 ^sentry_root: I64{0}
+
+// Nonzero under the hardened profile; read without the lock by every
+// synchronization hook, so a build without it pays one load and branch.
+^sentry_watch: I64{0}
 
 // runtime-init: 4 when sentry_root
 #Export(c) jet_rt_sentry_init: fn() {
     if (sentry_root != I64{0}) {
         return
     }
-    root: jet_rt_alloc(I64{112}, I64{8})
+    root: jet_rt_alloc(SENTRY_ROOT_BYTES, I64{8})
     #Unsafe("runtime-init runs before any other thread exists") { sentry_root = root }
-    thread_zero(sentry_root, I64{112})
+    thread_zero(sentry_root, SENTRY_ROOT_BYTES)
     sync_store(wrapping(sentry_root + I64{24}), I64{1})
 }
 
@@ -26,6 +54,23 @@ sentry_available: fn() -> Bool {
 
 #Export(c) jet_rt_sentry_set_hardened: fn(enabled: I64) {
     ^_: sync_swap(wrapping(sentry_root + I64{8}), enabled)
+    #Unsafe("the entry sets it before the program starts any task; every later access only reads it") { sentry_watch = enabled }
+}
+
+// A synchronization event (a spawn, a join, a channel transfer, a guard
+// taken or given back, a condition notified, an atomic operation) under the
+// hardened profile: accesses on either side of it are no longer a race.
+sentry_sync: fn() {
+    if (sentry_watch != I64{0}) { ^_: sync_add(wrapping(sentry_root + I64{160}), I64{1}) }
+}
+
+#Export(c) jet_rt_sentry_sync: fn() { sentry_sync() }
+
+// The running task's identity (Fiber.jet jet_rt_task_identity): its fiber's
+// identity word, else the thread's kernel id.
+sentry_actor: fn() -> I64 {
+    fiber: fiber_current()
+    if (fiber == I64{0}) { thread_tid() } else { sync_load(wrapping(fiber + I64{24})) }
 }
 
 #Export(c) jet_rt_sentry_set_release: fn(enabled: I64) {
@@ -156,10 +201,27 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
         }
         at += I64{1}
     }
+    sentry_lends_end(sync_load(frame), I64{0}, I64{0})
     sync_mutex_unlock(sentry_root)
     capacity: sync_load(wrapping(header + I64{8}))
     if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{8}, I64{8}) }
     jet_rt_free(frame, I64{32}, I64{8})
+}
+
+// Ends the lends taken in the frame with unique id `id` at a statement
+// depth of at least `depth`; with `actor` nonzero, only that task's. Runs
+// under the lock.
+sentry_lends_end: fn(id: I64, actor: I64, depth: I64) {
+    lends: wrapping(sentry_root + I64{136})
+    ^at: I64{0}
+    loop at < sync_load(lends) {
+        row: wrapping(sync_load(wrapping(lends + I64{16})) + at * I64{8})
+        ends: sync_load(wrapping(row + I64{24})) == id && (actor == I64{0} || sync_load(wrapping(row + I64{16})) == actor) && sync_load(wrapping(row + I64{32})) >= depth
+        if {
+            ends -> sentry_words_remove(lends, at, I64{5})
+            else -> at += I64{5}
+        }
+    }
 }
 
 sentry_thread_detach: fn() {
@@ -210,6 +272,101 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     sentry_register(I64{0}, I64{0}, start, bytes)
 }
 
+// `core.mem.alloc_raw`'s route under the hardened profile: the heap row of
+// jet_rt_sentry_register_allocation, and a shadow row that watches the
+// storage's written bytes and its last writer and reader per granule. Too
+// little memory for the shadow leaves the storage unwatched.
+#Export(c) jet_rt_sentry_register_raw: fn(start: I64, bytes: I64) {
+    sentry_register(I64{0}, I64{0}, start, bytes)
+    if (sentry_watch == I64{0} || !sentry_available() || start == I64{0} || bytes <= I64{0}) {
+        return
+    }
+    granules: wrapping(bytes + I64{7}) >> I64{3}
+    size: granules * I64{40}
+    shadow: jet_rt_alloc_try(size, I64{8})
+    if (shadow == I64{0}) {
+        return
+    }
+    thread_zero(shadow, size)
+    sync_mutex_lock(sentry_root)
+    rows: wrapping(sentry_root + I64{112})
+    scheduler_words_push(rows, start)
+    scheduler_words_push(rows, bytes)
+    scheduler_words_push(rows, shadow)
+    scheduler_words_push(rows, size)
+    sync_mutex_unlock(sentry_root)
+}
+
+// Drops the shadow rows of storage that starts in `start ..< end`, which is
+// released or unmapped. Each shadow block is freed outside the lock.
+sentry_shadow_drop: fn(start: I64, end: I64) {
+    if (sentry_watch == I64{0}) {
+        return
+    }
+    loop {
+        ^shadow: I64{0}
+        ^size: I64{0}
+        sync_mutex_lock(sentry_root)
+        rows: wrapping(sentry_root + I64{112})
+        ^at: I64{0}
+        loop at < sync_load(rows) {
+            row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+            begin: sync_load(row)
+            if !world_unsigned_before(begin, start) && world_unsigned_before(begin, end) {
+                shadow = sync_load(wrapping(row + I64{16}))
+                size = sync_load(wrapping(row + I64{24}))
+                sentry_words_remove(rows, at, I64{4})
+                break
+            }
+            at += I64{4}
+        }
+        sync_mutex_unlock(sentry_root)
+        if (shadow == I64{0}) { break }
+        jet_rt_free(shadow, size, I64{8})
+    }
+}
+
+// Marks `start ..< start + bytes` written in the watched storage it lies
+// in: a view made over raw storage (`mem.window`) and a foreign call's
+// pointer may write it where no raw access is seen.
+#Export(c) jet_rt_sentry_initialize: fn(start: I64, bytes: I64) {
+    if (sentry_watch == I64{0} || start == I64{0} || bytes <= I64{0}) {
+        return
+    }
+    end: sentry_range_end(start, bytes)
+    sync_mutex_lock(sentry_root)
+    rows: wrapping(sentry_root + I64{112})
+    ^at: I64{0}
+    loop at < sync_load(rows) {
+        row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+        sentry_shadow_mark(row, start, end)
+        at += I64{4}
+    }
+    sync_mutex_unlock(sentry_root)
+}
+
+// The part of `start ..< end` inside the shadow row's storage, as the
+// offsets `from ..< upto` from its start; `upto` is 0 when they do not
+// overlap.
+sentry_shadow_from: fn(row: I64, start: I64) -> I64 {
+    begin: sync_load(row)
+    if world_unsigned_before(start, begin) { I64{0} } else { wrapping(start - begin) }
+}
+
+sentry_shadow_upto: fn(row: I64, start: I64, end: I64) -> I64 {
+    begin: sync_load(row)
+    length: sync_load(wrapping(row + I64{8}))
+    limit: sentry_range_end(begin, length)
+    if (!world_unsigned_before(start, limit) || !world_unsigned_before(begin, end)) { return I64{0} }
+    if world_unsigned_before(limit, end) { length } else { wrapping(end - begin) }
+}
+
+sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
+    from: sentry_shadow_from(row, start)
+    upto: sentry_shadow_upto(row, start, end)
+    if (upto > from) { jet_rt_mem_fill_bytes(wrapping(sync_load(wrapping(row + I64{16})) + from), I64{1}, upto - from) }
+}
+
 #Export(c) jet_rt_sentry_register_owned_allocation: fn(owner: I64, start: I64, bytes: I64) {
     sentry_register(owner, I64{0}, start, bytes)
 }
@@ -246,6 +403,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     if (!sentry_available() || start == I64{0}) {
         return
     }
+    sentry_shadow_drop(start, sentry_range_end(start, I64{1}))
     sync_mutex_lock(sentry_root)
     heap: wrapping(sentry_root + I64{40})
     data_value: sync_load(wrapping(heap + I64{16}))
@@ -299,6 +457,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
         return
     }
     end: sentry_range_end(start, bytes)
+    sentry_shadow_drop(start, end)
     sync_mutex_lock(sentry_root)
     heap: wrapping(sentry_root + I64{40})
     ^at: I64{0}
@@ -347,7 +506,13 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
 // a misaligned access that starts in live storage reports its alignment: the
 // aligned access it stands for would not run past the storage. Storage
 // registered live after an expiry at the same address shadows that expiry.
+// The hardened checks (sentry_guard) add 6 double release, 7 data race,
+// 8 uninitialized read and 9 write through an alias of a lent view.
 #Export(c) jet_rt_sentry_check: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
+    sentry_checked_fault(sentry_classify(start, bytes, alignment, strict), start, alignment)
+}
+
+sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
     if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return I64{0} }
     length: if (bytes == I64{0}) { I64{1} } else { bytes }
     align: if (alignment == I64{0}) { I64{1} } else { alignment }
@@ -422,14 +587,13 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
         at += I64{3}
     }
     sync_mutex_unlock(sentry_root)
-    fault: if {
+    if {
         live -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} })
         (expired != I64{0} && !(starts_live && world_unsigned_before(newest, live_newest))) -> expired
         starts_live -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{5} })
         (strict != I64{0} || start == I64{0} || overflow) -> I64{1}
         else -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} })
     }
-    sentry_checked_fault(fault, start, align)
 }
 
 // Each detected fault is observed, even if the caller returns
@@ -448,7 +612,8 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // and column (high 32 bits); 0 when the caller has no source location, and
 // the report then names the gate's line alone.
 #Export(c) jet_rt_sentry_read: fn(start: I64, bytes: I64, alignment: I64, site: I64) -> I64 {
-    fault: jet_rt_sentry_check(start, bytes, alignment, I64{1})
+    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_READ)
     if (fault != I64{0}) {
         sentry_stop(fault, start, alignment, I64{0}, false, services_msg_sentry_read(), site)
         return I64{0}
@@ -456,16 +621,209 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
     start
 }
 
-// A named raw access (`volatile_read`, `volatile_write`): the strict check
-// of jet_rt_sentry_read, whose fault report names the operation, the static
-// text at `operation` (`operation_len` bytes).
-#Export(c) jet_rt_sentry_access: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64) -> I64 {
-    fault: jet_rt_sentry_check(start, bytes, alignment, I64{1})
+// A named raw access (`volatile_read`, `volatile_write`, `copy`, `fill`,
+// `free_raw`): the strict check of jet_rt_sentry_read in `mode`
+// (SENTRY_MODE_READ and its siblings), whose fault report names the
+// operation, the static text at `operation` (`operation_len` bytes).
+#Export(c) jet_rt_sentry_access: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, mode: I64) -> I64 {
+    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{1}, mode)
     if (fault != I64{0}) {
         sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site)
         return I64{0}
     }
     start
+}
+
+// A `ptr.*` place lent to a written (`^`) parameter: checked as a raw
+// write, then, under the hardened profile, recorded as lent until the
+// statement at `depth` ends (jet_rt_sentry_lend_end) or the frame leaves.
+// While it is lent, a raw write of its bytes through another pointer is a
+// fault, except from a frame entered after the lend, which reached them
+// through the lent view.
+#Export(c) jet_rt_sentry_lend: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, depth: I64) -> I64 {
+    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_WRITE)
+    if (fault != I64{0}) {
+        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site)
+        return I64{0}
+    }
+    if (sentry_watch == I64{0}) { return start }
+    frame: sentry_current_frame()
+    id: if (frame == I64{0}) { I64{0} } else { sync_load(frame) }
+    actor: sentry_actor()
+    sync_mutex_lock(sentry_root)
+    lends: wrapping(sentry_root + I64{136})
+    scheduler_words_push(lends, start)
+    scheduler_words_push(lends, sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes }))
+    scheduler_words_push(lends, actor)
+    scheduler_words_push(lends, id)
+    scheduler_words_push(lends, depth)
+    sync_mutex_unlock(sentry_root)
+    start
+}
+
+// The statement at `depth` of the running frame ends: the lends this task
+// took in it, and in the statements inside it, end with it.
+#Export(c) jet_rt_sentry_lend_end: fn(depth: I64) {
+    if (sentry_watch == I64{0} || sync_load(wrapping(sentry_root + I64{136})) == I64{0}) {
+        return
+    }
+    frame: sentry_current_frame()
+    id: if (frame == I64{0}) { I64{0} } else { sync_load(frame) }
+    actor: sentry_actor()
+    sync_mutex_lock(sentry_root)
+    sentry_lends_end(id, actor, depth)
+    sync_mutex_unlock(sentry_root)
+}
+
+// A raw pointer handed to the foreign function `operation` of the foreign
+// component `component`, which may read and write `bytes` bytes through it.
+// The check is not strict, since the pointer may name storage the
+// component owns; storage the sentry knows must be live, unlent and not
+// raced, and the component's writes leave its bytes written.
+#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64) -> I64 {
+    if (start == I64{0} || bytes <= I64{0} || sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{0}, SENTRY_MODE_WRITE)
+    if (fault != I64{0}) {
+        fenced: sync_load(wrapping(sentry_root + I64{8})) != I64{0}
+        sentry_stop(fault, start, alignment, rt_text_copy(component, component_len), fenced, rt_text_copy(operation, operation_len), site)
+        return I64{0}
+    }
+    start
+}
+
+// The checks of one raw access in `mode`: the classification of
+// jet_rt_sentry_check, a second release named as one, and under the
+// hardened profile the watched-storage checks. The fault is observed.
+sentry_guard: fn(start: I64, bytes: I64, alignment: I64, strict: I64, mode: I64) -> I64 {
+    ^fault: sentry_classify(start, bytes, alignment, strict)
+    if (fault == I64{2} && mode == SENTRY_MODE_RELEASE && sentry_released_at(start)) { fault = I64{6} }
+    if (fault == I64{0} && sentry_watch != I64{0}) { fault = sentry_watch_access(start, bytes, mode) }
+    sentry_checked_fault(fault, start, alignment)
+}
+
+// Whether released heap storage starts exactly at `start`: a release of it
+// is a second release, not a release of some other storage's inside.
+sentry_released_at: fn(start: I64) -> Bool {
+    ^found: false
+    sync_mutex_lock(sentry_root)
+    heap: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(heap + I64{16}))
+    ^at: I64{0}
+    loop at < sync_load(heap) {
+        row: data_value + at * I64{8}
+        if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) == I64{0}) {
+            found = true
+            break
+        }
+        at += I64{5}
+    }
+    sync_mutex_unlock(sentry_root)
+    found
+}
+
+// The hardened checks of an access that the classification found live: a
+// write overlapping a lent view (9), then in each watched storage it
+// overlaps, a read of bytes never written (8) and an access racing another
+// task's (7).
+sentry_watch_access: fn(start: I64, bytes: I64, mode: I64) -> I64 {
+    end: sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes })
+    actor: sentry_actor()
+    generation: sync_load(wrapping(sentry_root + I64{160}))
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
+    ^fault: I64{0}
+    sync_mutex_lock(sentry_root)
+    if writes { fault = sentry_lent(start, end) }
+    rows: wrapping(sentry_root + I64{112})
+    ^at: I64{0}
+    loop fault == I64{0} && at < sync_load(rows) {
+        row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+        fault = sentry_shadow_access(row, start, end, actor, generation, mode)
+        at += I64{4}
+    }
+    sync_mutex_unlock(sentry_root)
+    fault
+}
+
+// 9 when `start ..< end` overlaps a lent view that no frame entered after
+// the lend holds `start` in. Runs under the lock.
+sentry_lent: fn(start: I64, end: I64) -> I64 {
+    lends: wrapping(sentry_root + I64{136})
+    data_value: sync_load(wrapping(lends + I64{16}))
+    ^at: I64{0}
+    loop at < sync_load(lends) {
+        row: wrapping(data_value + at * I64{8})
+        if (world_unsigned_before(start, sync_load(wrapping(row + I64{8}))) && world_unsigned_before(sync_load(row), end) && !sentry_reborrowed(start, sync_load(wrapping(row + I64{24})))) {
+            return I64{9}
+        }
+        at += I64{5}
+    }
+    I64{0}
+}
+
+// Whether a live frame entered after the frame with unique id `id` holds
+// `start` in one of its ranges. Runs under the lock.
+sentry_reborrowed: fn(start: I64, id: I64) -> Bool {
+    frames: wrapping(sentry_root + I64{88})
+    entries: sync_load(wrapping(frames + I64{16}))
+    ^index: I64{0}
+    loop index < sync_load(frames) {
+        frame: sync_load(wrapping(entries + index * I64{8}))
+        if world_unsigned_before(id, sync_load(frame)) {
+            rows: wrapping(frame + I64{8})
+            data_frame: sync_load(wrapping(rows + I64{16}))
+            ^at: I64{0}
+            loop at < sync_load(rows) {
+                row: data_frame + at * I64{8}
+                begin: sync_load(row)
+                if (!world_unsigned_before(start, begin) && world_unsigned_before(start, sentry_range_end(begin, sync_load(wrapping(row + I64{8}))))) { return true }
+                at += I64{3}
+            }
+        }
+        index += I64{1}
+    }
+    false
+}
+
+// The watched-storage checks of `start ..< end` against one shadow row: a
+// read needs every byte written (8); a write marks them written. Then per
+// granule, an access racing an access by another task in the same
+// generation, one of the two a write, is 7; the access becomes the
+// granule's last reader or writer. Runs under the lock.
+sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, generation: I64, mode: I64) -> I64 {
+    from: sentry_shadow_from(row, start)
+    upto: sentry_shadow_upto(row, start, end)
+    if (upto <= from) { return I64{0} }
+    shadow: sync_load(wrapping(row + I64{16}))
+    if (mode == SENTRY_MODE_READ) {
+        ^at: from
+        loop at < upto {
+            if (trap_byte(wrapping(shadow + at)) == I64{0}) { return I64{8} }
+            at += I64{1}
+        }
+    }
+    if (mode == SENTRY_MODE_WRITE) { sentry_shadow_mark(row, start, end) }
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
+    states: wrapping(shadow + (wrapping(sync_load(wrapping(row + I64{8})) + I64{7}) >> I64{3}) * I64{8})
+    ^granule: from >> I64{3}
+    last: (upto - I64{1}) >> I64{3}
+    loop granule <= last {
+        state: wrapping(states + granule * I64{32})
+        writer: sync_load(state)
+        if (writer != I64{0} && writer != actor && sync_load(wrapping(state + I64{8})) == generation) { return I64{7} }
+        reader: sync_load(wrapping(state + I64{16}))
+        if (writes && reader != I64{0} && reader != actor && sync_load(wrapping(state + I64{24})) == generation) { return I64{7} }
+        if writes {
+            sync_store(state, actor)
+            sync_store(wrapping(state + I64{8}), generation)
+        } else {
+            sync_store(wrapping(state + I64{16}), actor)
+            sync_store(wrapping(state + I64{24}), generation)
+        }
+        granule += I64{1}
+    }
+    I64{0}
 }
 
 sentry_remainder: fn(value: I64, divisor: I64) -> I64 {
@@ -569,7 +927,7 @@ sentry_gate_name: fn() -> I64 {
 }
 
 // `{gate}`, `{operation}`, `{detail}` and `{obligation}` fill a registry
-// template; R0801 and R0803 name `{detail}` (sentry_detail).
+// template; every code but R0802 names `{detail}` (sentry_detail).
 sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligation: I64, detail: I64) {
     data_value: rt_text_data(template)
     end: rt_text_len(template)
@@ -595,7 +953,12 @@ sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligat
 }
 
 sentry_code: fn(fault: I64) -> I64 {
-    if (fault == I64{2} || fault == I64{4}) { I64{2} } else if (fault == I64{3}) { I64{3} } else { I64{1} }
+    if {
+        (fault == I64{2} || fault == I64{4}) -> I64{2}
+        (fault == I64{3}) -> I64{3}
+        (fault >= I64{6} && fault <= I64{9}) -> fault - I64{2}
+        else -> I64{1}
+    }
 }
 
 // The live range an out-of-range access is measured against: the one with
@@ -658,11 +1021,16 @@ sentry_range_detail: fn(fault: I64, start: I64) -> I64 {
 
 // The fault's detail text: for R0801 the live range and the access's offset
 // in it, for R0803 how far the address sits past the alignment it needed,
-// which reads the same however the address space is laid out.
+// which reads the same however the address space is laid out, and for the
+// hardened faults what the sentry saw.
 sentry_detail: fn(fault: I64, start: I64, alignment: I64) -> I64 {
     if {
         (fault == I64{2}) -> services_msg_sentry_heap()
         (fault == I64{4}) -> services_msg_sentry_stack()
+        (fault == I64{6}) -> services_msg_sentry_released()
+        (fault == I64{7}) -> services_msg_sentry_raced()
+        (fault == I64{8}) -> services_msg_sentry_unwritten()
+        (fault == I64{9}) -> services_msg_sentry_lent()
         (fault == I64{3}) -> {
             align: if (alignment == I64{0}) { I64{1} } else { alignment }
             text: services_msg_sentry_address()
@@ -686,6 +1054,10 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
     what: if {
         (code == I64{2}) -> services_msg_sentry_r0802_what()
         (code == I64{3}) -> services_msg_sentry_r0803_what()
+        (code == I64{4}) -> services_msg_sentry_r0804_what()
+        (code == I64{5}) -> services_msg_sentry_r0805_what()
+        (code == I64{6}) -> services_msg_sentry_r0806_what()
+        (code == I64{7}) -> services_msg_sentry_r0807_what()
         else -> services_msg_sentry_r0801_what()
     }
     sentry_template(report, what, operation, gate, obligation, detail)
@@ -708,6 +1080,10 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
     why: if {
         (code == I64{2}) -> services_msg_sentry_r0802_why()
         (code == I64{3}) -> services_msg_sentry_r0803_why()
+        (code == I64{4}) -> services_msg_sentry_r0804_why()
+        (code == I64{5}) -> services_msg_sentry_r0805_why()
+        (code == I64{6}) -> services_msg_sentry_r0806_why()
+        (code == I64{7}) -> services_msg_sentry_r0807_why()
         else -> services_msg_sentry_r0801_why()
     }
     sentry_template(report, why, operation, gate, obligation, detail)
@@ -715,6 +1091,10 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
     fix: if {
         (code == I64{2}) -> services_msg_sentry_r0802_fix()
         (code == I64{3}) -> services_msg_sentry_r0803_fix()
+        (code == I64{4}) -> services_msg_sentry_r0804_fix()
+        (code == I64{5}) -> services_msg_sentry_r0805_fix()
+        (code == I64{6}) -> services_msg_sentry_r0806_fix()
+        (code == I64{7}) -> services_msg_sentry_r0807_fix()
         else -> services_msg_sentry_r0801_fix()
     }
     sentry_template(report, fix, operation, gate, obligation, detail)
@@ -731,6 +1111,10 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
     footer: if {
         (code == I64{2}) -> services_msg_sentry_footer2()
         (code == I64{3}) -> services_msg_sentry_footer3()
+        (code == I64{4}) -> services_msg_sentry_footer4()
+        (code == I64{5}) -> services_msg_sentry_footer5()
+        (code == I64{6}) -> services_msg_sentry_footer6()
+        (code == I64{7}) -> services_msg_sentry_footer7()
         else -> services_msg_sentry_footer1()
     }
     sentry_append_owned(report, footer)
@@ -745,6 +1129,10 @@ sentry_stop: fn(fault: I64, start: I64, alignment: I64, component: I64, fenced: 
     code: if {
         (sentry_code(fault) == I64{2}) -> TEST_SCOPE_R0802
         (sentry_code(fault) == I64{3}) -> TEST_SCOPE_R0803
+        (sentry_code(fault) == I64{4}) -> TEST_SCOPE_R0804
+        (sentry_code(fault) == I64{5}) -> TEST_SCOPE_R0805
+        (sentry_code(fault) == I64{6}) -> TEST_SCOPE_R0806
+        (sentry_code(fault) == I64{7}) -> TEST_SCOPE_R0807
         else -> TEST_SCOPE_R0801
     }
     test_scope_record_raw_stop(code, I64{5}, trap_word(detail), trap_word(wrapping(detail + I64{8})))

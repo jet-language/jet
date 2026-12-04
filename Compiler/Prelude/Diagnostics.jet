@@ -22144,6 +22144,126 @@ MisalignedRawAccess: struct {
     }
 }
 
+DoubleRelease: struct {
+    operation: String,
+    gate: String,
+    detail: String,
+    obligation: String,
+
+    impl Diagnostic {
+        code: "R0804",
+        safety_class: .Soundness,
+        safety_reason: "Releasing storage twice hands the same block to the allocator twice, so two later allocations could share it.",
+        expert_path: "none: each raw allocation is released exactly once",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Raw `{{operation}}` of storage already released",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Release each raw allocation once, drop every copy of its pointer at the release and satisfy the named release obligation.",
+
+        what: fn(self) -> String { "Raw `{self.operation}` of storage already released in `{self.gate}`" }
+
+        why: fn(self) -> String {
+            "The pointer names storage this run has already released ({self.detail}); a second release could hand the same block to two later allocations."
+        }
+
+        fix: fn(self) -> String {
+            "Release each raw allocation exactly once and drop every copy of its pointer at the release — obligation `{self.obligation}` was not met on this run."
+        }
+    }
+}
+
+DataRace: struct {
+    operation: String,
+    gate: String,
+    detail: String,
+    obligation: String,
+
+    impl Diagnostic {
+        code: "R0805",
+        safety_class: .Soundness,
+        safety_reason: "Two unsynchronized accesses where one writes have no defined result: a reader can see a torn or stale value.",
+        expert_path: "none: synchronize the tasks before they share the bytes",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Unsynchronized raw `{{operation}}` racing another task",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Order the two accesses with a join, a channel, a `Shared` guard or an atomic, and satisfy the named sharing obligation.",
+
+        what: fn(self) -> String { "Raw `{self.operation}` races another task in `{self.gate}`" }
+
+        why: fn(self) -> String {
+            "This raw `{self.operation}` and another task's access to the same bytes have no synchronization between them ({self.detail}), and at least one of the two writes."
+        }
+
+        fix: fn(self) -> String {
+            "Order the two accesses with a join, a channel, a `Shared` guard or an atomic, or give each task its own bytes — obligation `{self.obligation}` was not met on this run."
+        }
+    }
+}
+
+UninitializedRawRead: struct {
+    operation: String,
+    gate: String,
+    detail: String,
+    obligation: String,
+
+    impl Diagnostic {
+        code: "R0806",
+        safety_class: .Soundness,
+        safety_reason: "A read of never-written memory returns leftover bytes, which can break a type's invariants.",
+        expert_path: "none: write the storage before reading it",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Raw `{{operation}}` of uninitialized memory",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Write the storage before its first read and satisfy the named initialization obligation.",
+
+        what: fn(self) -> String { "Raw `{self.operation}` of uninitialized bytes in `{self.gate}`" }
+
+        why: fn(self) -> String {
+            "The bytes this raw `{self.operation}` reads were never written ({self.detail}), so it would see whatever the allocator left there."
+        }
+
+        fix: fn(self) -> String {
+            "Write the storage before its first read, for example with `mem.fill` or `mem.volatile_write` — obligation `{self.obligation}` was not met on this run."
+        }
+    }
+}
+
+AliasedMutableWrite: struct {
+    operation: String,
+    gate: String,
+    detail: String,
+    obligation: String,
+
+    impl Diagnostic {
+        code: "R0807",
+        safety_class: .Soundness,
+        safety_reason: "An exclusive `^` view assumes nothing else writes its storage; a write through another pointer breaks that assumption.",
+        expert_path: "none: write only through the exclusive view while it is lent",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Raw `{{operation}}` through an alias of an exclusively lent view",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Write through the lent `^` view itself, or end the call first, and satisfy the named aliasing obligation.",
+
+        what: fn(self) -> String { "Raw `{self.operation}` through an alias of a lent `^` view in `{self.gate}`" }
+
+        why: fn(self) -> String {
+            "The storage is lent as an exclusive `^` view to a call that has not ended ({self.detail}), and this raw `{self.operation}` writes it through another pointer."
+        }
+
+        fix: fn(self) -> String {
+            "Write through the lent `^` view itself, or end the call before writing through the other pointer — obligation `{self.obligation}` was not met on this run."
+        }
+    }
+}
+
 MemberShorthandArity: struct {
     arity: String,
     chain: String,

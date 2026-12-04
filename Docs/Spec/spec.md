@@ -4316,6 +4316,22 @@ end of its live storage R0801, and one in released storage R0802, the same
 for a pointer remade from an address with `Ptr.from_addr`. See
 `Tests/Cases/MemoryKernel/a_raw_read_or_write_needs_a_live_aligned_value.case`.
 
+A hardened build (the `hardened` profile, or `harden: true` in the package
+policy) runs every sentry above and also watches the bytes `mem.alloc_raw`
+gives until their release. A raw access to them that races another task's
+access, one of the two a write, with no synchronization point between them
+(a task spawn or join, a channel send or receive, a `Shared` guard, a
+condition notify, or an atomic operation) is a located R0805 fault; a raw
+read of bytes no write has reached since the allocation is R0806; and a raw
+write through any other pointer to bytes a statement still lends as a `^` view
+(`bump(p.*)`) is R0807. A copy does not check its source bytes as read, and a
+`mem.window` view's bytes and bytes a foreign call receives count as written.
+Every foreign call is fenced: each raw pointer argument is checked as a write
+over the extent its count parameter names (one element when it has none)
+before the call, and the report names the foreign component. Safe Jet code
+gets no added check, and a plain release build carries none of these
+sentries. See `Tests/Cases/Hardened/`.
+
 An address into a current stack frame has a runtime sentry whose registration
 expires when that Jet frame ends. The build profile alone decides whether the
 sentries run: dev and hardened builds always run them, and a release build
@@ -4464,7 +4480,8 @@ releases the block. Its parameter takes the pointer (`^^mem.Ptr<U8>`), so the
 binding is gone after the call and a second release of it is E0209. Both are
 E3101 outside `#Unsafe`. Under the memory sentry the bytes are a live
 allocation until their release and are quarantined after it, so a read
-through a kept copy of the pointer is a located R0802 fault. See
+through a kept copy of the pointer is a located R0802 fault and a second
+release through such a copy a located R0804 fault. See
 `Tests/Cases/MemoryKernel/raw_heap_storage_is_taken_and_released.case`.
 
 `mem.mapped(address, bytes)` and `mem.unmapping(address, bytes)` keep the

@@ -15,20 +15,28 @@ use jet_foundation.[TUnsafeGate, Type, TYPE_ID_BOOL, TYPE_ID_U8, TypeID, TypeVie
 // build keeps it only when it is hardened (`policy.harden` or the
 // `hardened` profile, IRChecks.harden); an ordinary release build emits no
 // sentry call and turns the runtime's allocator sentry off at its start
-// (ir_sentry_release_link).
+// (ir_sentry_link). A hardened build also watches raw heap storage for
+// reads of bytes never written and for unsynchronized accesses by two
+// tasks, lends each `ptr.*` place it passes to a written parameter for the
+// statement, checks each raw pointer a foreign call takes, and names a
+// second release; safe code gets no added check.
 
 // Whether a program or test image built under `checks` keeps the sentry.
 ir_checks_sentries: fn(checks: IRChecks) -> Bool { !checks.release || checks.harden }
 
-// The first step of an image without the sentry: the runtime's allocators
-// stop registering, quarantining and poisoning storage for it
-// (jet_rt_sentry_set_release).
-ir_sentry_release_link: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
-    if p.sentries {
-        return
+// Whether a program or test image watches raw storage too: a hardened one.
+ir_sentry_hardened: fn(p: IRProgram) -> Bool { p.sentries && p.checks.harden }
+
+// The first step of an image: one without the sentry stops the runtime's
+// allocators registering, quarantining and poisoning storage for it
+// (jet_rt_sentry_set_release); a hardened one turns the runtime's watch of
+// raw storage on (jet_rt_sentry_set_hardened).
+ir_sentry_link: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
+    if !p.sentries || p.checks.harden {
+        on: ir_word_const(^m, ^b, 1)
+        symbol: if p.sentries { "jet_rt_sentry_set_hardened" } else { "jet_rt_sentry_set_release" }
+        _: ir_runtime(^m, ^b, symbol, [Int]{on}, -1)
     }
-    on: ir_word_const(^m, ^b, 1)
-    _: ir_runtime(^m, ^b, "jet_rt_sentry_set_release", [Int]{on}, -1)
 }
 
 // `#Unsafe("audit") { body }`: the body runs under its gate.
@@ -70,13 +78,15 @@ ir_sentry_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, save: Int, body: [
 }
 
 // On entry to a function that takes raw addresses or installs a user
-// allocator: its sentry stack frame, left by every return and stop edge
-// (IRTxFrame.sentry_frame).
+// allocator, or under the hardened sentry lends `ptr.*` places: its sentry
+// stack frame, left by every return and stop edge (IRTxFrame.sentry_frame).
 ir_sentry_frame: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     if !p.sentries {
         return
     }
-    if !ir_nodes_take_raw_addresses(ir_builder_body(p, b.row)[0].tree.nodes) && !ir_stmts_install_allocator(ir_builder_body(p, b.row)[0].tree.stmts) {
+    nodes: ir_builder_body(p, b.row)[0].tree.nodes
+    b.sentry_lending = ir_sentry_hardened(p) && ir_nodes_deref(nodes)
+    if !ir_nodes_take_raw_addresses(nodes) && !ir_stmts_install_allocator(ir_builder_body(p, b.row)[0].tree.stmts) && !b.sentry_lending {
         return
     }
     word_row: ir_word_row(^m)
@@ -89,6 +99,50 @@ ir_nodes_take_raw_addresses: fn(nodes: [BodyNode]) -> Bool {
         if node.kind == .RawOf(_) || node.kind == .RawAddressOf(_) { return true }
     }
     false
+}
+
+ir_nodes_deref: fn(nodes: [BodyNode]) -> Bool {
+    loop node in nodes {
+        if node.kind == .Deref(_) { return true }
+    }
+    false
+}
+
+// Under the hardened sentry, the start of a statement at nesting `depth`
+// in a function that lends `ptr.*` places (IRBuilder.sentry_lending): the
+// lends the frame's earlier statements at that depth or deeper took have
+// ended, even those a `skip` or `break` left before their end.
+ir_sentry_statement: fn(m: ^IRModule, b: ^IRBuilder, depth: Int) {
+    level: ir_word_const(^m, ^b, depth)
+    _: ir_runtime(^m, ^b, "jet_rt_sentry_lend_end", [Int]{level}, -1)
+}
+
+// A `ptr.*` place of row `row` at `pointer` passed to a written parameter
+// under the hardened sentry: checked as a raw write, then lent until the
+// statement being built ends (ir_stmt), so a raw write of the same bytes
+// through another pointer meanwhile stops the run.
+ir_sentry_lend: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, row: Int, span: Span) -> Int {
+    if m.types[row].kind == .Unit { return pointer }
+    size: ir_word_const(^m, ^b, m.types[row].size)
+    align: ir_word_const(^m, ^b, m.types[row].align)
+    site: ir_sentry_site(^m, p, ^b, span)
+    name: ir_static_text(p, ^m, ^b, "write")
+    depth: ir_word_const(^m, ^b, b.sentry_nest)
+    b.sentry_lends += 1
+    pointer_row: ir_pointer_row(^m)
+    ir_runtime(^m, ^b, "jet_rt_sentry_lend", [Int]{pointer, size, align, name[0], name[1], site, depth}, pointer_row)
+}
+
+// An atomic operation is a synchronization event of the hardened sentry's
+// race check (jet_rt_sentry_sync).
+ir_sentry_sync: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
+    if ir_sentry_hardened(p) { _: ir_runtime(^m, ^b, "jet_rt_sentry_sync", [Int]{}, -1) }
+}
+
+// Bytes a view over raw storage (`mem.window`) may now be read through
+// without a raw access the hardened sentry sees count as written.
+ir_sentry_initialize: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, bytes: Int) {
+    if ir_sentry_hardened(p) { _: ir_runtime(^m, ^b, "jet_rt_sentry_initialize", [Int]{pointer, bytes}, -1) }
 }
 
 // Whether a statement is a `#Context(allocator: …)` block.
@@ -138,7 +192,8 @@ ir_sentry_register: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, 
 
 // The address a raw access of row `row` at `pointer` uses: the sentry
 // checks it first and stops on a fault, reporting `operation` ("": a plain
-// `read`) at the access's `span`.
+// `read`) at the access's `span`. A `volatile_read` reads; every other named
+// access writes.
 ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, row: Int, operation: String, span: Span) -> Int {
     if !p.sentries || m.types[row].kind == .Unit { return pointer }
     bytes: m.types[row].size
@@ -151,13 +206,26 @@ ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, ro
         return ir_runtime(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site}, pointer_row)
     }
     name: ir_static_text(p, ^m, ^b, operation)
-    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site}, pointer_row)
+    mode: ir_word_const(^m, ^b, if operation == "volatile_read" { IR_SENTRY_READ } else { IR_SENTRY_WRITE })
+    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site, mode}, pointer_row)
 }
 
+// jet_rt_sentry_access's modes: a read needs its bytes written, a write
+// marks them written, a release ends the storage, and a copy source moves
+// bytes whether or not they were written.
+IR_SENTRY_READ: 0
+
+IR_SENTRY_WRITE: 1
+
+IR_SENTRY_RELEASE: 2
+
+IR_SENTRY_COPY: 3
+
 // The word address of a raw access of `bytes` bytes (a word above zero) at
-// `pointer`, aligned as row `row`: the sentry checks the whole range first
-// and stops on a fault, reporting `operation` at the access's `span`.
-ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, bytes: Int, row: Int, operation: String, span: Span) -> Int {
+// `pointer`, aligned as row `row`, in access `mode` (IR_SENTRY_WRITE and its
+// siblings): the sentry checks the whole range first and stops on a fault,
+// reporting `operation` at the access's `span`.
+ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, bytes: Int, row: Int, operation: String, mode: Int, span: Span) -> Int {
     word_row: ir_word_row(^m)
     address: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Copy, address, pointer, -1, -1, b.line)
@@ -166,7 +234,8 @@ ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, byt
     align: ir_word_const(^m, ^b, alignment)
     name: ir_static_text(p, ^m, ^b, operation)
     site: ir_sentry_site(^m, p, ^b, span)
-    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, align, name[0], name[1], site}, word_row)
+    access: ir_word_const(^m, ^b, mode)
+    ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, align, name[0], name[1], site, access}, word_row)
 }
 
 // A sentry route's access site: the 1-based line of `span` in the building
@@ -242,11 +311,14 @@ ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String,
         ir_open_if(^b.f, any, b.line)
         width: ir_word_const(^m, ^b, stride)
         total: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
-        to: ir_sentry_range(^m, p, ^b, target, total, row, member, span)
-        if copies {
-            from: ir_sentry_range(^m, p, ^b, second, total, row, member, span)
-            _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, total}, -1)
-        } else { ir_core_mem_fill(^m, p, ^b, to, second, row, count, total) }
+        to: ir_sentry_range(^m, p, ^b, target, total, row, member, IR_SENTRY_WRITE, span)
+        if {
+            copies -> {
+                from: ir_sentry_range(^m, p, ^b, second, total, row, member, IR_SENTRY_COPY, span)
+                _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, total}, -1)
+            }
+            else -> ir_core_mem_fill(^m, p, ^b, to, second, row, count, total)
+        }
         ir_end(^b.f, b.line)
     }
     if !copies { ir_release(m, ^b, second) }
@@ -300,7 +372,7 @@ ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], 
     if stride > 0 {
         width: ir_word_const(^m, ^b, stride)
         added: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
-        from: ir_sentry_range(^m, p, ^b, pointer, added, row, member, span)
+        from: ir_sentry_range(^m, p, ^b, pointer, added, row, member, IR_SENTRY_COPY, span)
         kept: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
         capacity: ir_load_word(p, ^m, ^b, list, 8)
         full: ir_bool_op(p, ^m, ^b, IROp.Lt, capacity, total)
@@ -386,7 +458,7 @@ ir_core_list_copy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], ty
         ir_open_if(^b.f, any, b.line)
         width: ir_word_const(^m, ^b, stride)
         total: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
-        to: ir_sentry_range(^m, p, ^b, target, total, row, member, span)
+        to: ir_sentry_range(^m, p, ^b, target, total, row, member, IR_SENTRY_WRITE, span)
         data: ir_list_data(p, ^m, ^b, list)
         from: ir_element_address(p, ^m, ^b, data, start, stride)
         _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, total}, -1)
@@ -501,7 +573,9 @@ ir_core_alloc_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], sp
     if p.sentries {
         live: ir_bool_op(p, ^m, ^b, IROp.Ne, start, zero)
         ir_open_if(^b.f, live, b.line)
-        _: ir_runtime(^m, ^b, "jet_rt_sentry_register_allocation", [Int]{start, size}, -1)
+        // A hardened image also watches the block's written bytes and its
+        // accesses by each task (jet_rt_sentry_register_raw).
+        _: ir_runtime(^m, ^b, if p.checks.harden { "jet_rt_sentry_register_raw" } else { "jet_rt_sentry_register_allocation" }, [Int]{start, size}, -1)
         ir_end(^b.f, b.line)
     }
     ir_end(^b.f, b.line)
@@ -517,7 +591,7 @@ ir_core_alloc_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], sp
 // block, whose count word gets back its first owner (1) before the release;
 // an even one is a head block's, whose size and align follow it. Under the
 // sentry the pointer must start live storage first, so a second release is
-// R0802 and a pointer from anywhere else R0801, and the bytes are then
+// R0804 and a pointer from anywhere else R0801, and the bytes are then
 // quarantined, so a read through a kept copy of the pointer is R0802.
 ir_core_free_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], span: Span) -> Int {
     if args.len() != 1 {
@@ -528,7 +602,7 @@ ir_core_free_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], spa
     pointer: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || pointer < 0 { return -1 }
     one: ir_word_const(^m, ^b, 1)
-    start: ir_sentry_range(^m, p, ^b, pointer, one, byte_row, "free_raw", span)
+    start: ir_sentry_range(^m, p, ^b, pointer, one, byte_row, "free_raw", IR_SENTRY_RELEASE, span)
     room: ir_word_const(^m, ^b, 24)
     header: ir_word_op(p, ^m, ^b, IROp.Sub, start, room)
     marked: ir_load_word(p, ^m, ^b, header, 0)

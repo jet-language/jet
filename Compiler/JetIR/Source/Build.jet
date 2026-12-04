@@ -297,6 +297,13 @@ IRBuilder: struct {
     // loop condition of the statement, ends where it is made instead
     // (ir_close_temporary).
     statement_depth: Int{-1},
+    // Under the hardened sentry (ir_sentry_hardened): whether the body lends
+    // `ptr.*` places (ir_sentry_frame), the nesting of the statement being
+    // built (ir_stmt), and the lends taken since it began (ir_sentry_lend),
+    // which its end ends.
+    sentry_lending: Bool{false},
+    sentry_nest: Int{0},
+    sentry_lends: Int{0},
     // Values the body only borrows, which it never closes (ir_lent): a
     // `Val`/`Ok`/`Err` carrier or aggregate built around a value it does not
     // own (a variable or parameter, or another lent value), the result of a
@@ -465,8 +472,9 @@ IRChecks: struct {
     // keeps the store under it (ir_device_package).
     entry_package: String{""},
     // The entry package's `policy.harden` or the `hardened` profile: a
-    // release build keeps the memory sentry (ir_checks_sentries), and when
-    // a function holds a `timing: .Fixed` value, the entry first calls
+    // release build keeps the memory sentry (ir_checks_sentries), every
+    // build watches raw storage too (ir_sentry_hardened), and when a
+    // function holds a `timing: .Fixed` value, the entry first calls
     // jet_rt_timing_admit, which ends the program on an unconfirmed host
     // (ir_timing_admitted).
     harden: Bool{false},
@@ -2622,9 +2630,10 @@ ir_held_append: fn(program: ^IRProgram, function: ^^FnBody, decl: DeclID, text: 
 // returns nothing, the `backtrace` build option is the stock `full`, the
 // program allocator the system heap, no job is selectable, the build is
 // neither checked nor observed, sets no log filter, links no device store
-// and keeps the sentry, otherwise a generated `entry` function. It first
-// turns the runtime's sentry off in a build without it
-// (ir_sentry_release_link), links a checked build's checked heap
+// and keeps the sentry unhardened, otherwise a generated `entry` function.
+// It first turns the runtime's sentry off in a build without it, or its
+// watch of raw storage on in a hardened one (ir_sentry_link), links a
+// checked build's checked heap
 // (ir_checked_alloc_link) and an observed build's observation start
 // (ir_observe_link), passes the log filters (ir_log_configure) and the
 // device store's package (ir_device_package), a `brief` or `off` backtrace to
@@ -2641,7 +2650,7 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         }
     }
     row: m.functions[entry].result
-    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries) {
+    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries && !p.checks.harden) {
         return entry
     }
     ty: if row >= 0 { ir_row_ty(m, p, row) } else { TYPE_ID_UNIT }
@@ -2651,7 +2660,7 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
     ^b: ir_builder_new(ir_function_new(^m, "entry", key, symbol, source_file, m.functions[entry].line))
     b.line = m.functions[entry].line
     span: Span{start: 0, end: 0}
-    ir_sentry_release_link(^m, p, ^b)
+    ir_sentry_link(^m, p, ^b)
     ir_checked_alloc_link(^m, p, ^b)
     if ir_timing_admitted(p) { _: ir_runtime(^m, ^b, "jet_rt_timing_admit", [Int]{}, -1) }
     ir_observe_link(^m, p, ^b)

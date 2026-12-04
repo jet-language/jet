@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1760,
+  "total": 1777,
   "counts": {
-    "Compiler": 876,
+    "Compiler": 877,
     "Core": 179,
     "Docs": 10,
-    "Examples": 48,
+    "Examples": 49,
     "Jetpack": 7,
-    "Tests": 612,
+    "Tests": 627,
     "Tools": 28
   },
   "regions": [
@@ -3112,7 +3112,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Channel.jet",
-      "line": 516,
+      "line": 517,
       "column": 5,
       "reason": "node is freshly allocated and unpublished"
     },
@@ -5373,9 +5373,16 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sentry.jet",
-      "line": 18,
+      "line": 46,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Sentry.jet",
+      "line": 57,
+      "column": 5,
+      "reason": "the entry sets it before the program starts any task; every later access only reads it"
     },
     {
       "package": "Compiler",
@@ -5583,28 +5590,28 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 233,
+      "line": 234,
       "column": 5,
       "reason": "child is freshly allocated and unpublished during task_state_new"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 258,
+      "line": 259,
       "column": 5,
       "reason": "child is not yet submitted; initializing identity and owned_world"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 267,
+      "line": 268,
       "column": 9,
       "reason": "child is not yet submitted; initializing owned_world"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 861,
+      "line": 863,
       "column": 9,
       "reason": "written once, zeroed first, under the TLS registry mutex"
     },
@@ -7906,6 +7913,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
+      "file": "Examples/Memory/Unsafe/UnsafeHardened.jet",
+      "line": 12,
+      "column": 5,
+      "reason": "the first word is written before any read; the second never is"
+    },
+    {
+      "package": "Examples",
       "file": "Examples/Memory/Unsafe/UnsafeSentries.jet",
       "line": 7,
       "column": 5,
@@ -8876,6 +8890,69 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 47,
       "column": 5,
       "reason": "test raw global write"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/AliasedMutableWrite.fixture/main.jet",
+      "line": 10,
+      "column": 5,
+      "reason": "writes the counter's word through the pointer it was given"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/AliasedMutableWrite.fixture/main.jet",
+      "line": 17,
+      "column": 5,
+      "reason": "lends the counter it took from the heap to one call"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/DataRace.fixture/main.jet",
+      "line": 8,
+      "column": 1,
+      "reason": "`address` is the word its parent shares with it"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/DataRace.fixture/main.jet",
+      "line": 15,
+      "column": 5,
+      "reason": "shares one raw word with a task"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/DoubleRelease.fixture/main.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "releases the block once through each of two pointers"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/ForeignOutOfBounds.fixture/main.jet",
+      "line": 14,
+      "column": 5,
+      "reason": "C sums the block's bytes during the call, keeps no pointer to it, and it is released once"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/OutOfBounds.fixture/main.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "reads the one Int the arena allocated"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/UninitializedRead.fixture/main.jet",
+      "line": 5,
+      "column": 5,
+      "reason": "reads the word it took from the heap"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/UseAfterRelease.fixture/main.jet",
+      "line": 7,
+      "column": 5,
+      "reason": "reads the arena's cell after the arena is reset"
     },
     {
       "package": "Tests",
@@ -12302,6 +12379,48 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/UI/runtime_r0804.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "each copy of the pointer releases the block once"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/runtime_r0805.jet",
+      "line": 15,
+      "column": 1,
+      "reason": "`address` is the word its parent shares with it"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/runtime_r0805.jet",
+      "line": 22,
+      "column": 5,
+      "reason": "the task and its parent share one raw word"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/runtime_r0806.jet",
+      "line": 12,
+      "column": 5,
+      "reason": "reads a word taken fresh from the heap"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/runtime_r0807.jet",
+      "line": 16,
+      "column": 5,
+      "reason": "writes the counter's word through the pointer it was given"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/runtime_r0807.jet",
+      "line": 23,
+      "column": 5,
+      "reason": "lends the counter it took from the heap to one call"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/UI/secret_read_requires_unsafe.jet",
       "line": 8,
       "column": 5,
@@ -12574,14 +12693,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 
 | crate/package | regions |
 | --- | ---: |
-| Compiler | 876 |
+| Compiler | 877 |
 | Core | 179 |
 | Docs | 10 |
-| Examples | 48 |
+| Examples | 49 |
 | Jetpack | 7 |
-| Tests | 612 |
+| Tests | 627 |
 | Tools | 28 |
-| **total** | **1760** |
+| **total** | **1777** |
 
 ### Regions
 
@@ -12996,7 +13115,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Channel.jet | 422:5 | "caller holds the channel mutex" |
 | Compiler | Compiler/JetRuntime/Source/Channel.jet | 442:5 | "caller holds the channel mutex" |
 | Compiler | Compiler/JetRuntime/Source/Channel.jet | 474:5 | "channel mutex is held for channel_select_remove" |
-| Compiler | Compiler/JetRuntime/Source/Channel.jet | 516:5 | "node is freshly allocated and unpublished" |
+| Compiler | Compiler/JetRuntime/Source/Channel.jet | 517:5 | "node is freshly allocated and unpublished" |
 | Compiler | Compiler/JetRuntime/Source/CompilerFS.jet | 254:9 | "the prefix remains terminated and scratch lends 128 writable portable stat-fact bytes" |
 | Compiler | Compiler/JetRuntime/Source/CompilerFS.jet | 277:5 | "name is NUL-terminated and scratch lends 128 writable portable stat-fact bytes" |
 | Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 12:5 | "runtime-init runs before any other thread exists" |
@@ -13319,7 +13438,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 300:5 | "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 337:5 | "secret is fresh aligned24B storage this call owns exclusively" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 365:5 | "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer" |
-| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 18:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 46:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 57:5 | "the entry sets it before the program starts any task; every later access only reads it" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 91:5 | "x86 pause only hints that this thread is waiting in a spin loop; no memory is touched" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 631:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/SharedTransactions.jet | 20:5 | "runtime-init runs before any other thread exists" |
@@ -13349,10 +13469,10 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 434:5 | "getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 164:5 | "last task refcount dropped to zero; child is exclusively owned" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 192:5 | "child has not been submitted yet" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 233:5 | "child is freshly allocated and unpublished during task_state_new" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 258:5 | "child is not yet submitted; initializing identity and owned_world" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 267:9 | "child is not yet submitted; initializing owned_world" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 861:9 | "written once, zeroed first, under the TLS registry mutex" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 234:5 | "child is freshly allocated and unpublished during task_state_new" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 259:5 | "child is not yet submitted; initializing identity and owned_world" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 268:9 | "child is not yet submitted; initializing owned_world" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 863:9 | "written once, zeroed first, under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/TerminalColor.jet | 8:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/TerminalInput.jet | 26:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/TerminalProcessRoutes.jet | 58:9 | "TIOCSWINSZ borrows one initialized stack winsize word; the Child104 lock prevents close/recycling until ioctl returns" |
@@ -13681,6 +13801,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Memory/ExpiringSecret.jet | 23:5 | "vault key import: expiring secret lifetime" |
 | Examples | Examples/Memory/Pin.jet | 42:5 | "node storage is fixed for the returned pin; self_addr names this place" |
 | Examples | Examples/Memory/StringStorage.jet | 18:5 | "reads a storage word of a String the caller holds" |
+| Examples | Examples/Memory/Unsafe/UnsafeHardened.jet | 12:5 | "the first word is written before any read; the second never is" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentries.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet | 8:5 | "external address must be a live allocation" |
 | Examples | Examples/Systems/Files/FilesMapWrite.jet | 26:5 | "this program is the file's only process, and nothing truncates it while the map lives" |
@@ -13820,6 +13941,15 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/GateLedger/InspectGatesCountsEachKindSecurityFirst.fixture/main.jet | 4:5 | "count the unsafe region" |
 | Tests | Tests/Cases/GlobalState/GlobalStateResetsPerTestAcrossTiers.fixture/main.jet | 27:5 | "test raw global write" |
 | Tests | Tests/Cases/GlobalState/GlobalStateResetsPerTestAcrossTiers.fixture/main.jet | 47:5 | "test raw global write" |
+| Tests | Tests/Cases/Hardened/AliasedMutableWrite.fixture/main.jet | 10:5 | "writes the counter's word through the pointer it was given" |
+| Tests | Tests/Cases/Hardened/AliasedMutableWrite.fixture/main.jet | 17:5 | "lends the counter it took from the heap to one call" |
+| Tests | Tests/Cases/Hardened/DataRace.fixture/main.jet | 8:1 | "`address` is the word its parent shares with it" |
+| Tests | Tests/Cases/Hardened/DataRace.fixture/main.jet | 15:5 | "shares one raw word with a task" |
+| Tests | Tests/Cases/Hardened/DoubleRelease.fixture/main.jet | 6:5 | "releases the block once through each of two pointers" |
+| Tests | Tests/Cases/Hardened/ForeignOutOfBounds.fixture/main.jet | 14:5 | "C sums the block's bytes during the call, keeps no pointer to it, and it is released once" |
+| Tests | Tests/Cases/Hardened/OutOfBounds.fixture/main.jet | 6:5 | "reads the one Int the arena allocated" |
+| Tests | Tests/Cases/Hardened/UninitializedRead.fixture/main.jet | 5:5 | "reads the word it took from the heap" |
+| Tests | Tests/Cases/Hardened/UseAfterRelease.fixture/main.jet | 7:5 | "reads the arena's cell after the arena is reset" |
 | Tests | Tests/Cases/JetTest/JetTestReportsEachFailingTestAndRunsTheRest.fixture/parked.jet | 35:5 | "the exit callback has no captured state" |
 | Tests | Tests/Cases/LanguageFeatures/CoreGroupImportNamesModuleTraitsAndTypes.fixture/main.jet | 46:5 | "the stack's kept block was claimed from its region, which unmaps it" |
 | Tests | Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet | 33:5 | "the case prints the DSL text" |
@@ -14309,6 +14439,12 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/runtime_r0801_misaligned_without_storage.jet | 7:5 | "a fixed odd address stands for a pointer with no storage" |
 | Tests | Tests/UI/runtime_r0802.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Tests | Tests/UI/runtime_r0803.jet | 7:5 | "the read starts one byte into a live Int" |
+| Tests | Tests/UI/runtime_r0804.jet | 6:5 | "each copy of the pointer releases the block once" |
+| Tests | Tests/UI/runtime_r0805.jet | 15:1 | "`address` is the word its parent shares with it" |
+| Tests | Tests/UI/runtime_r0805.jet | 22:5 | "the task and its parent share one raw word" |
+| Tests | Tests/UI/runtime_r0806.jet | 12:5 | "reads a word taken fresh from the heap" |
+| Tests | Tests/UI/runtime_r0807.jet | 16:5 | "writes the counter's word through the pointer it was given" |
+| Tests | Tests/UI/runtime_r0807.jet | 23:5 | "lends the counter it took from the heap to one call" |
 | Tests | Tests/UI/secret_read_requires_unsafe.jet | 8:5 | "the length leaves this function, never the key bytes" |
 | Tests | Tests/UI/sink_needs_dsl_type.jet | 20:5 | "audited: the text is a fixed literal" |
 | Tests | Tests/UI/unsafe_block_after_statement_parse_error.jet | 8:5 | "target outlives the read in this frame" |

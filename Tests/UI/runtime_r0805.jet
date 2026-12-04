@@ -1,0 +1,35 @@
+// In a hardened build a raw write racing an unjoined task's write to the same
+// word is a located data race. The parent sleeps first, so its write is the
+// second one and the one the sentry names.
+package: {
+    name: "runtime_r0805"
+    authority: { allow: [IO, Mem.Alloc, Time.Wait] }
+    policy: { harden: true }
+}
+
+use {
+    core.mem
+    time: core.time
+}
+
+#Unsafe("`address` is the word its parent shares with it")
+poke: fn(address: Int) -> Int {
+    mem.volatile_write(mem.Ptr<Int>.from_addr(address), 2)
+    2
+}
+
+run: fn() {
+    #Unsafe("the task and its parent share one raw word") {
+        if mem.alloc_raw(8, 8) == .Val(block) {
+            word: block.cast<Int>()
+            mem.volatile_write(word, 0)
+            address: mem.address_of(word.*)
+            helper: task poke(address)
+            time.sleep(100ms)
+            mem.volatile_write(word, 1)
+            if helper.join() == .Ok(value) { print(value) }
+            mem.free_raw(block)
+        }
+    }
+}
+// @run_cli

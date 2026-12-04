@@ -89,6 +89,7 @@ Specialized state holders kept outside everyday first fixes (prefer a plain valu
 
 ## Unsafe
 
+- [UnsafeHardened](Unsafe/UnsafeHardened.jet) — A hardened build watches raw heap storage: a raw read of bytes no write reached is a located R0806 runtime fault, in a release build too.
 - [UnsafeSentries](Unsafe/UnsafeSentries.jet) — Default dev-tier sentries quarantine and poison an arena allocation before a raw pointer can read it again.
 - [UnsafeSentriesProvenance](Unsafe/UnsafeSentriesProvenance.jet) — A raw write from an address with no allocation provenance is a located R0801 runtime fault; `harden: true` keeps the sentry in a release build too.
 

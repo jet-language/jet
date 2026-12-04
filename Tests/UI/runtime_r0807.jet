@@ -1,0 +1,33 @@
+// In a hardened build a raw write through a second pointer to storage a call
+// holds as its `^` view is a located aliased write.
+package: {
+    name: "runtime_r0807"
+    authority: { allow: [IO, Mem.Alloc] }
+    policy: { harden: true }
+}
+
+use core.mem
+
+Counter: struct {
+    n: Int,
+}
+
+bump: fn(c: ^Counter, alias: mem.Ptr<Int>) {
+    #Unsafe("writes the counter's word through the pointer it was given") {
+        mem.volatile_write(alias, 9)
+    }
+    c.n += 1
+}
+
+run: fn() {
+    #Unsafe("lends the counter it took from the heap to one call") {
+        if mem.alloc_raw(8, 8) == .Val(block) {
+            pointer: block.cast<Counter>()
+            mem.volatile_write(block.cast<Int>(), 0)
+            bump(pointer.*, block.cast<Int>())
+            print(pointer.*.n)
+            mem.free_raw(block)
+        }
+    }
+}
+// @run_cli
