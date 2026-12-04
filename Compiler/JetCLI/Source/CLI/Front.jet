@@ -82,7 +82,7 @@ use {
         test_settings_levels,
         test_settings_put,
     ]
-    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache, pkg_discover_jobs_in, pkg_jet_build, pkg_version_line]
+    jet_pkg_model.[AuthorityResolver, JET_VERSION, WorkspaceDeclarationCache, pkg_discover_jobs_in, pkg_jet_build, pkg_version_line]
     jet_testkit.[KIT_SOURCE_LANGUAGES, kit_source_language]
 }
 
@@ -833,21 +833,24 @@ jet_cli_parent: fn(path: String) -> String? {
 }
 
 // Is there a `package.jet` in `directory` or above it?
-jet_cli_has_manifest_above: fn(directory: String) -[FS]> Bool {
-    ^current: directory
-    loop {
-        if cli_files.is_file("{current}/package.jet") { return true }
-        current = jet_cli_parent(current) ?? return false
-        if current == "/" { return cli_files.is_file("/package.jet") }
-    }
+jet_cli_has_manifest_above: fn(directory: String) -[FS, Env]> Bool {
+    jet_cli_manifest_root(directory) != None
 }
 
-// The nearest directory at or above `directory` with a `package.jet`.
-jet_cli_manifest_root: fn(directory: String) -[FS]> String? {
+// The nearest directory at or above `directory` with a `package.jet`. The
+// climb is lexical while `directory` names parents; a relative start runs out
+// at its first segment (`Src`, `.`), so the climb continues once from that
+// segment's canonical directory and still reaches the package root.
+jet_cli_manifest_root: fn(directory: String) -[FS, Env]> String? {
     ^current: directory
     loop {
         if cli_files.is_file("{current}/package.jet") { return Val(current) }
-        current = jet_cli_parent(current) ?? return None
+        ^next: jet_cli_parent(current)
+        if next == None && !current.starts_with("/") {
+            canonical: AuthorityResolver.authority_walk_root(current) !! return None
+            next = jet_cli_parent(canonical)
+        }
+        current = next ?? return None
         if current == "/" {
             if cli_files.is_file("/package.jet") { return Val("/") }
             return None
