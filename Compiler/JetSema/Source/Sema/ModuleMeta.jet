@@ -67,10 +67,12 @@ SemaModuleCoreRead: struct {
 }
 
 // A whole-module import of a source: the alias it binds and the dotted path
-// of the module it names.
+// of the module it names. `written` is where a member-list row
+// (`use core.[math]`) spells the alias itself, which reads nothing.
 SemaModuleImportAlias: struct {
     alias: String,
     path: String,
+    written: Int{-1},
 }
 
 // What the loader knows of a module's source: its file from the package
@@ -467,14 +469,29 @@ sema_module_meta_value_reads: fn(text: String, modules: NameTable, reads: ^NameT
 }
 
 // The whole-module imports of `imports` (`use core.math`, `use m: pricing`):
-// each alias and the dotted path it names.
-sema_module_meta_import_aliases: fn(ast_names: NameTable, imports: [ImportDecl]) -> [SemaModuleImportAlias] {
+// each alias and the dotted path it names. `use core.math` parses as the
+// member list `use core.[math]`, so a member row whose path is one of the
+// loaded Core modules `core_modules` is a whole-module import too.
+sema_module_meta_import_aliases: fn(ast_names: NameTable, imports: [ImportDecl], core_modules: [String]) -> [SemaModuleImportAlias] {
     ^aliases: [SemaModuleImportAlias]{}
     loop declaration in imports {
-        if declaration.kind == .Module(name, _) {
-            path: ast_name_text(ast_names, name)
-            local: if declaration.alias == name_empty() { sema_module_meta_leaf(path) } else { ast_name_text(ast_names, declaration.alias) }
-            aliases.push(SemaModuleImportAlias{alias: local, path: path})
+        if declaration.kind == {
+            .Module(name, _) -> {
+                path: ast_name_text(ast_names, name)
+                local: if declaration.alias == name_empty() { sema_module_meta_leaf(path) } else { ast_name_text(ast_names, declaration.alias) }
+                aliases.push(SemaModuleImportAlias{alias: local, path: path})
+            }
+            .Unqualified(module_alias, _, items, _, _) -> {
+                owner: ast_name_text(ast_names, module_alias)
+                loop (index, item) in items {
+                    path: "{owner}.{ast_name_text(ast_names, item.original)}"
+                    if !core_modules.contains(path) { skip }
+                    local: if item.alias == name_empty() { sema_module_meta_leaf(path) } else { ast_name_text(ast_names, item.alias) }
+                    written: if index < declaration.local_spans.len() { declaration.local_spans[index].start } else { -1 }
+                    aliases.push(SemaModuleImportAlias{alias: local, path: path, written: written})
+                }
+            }
+            .File(_, _) -> {}
         }
     }
     aliases
@@ -521,7 +538,8 @@ sema_module_meta_core_read_held: fn(reads: [SemaModuleCoreRead], local: String) 
 // joins `reads` under the module's name; a read of a Core module, or of a
 // loaded Core module (`core_modules`) named through a Core alias
 // (`text.wrap`), is a SemaModuleCoreRead, once each. A word after a `.` is a
-// member, never an alias, so `use core.math` reads nothing.
+// member, never an alias, so `use core.math` reads nothing; nor does the
+// alias a member-list row spells (`use core.[math]`).
 sema_module_meta_alias_reads: fn(text: String, aliases: [SemaModuleImportAlias], core_modules: [String], modules: NameTable, reads: ^NameTable) -> [SemaModuleCoreRead] {
     ^core_reads: [SemaModuleCoreRead]{}
     if aliases.len() == 0 { return core_reads }
@@ -542,6 +560,7 @@ sema_module_meta_alias_reads: fn(text: String, aliases: [SemaModuleImportAlias],
         if start > 0 && (Int{bytes[start - 1]}) == 46 { skip }
         word: String.from_bytes(bytes[start..<index]) !! skip
         row: sema_module_meta_import_alias(aliases, word) ?? skip
+        if aliases[row].written == start { skip }
         path: aliases[row].path
         if !sema_module_meta_core_path(path) {
             leaf: sema_module_meta_leaf(path)
@@ -605,7 +624,7 @@ sema_module_meta_mark_reads: fn(ast_names: NameTable, inputs: ^[SemaRegistration
     loop index in 0..<inputs.len() {
         if sema_module_meta_compiler_source(inputs[index]) { skip }
         if name_count(names) > 1 { sema_module_meta_value_reads(inputs[index].source, names, ^reads) }
-        aliases: sema_module_meta_import_aliases(ast_names, inputs[index].program.imports)
+        aliases: sema_module_meta_import_aliases(ast_names, inputs[index].program.imports, core_modules)
         ^core_reads: sema_module_meta_alias_reads(inputs[index].source, aliases, core_modules, names, ^reads)
         loop at in 0..<core_reads.len() {
             core_reads[at].doc = sema_module_meta_core_doc(inputs, core_reads[at].path)
