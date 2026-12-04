@@ -710,8 +710,15 @@ sema_expression_field_checked: fn(type_delta: ^[InternerDelta], tables: ASTTable
         return None
     }
     // A `Type`'s `fields` and `variants` are its declaration's reflected rows,
-    // folded while checking (sema_fact_type_members).
+    // folded while checking (sema_fact_type_members). Like its `name` and
+    // `kind`, they are compile-time facts: only code that runs while
+    // compiling (a `#run` value or block, a module value) reads them.
     if owner_name == "Type" && (member == "fields" || member == "variants") {
+        if scopes.comptime_execution_depth == 0 {
+            row_name: if member == "fields" { "fields" } else { "cases" }
+            diagnostics.push(sema_error("E0956", span, "this code runs in the program, so it can't read a `Type`'s `{member}`", "a running program holds a `Type` as one opaque word, and the compiler answers `{member}` only while it compiles", "read `{member}` in compile-time code, such as a prepared constant (`NAME: #run Type{{Point}}.{member}`), or read `Point.reflect().{row_name}` at run time"))
+            return None
+        }
         members: sema_fact_type_members(^type_delta, base, member, span, environment, program, context, ^diagnostics) ?? return None
         return sema_expr_expected(^type_delta, members, expected, environment, program, ^diagnostics)
     }

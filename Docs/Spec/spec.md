@@ -2184,8 +2184,11 @@ a parameter of the lambda hides, is **E0232**, and its safe fix adds or
 removes the entry. A lambda borrows each name it changes for write, so the
 write lands on the owner: `^count: 0; bump: fn(^count, n: Int) { count += n };
 bump(2)` leaves `count` at 2. A lambda bound to a local that is only ever
-called directly in that scope borrows for each call, and one written as a
-call's argument borrows for that whole call. It reads its own copy of each
+called directly in that scope, or handed by its bare name to a call
+(`w: fn(^hits) { hits += 1 }; twice(w)`), borrows for each call it runs in,
+and one written as a call's argument borrows for that whole call; a local
+named function's call lends it as a declared function's does. It reads its
+own copy of each
 name it only reads, made when the lambda is made, so a call after that name
 changed is **E0204** (`^v: [1]; f: fn() -> Int { v.len() }; v.push(2); f()`):
 make the lambda after the change, or pass the value as a parameter. An
@@ -2196,19 +2199,25 @@ Copy values are copied at closure creation; other clonable values are cloned;
 an owned non-clonable value moves. A borrowed non-clonable parameter cannot
 escape (**E0120**), and a lambda a function returns cannot write that
 function's write parameter (**E0120**): the caller lent it only until the call
-returns. A lambda that runs inside the call, or is stored and passed down to a
-callee, may write it in place, as the caller's storage. A lambda that changes
-a captured local can't escape (**E0233**): it holds that local only for the
-borrow it is made in, so state a stored or returned lambda changes lives in a
-`Shared<T>` the lambda holds a handle to. Written as a call's argument, it
-escapes too when the callee keeps that parameter past the call: returns it
+returns. A lambda that runs inside the call may write it in place, as the
+caller's storage. Stored and returned lambdas cannot change captures: a
+lambda that changes a captured local or a captured write parameter can't
+escape (**E0233**): it holds that name only for the borrow it is made in, so
+state a stored or returned lambda changes lives in a `Shared<T>` the lambda
+holds a handle to. A lambda that changes a captured name, stored in a struct
+field, a list or an `Option`, or captured by a task body, is refused even when
+only a callee runs it. Lent to a call, written there or handed by its name,
+it escapes too when the callee keeps that parameter past the call: returns it
 (a generic `id: fn<T>(x: T) -> T { x }` included), wraps or stores it
 (`Val(f)`), lets an escaping lambda capture it, or passes it on to a
 parameter its own callee keeps. A local with no copy (a `Close`
 value or another resource) moves into an escaping lambda instead, which then
-changes the only value there is. Passing a lambda that changes an
-outer name to a callee whose `task.group` children or task combinator
-branches run it is **E0234**: those calls could run at the same time. A task
+changes the only value there is. Group children hold loans until join, and
+overlapping writers are refused: passing a lambda that changes an outer name
+to a callee whose `task.group` children or task combinator branches run it
+is **E0234**, since those calls could run at the same time as each other or
+as the caller; the call also lends what the lambda changes, so another
+argument of the same call can't reach it. A task
 takes a `Unique` or `#Once` function value it captures, which has no copy to
 give, so a later use is **E0121**; it copies a plain function value as it
 copies any other copyable capture.
@@ -5177,10 +5186,14 @@ program reaches from `run`, `main` or an exported function, directly or
 through what they call or take as values, reports **E0956**. Its members
 `fields` and `variants` list the type's fields as `[FieldInfo]` and its enum
 variants as `[CaseInfo]`, the rows `T.reflect().fields` and
-`T.reflect().cases` hold (empty when the type has none); the compiler reads
-them while compiling, so they need a `Type` it knows at the read
-(`Type{Point}.fields`, a type name, a constant), and one it doesn't, such as
-a `t: Type` parameter, reports **E0956**. A program keeps
+`T.reflect().cases` hold (empty when the type has none). They are
+compile-time facts too, read only in code that runs while compiling (a
+`#run` value, local or block, a module value): any other read, such as one
+in a function body, reports **E0956**, and run-time code reads
+`T.reflect().fields` instead.
+The compiler reads them from the declaration, so they need a `Type` it knows
+at the read (`Type{Point}.fields`, a type name, a constant), and one it
+doesn't, such as a `t: Type` parameter, reports **E0956**. A program keeps
 the paths of its types only when it displays a `Type`. `T.reflect()` stays
 the run-time reflection call.
 

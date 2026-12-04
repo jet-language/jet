@@ -872,6 +872,27 @@ sema_call_lambda_escape_policy: fn(type_table: Interner, type_delta: [InternerDe
     Val(sema_registration_callback_boundary_param(type_table, type_delta, callable_abi, parameter_type))
 }
 
+// A local named function: an immutable local bound to a lambda written in
+// this body. Its body is checked with its caller's, so a lambda handed to it
+// runs inside the call as one handed to a declared function does; the
+// effects check refuses one its body keeps or lends to tasks.
+sema_call_names_local_lambda: fn(scopes: SemaScopeTable, callee: String) -> Bool {
+    index: sema_scope_resolve_index(scopes, callee) ?? return false
+    !scopes.bindings[index].mutable && scopes.bindings[index].lambda_effects != None
+}
+
+// A lambda written at the call that changes a captured name.
+sema_call_writer_lambda_argument: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) != .Lambda { return false }
+    ast_over_expr_lambda(tables, own, expr).lambda.write_names.len() > 0
+}
+
+// E0233 at a writer lambda handed by name to a callee that may keep it.
+sema_call_forwarded_writer_escapes: fn(name: String, span: Span) -> Diagnostic {
+    row: sema_diagnostic_row("E0233")
+    sema_error("E0233", span, "this lambda changes `{name}`, so it can't be stored, returned, or handed off", row.why, row.fix)
+}
+
 sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: String, params: [SemaCallParam], abi: SemaRegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: SemaCallBinding, args: ^[CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, report_conventions: Bool) -> SemaCallTypedArguments? {
     sema_sync_own_names(^check)
     if !sema_call_validate_binding(callee, params, binding, args, span, ^check.diagnostics) {
@@ -901,6 +922,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
     // The first argument a C function receives as a callback pointer.
     ^c_callback: Span?{None}
     abi_has_boundary: if abi == .Val(callable_abi) { callable_abi.is_extern || callable_abi.is_c_abi || callable_abi.callback_transport != None } else { false }
+    local_callee: !apply_lambda_escape_override && abi == None && sema_call_names_local_lambda(check.scopes, callee)
     loop index in 0..<arg_count {
         reference_starts.push(check.context.name_references.len())
         slot: sema_call_bound_slot(binding, binding.sources[index], args[index])
@@ -1034,7 +1056,10 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             }
         }
         diagnostic_start: check.diagnostics.len()
-        lambda_escapes: if apply_lambda_escape_override { sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else { check.context.lambda_escapes }
+        // A writer lambda written at a local named function's call runs
+        // inside that call unless the parameter takes it.
+        local_writer: local_callee && !default_in_owner && !run_default && parameter.convention != AccessConvention.Move && sema_call_writer_lambda_argument(tables, check.tables_own, args[index].expr)
+        lambda_escapes: if apply_lambda_escape_override { sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else if local_writer { Val(false) } else { check.context.lambda_escapes }
         checked_argument: if {
             run_default -> {
             arg_exp_id: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
@@ -1048,7 +1073,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
                 if owner_checked.binder_keys.len() > 0 { binder_keys = owner_checked.binder_keys }
                 owner_checked.expr
             }
-            apply_lambda_escape_override -> {
+            apply_lambda_escape_override || local_writer -> {
                 arg_exp_id3: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
                 sema_check_expression_with_lambda_escapes(^type_delta, tables, args[index].expr, arg_exp_id3, program, environment, ^check, lambda_escapes)
             }
@@ -1075,6 +1100,21 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             }
             complete = false
             skip
+        }
+        // A writer lambda bound to a local and handed by its bare name is
+        // lent to this call (sema_expression_lambda_bound_forwarded_argument):
+        // a callee that may keep it is refused (E0233), and the call runs its
+        // changes, so its captures are checked as at a direct call.
+        if !default_in_owner && !run_default && sema_ownership_forwarded_writer(program.registration_graph.interner.names, tables, ^check, args[index].expr) == .Val(forwarded) {
+            runs_inside: if apply_lambda_escape_override { lambda_escapes == (Val(false)) } else { local_callee && parameter.convention != AccessConvention.Move }
+            forwarded_span: ast_over_expr_span(tables, check.tables_own, args[index].expr)
+            if !runs_inside {
+                check.diagnostics.push(sema_call_forwarded_writer_escapes(forwarded.changed, forwarded_span))
+                complete = false
+                skip
+            }
+            sema_ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr)
+            sema_ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr, forwarded.lambda, forwarded_span)
         }
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && sema_registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
             if !sema_ownership_check_managed_foreign_callback(^type_delta, tables, checked_value, program, environment, ^check) {

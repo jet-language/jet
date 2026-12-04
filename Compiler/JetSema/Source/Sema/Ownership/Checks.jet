@@ -3450,7 +3450,8 @@ sema_ownership_diag_take_mark_used: fn(place: String, origin: SemaOwnershipMoveO
     same_site: origin.span.start == span.start && origin.span.end == span.end
     label: if same_site { "`^^{place}` took `{place}` here on an earlier loop iteration" } else { "`^^{place}` took `{place}` here" }
     fix: if origin.take_copy { "Remove `^^` to pass {consumer} a copy and keep `{place}`, or assign `{place}` a new value before this use" } else { "Pass `{place}.copy()` to keep `{place}`, or assign `{place}` a new value before this use" }
-    diagnostic: sema_error("E0121", span, "`{place}` was taken by `^^{place}` in {consumer}, so it can't be used here", "A written `^^` hands the value to the call and ends the name, even for a type that copies", fix)
+    why: if origin.take_copy { "A written `^^` hands the value to the call and ends the name, even for a type that copies" } else { "A written `^^` hands the value to the call and ends the name" }
+    diagnostic: sema_error("E0121", span, "`{place}` was taken by `^^{place}` in {consumer}, so it can't be used here", why, fix)
     labeled: diagnostic_with_label(diagnostic, origin.label_span ?? mark_span, label)
     if !origin.take_copy { return labeled }
     diagnostic_with_edit_grade(labeled, TextEdit{span: mark_span, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
@@ -5828,6 +5829,31 @@ sema_ownership_check_closure_captures: fn(type_table: Interner, type_delta: [Int
             }
         }
     }
+}
+
+// A writer lambda handed by its bare name to a call: `lambda` is its binding
+// and `changed` the first captured name it changes.
+SemaOwnershipForwardedWriter: struct {
+    lambda: String,
+    changed: String,
+}
+
+// The writer lambda `expr` names, when it is bound to a local that only calls
+// and calls it is lent to reach (sema_ownership_bind_closure_captures).
+sema_ownership_forwarded_writer: fn(ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, expr: ExprNode) -> SemaOwnershipForwardedWriter? {
+    if !sema_ownership_expr_is_bare_ident(tables, check.tables_own, expr) { return None }
+    binding: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, expr, check.scopes) ?? return None
+    ^held: false
+    loop captured in check.state.closure_captures {
+        if captured.key == binding.key { held = true }
+    }
+    if !held { return None }
+    loop row in check.state.closure_writes {
+        if row.key == binding.key && row.names.len() > 0 {
+            return Val(SemaOwnershipForwardedWriter{lambda: binding.symbol.name, changed: row.names[0]})
+        }
+    }
+    None
 }
 
 sema_ownership_diag_stale_capture: fn(lambda: String, name: String, span: Span) -[]> Diagnostic {
@@ -8298,6 +8324,7 @@ sema_ownership_check_argument_captures: fn(type_delta: ^[InternerDelta], tables:
     ^checks: [SemaOwnershipNestedCheck]{}
     ^bound: SemaOwnershipBoundNames{}
     sema_ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, arg.expr, SemaOwnershipAccessWalk.ConstructCaptures, ^bound, true, scopes, ^events, ^checks)
+    sema_ownership_collect_forwarded_writer_events(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes, ^events)
     ^accepted: sema_ownership_check_nested_accesses(accesses, checks, known, ^diagnostics)
     loop event in events {
         // Every construction capture holds against a reserved `^` argument:
@@ -8317,6 +8344,26 @@ sema_ownership_check_argument_captures: fn(type_delta: ^[InternerDelta], tables:
         accepted = false
     }
     accepted
+}
+
+// A writer lambda handed by its bare name is lent to the call, which may run
+// it: each name it captures stays lent through the call, as an inline
+// lambda's does, written where it changes the name.
+priv sema_ownership_collect_forwarded_writer_events: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess]) {
+    if !sema_ownership_expr_is_bare_ident(tables, own, expr) { return }
+    binding: sema_ownership_binding_for_expr(ast_names, tables, own, ^state, expr, scopes) ?? return
+    ^row: -1
+    loop index in 0..<state.closure_writes.len() {
+        if state.closure_writes[index].key == binding.key { row = index }
+    }
+    if row < 0 { return }
+    loop captured in state.closure_captures {
+        if captured.key != binding.key { skip }
+        loop place in captured.places {
+            access: if state.closure_writes[row].names.contains(place.root) { AccessConvention.Write } else { AccessConvention.Read }
+            events.push(SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(place), capture_place: sema_ownership_place_snapshot(place), capture_ty: type_none(), capture_is_view: false, access: access, site: expr, through_call: true, moves_owner: false})
+        }
+    }
 }
 
 // An exact move of `place` by "a lambda that captures it". `ty` is the
