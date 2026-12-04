@@ -1,7 +1,8 @@
 // Runs the pinned jmespath.test compliance corpus (see provenance.json)
 // through core.data.jmespath, then the contract checks the corpus does not
 // reach: compile-time function and arity errors, zero-step slices, mixed
-// numbers, repeated names, resource limits and reuse after a failed search.
+// numbers, numbers with no finite value, error data paths, repeated names,
+// resource limits and reuse after a failed search.
 use {
     core.encoding.[Dyn]
     files: core.files
@@ -188,10 +189,14 @@ compile_kind: fn(expression: String) -> String {
     }
 }
 
+// A search's result, or its error kind, reason and, when it names one, the
+// JSON Pointer of the input value it failed on.
 search_text: fn(expression: String, data: Dyn) -> String {
     if jmespath.search(expression, data) == {
         .Ok(v) -> render(v)
-        .Err(e) -> "{kind_text(e.kind)}: {e.reason}"
+        .Err(e) -> {
+            if e.path == "" { "{kind_text(e.kind)}: {e.reason}" } else { "{kind_text(e.kind)} at `{e.path}`: {e.reason}" }
+        }
     }
 }
 
@@ -210,6 +215,20 @@ report_contract: fn() {
     print("search ``1` == `1.0``: {search_text("`1` == `1.0`", doc)}")
     print("search `max(`[1, 2.5, 2]`)`: {search_text("max(`[1, 2.5, 2]`)", doc)}")
     print("search `sum(`[1e308, 1e308]`)`: {search_text("sum(`[1e308, 1e308]`)", doc)}")
+    // A number no finite Float holds is refused wherever it is read as a
+    // number, never rounded to an infinity; one passed along unread comes
+    // back exactly.
+    print("compile ``1e400``: {compile_kind("`1e400`")}")
+    big: json.parse("{{\"big\":[1,1e400]}}") !! panic("big")
+    print("search `sum(big)`: {search_text("sum(big)", big)}")
+    print("search `big[1] > `1``: {search_text("big[1] > `1`", big)}")
+    print("search `to_number('1e400')`: {search_text("to_number('1e400')", doc)}")
+    print("search `big`: {search_text("big", big)}")
+    // Errors name the input value they failed on, as a JSON Pointer.
+    rows: json.parse("{{\"items\":[{{\"v\":-1}},{{\"v\":\"x\"}}],\"m\":{{\"a/b\":{{\"v\":\"y\"}}}},\"xs\":[3,\"a\"]}}") !! panic("rows")
+    print("search `items[*].abs(v)`: {search_text("items[*].abs(v)", rows)}")
+    print("search `m.*.abs(v)`: {search_text("m.*.abs(v)", rows)}")
+    print("search `sort(xs)`: {search_text("sort(xs)", rows)}")
     // A multiselect hash keeps a repeated key's last value; an input object
     // that repeats a name is refused.
     print("search `{{k: a, k: c, m: b}}`: {search_text("{{k: a, k: c, m: b}}", doc)}")

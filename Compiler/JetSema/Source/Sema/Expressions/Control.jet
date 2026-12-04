@@ -1728,7 +1728,12 @@ sema_expression_propagated: fn(type_table: Interner, type_delta: [InternerDelta]
 sema_expression_auto_propagate: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, value: ^^TExpr, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // Own only the checked tree, never the READ source AST. Carrier metadata
     // and conversion reads finish before its owner enters the replacement.
-    if !sema_expression_auto_propagates(type_delta, program.registration_graph.interner, value.ty, expected, check.context, environment.definition_module != "") {
+    // A call that carries a `!` written in source propagates even where a
+    // compiler-generated body splices that source (a derived decode reading
+    // a field default), so the mark never leaves its carrier unread.
+    id: ast_over_expr_id(tables, check.tables_own, expr)
+    written: id != AST_NODE_GENERATED && id == check.context.failure_mark_written
+    if !sema_expression_auto_propagates(type_delta, program.registration_graph.interner, value.ty, expected, check.context, environment.definition_module != "" || written) {
         return Val(value.move())
     }
     span: ast_over_expr_span(tables, check.tables_own, expr)

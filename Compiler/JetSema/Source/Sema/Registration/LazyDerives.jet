@@ -79,6 +79,7 @@ use {
         ast_expr_enum_lit,
         ast_expr_ident,
         ast_expr_kind,
+        ast_expr_try,
         ast_expr_span,
         ast_expr_str,
         ast_func,
@@ -864,6 +865,11 @@ priv SemaLazyDefaultSpec: enum {
     Ct{marker_index: Int, span: Span},
     NamedEnumLit{type_name: String, variant: Name, variant_span: Span?, args: [EnumLitArg], span: Span, id: Int},
     Raw{value: ExprNode},
+    // A default written `call()!`: `value` is the whole expression and `call`
+    // the call it marks. A derived decode evaluates `call` itself and files a
+    // failure as a field error, since its own failure rail carries only
+    // field errors.
+    Fallible{value: ExprNode, call: ExprNode},
 }
 
 priv SemaLazyFieldPlan: struct {
@@ -955,7 +961,18 @@ priv sema_lazy_named_default_spec: fn(type_table: Interner, type_delta: [Interne
             }
         }
     }
+    if ast_expr_kind(source_tables, value) == .Try {
+        marked: ast_expr_try(source_tables, value)
+        if !marked.is_option && marked.context == None && marked.conversion == .NoConversion && marked.id != AST_NODE_GENERATED && sema_lazy_is_call(source_tables, marked.value) {
+            return SemaLazyDefaultSpec.Fallible{value: ExprNode{id: value.id}, call: ExprNode{id: marked.value.id}}
+        }
+    }
     SemaLazyDefaultSpec.Raw{value: ExprNode{id: value.id}}
+}
+
+priv sema_lazy_is_call: fn(source_tables: ASTTables, value: ExprNode) -> Bool {
+    kind: ast_expr_kind(source_tables, value)
+    kind == .Call || kind == .MethodCall || kind == .OptMethodCall || kind == .CallValue
 }
 
 priv sema_lazy_default_spec: fn(type_table: Interner, type_delta: ^[InternerDelta], source_tables: ASTTables, field: Field) -> SemaLazyDefaultSpec? {
@@ -1104,8 +1121,16 @@ priv sema_lazy_build_default_expr: fn(ast_names: ^NameTable, tables: ^ASTTables,
             }
             Val(ast_add_expr_enum_lit(^tables, tn, Name{id: variant.id}, vs, ^^cloned_args, false, Span{start: span.start, end: span.end}, id))
         }
-        .Raw(value) -> Val(ExprNode{id: value.id})
+        .Raw(value) | .Fallible(value, _) -> Val(ExprNode{id: value.id})
     }
+}
+
+// The call a `call()!` default marks, which a derived decode evaluates on its
+// own; None for any other default.
+priv sema_lazy_default_call: fn(spec: SemaLazyDefaultSpec?) -> ExprNode? {
+    inner: spec ?? return None
+    if inner == .Fallible(_, call) { return Val(ExprNode{id: call.id}) }
+    None
 }
 
 priv sema_lazy_ct_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, value: CtValue, span: Span) -> ExprNode? {
@@ -1335,11 +1360,16 @@ priv sema_lazy_struct_decode_info: fn(type_table: Interner, type_delta: ^[Intern
         missing_var: "jet_serde_missing_required_{fname}"
         ^def_idx: -1
         ^has_def: false
+        ^call_idx: -1
         if !is_computed && !is_wire {
             if sema_lazy_build_default_expr(^ast_names, ^tables, field, fp.default_spec) == .Val(def_node) {
                 def_idx = handles.len()
                 handles.push(def_node)
                 has_def = true
+            }
+            if sema_lazy_default_call(fp.default_spec) == .Val(call_node) {
+                call_idx = handles.len()
+                handles.push(call_node)
             }
         }
         ^zero_idx: -1
@@ -1435,6 +1465,9 @@ priv sema_lazy_struct_decode_info: fn(type_table: Interner, type_delta: ^[Intern
                 NamedCtValue{name: "missing_reason", value: CtValue.Str{value: "Jet.MissingRequiredField: missing required field `{fp.key}`"}},
                 NamedCtValue{name: "has_default", value: CtValue.Bool{value: has_def}},
                 NamedCtValue{name: "default_expr", value: CtValue.Int{value: def_idx}},
+                NamedCtValue{name: "default_fails", value: CtValue.Bool{value: call_idx >= 0}},
+                NamedCtValue{name: "default_call", value: CtValue.Int{value: call_idx}},
+                NamedCtValue{name: "default_reason", value: CtValue.Str{value: "Jet.FieldDefaultFailed: the default of field `{fp.key}` failed"}},
                 NamedCtValue{name: "zero_expr", value: CtValue.Int{value: zero_idx}},
             },
         })
