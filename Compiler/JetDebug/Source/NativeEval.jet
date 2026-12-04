@@ -492,11 +492,11 @@ native_eval_give_code: fn(data: Int) -> [U8] {
 }
 
 // The read of a Shared or Cell value, `read(shared, env, invoke, out)` as
-// jet_rt_native_shared_read takes it: with every other thread stopped
-// nothing writes the value, so it calls `invoke(env, payload, out)` on the
-// value's payload (the cell's word at 64) without taking the value's lock
-// or a pin of the cell: mov rax,rdx; mov rdx,rcx; mov r8,[rdi+64];
-// mov rdi,rsi; mov rsi,r8; jmp rax.
+// jet_rt_native_shared_read and jet_rt_native_cell_read take it: with every
+// other thread stopped nothing writes the value, so it calls
+// `invoke(env, payload, out)` on the value's payload (the cell's word at 64)
+// without taking the value's permit or an owner of the cell:
+// mov rax,rdx; mov rdx,rcx; mov r8,[rdi+64]; mov rdi,rsi; mov rsi,r8; jmp rax.
 native_eval_read_code: fn() -> [U8] {
     ^stub: [U8]{}
     native_place_emit(^stub, [Int]{0x48, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x4c, 0x8b, 0x47, 0x40, 0x48, 0x89, 0xf7, 0x4c, 0x89, 0xc6, 0xff, 0xe0})
@@ -504,7 +504,8 @@ native_eval_read_code: fn() -> [U8] {
 }
 
 // The drop of a Shared or Cell value, `drop(shared)` as
-// jet_rt_native_shared_drop takes it: a value with another owner (the
+// jet_rt_native_shared_drop and jet_rt_native_cell_drop take it: a value
+// with another owner (the
 // count of logical owners, the cell's low 32 bits, past 1) loses one
 // without the cell's mutex, which a stopped thread may hold; the last
 // owner's drop would retire the value, so it stops at the trap
@@ -519,11 +520,12 @@ native_eval_drop_code: fn() -> [U8] {
 
 NATIVE_EVAL_DROP_HELD: 18
 
-// A read guard of a Shared value, `guard_read(shared) -> guard` as
-// jet_rt_native_shared_guard_read takes it: with every other thread
-// stopped nothing writes the value, so the guard is the cell itself, held
-// (its low bit clear), without the value's lock or another owner of the
-// cell. An error's context frame, `frame(error, …) -> error` as
+// A read guard of a Shared or Cell value, `guard_read(shared) -> guard` as
+// jet_rt_native_shared_guard_read and jet_rt_native_cell_guard_read take it:
+// with every other thread stopped nothing writes the value, so the guard is
+// the cell itself, held (its low bit clear) and untagged, without the
+// value's permit or another owner of the cell. An error's context frame,
+// `frame(error, …) -> error` as
 // jet_err_with_context_frame adds it, is the error as it was, with no
 // journey of the thread's to add the frame to: mov rax,rdi; ret.
 native_eval_guard_code: fn() -> [U8] {
@@ -602,6 +604,9 @@ NATIVE_EVAL_STAND_INS: [String]{
     "jet_rt_native_shared_read",
     "jet_rt_native_shared_drop",
     "jet_rt_native_shared_guard_read",
+    "jet_rt_native_cell_read",
+    "jet_rt_native_cell_drop",
+    "jet_rt_native_cell_guard_read",
     "jet_rt_native_shared_read_guard_drop",
     "jet_rt_native_shared_guard_drop",
     "jet_rt_session_turn",
@@ -629,6 +634,9 @@ NATIVE_EVAL_STAND_INS_CHECKED: #run native_eval_exports_checked("NATIVE_EVAL_STA
 
 // The room's code each of NATIVE_EVAL_STAND_INS jumps to.
 NATIVE_EVAL_STAND_IN_CODE: [Int]{
+    NATIVE_EVAL_ROOM_READ,
+    NATIVE_EVAL_ROOM_DROP,
+    NATIVE_EVAL_ROOM_GUARD,
     NATIVE_EVAL_ROOM_READ,
     NATIVE_EVAL_ROOM_DROP,
     NATIVE_EVAL_ROOM_GUARD,
@@ -668,6 +676,9 @@ NATIVE_EVAL_LOCKING: [String]{
     "jet_rt_native_shared_try_replace",
     "jet_rt_native_shared_guard_edit",
     "jet_rt_native_shared_guard_within",
+    "jet_rt_native_cell_edit",
+    "jet_rt_native_cell_guard_edit",
+    "jet_rt_native_cell_try_guard",
     "jet_rt_native_shared_guard_wait",
     "jet_rt_native_shared_edit_guard_drop",
     "jet_rt_shared_guard_wait_once",

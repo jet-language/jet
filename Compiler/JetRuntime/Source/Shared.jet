@@ -1,23 +1,23 @@
 // Native Shared<NativeValue>. The policy:
 // concurrent readers, exclusive writer, waiting writers precede new readers.
 // Recursive acquisition has no special exception: it blocks.
-// Cell112: packed refs0 (low32 logical owners, high32 physical pins), mutex8,
+// Cell104: packed refs0 (low32 logical owners, high32 physical pins), mutex8,
 // condition sequence16, readers24, writer32, writers-waiting40, revision48,
 // owned descriptor56, payload64, lifetime physical borrows72 (even suspended),
 // monomorphized payload drop function80, weak refs88, replay id96
-// (RecordReplay.jet), mode104. The collective weak is
+// (RecordReplay.jet). The collective weak is
 // retained until both halves of refs0 reach zero; pins alone never upgrade.
 // writer is 0 while no edit permit is held, else the holding task's control,
 // retained until the release (WaitCycle.jet wait_cycle_writer), or 1 for a
-// holder outside any task. A guard never leaves its task (it is thread
-// confined), so the word names the permit's holder for a deadlock walk.
-// mode is 1 for a confined cell (a `Cell<T>`, jet_rt_native_cell_new): sema
-// proves only the task that made it ever reaches it, so its words are always
-// updated with plain stores, a free permit is one plain word test, and its
-// writer word names the holding task unretained (a permit cannot outlive the
-// task that holds it). A held permit (a recursive acquire) takes the
-// ordinary wait, whose wait-cycle check stops the task with the same deadlock
-// report a recursive Shared acquire gets.
+// holder outside any task or of a confined cell (shared_writer). A guard
+// never leaves its task (it is thread confined), so the word names the
+// permit's holder for a deadlock walk.
+// A local `Cell<T>` is the same cell, confined: sema proves only the task
+// that made it ever reaches it, and the IR knows a Cell handle by its type,
+// so it calls the jet_rt_native_cell_* entries (below the Shared guards),
+// which never read a mode: they update the words with plain loads and
+// stores, never take the mutex, log no replay event, keep no revision (its
+// readers, capture and try_replace, are Shared's) and never deliver a stop.
 // `sole`: the caller is inside an elided section (sync_sole_enter on the
 // cell's mutex, or sync_sole_try), or the cell is confined, where the count
 // is updated with a plain store; else it is a compare-and-swap.
@@ -47,7 +47,6 @@ priv shared_count_retain: fn(cell: I64, pin: Bool, sole: Bool) -> Bool {
 // section of its own (sync_sole_try), so the count is a plain store there
 // too, and a thread that ends elision waits for the section to close.
 priv shared_count_retain_unlocked: fn(cell: I64, pin: Bool) -> Bool {
-    if shared_confined(cell) { return shared_count_retain(cell, pin, true) }
     if sync_sole_try() {
         retained: shared_count_retain(cell, pin, true)
         sync_sole_leave()
@@ -62,47 +61,31 @@ shared_retain: fn(shared: I64) {
     }
 }
 
-// A confined cell (mode104).
-#Inline(Always) shared_confined: fn(cell: I64) -> Bool { sync_load(wrapping(cell + I64{104})) != I64{0} }
-
-// Opens the section that updates `cell`'s count words: true when they take
-// plain stores. A confined cell opens none (only its own task reaches it);
-// any other enters its mutex (sync_sole_enter). Close with shared_exit.
-#Inline(Always) shared_enter: fn(cell: I64) -> Bool {
-    if shared_confined(cell) { return true }
-    sync_sole_enter(wrapping(cell + I64{8}))
-}
-
-#Inline(Always) shared_exit: fn(cell: I64, sole: Bool) {
-    if shared_confined(cell) { return }
-    sync_sole_exit(wrapping(cell + I64{8}), sole)
-}
-
 // The writer word an edit permit taken now stores: the holding task's
-// control, retained unless the cell is confined (wait_cycle_writer).
-shared_writer_take: fn(cell: I64) -> I64 {
-    if !shared_confined(cell) { return wait_cycle_writer() }
-    control: scheduler_control_current()
-    if (control == I64{0}) { I64{1} } else { control }
+// control, retained until the release (wait_cycle_writer), or 1 for a
+// confined cell, whose release never drops one: no other task can wait on
+// it, so a deadlock walk never needs its holder.
+#Inline(Always) shared_writer: fn(confined: Bool) -> I64 {
+    if confined { I64{1} } else { wait_cycle_writer() }
 }
 
 // Reserve a physical borrow while a logical owner is still live. Mutex
 // serialization with retirement closes the last-owner/acquire race. While
 // one thread runs Jet code the mutex is elided (shared_acquire_wait) and the
-// counts are updated with plain stores, as they are for a confined cell.
+// counts are updated with plain stores.
 shared_borrow_pin: fn(cell: I64) -> Bool {
-    sole: shared_enter(cell)
+    sole: sync_sole_enter(wrapping(cell + I64{8}))
     retained: shared_count_retain(cell, true, sole)
     if retained { ^_: sync_sole_add(wrapping(cell + I64{72}), I64{1}, sole) }
-    shared_exit(cell, sole)
+    sync_sole_exit(wrapping(cell + I64{8}), sole)
     retained
 }
 
 shared_borrow_unpin: fn(cell: I64) {
-    sole: shared_enter(cell)
+    sole: sync_sole_enter(wrapping(cell + I64{8}))
     ^_: sync_sole_add(wrapping(cell + I64{72}), I64{-1}, sole)
-    shared_exit(cell, sole)
-    shared_count_release(cell, true)
+    sync_sole_exit(wrapping(cell + I64{8}), sole)
+    shared_count_release(cell, true, false)
 }
 
 // A contended acquire spins briefly before it blocks. Most holds (a queue
@@ -131,13 +114,13 @@ shared_spin: fn(mutex: I64, round: I64) -> Bool {
 }
 
 shared_acquire: fn(shared: I64, editable: Bool) {
-    ^_: shared_acquire_until(shared, editable, I64{-1}, false)
+    ^_: shared_acquire_until(shared, editable, I64{-1}, false, false)
 }
 
 // shared_acquire for a callback door or a guard, whose caller gives up on
 // false: the wait closed a wait cycle, which stopped the task (WaitCycle.jet).
 shared_acquire_checked: fn(shared: I64, editable: Bool) -> Bool {
-    shared_acquire_until(shared, editable, I64{-1}, true)
+    shared_acquire_until(shared, editable, I64{-1}, true, false)
 }
 
 // Takes the permit unless `deadline_ns` (sync_now_ns; -1: none) passes
@@ -151,10 +134,9 @@ shared_acquire_checked: fn(shared: I64, editable: Bool) -> Bool {
 // Under `jet run --record` the permit taken or given up is a sync event,
 // logged under the value's mutex; under `jet debug --replay` the acquire
 // waits for its recorded turn and a recorded give-up gives up at once
-// (RecordReplay.jet). A confined cell's free permit is taken at once with
-// no event: only its own task orders its permits.
-shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool) -> Bool {
-    if shared_confined(shared) && shared_sole_take(shared, editable) { return true }
+// (RecordReplay.jet). `confined`: a confined cell's held permit
+// (cell_permit_acquire), whose edit permit stores shared_writer's 1.
+shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, confined: Bool) -> Bool {
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     object: sync_load(wrapping(shared + I64{96}))
     ticket: replay_take(family, object)
@@ -162,21 +144,20 @@ shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked:
         replay_give(ticket)
         return false
     }
-    taken: shared_acquire_wait(shared, editable, deadline_ns, checked, object)
+    taken: shared_acquire_wait(shared, editable, deadline_ns, checked, object, confined)
     replay_give(ticket)
     taken
 }
 
-// Takes a free permit for the one thread running Jet code or for a confined
-// cell's own task (the caller holds the elided mutex, or the cell is
-// confined, so every word is updated with a plain store): an edit permit
-// needs no writer and no reader, a read permit no writer and no waiting
-// writer. false: the permit is held.
-shared_sole_take: fn(shared: I64, editable: Bool) -> Bool {
+// Takes a free permit for the one thread running Jet code (the caller holds
+// the elided mutex, so every word is updated with a plain store): an edit
+// permit needs no writer and no reader, a read permit no writer and no
+// waiting writer. false: the permit is held.
+shared_sole_take: fn(shared: I64, editable: Bool, confined: Bool) -> Bool {
     if (sync_load(wrapping(shared + I64{32})) != I64{0}) { return false }
     if editable {
         if (sync_load(wrapping(shared + I64{24})) != I64{0}) { return false }
-        sync_store(wrapping(shared + I64{32}), shared_writer_take(shared))
+        sync_store(wrapping(shared + I64{32}), shared_writer(confined))
         return true
     }
     if (sync_load(wrapping(shared + I64{40})) != I64{0}) { return false }
@@ -184,7 +165,7 @@ shared_sole_take: fn(shared: I64, editable: Bool) -> Bool {
     true
 }
 
-shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, object: I64) -> Bool {
+shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, object: I64, confined: Bool) -> Bool {
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     mutex: wrapping(shared + I64{8})
     // Single-thread fast path: while one thread runs Jet code (Sync.jet
@@ -192,7 +173,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
     // a free permit is taken at once with no locked instruction; a held one
     // (a recursive acquire) falls through to the locked wait below.
     if sync_sole_enter(mutex) {
-        if shared_sole_take(shared, editable) {
+        if shared_sole_take(shared, editable, confined) {
             replay_log(family, object)
             sync_sole_exit(mutex, true)
             return true
@@ -211,7 +192,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
             if {
                 editable -> {
                     ^_: sync_add(wrapping(shared + I64{40}), I64{-1})
-                    sync_store(wrapping(shared + I64{32}), shared_writer_take(shared))
+                    sync_store(wrapping(shared + I64{32}), shared_writer(confined))
                 }
                 else -> { ^_: sync_add(wrapping(shared + I64{24}), I64{1}) }
             }
@@ -274,14 +255,6 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
 }
 
 shared_release: fn(shared: I64, editable: Bool) {
-    // A confined cell's permit is plain stores: no other task waits on it.
-    if shared_confined(shared) {
-        if {
-            editable -> sync_store(wrapping(shared + I64{32}), I64{0})
-            else -> { ^_: sync_sole_add(wrapping(shared + I64{24}), I64{-1}, true) }
-        }
-        return
-    }
     // Elided while one thread runs Jet code, as in shared_acquire_wait: the
     // permit and the broadcast are then plain stores, and fibers parked on
     // the condition are woken once the section has closed.
@@ -310,17 +283,8 @@ shared_revision_stop: fn() {
 }
 
 #Export(c) jet_rt_native_shared_new: fn(slot: I64, meta: I64, drop_code: I64) -> I64 {
-    shared_cell_new(slot, meta, drop_code, I64{0})
-}
-
-// `Cell.new(value)`: a confined cell (mode104).
-#Export(c) jet_rt_native_cell_new: fn(slot: I64, meta: I64, drop_code: I64) -> I64 {
-    shared_cell_new(slot, meta, drop_code, I64{1})
-}
-
-shared_cell_new: fn(slot: I64, meta: I64, drop_code: I64, mode: I64) -> I64 {
-    shared: jet_rt_alloc(I64{112}, I64{8})
-    thread_zero(shared, I64{112})
+    shared: jet_rt_alloc(I64{104}, I64{8})
+    thread_zero(shared, I64{104})
     owned_meta: coll_meta_copy(meta)
     payload: coll_slot_new(owned_meta)
     coll_copy(slot, payload, coll_payload(owned_meta))
@@ -330,7 +294,6 @@ shared_cell_new: fn(slot: I64, meta: I64, drop_code: I64, mode: I64) -> I64 {
     sync_store(wrapping(shared + I64{80}), drop_code)
     sync_store(wrapping(shared + I64{88}), I64{1})
     sync_store(wrapping(shared + I64{96}), replay_object_new())
-    sync_store(wrapping(shared + I64{104}), mode)
     shared
 }
 
@@ -407,16 +370,24 @@ shared_cell_new: fn(slot: I64, meta: I64, drop_code: I64, mode: I64) -> I64 {
 // Cell allocations are 8-aligned. Condition wait writes cell|1 into the
 // caller's token slot when reacquisition fails; its owner remains until drop.
 // An unheld guard's access must stop, while drop must not release another permit.
+// A confined cell's root guard is tagged SHARED_GUARD_CONFINED (bit 2).
 // A projected guard (`guard.map`/`guard.split`) is a 24-byte heap token tagged
 // bit1: the guard it projects at 0 (a root or another token), the byte offset
 // it adds to that guard's payload at 8, and its holders at 16 (the token both
 // halves of a split project has two). The last holder's drop releases the
 // guard it projects.
-shared_guard_cell: fn(guard: I64) -> I64 { guard & I64{-2} }
+shared_guard_cell: fn(guard: I64) -> I64 { guard & I64{-8} }
 
 shared_guard_held: fn(guard: I64) -> Bool { guard != I64{0} && (guard & I64{1}) == I64{0} }
 
 shared_guard_projected: fn(guard: I64) -> Bool { (guard & I64{2}) != I64{0} }
+
+// The tag of a Cell guard's root word (jet_rt_native_cell_guard_read): the
+// one SharedGuard drop and a condition wait tell a confined cell's permit
+// from the guard word itself, without reading the cell.
+SHARED_GUARD_CONFINED: I64{4}
+
+#Inline(Always) shared_guard_confined: fn(guard: I64) -> Bool { (guard & SHARED_GUARD_CONFINED) != I64{0} }
 
 shared_guard_token: fn(guard: I64) -> I64 { guard & I64{-4} }
 
@@ -429,12 +400,13 @@ shared_guard_root: fn(guard: I64) -> I64 {
 
 // Gives up one holder of a projected guard; a token whose last holder this
 // was is freed and its own guard given up in turn. The root guard left to
-// release, or 0 when a holder remains.
-shared_guard_unproject: fn(guard: I64) -> I64 {
+// release, or 0 when a holder remains. `sole`: a Cell guard's tokens, whose
+// holders take plain updates (a guard never leaves its task).
+shared_guard_unproject: fn(guard: I64, sole: Bool) -> I64 {
     ^current: guard
     loop shared_guard_projected(current) {
         token: shared_guard_token(current)
-        if (sync_add(wrapping(token + I64{16}), I64{-1}) != I64{1}) { return I64{0} }
+        if (sync_sole_add(wrapping(token + I64{16}), I64{-1}, sole) != I64{1}) { return I64{0} }
         current = sync_load(token)
         jet_rt_free(token, I64{24}, I64{8})
     }
@@ -509,7 +481,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 #Export(c) jet_rt_native_shared_guard_within: fn(shared: I64, editable: I64, wait_ns: I64, out: I64) -> Bool {
     deadline: sync_deadline(if (wait_ns < I64{0}) { I64{0} } else { wait_ns })
     shared_retain(shared)
-    if !shared_acquire_until(shared, editable != I64{0}, deadline, false) {
+    if !shared_acquire_until(shared, editable != I64{0}, deadline, false, false) {
         jet_rt_native_shared_drop(shared)
         return false
     }
@@ -546,7 +518,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 }
 
 #Export(c) jet_rt_native_shared_read_guard_drop: fn(guard: I64) {
-    root: shared_guard_unproject(guard)
+    root: shared_guard_unproject(guard, false)
     if root == (I64{0}) {
         return
     }
@@ -556,7 +528,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 }
 
 #Export(c) jet_rt_native_shared_edit_guard_drop: fn(guard: I64) {
-    root: shared_guard_unproject(guard)
+    root: shared_guard_unproject(guard, false)
     if root == (I64{0}) {
         return
     }
@@ -579,9 +551,14 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 
 // A SharedGuard value's drop, whichever permit it holds. A held edit permit
 // is the cell's only holder, so the writer word set at its acquisition names
-// it; a read permit leaves that word 0 until it is released.
+// it; a read permit leaves that word 0 until it is released. A Cell guard's
+// root is tagged (SHARED_GUARD_CONFINED) and takes cell_guard_drop.
 #Export(c) jet_rt_native_shared_guard_drop: fn(guard: I64) {
     root: shared_guard_root(guard)
+    if shared_guard_confined(root) {
+        cell_guard_drop(guard)
+        return
+    }
     editing: shared_guard_held(root) && sync_load(wrapping(shared_guard_cell(root) + I64{32})) != (I64{0})
     if {
         editing -> jet_rt_native_shared_edit_guard_drop(guard)
@@ -594,18 +571,148 @@ shared_guard_payload: fn(guard: I64) -> I64 {
     shared
 }
 
+// ---------------------------------------------------------------------------
+// The local `Cell<T>`: a confined cell (made by jet_rt_native_shared_new)
+// whose handles, accesses and guards the IR routes here by the Cell type alone.
+// Only the task that made it ever reaches it, so each word takes a plain
+// load and store, the mutex is never taken and no task ever waits on it to
+// be woken. A held permit (a recursive acquire of its own task) waits as a
+// Shared acquire does (shared_acquire_until): no other task can release it,
+// and the wait-cycle walk follows no holder that is the waiter itself
+// (WaitCycle.jet wait_cycle_follow), so the task blocks, as a recursive
+// Shared acquire blocks.
+
+// A new logical owner, as shared_retain; a dead cell or a full count takes
+// shared_retain's report.
+#Inline(Always) cell_owner_retain: fn(cell: I64) {
+    refs: sync_load(cell)
+    count: refs & I64{4294967295}
+    if (count == I64{0} || count == I64{2147483647}) {
+        shared_retain(cell)
+        return
+    }
+    sync_store(cell, refs + I64{1})
+}
+
+// Gives up a logical owner; the last one retires the cell
+// (shared_count_release, confined).
+#Inline(Always) cell_owner_release: fn(cell: I64) {
+    refs: sync_load(cell)
+    if ((refs & I64{4294967295}) > I64{1}) {
+        sync_store(cell, refs - I64{1})
+        return
+    }
+    shared_count_release(cell, false, true)
+}
+
+// Takes a free permit: an edit permit needs no writer and no reader, a read
+// permit no writer. No writer can be waiting: the only task that could wait
+// is this one. false: the permit is held.
+#Inline(Always) cell_permit_take: fn(cell: I64, editable: Bool) -> Bool {
+    if (sync_load(wrapping(cell + I64{32})) != I64{0}) { return false }
+    if editable {
+        if (sync_load(wrapping(cell + I64{24})) != I64{0}) { return false }
+        sync_store(wrapping(cell + I64{32}), I64{1})
+        return true
+    }
+    sync_store(wrapping(cell + I64{24}), wrapping(sync_load(wrapping(cell + I64{24})) + I64{1}))
+    true
+}
+
+// cell_permit_take, or the Shared wait for a held permit; false: the wait
+// closed a wait cycle, which stopped the task.
+#Inline(Always) cell_permit_acquire: fn(cell: I64, editable: Bool) -> Bool {
+    cell_permit_take(cell, editable) || shared_acquire_until(cell, editable, I64{-1}, true, true)
+}
+
+// Gives a permit back; no task waits on the cell, so none is woken.
+#Inline(Always) cell_permit_give: fn(cell: I64, editable: Bool) {
+    if editable {
+        sync_store(wrapping(cell + I64{32}), I64{0})
+        return
+    }
+    sync_store(wrapping(cell + I64{24}), wrapping(sync_load(wrapping(cell + I64{24})) - I64{1}))
+}
+
+// `cell.read`/`cell.edit` (the SharedAccess.jet desugar of a Cell's field
+// read and write): the callback over the payload under the permit, with an
+// owner held across it, as jet_rt_native_shared_read pins the cell.
+#Inline(Always) cell_access: fn(cell: I64, editable: Bool, env: I64, invoke: I64, out: I64) {
+    cell_owner_retain(cell)
+    if !cell_permit_acquire(cell, editable) {
+        cell_owner_release(cell)
+        return
+    }
+    ^_: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), out)
+    cell_permit_give(cell, editable)
+    cell_owner_release(cell)
+}
+
+#Export(c) jet_rt_native_cell_read: fn(cell: I64, env: I64, invoke: I64, out: I64) {
+    cell_access(cell, false, env, invoke, out)
+}
+
+#Export(c) jet_rt_native_cell_edit: fn(cell: I64, env: I64, invoke: I64, out: I64) {
+    cell_access(cell, true, env, invoke, out)
+}
+
+// `cell.guard_read()`/`cell.guard_edit()`: a SharedGuard root tagged
+// SHARED_GUARD_CONFINED, unheld (bit 0) when the wait stopped the task.
+#Inline(Always) cell_guard: fn(cell: I64, editable: Bool) -> I64 {
+    cell_owner_retain(cell)
+    guard: cell | SHARED_GUARD_CONFINED
+    if cell_permit_acquire(cell, editable) { guard } else { guard | I64{1} }
+}
+
+#Export(c) jet_rt_native_cell_guard_read: fn(cell: I64) -> I64 { cell_guard(cell, false) }
+
+#Export(c) jet_rt_native_cell_guard_edit: fn(cell: I64) -> I64 { cell_guard(cell, true) }
+
+// `cell.try_guard_read()`/`try_guard_edit()`: writes the guard to `out` and
+// answers true when the permit (edit when `editable` is nonzero) is free;
+// false leaves `out` alone.
+#Export(c) jet_rt_native_cell_try_guard: fn(cell: I64, editable: I64, out: I64) -> Bool {
+    if !cell_permit_take(cell, editable != I64{0}) { return false }
+    cell_owner_retain(cell)
+    sync_store(out, cell | SHARED_GUARD_CONFINED)
+    true
+}
+
+// A Cell guard's drop (jet_rt_native_shared_guard_drop): its root's permit,
+// if held (an edit permit is the only one that sets the writer word), then
+// its owner.
+cell_guard_drop: fn(guard: I64) {
+    root: shared_guard_unproject(guard, true)
+    if root == (I64{0}) {
+        return
+    }
+    cell: shared_guard_cell(root)
+    if shared_guard_held(root) { cell_permit_give(cell, sync_load(wrapping(cell + I64{32})) != I64{0}) }
+    cell_owner_release(cell)
+}
+
+#Export(c) jet_rt_native_cell_clone: fn(cell: I64) -> I64 {
+    cell_owner_retain(cell)
+    cell
+}
+
+#Export(c) jet_rt_native_cell_drop: fn(cell: I64) {
+    if cell != (I64{0}) { cell_owner_release(cell) }
+}
+
 // A cell retires when it has no logical owners AND no
 // lifetime physical borrowers. A passive pin retains only the cell allocation.
 // While one thread runs Jet code the mutex is elided and the counts are
-// updated with plain stores, as in shared_borrow_pin.
-shared_count_release: fn(shared: I64, pin: Bool) {
-    sole: shared_enter(shared)
+// updated with plain stores, as in shared_borrow_pin; a confined cell's
+// (cell_owner_release) always are, with no mutex.
+shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
+    sole: confined || sync_sole_enter(wrapping(shared + I64{8}))
     ^refs: sync_load(shared)
     ^next: refs
     loop {
         count: if pin { refs >> I64{32} } else { refs & I64{4294967295} }
         if count == (I64{0}) {
-            shared_exit(shared, sole)
+            if !confined { sync_sole_exit(wrapping(shared + I64{8}), sole) }
             shared_guard_invalid()
             return
         }
@@ -632,7 +739,7 @@ shared_count_release: fn(shared: I64, pin: Bool) {
     // releasing pin wins the whole-word-zero transition meanwhile.
     temporary_weak: meta != I64{0} || next == I64{0}
     if temporary_weak { ^_: sync_sole_add(wrapping(shared + I64{88}), I64{1}, sole) }
-    shared_exit(shared, sole)
+    if !confined { sync_sole_exit(wrapping(shared + I64{8}), sole) }
     if meta != (I64{0}) {
         if drop_code != (I64{0}) { ^_: coll_call1(drop_code, payload) }
         jet_rt_free(payload, coll_size(meta), I64{8})
@@ -643,14 +750,14 @@ shared_count_release: fn(shared: I64, pin: Bool) {
 }
 
 #Export(c) jet_rt_native_shared_drop: fn(shared: I64) {
-    if shared != (I64{0}) { shared_count_release(shared, false) }
+    if shared != (I64{0}) { shared_count_release(shared, false, false) }
 }
 
 shared_weak_release: fn(weak: I64) {
     // sync_add is Linux's lock xadd; its full fence releases prior destruction
     // and acquires preceding weak retirements before the last cell free.
     if (sync_add(wrapping(weak + I64{88}), I64{-1}) == I64{1}) {
-        jet_rt_free(weak, I64{112}, I64{8})
+        jet_rt_free(weak, I64{104}, I64{8})
     }
 }
 
@@ -745,7 +852,7 @@ shared_registry_publish: fn(expected: I64, candidate: I64) -> Bool {
 }
 
 #Export(c) jet_rt_shared_pin_drop: fn(pin: I64) {
-    if pin != (I64{0}) { shared_count_release(pin, true) }
+    if pin != (I64{0}) { shared_count_release(pin, true, false) }
 }
 
 shared_alias_next: fn() -> I64 {
@@ -906,7 +1013,7 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
         if available {
             if editable {
                 ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
-                sync_store(wrapping(cell + I64{32}), shared_writer_take(cell))
+                sync_store(wrapping(cell + I64{32}), wait_cycle_writer())
             } else { ^_: sync_add(wrapping(cell + I64{24}), I64{1}) }
             // Native payloads are already canonical; refreshing means read the live slot after reacquisition.
             sentry_sync()

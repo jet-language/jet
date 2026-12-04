@@ -1,12 +1,14 @@
 // The IR builder's Shared<T> (Transaction.jet): an owned runtime cell handle
 // over the value's native slot; a guard is an owned runtime permit whose
 // payload is the cell's slot itself. The local `Cell<T>` is the same native
-// cell in its confined mode, with the same access and guards. Element
-// descriptors and helpers are BuildRuntimeMeta.jet's.
+// cell, confined: its handle, accesses and guards call the runtime's
+// jet_rt_native_cell_* entries (JetRuntime Shared.jet), chosen here by its
+// type, which take no lock. Element descriptors and helpers are
+// BuildRuntimeMeta.jet's.
 use jet_foundation.[Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField, TYPE_ID_I64]
 
-// `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell
-// made confined, JetRuntime Shared.jet jet_rt_native_cell_new): the cell
+// `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
+// which only the Cell entries reach): the cell
 // takes over an owned copy of the value from its native slot, with the
 // element descriptor and the destructor its last release runs: the
 // descriptor's drop role, or lazy.retire when the value closes (a Close of
@@ -49,20 +51,27 @@ ir_shared_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int], shar
     if type_is_none(cell_inner) && ir_type_carries_sender(^m, p, inner, 0) {
         _: ir_runtime(^m, ^b, "jet_rt_native_sender_escape", [Int]{}, -1)
     }
-    ir_runtime(^m, ^b, if type_is_none(cell_inner) { "jet_rt_native_shared_new" } else { "jet_rt_native_cell_new" }, [Int]{slot, meta, drop}, row)
+    ir_runtime(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
 }
 
 // `shared.guard_read()` / `shared.guard_edit()`: the runtime takes the lock
 // and hands back the permit; the guard's checked read/edit provenance must
-// match the method.
-ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, span: Span) -> Int {
+// match the method. `confined`: a local Cell's, whose permit is the Cell
+// entry's (jet_rt_native_cell_guard_read).
+ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, span: Span) -> Int {
     if ir_shared_guard_editable(m, p, ty) != Val((editable)) {
         return ir_fail_slot(^b, span, "Shared guard acquisition without its checked read/edit provenance")
     }
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     shared: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || shared < 0 { return -1 }
-    guard: ir_runtime(^m, ^b, if editable { "jet_rt_native_shared_guard_edit" } else { "jet_rt_native_shared_guard_read" }, [Int]{shared}, row)
+    name: if {
+        confined && editable -> "jet_rt_native_cell_guard_edit"
+        confined -> "jet_rt_native_cell_guard_read"
+        editable -> "jet_rt_native_shared_guard_edit"
+        else -> "jet_rt_native_shared_guard_read"
+    }
+    guard: ir_runtime(^m, ^b, name, [Int]{shared}, row)
     ir_release(m, ^b, shared)
     guard
 }
@@ -70,8 +79,9 @@ ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
 // `shared.try_guard_read()` / `try_guard_edit()` and `guard_read_within(limit)`
 // / `guard_edit_within(limit)`: the guard when the runtime takes the permit
 // within `limit` (no argument: only if it is free now), else None. The
-// guard's checked read/edit provenance must match the method.
-ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, args: [Int], span: Span) -> Int {
+// guard's checked read/edit provenance must match the method. `confined`: a
+// local Cell's try_guard (jet_rt_native_cell_try_guard), which has no limit.
+ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, args: [Int], span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     guard_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner) { inner } else {
         return ir_fail_slot(^b, span, "Shared guard attempt producing {ir_type_name(m, p, ty)}")
@@ -92,11 +102,15 @@ ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
         wait = ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
         ir_release(m, ^b, ns)
         ir_release(m, ^b, limit)
-    } else { wait = ir_word_const(^m, ^b, 0) }
+    }
+    if args.len() != 1 && !confined { wait = ir_word_const(^m, ^b, 0) }
     out: ir_out_slot(p, ^m, ^b, 1)
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
-    taken: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_within", [Int]{shared, mode, wait, out}, bool_row)
+    taken: if {
+        confined -> ir_runtime(^m, ^b, "jet_rt_native_cell_try_guard", [Int]{shared, mode, out}, bool_row)
+        else -> ir_runtime(^m, ^b, "jet_rt_native_shared_guard_within", [Int]{shared, mode, wait, out}, bool_row)
+    }
     result: ir_temp(m, ^b, row)
     ir_option_none(m, ^b, result)
     ir_open_if(^b.f, taken, b.line)

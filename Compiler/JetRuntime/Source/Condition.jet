@@ -94,7 +94,8 @@ condition_interrupted: fn() -> Bool {
     (scheduler_task_canceled() && !scheduler_shielded()) || (jet_ctx_deadline_present() && jet_deadline_remaining_ms() <= I64{0})
 }
 
-condition_reacquire: fn(cell: I64) -> Bool {
+// `confined`: a Cell guard's cell, whose edit permit stores shared_writer's 1.
+condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
     mutex: wrapping(cell + I64{8})
     sync_mutex_lock(mutex)
     ^_: sync_add(wrapping(cell + I64{40}), I64{1})
@@ -111,7 +112,7 @@ condition_reacquire: fn(cell: I64) -> Bool {
         }
         if sync_load(wrapping(cell + I64{32})) == (I64{0}) && sync_load(wrapping(cell + I64{24})) == (I64{0}) {
             ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
-            sync_store(wrapping(cell + I64{32}), wait_cycle_writer())
+            sync_store(wrapping(cell + I64{32}), shared_writer(confined))
             sync_mutex_unlock(mutex)
             perf_samples_lock_wait(wrapping(cell + I64{16}), began)
             return true
@@ -122,7 +123,9 @@ condition_reacquire: fn(cell: I64) -> Bool {
 }
 
 // guard_slot is the caller's owned, mutable 8-byte token, NOT a cell address.
-// Held=cell (alloc80/align8), unheld=cell|1. The owner remains until guard drop.
+// Held=guard (the cell, alloc104/align8, tagged SHARED_GUARD_CONFINED for a
+// Cell), unheld=guard|1. The owner remains until guard drop. A Cell's permit
+// is given up with a plain store (cell_permit_give); no other task waits on it.
 // The callback is synchronous (env,payload,out)->status, Bool output ONE byte.
 // failure_out is the caller's 24-byte String cell, its first byte borrowed as
 // predicate scratch; it holds an initialized owned String value only on
@@ -141,6 +144,7 @@ condition_reacquire: fn(cell: I64) -> Bool {
         return I64{1}
     }
     cell: shared_guard_cell(guard)
+    confined: shared_guard_confined(guard)
     ^_: jet_rt_native_condition_clone(condition)
     ^node: I64{0}
     ^result: I64{0}
@@ -158,13 +162,13 @@ condition_reacquire: fn(cell: I64) -> Bool {
         }
         condition_register(condition, node)
         notified: sync_load(wrapping(node + I64{40})) != I64{0} || sync_load(wrapping(node + I64{32})) != sync_load(wrapping(condition + I64{32}))
-        sync_store(guard_slot, cell | I64{1})
-        shared_release(cell, true)
+        sync_store(guard_slot, guard | I64{1})
+        if confined { cell_permit_give(cell, true) } else { shared_release(cell, true) }
         if !notified { ^_: scheduler_yield(rt_static_text("Shared condition"), wrapping(node + I64{8}), I64{-1}) }
         // Drop registration BEFORE reacquiring, as cleanup.finish1572-1577.
         condition_unregister(condition, node)
-        reacquired: condition_reacquire(cell)
-        if reacquired { sync_store(guard_slot, cell) }
+        reacquired: condition_reacquire(cell, confined)
+        if reacquired { sync_store(guard_slot, guard) }
         resumed: jet_rt_session_propagate()
         if resumed != (I64{0}) {
             result = resumed
