@@ -1,0 +1,95 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+// Each resource is ended by an explicit `x.close()` call, which must end it
+// exactly as `close(x)` does: the type's close method runs, then the value
+// itself drops, so its descriptor closes and its buffered output reaches
+// the file. The first argument names the resource.
+
+// Descriptors this process holds open on the case's `.held` names.
+held: fn() -[FS]> Int {
+    ^count: 0
+    names: files.list_dir("/proc/self/fd") !! panic("list /proc/self/fd")
+    loop entry in names {
+        target: files.read_link(entry.path) !! ""
+        if target.ends_with(".held") { count += 1 }
+    }
+    count
+}
+
+writer: fn() -[IO, FS]> {
+    ^w: files.create("writer.held") !! panic("create")
+    w.write_line("payload") !! panic("write")
+    open: held()
+    w.close()
+    print("writer {open} {held()} {(files.read("writer.held") !! "") == "payload\n"}")
+}
+
+reader: fn() -[IO, FS]> {
+    files.write("reader.held", "payload\n") !! panic("write")
+    r: files.open("reader.held") !! panic("open")
+    open: held()
+    r.close()
+    print("reader {open} {held()}")
+}
+
+lock: fn() -[IO, FS, Env]> {
+    files.write("lock.held", "") !! panic("write")
+    l: files.lock("lock.held") !! panic("lock")
+    open: held()
+    l.close()
+    after: held()
+    again: files.try_lock("lock.held") !! panic("try_lock")
+    print("lock {open} {after} {again != None}")
+}
+
+directory: fn() -[IO, FS]> {
+    files.create_dir_all("directory.held") !! panic("create_dir_all")
+    d: files.open_directory("directory.held") !! panic("open_directory")
+    open: held()
+    d.close()
+    print("directory {open} {held()}")
+}
+
+advisory: fn() -[IO, FS]> {
+    files.create_dir_all("advisory.held") !! panic("create_dir_all")
+    folder: files.open_directory("advisory.held") !! panic("open_directory")
+    first: folder.lock() !! panic("lock")
+    open: held()
+    first.close()
+    after: held()
+    print("advisory {open} {after} {folder.lock() == .Ok(_)}")
+}
+
+mapped: fn() -[IO, FS]> {
+    files.write("mapped.held", "A") !! panic("write")
+    ^open: 0
+    ^after: 0
+    ^count: 0
+    #Unsafe("the case owns its file") {
+        first: files.map_write("mapped.held") !! panic("map_write")
+        open = held()
+        first.close()
+        after = held()
+        second: files.map_write("mapped.held") !! panic("map_write again")
+        count = second.len()
+    }
+    print("mapped {open} {after} {count}")
+}
+
+run: fn() -[IO, FS, Env, Exec.Args]> {
+    args: process.args()
+    which: if args.len() > 0 { args[0].copy() } else { "" }
+    if which == {
+        "writer" -> writer()
+        "reader" -> reader()
+        "lock" -> lock()
+        "directory" -> directory()
+        "advisory" -> advisory()
+        "mapped" -> mapped()
+        else -> panic("unknown resource `{which}`")
+    }
+    print("after {held()}")
+}

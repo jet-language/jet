@@ -3208,10 +3208,11 @@ jet_cli_core_check_source: fn() -> String {
 }
 
 // The Core row path of `file` when it is a source of the Core library of the
-// toolchain a compile there reads (jet_cli_named_toolchain), not a runtime
-// unit: `jet test Core/Encoding/CBOR.jet` runs that Core unit's #Tests
-// (jet_cli_core_test_source). A runtime unit's exact bytes are their own
-// entry (Loader/CoreMembers.jet jet_driver_runtime_entry_row).
+// toolchain a compile there reads (jet_cli_named_toolchain), a runtime unit
+// included: `jet test Core/Encoding/CBOR.jet` runs that Core unit's #Tests
+// and doctests in the unit itself (jet_cli_core_test_source), so they see
+// what the unit sees, as `jet test Core/Text/Runtime/KernelTextWidth.jet`
+// does for a unit only its area may import.
 jet_cli_core_test_path: fn(file: String) -[FS, Env]> String? {
     root: cli_files.realpath(jet_cli_named_toolchain(file) ?? return None) !! return None
     path: cli_files.realpath(file) !! return None
@@ -3220,20 +3221,28 @@ jet_cli_core_test_path: fn(file: String) -[FS, Env]> String? {
     relative: path.removeprefix(prefix)
     rows: jet_cli_toolchain_core_rows(root) !! return None
     loop row in rows {
-        if !row.runtime && row.path == relative { return Val(row.path.copy()) }
+        if row.path == relative { return Val(row.path.copy()) }
     }
     None
 }
 
 // The entry of a `jet test` of the Core source `file` at the row path `path`
-// (jet_cli_core_test_path): one import of the module that loads it, its
-// owner when it is a compiler-private part, under an alias no code names.
+// (jet_cli_core_test_path): one import of the module that loads it, under an
+// alias no code names. That is its owner for a compiler-private part, its
+// area module for a runtime unit (`core.text` loads
+// `core.text.runtime.kernel_text_width` through its `priv(package) runtime`
+// module, which no entry outside Core may name), else the module itself.
 jet_cli_core_test_source: fn(file: String, path: String) -[FS, Env]> String {
     toolchain: jet_cli_named_toolchain(file) ?? return ""
     rows: jet_cli_toolchain_core_rows(toolchain) !! return ""
     loop row in rows {
         if row.path == path {
-            return "use _core_test: {if row.owner != "" { row.owner } else { row.module_name }}\n"
+            loader: if {
+                row.owner != "" -> row.owner.copy()
+                row.runtime -> row.module_name.split(".").to_list()[0..<2].join(".")
+                else -> row.module_name.copy()
+            }
+            return "use _core_test: {loader}\n"
         }
     }
     ""

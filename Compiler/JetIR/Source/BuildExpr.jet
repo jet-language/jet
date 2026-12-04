@@ -126,8 +126,9 @@ ir_param_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, write: 
 // The variables a body owns from its start close what they still own when
 // the body ends: a move parameter and a move receiver, and the receiver of
 // a type's own close method, which closes only its parts. That receiver is
-// not the body's to drop: the close glue lends it, and the scope that closed
-// the value drops it once the method returns (ir_drop_bindings).
+// not the body's to drop: the close glue lends it (an explicit `x.close()`
+// runs through that glue too, as `close(x)`), and the scope that closed the
+// value drops it once the method returns (ir_drop_bindings).
 ir_arm_params: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
     receiver: ir_receiver_access(function.kind)
     ^at: 0
@@ -2602,6 +2603,17 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             receiver_access: ir_receiver_access(p.functions[row].kind)
             // A method of a generic type is built for the receiver's instance.
             receiver_ty: ir_ty(^m, p, b, receiver)
+            // `x.close()` naming the receiver type's own Close method is
+            // `close(x)`: the method runs through the value's close glue and
+            // the value then drops. A plain move into the method would end
+            // nothing: that method closes only the parts of a receiver it
+            // does not own (ir_arm_params), so the value's own drop (a file
+            // handle's flush and descriptor, a struct's buffers) never ran.
+            if receiver_access == "move" && args.len() == 0 && concrete.len() == 0 && ir_value_type(^m, p, receiver_ty) == .Val(receiver_row) {
+                if ir_close_method(m, p, receiver_row) == row {
+                    return ir_close_value(^m, p, ^b, expression_ty, receiver, span)
+                }
+            }
             ^all: ir_owner_args(^m, p, p.functions[row], receiver_ty) ?? return ir_fail_slot(^b, span, "method {method.name} on {ir_type_name(m, p, receiver_ty)}, which does not spell its owner's type arguments")
             loop arg in concrete { all.push(arg) }
             if receiver_access == "static" {
