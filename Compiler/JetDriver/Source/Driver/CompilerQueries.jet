@@ -20,6 +20,7 @@ use {
     jet_sema.[sema_output_legacy_run_contract, sema_output_resolve]
     jet_foundation.[InternerDelta, interner_empty, 
         Diagnostic,
+        NamedCtValue,
         NameTable,
         SourceFile,
         module_index,
@@ -44,6 +45,7 @@ use {
         SemaFunctionMemoryPlan,
         SemaRegistrationGraph,
         SemaRegistrationModuleInput,
+        SemaRootLoopValue,
         SemaRegistrationPackagePolicy,
         sema_collect_comptime_declarations,
         sema_comptime_graph_with_values,
@@ -338,6 +340,11 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     // A script's functions take the script variables they name, as a build's
     // do, so the query's facts show the same parameters.
     jet_driver_script_helpers(input.request, ^load, providers, target)
+    // Each `States{…}` member is read by Core's `States`, as a compile reads
+    // it (StatesRound.jet), so the query's owners carry their state lists.
+    // The entry module's members are the document's.
+    ^states_cache: SemaCoreBodiesCache{}
+    states_rows: jet_driver_states_round_over(input.request, ^states_cache, load, [SemaRootLoopValue]{}, false, input.parsed.parsed.program.items, true)!
     registration_inputs_option: jet_driver_registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, providers, ^load.diagnostics, input.request.core_sources, false)
     ^registration_inputs: registration_inputs_option ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
     canonical_identity: canonical.module_identity
@@ -354,6 +361,19 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
                 registration_inputs[index].program = input.parsed.parsed.program
             }
             jet_driver_script_carry_parameters(load, ^registration_inputs[index].program)
+        }
+    }
+    // Each member's value joins its module's input, as the compile's
+    // expansion values do (Pipeline.jet), for registration to lower.
+    loop row in states_rows.move() {
+        loop index in 0..<registration_inputs.len() {
+            if module_text(load.module_table, registration_inputs[index].module_identity) == row.module_identity {
+                registration_inputs[index].expand_binding_names.push("{row.name}")
+                if row.value == .Val(value) {
+                    registration_inputs[index].expanded_items.push(NamedCtValue{name: row.name, value: value})
+                }
+                break
+            }
         }
     }
     registration_count: registration_inputs.len()

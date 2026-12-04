@@ -7,7 +7,6 @@ use jet_foundation.[
     Diagnostic,
     EnumDef,
     Func,
-    NamedSpan,
     Span,
     StateArrow,
     StateDecl,
@@ -83,7 +82,7 @@ sema_state_graph_add_typed_transitions: fn(ast_names: NameTable, methods: [Func]
 }
 
 sema_state_graph_for_struct: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> SemaStateGraphFact {
-    state: definition.state ?? StateDecl{is_pub: false, is_package_pub: false, type_name: definition.name, type_name_span: definition.name_span, states: [NamedSpan]{}, span: definition.span}
+    state: definition.state ?? StateDecl{type_name: definition.name, type_name_span: definition.name_span, head_span: definition.name_span, raw: "", raw_span: definition.name_span, span: definition.span}
     state_names: [loop member in state.states { member.name }]
     ^edges: [SemaStateGraphEdge]{}
     ^transitions: [SemaStateGraphTransition]{}
@@ -165,7 +164,7 @@ sema_state_methods_use_state_types: fn(methods: [Func]) -> Bool {
     false
 }
 
-// Whether a module can produce any declaration report: a state section or a
+// Whether a module can produce any declaration report: a `States{…}` member or a
 // function with a state type.
 sema_state_items_use_typestate: fn(items: [Item]) -> Bool {
     loop item in items {
@@ -199,10 +198,10 @@ sema_state_unknown: fn(state: String, type_name: String, kind: String, candidate
     parts: state.split(".").to_list()
     suggestion: sema_suggest_field(parts[parts.len() - 1], candidates)
     fix: if suggestion == {
-        .Val(candidate) -> "did you mean `{candidate}`? Check the `{type_name}: {kind} {{ state {{ … }} }}` declaration for valid names"
-        .None -> "add `{state}` inside `{type_name}: {kind} {{ state {{ … }} }}`, or correct the spelling"
+        .Val(candidate) -> "did you mean `{candidate}`? Check the `{type_name}: {kind} {{ States{{ … }} }}` declaration for valid names"
+        .None -> "add `{state}` inside `{type_name}: {kind} {{ States{{ … }} }}`, or correct the spelling"
     }
-    diagnostic: sema_error("E0151", span, "`{state}` is not a declared state of `{type_name}`", "typestate: `{type_name}: {kind} {{ state {{ … }} }}` defines the valid state labels; `{state}` is not among them — a typo here would silently create a phantom state that no transition reaches", fix)
+    diagnostic: sema_error("E0151", span, "`{state}` is not a declared state of `{type_name}`", "typestate: `{type_name}: {kind} {{ States{{ … }} }}` defines the valid state labels; `{state}` is not among them — a typo here would silently create a phantom state that no transition reaches", fix)
     if suggestion == .Val(candidate) && edit_span == .Val(at) {
         return diagnostic_with_edit(diagnostic, TextEdit{span: at, new_text: candidate})
     }
@@ -240,12 +239,12 @@ sema_state_validate_list: fn(ast_names: NameTable, state: StateDecl, type_name: 
 // names the owner: `struct` or `enum`.
 sema_state_declared_names: fn(ast_names: NameTable, state: StateDecl, type_name: String, kind: String, diagnostics: ^[Diagnostic]) -> [String] {
     if state.states.len() == 0 {
-        diagnostics.push(sema_error("E0169", state.span, "`{type_name}` has an empty `state {{ … }}` section", "an empty state set cannot validate markers or provide a useful reflected fact", "add at least one state name, or remove the section"))
+        diagnostics.push(sema_error("E0169", state.span, "`{type_name}` has an empty `States{{ … }}` member", "an empty state set cannot validate markers or provide a useful reflected fact", "add at least one state name, or remove the member"))
     }
     ^seen: [String]{}
     loop member in state.states {
         if sema_state_graph_contains(ast_names, seen, ast_name_text(ast_names, member.name)) {
-            diagnostics.push(sema_error("E0166", member.span, "state `{ast_name_text(ast_names, member.name)}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a repeated name would make `Type.State.{ast_name_text(ast_names, member.name)}` ambiguous", "keep one declaration of `{ast_name_text(ast_names, member.name)}` in the {kind}'s `state {{ … }}` section"))
+            diagnostics.push(sema_error("E0166", member.span, "state `{ast_name_text(ast_names, member.name)}` is declared more than once for `{type_name}`", "the owning {kind} has one bounded state set, so a repeated name would make `Type.State.{ast_name_text(ast_names, member.name)}` ambiguous", "keep one declaration of `{ast_name_text(ast_names, member.name)}` in the {kind}'s `States{{ … }}` member"))
         } else { seen.push(ast_name_text(ast_names, member.name)) }
     }
     seen
@@ -270,7 +269,7 @@ sema_state_validate_enum: fn(ast_names: NameTable, definition: EnumDef, state: S
     sema_state_validate_list(ast_names, state, ast_name_text(ast_names, type_name), "enum", seen, ^diagnostics)
 }
 
-// One owner's section: empty (E0169), repeated (E0166) and member-colliding
+// One owner's member: empty (E0169), repeated (E0166) and member-colliding
 // (E0167) labels and entry reachability (L0153).
 sema_state_validate_owner: fn(ast_names: NameTable, definition: StructDef, state: StateDecl, all_items: [Item], diagnostics: ^[Diagnostic]) {
     type_name: definition.name
@@ -319,10 +318,12 @@ sema_state_validate_declarations: fn(ast_names: NameTable, items: [Item], all_it
         if item == {
             .Struct(definition) -> {
                 state: definition.state ?? skip
+                if !state.lowered { skip }
                 sema_state_validate_owner(ast_names, definition, state, all_items, ^diagnostics)
             }
             .Enum(definition) -> {
                 state: definition.state ?? skip
+                if !state.lowered { skip }
                 sema_state_validate_enum(ast_names, definition, state, ^diagnostics)
             }
             .Impl(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -353,7 +354,8 @@ sema_state_validate_declarations: fn(ast_names: NameTable, items: [Item], all_it
 }
 
 // The state list of the struct or enum `type_name`, and which of the two
-// it is.
+// it is. An unread `States{…}` member (StatesMembers.jet) names no list, so
+// its owner's state types report nothing.
 SemaStateOwnerList: struct {
     state: StateDecl,
     kind: String,
@@ -362,12 +364,12 @@ SemaStateOwnerList: struct {
 sema_state_owner_list: fn(ast_names: NameTable, all_items: [Item], type_name: String) -> SemaStateOwnerList? {
     loop item in all_items {
         if item == .Struct(definition) && ast_name_text(ast_names, definition.name) == type_name {
-            if definition.state == .Val(state) {
+            if definition.state == .Val(state) && state.lowered {
                 return Val(SemaStateOwnerList{state: state, kind: "struct"})
             }
         }
         if item == .Enum(definition) && ast_name_text(ast_names, definition.name) == type_name {
-            if definition.state == .Val(state) {
+            if definition.state == .Val(state) && state.lowered {
                 return Val(SemaStateOwnerList{state: state, kind: "enum"})
             }
         }

@@ -1,0 +1,38 @@
+// A rule written where a `Predicate<T>` is expected is that predicate: one
+// value whose compiled function tests a row on every tier and whose
+// structure the database reads as SQL. `Table.where` runs the rule in the
+// database, a captured name bound as a parameter, never spliced into the
+// text; a rule the database can't run exactly (a call, a byte length)
+// doesn't build.
+package: {
+    name: "table_where"
+    authority: { allow: [DB, IO] }
+}
+
+use db: core.db
+
+Room: struct {
+    id: Int,
+    floor: Int,
+    beds: Int,
+    name: String,
+}
+
+// The same value tests one row in memory and spells the rule it is.
+describe: fn(rule: Predicate<Room>, room: Room) {
+    print("{rule.source()} for {room.name}: {rule.test(room)}")
+}
+
+run: fn() {
+    store: db.open_memory()
+    rooms: store.table("rooms", key: fn(room: Room) { room.id })
+    _: rooms.add(Room{id: 1, floor: 1, beds: 2, name: "Ash"}) !! panic("add 1")
+    _: rooms.add(Room{id: 2, floor: 2, beds: 4, name: "Birch"}) !! panic("add 2")
+    _: rooms.add(Room{id: 3, floor: 3, beds: 1, name: "Cedar"}) !! panic("add 3")
+    least: 2
+    found: rooms.where(.beds >= least && .floor < 3) !! panic("where")
+    picked: found.collect() !! panic("collect")
+    print("beds >= {least} below floor 3: {picked.map(fn(room: Room) { room.name })}")
+    describe(.floor > 1, Room{id: 4, floor: 1, beds: 2, name: "Dove"})
+    describe(.floor > 1 && .name.starts_with("E"), Room{id: 5, floor: 2, beds: 2, name: "Elm"})
+}

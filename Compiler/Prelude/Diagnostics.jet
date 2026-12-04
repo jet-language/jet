@@ -1868,7 +1868,7 @@ TypestateUnknownState: struct {
         safety_class: .Soundness,
         safety_reason: "The named state is not one of the type's states, so no value can be in it.",
         expert_path: "none: no opt-in names a state the type lacks",
-        meaning: "Typestate: a state type or a state-list arrow names a state not in the owning `state {{ … }}` section",
+        meaning: "Typestate: a state type or a state-list arrow names a state not in the owner's `States{{ … }}` member",
         detail: true,
         structured_fix: .SuggestedSourceEdit,
         no_fix: None,
@@ -1877,11 +1877,11 @@ TypestateUnknownState: struct {
         what: fn(self) -> String { "`{self.state}` is not a declared state of `{self.type}`." }
 
         why: fn(self) -> String {
-            "Typestate: `{self.type}: struct {{ state {{ … }} }}` defines the valid state labels; a name not in that set is likely a typo — a phantom state no transition can reach."
+            "Typestate: `{self.type}: struct {{ States{{ … }} }}` defines the valid state labels; a name not in that set is likely a typo — a phantom state no transition can reach."
         }
 
         fix: fn(self) -> String {
-            "Correct the spelling, or add `{self.state}` inside `{self.type}: struct {{ state {{ … }} }}`."
+            "Correct the spelling, or add `{self.state}` inside `{self.type}: struct {{ States{{ … }} }}`."
         }
     }
 }
@@ -1980,51 +1980,25 @@ PlaneLoosenedWithoutGate: struct {
     }
 }
 
-TopLevelStateSection: struct {
-    type: String,
-    states: String,
-
-    impl Diagnostic {
-        code: "E0157",
-        safety_class: .Soundness,
-        safety_reason: "A state section outside its struct has no owning type for its states.",
-        expert_path: "none: states belong to one struct",
-        stage: [.Parse],
-        meaning: "Top-level typestate companion declaration",
-        detail: true,
-        fix_next: "Move the typestate states into the owning struct declaration.",
-
-        what: fn(self) -> String { "`state {self.type} {{ … }}` is not a type declaration" }
-
-        why: fn(self) -> String {
-            "Typestate facts belong to the struct that owns them; a sibling declaration repeats the type name and creates a false namespace boundary"
-        }
-
-        fix: fn(self) -> String {
-            "Move the states into the owner: write `{self.type}: struct` with `state {self.states}` inside its body"
-        }
-    }
-}
-
-StateSectionNotAllowed: struct {
+StatesMemberNotAllowed: struct {
     owner: String,
 
     impl Diagnostic {
         code: "E0158",
         safety_class: .Soundness,
-        safety_reason: "Only a struct owns a state set, so the section has no owner here.",
-        expert_path: "none: states belong to one struct",
+        safety_reason: "Only a named struct or enum owns a state set, so the member has no owner here.",
+        expert_path: "none: states belong to one struct or enum",
         stage: [.Parse],
-        meaning: "Typestate state section attached to an ineligible declaration",
+        meaning: "A `States{{ … }}` member outside a named struct or enum body",
         detail: true,
 
-        what: fn(self) -> String { "`state {{ … }}` is not valid inside a {self.owner}" }
+        what: fn(self) -> String { "`States{{ … }}` is not valid inside a {self.owner}" }
 
         why: fn(self) -> String {
-            "State sections attach only to named struct and enum bodies; traits, aliases, impls, modules, and anonymous shapes have no state-set owner"
+            "A `States{{ … }}` member lists the states of the named struct or enum whose body holds it; traits, impls, modules, anonymous shapes and the file's top level own no states"
         }
 
-        fix: fn(self) -> String { "Move `state {{ … }}` into a named struct or enum body" }
+        fix: fn(self) -> String { "Move `States{{ … }}` into the body of the named struct or enum it describes" }
     }
 }
 
@@ -2040,7 +2014,7 @@ DuplicateTypestate: struct {
         meaning: "Duplicate typestate name",
         detail: true,
         no_fix: .Ambiguous,
-        fix_next: "Keep each state declaration unique inside the struct state section.",
+        fix_next: "Keep each state declaration unique inside the type's `States{{ … }}` member.",
 
         what: fn(self) -> String {
             "State `{self.state}` is declared more than once for `{self.type}`"
@@ -2051,7 +2025,7 @@ DuplicateTypestate: struct {
         }
 
         fix: fn(self) -> String {
-            "Keep one declaration of `{self.state}` in the struct's `state {{ … }}` section"
+            "Keep one declaration of `{self.state}` in the struct's `States{{ … }}` member"
         }
     }
 }
@@ -2082,44 +2056,44 @@ TypestateMemberConflict: struct {
     }
 }
 
-DuplicateStateSection: struct {
+DuplicateStatesMember: struct {
     type: String,
 
     impl Diagnostic {
         code: "E0168",
         safety_class: .Soundness,
-        safety_reason: "A struct has one state set, so a second section would make which states exist ambiguous.",
+        safety_reason: "A type has one state set, so a second member would make which states exist ambiguous.",
         expert_path: "none: no opt-in merges two state sets",
         stage: [.Parse],
-        meaning: "Duplicate typestate state section",
+        meaning: "Duplicate typestate `States{{ … }}` member",
         detail: true,
         no_fix: .Ambiguous,
 
-        what: fn(self) -> String { "`{self.type}` may declare only one `state {{ … }}` section" }
+        what: fn(self) -> String { "`{self.type}` may declare only one `States{{ … }}` member" }
 
         why: fn(self) -> String { "A type's states and moves form one list" }
 
-        fix: fn(self) -> String { "Merge the states and moves into one `state {{ … }}` section" }
+        fix: fn(self) -> String { "Merge the states and moves into one `States{{ … }}` member" }
     }
 }
 
-EmptyStateSection: struct {
+EmptyStatesMember: struct {
     type: String,
 
     impl Diagnostic {
         code: "E0169",
         safety_class: .Opinion,
         safety_reason: "An empty state set is harmless, and Jet refuses it because it checks nothing.",
-        meaning: "Empty typestate state section",
+        meaning: "Empty typestate `States{{ … }}` member",
         detail: true,
 
-        what: fn(self) -> String { "`{self.type}` has an empty `state {{ … }}` section" }
+        what: fn(self) -> String { "`{self.type}` has an empty `States{{ … }}` member" }
 
         why: fn(self) -> String {
             "An empty state set cannot validate markers or provide a useful reflected fact"
         }
 
-        fix: fn(self) -> String { "Add at least one state name, or remove the section" }
+        fix: fn(self) -> String { "Add at least one state name, or remove the member" }
     }
 }
 
@@ -19008,6 +18982,160 @@ UnwrittenFailureContract: struct {
     }
 }
 
+PredicateNotSQL: struct {
+    leaf: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2430",
+        safety_class: .Soundness,
+        safety_reason: "A rule the database can't run exactly would either widen the query or read every row in memory behind the caller's back.",
+        expert_path: "none: filter the rows in memory, where the whole rule runs as Jet",
+        stage: [.Compile],
+        meaning: "A `Table.where` rule with no exact SQL condition",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "this rule has no SQL condition: `{self.leaf}`" }
+
+        why: fn(self) -> String {
+            "`Table.where` runs its rule in the database, and `{self.leaf}` has no exact SQL form ({self.reason}); Jet refuses it rather than read every row behind your back"
+        }
+
+        fix: fn(self) -> String {
+            "filter in memory, where the whole rule runs as Jet: `rows: table.query()!.collect()!` then `rows.filter(fn(row) {{ … }})`; or rewrite the rule as comparisons of top-level fields"
+        }
+    }
+}
+
+CheckBesideWrittenValidate: struct {
+    type_name: String,
+
+    impl Diagnostic {
+        code: "E2431",
+        safety_class: .Soundness,
+        safety_reason: "Two sets of checks for one type would let decode, forms and the schema disagree about which values are valid.",
+        expert_path: "none: a type has one set of checks",
+        stage: [.Compile],
+        meaning: "A struct with `#Check` rules and a written `impl T.Validate`",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "`{self.type_name}` has `#Check` rules and a written `impl {self.type_name}.Validate`" }
+
+        why: fn(self) -> String {
+            "`#Check` generates `{self.type_name}`'s `validate`, and a type has one set of checks, so decode, forms and the schema all read the same rules"
+        }
+
+        fix: fn(self) -> String {
+            "move each check into one place: a `#Check(condition, \"message\")` line on `{self.type_name}`, or a `FieldChecks` call in the written `validate`, and delete the other"
+        }
+    }
+}
+
+CheckMalformed: struct {
+    problem: String,
+
+    impl Diagnostic {
+        code: "E2432",
+        safety_class: .Soundness,
+        safety_reason: "A rule the compiler can't read would publish no check, so values breaking it would pass.",
+        expert_path: "none: a `#Check` has one shape",
+        stage: [.Compile],
+        meaning: "A `#Check` that is not a condition, a message and an optional `at: .field`",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "{self.problem}" }
+
+        why: fn(self) -> String {
+            "a `#Check` is a pure condition over its value, the message reported when it fails, and optionally the field it is reported at"
+        }
+
+        fix: fn(self) -> String {
+            "write `#Check(<condition>, \"<message>\")`, or `#Check(<condition>, \"<message>\", at: .field)` on the type"
+        }
+    }
+}
+
+CheckFieldWriteUnproved: struct {
+    type_name: String,
+    field: String,
+    rule: String,
+
+    impl Diagnostic {
+        code: "E2433",
+        safety_class: .Soundness,
+        safety_reason: "A write the compiler can't prove keeps the rule would leave a value that breaks its type's `#Check`.",
+        expert_path: "none: build the whole new value under a condition that implies the rule",
+        stage: [.Compile],
+        meaning: "A field write the compiler can't prove keeps its type's `#Check` rules",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "writing `{self.field}` may break `{self.type_name}`'s check `{self.rule}`" }
+
+        why: fn(self) -> String {
+            "a `{self.type_name}` satisfies its `#Check` rules wherever it exists; a write to one field keeps only the rules over that field alone that the compiler proves of the new value"
+        }
+
+        fix: fn(self) -> String {
+            "build the whole new value, as `{self.type_name}{{…, {self.field}: …}}`, under a condition that implies the rule"
+        }
+    }
+}
+
+CheckConstructionUnproved: struct {
+    type_name: String,
+    rule: String,
+
+    impl Diagnostic {
+        code: "E2434",
+        safety_class: .Soundness,
+        safety_reason: "A construction the compiler can't prove keeps the rule would build a value that breaks its type's `#Check`.",
+        expert_path: "none: guard the construction or decode the value",
+        stage: [.Compile],
+        meaning: "A construction the compiler can't prove keeps its type's `#Check` rules",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "this `{self.type_name}` may break its check `{self.rule}`" }
+
+        why: fn(self) -> String {
+            "a `{self.type_name}` satisfies its `#Check` rules wherever it exists, and the compiler can't prove this one does: it proves literals, values built under an `if` that implies the rule, and fields that imply it"
+        }
+
+        fix: fn(self) -> String {
+            "build it under a condition that implies the rule (`if <condition> {{ {self.type_name}{{…}} }}`), or decode it, which runs the checks and reports every failing field"
+        }
+    }
+}
+
+CheckBroken: struct {
+    type_name: String,
+    rule: String,
+    message: String,
+
+    impl Diagnostic {
+        code: "E2435",
+        safety_class: .Soundness,
+        safety_reason: "A value that never satisfies its type's `#Check` would exist in a state its type rules out.",
+        expert_path: "none: the values written satisfy the rule",
+        stage: [.Compile],
+        meaning: "A construction or field write whose values always break a `#Check` rule",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "this `{self.type_name}` breaks its check `{self.rule}`: {self.message}" }
+
+        why: fn(self) -> String {
+            "a `{self.type_name}` satisfies its `#Check` rules wherever it exists, and these values never satisfy this one"
+        }
+
+        fix: fn(self) -> String { "change the values so `{self.rule}` holds" }
+    }
+}
+
 DuplicateErrorConversion: struct {
     source: String,
     target: String,
@@ -21642,6 +21770,88 @@ ReplayNameTaken: struct {
         fix: fn(self) -> String {
             "Choose another NAME, or remove the old recording from `.jet/replays/` and record again."
         }
+    }
+}
+
+StatesHeadSpaced: struct {
+    impl Diagnostic {
+        code: "E3631",
+        safety_class: .Opinion,
+        safety_reason: "The member is still read as written, and Jet keeps one spelling of a DSL head.",
+        stage: [.Parse],
+        meaning: "A `States {{…}}` member with a space before its `{{`",
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .Formatting,
+        fmt_applies_fix: true,
+
+        what: fn(self) -> String { "`States {{` has a space before its `{{`" }
+
+        why: fn(self) -> String {
+            "A `States{{…}}` member opens with `States` touching its `{{`, as every DSL head does; a spaced `{{` would read as a case group in an enum"
+        }
+
+        fix: fn(self) -> String { "Write `States{{`." }
+    }
+}
+
+StatesBodySyntax: struct {
+    impl Diagnostic {
+        code: "E3632",
+        safety_class: .Soundness,
+        safety_reason: "A body Core's `States` cannot read gives the owner no state list, so no state check could run.",
+        expert_path: "none: a state list has one grammar",
+        stage: [.Compile],
+        meaning: "A `States{{…}}` body that does not follow the state-list grammar",
+        detail: true,
+
+        what: fn(self) -> String { "This `States{{…}}` body does not read as a state list" }
+
+        why: fn(self) -> String {
+            "A `States{{…}}` body lists states (`Draft`), states with their moves (`Draft -> Confirmed, Canceled`) and groups (`Open: Draft | Confirmed`), separated by line ends, commas or `;`"
+        }
+
+        fix: fn(self) -> String { "Write a state name where the body expects one, or remove the dangling punctuation." }
+    }
+}
+
+StatesHeadNotCore: struct {
+    impl Diagnostic {
+        code: "E3633",
+        safety_class: .Soundness,
+        safety_reason: "A member read by another `States` would give the owner states Core never checked.",
+        expert_path: "none: Core's `States` reads every member",
+        stage: [.Compile],
+        meaning: "A `States{{…}}` member in a module that gives `States` another meaning",
+        detail: true,
+
+        what: fn(self) -> String { "`States` here is not Core's `States`" }
+
+        why: fn(self) -> String {
+            "A `States{{…}}` member of a struct or enum body is read by Core's `States`; this module gives the name `States` to something else, so the member would mean two things"
+        }
+
+        fix: fn(self) -> String { "Rename this module's own `States`, so the member reads with Core's." }
+    }
+}
+
+StatesBodyUnread: struct {
+    impl Diagnostic {
+        code: "E3634",
+        safety_class: .Soundness,
+        safety_reason: "An unread body gives the owner no state list, so no state check could run.",
+        expert_path: "none: every member is read before registration",
+        stage: [.Compile],
+        meaning: "A `States{{…}}` body whose reading stopped without a state list",
+        detail: true,
+
+        what: fn(self) -> String { "This `States{{…}}` body could not be read" }
+
+        why: fn(self) -> String {
+            "The compiler reads every `States{{…}}` body with Core's `States` before it registers the owner, and reading this one stopped without a list"
+        }
+
+        fix: fn(self) -> String { "Fix the reports about this body, or write it as `A -> B` entries and `G: A | B` groups." }
     }
 }
 

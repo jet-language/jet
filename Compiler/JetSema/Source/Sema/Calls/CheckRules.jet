@@ -309,9 +309,12 @@ sema_call_rules_hear_stand_in: fn(type_delta: ^[InternerDelta], tables: ASTTable
 // Whether the rules of a call with `args` wait for its arguments to bind:
 // a lambda takes its parameter types, its result and its effects from the
 // parameter it fills, so a rule hears it as that parameter's check gives it.
+// So does an argument over a leading-dot subject, which its parameter makes
+// a lambda (subject shorthand) or a `Predicate` rule (PredicateLift.jet).
 sema_call_rules_wait_for_binding: fn(tables: ASTTables, own: ASTTables, args: [CallArg]) -> Bool {
     loop argument in args {
         if ast_over_expr_kind(tables, own, argument.expr) == .Lambda { return true }
+        if sema_predicate_reads_subject(tables, own, argument.expr) && !sema_expr_is_inferred_static_call(tables, own, argument.expr) { return true }
     }
     false
 }
@@ -590,7 +593,8 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
     }
     loop (index, argument) in args {
         parameter: if ast_over_expr_kind(environment_tables, check.tables_own, argument.expr) == .Lambda && index < bound.len() { bound[index] } else { type_none() }
-        heard_arg: sema_rule_literal(graph.interner.names, environment_tables, check.tables_own, argument.expr) ?? sema_rule_heard_arg(^type_delta, environment_tables, argument.expr, parameter, program, environment, ^check)
+        lifted_rule: if index < bound.len() { sema_predicate_rule_heard(type_delta, environment_tables, check.tables_own, argument.expr, bound[index], program) } else { SemaRuleHeardArg?{None} }
+        heard_arg: lifted_rule ?? sema_rule_literal(graph.interner.names, environment_tables, check.tables_own, argument.expr) ?? sema_rule_heard_arg(^type_delta, environment_tables, argument.expr, parameter, program, environment, ^check)
         ^label: String?{None}
         if argument.label == .Val(written) { label = Val("{sema_name_text(program, check.context, written.name)}") }
         function: sema_rule_function_of(^type_delta, environment_tables, argument.expr, heard_arg.ty, argument.span, program, environment, ^check)

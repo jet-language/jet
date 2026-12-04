@@ -44,7 +44,7 @@ const JET_MARKER_INBODY_SEPARATOR = ":";
 // - the other reserved/statement words (`skip`, `task`, `as`, ...)
 //   are the named `keyword` token, never anonymous, so the registry's
 //   anonymous-literal guard keeps holding;
-// - contextual declaration words (`state`, `fact`, ...) stay
+// - contextual declaration words (`policy`, `fact`, ...) stay
 //   identifiers and are colored only in declaration shape (`decl_head`:
 //   a word directly followed by a type name).
 
@@ -272,7 +272,7 @@ module.exports = grammar({
     _head_part: ($) =>
       choice($.type_parameters, $.paren_expr, $.bracket_expr, $.identifier, $.type_identifier, $.primitive_type, $.attribute, ".", ":", ",", "|", "+", "="),
 
-    // Contextual declaration words (`state`, `fact`, `policy`, …) directly
+    // Contextual declaration words (`policy`, `fact`, …) directly
     // before a type name.
     decl_head: ($) =>
       prec(

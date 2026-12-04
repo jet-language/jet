@@ -1,0 +1,190 @@
+// The States round. Every `States{…}` member of a struct or enum body, the
+// written ones and those in the items an `ExpandItems` binding generated,
+// is read by Core's `States` at compile time: one `ComptimeBatch` evaluates
+// `States.parse(raw)` for each, as a private helper constant of the entry
+// module beside Core, and registration lowers each value into its owner's
+// state list (JetSema StatesMembers.jet). The round runs once, after the
+// `ExpandItems` round, so generated members read the same way.
+use {
+    jet_sema.[
+        SemaCoreBodiesCache,
+        SemaRegistrationImportEdge,
+        SemaRootLoopValue,
+        SemaStatesRoundMember,
+        sema_states_generated_round_members,
+        sema_states_round_members,
+    ]
+    jet_foundation.[
+        AST_EMPTY_CALL_ARG_FLAGS,
+        AST_NODE_GENERATED,
+        AccessConvention,
+        AppliedRuleApplication,
+        CallArg,
+        CtValue,
+        Diagnostic,
+        FencedStatement,
+        ImportDecl,
+        Item,
+        PolicyDeclaration,
+        Program,
+        Span,
+        StmtNode,
+        StrPart,
+        Type,
+        UserPolicyDecl,
+        ast_add_expr_ident,
+        ast_add_expr_method_call,
+        ast_add_expr_str,
+        ast_const,
+        ast_tables,
+        module_is_core,
+        module_text,
+        name_intern,
+    ]
+}
+
+// One member the round evaluates: the module that holds it, the value's
+// name there, and its helper constant's name in the batch.
+priv JetDriverStatesWait: struct {
+    module_identity: String,
+    name: String,
+    helper: String,
+    raw: String,
+}
+
+// The States round over `load` and the `ExpandItems` results `expanded`.
+// Returns one row per member, by its module and value name, with
+// `value: None` when evaluating it failed; registration reports that
+// member (E3634). A load with errors runs no round (unless `keep_going`),
+// and its members stay unread without a report.
+jet_driver_states_round: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, expanded: [SemaRootLoopValue], keep_going: Bool) -> [SemaRootLoopValue] Err! {
+    jet_driver_states_round_over(request, ^core_cache, load, expanded, keep_going, [Item]{}, false)!
+}
+
+// The States round with the entry module's items `entry_items` in place of
+// the loaded ones when `entry_override` (a compiler query reads the open
+// document's text).
+jet_driver_states_round_over: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, expanded: [SemaRootLoopValue], keep_going: Bool, entry_items: [Item], entry_override: Bool) -> [SemaRootLoopValue] Err! {
+    if !keep_going && (!load.complete || jet_driver_has_errors(load.diagnostics)) { return [SemaRootLoopValue]{} }
+    ^waits: [JetDriverStatesWait]{}
+    loop loaded in load.modules {
+        ^members: [SemaStatesRoundMember]{}
+        if entry_override && loaded.module_identity == load.entry_module_identity {
+            sema_states_round_members(entry_items, "", ^members)
+        } else {
+            sema_states_round_members(loaded.program.items, "", ^members)
+        }
+        jet_driver_states_waits(^waits, module_text(load.module_table, loaded.module_identity), members)
+    }
+    loop entry in expanded {
+        value: entry.value ?? skip
+        ^members: [SemaStatesRoundMember]{}
+        sema_states_generated_round_members(entry.name, value, ^members)
+        jet_driver_states_waits(^waits, entry.module_identity, members)
+    }
+    if waits.len() == 0 { return [SemaRootLoopValue]{} }
+    if request.trace_sink == .Val(sink) { sink.begin("states", "", -1, -1) }
+    entry_identity: module_text(load.module_table, load.entry_module_identity)
+    eval_waits: [loop wait in waits { SemaRootLoopValue{module_identity: entry_identity.copy(), name: wait.helper.copy(), value: None} }]
+    batch_load: jet_driver_states_load(load, waits)
+    ^batch_log: jet_driver_keep_going_log(if keep_going { Val(JetDriverKeepGoing{skip: [String]{}}) } else { None })
+    ^batch_capture: JetDriverCheckedProjectionCapture{}
+    batch: jet_driver_compile_loaded_stages(request, ^core_cache, ^batch_log, batch_load, false, ^batch_capture, ^^eval_waits, [SemaRootLoopValue]{}, JetDriverStagesPass.ComptimeBatch)!
+    raw_values: batch.root_loop_values.move() ?? [SemaRootLoopValue]{}
+    ^out: [SemaRootLoopValue]{}
+    ^landed: 0
+    loop wait in waits {
+        ^value: CtValue?{None}
+        loop row in raw_values {
+            if row.name == wait.helper {
+                value = row.value.copy()
+                break
+            }
+        }
+        if value != None { landed += 1 }
+        out.push(SemaRootLoopValue{module_identity: wait.module_identity.copy(), name: wait.name.copy(), value: value})
+    }
+    if request.trace_sink == .Val(sink) { sink.end("states", landed) }
+    out
+}
+
+priv jet_driver_states_waits: fn(waits: ^[JetDriverStatesWait], module_identity: String, members: [SemaStatesRoundMember]) {
+    loop member in members {
+        helper: "__jet_states_round__{waits.len()}"
+        waits.push(JetDriverStatesWait{module_identity: module_identity.copy(), name: member.name.copy(), helper: helper, raw: member.raw.copy()})
+    }
+}
+
+// `load` cut down for the round: Core's modules whole, and the entry module
+// holding only the helper constants `priv <helper>: States.parse("<raw>")`.
+// `States` there is the Prelude's name for Core's, and no user module is
+// needed to read a body.
+priv jet_driver_states_load: fn(load: JetDriverLoadResult, waits: [JetDriverStatesWait]) -> JetDriverLoadResult {
+    ^batch_names: load.compilation_names
+    ^modules: [JetDriverLoadedModule]{}
+    ^kept: [U32:Bool]{}
+    loop loaded in load.modules {
+        if loaded.module_identity != load.entry_module_identity {
+            if !module_is_core(loaded.module_identity) { skip }
+            modules.push(loaded.copy())
+            kept[loaded.module_identity.id] = true
+            skip
+        }
+        ^tables: ast_tables()
+        span: Span{start: 0, end: 0}
+        ^items: [Item]{}
+        loop wait in waits {
+            recv: ast_add_expr_ident(^tables, name_intern(^batch_names, "States"), span, AST_NODE_GENERATED)
+            arg: ast_add_expr_str(^tables, [StrPart.Lit{text: name_intern(^batch_names, wait.raw)}], span, AST_NODE_GENERATED)
+            args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: arg, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
+            call: ast_add_expr_method_call(^tables, recv, name_intern(^batch_names, "parse"), span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
+            ^def: ast_const(name_intern(^batch_names, wait.helper), span, span, call)
+            def.is_pub = false
+            def.is_package_pub = false
+            items.push(Item.Const{value: def})
+        }
+        program: Program{
+            imports: [ImportDecl]{},
+            items: items.move(),
+            script_body: [StmtNode]{},
+            block_spans: [Span]{},
+            fenced_statements: [FencedStatement]{},
+            web_target_ceiling: None,
+            no_prelude: false,
+            default_target: None,
+            html_path: None,
+            policy_declarations: [PolicyDeclaration]{},
+            user_policy_declarations: [UserPolicyDecl]{},
+            applied_rules: [AppliedRuleApplication]{},
+            rule_facts: [AppliedRuleApplication]{},
+            tables: tables.move(),
+        }
+        kept[loaded.module_identity.id] = true
+        modules.push(JetDriverLoadedModule{source_unit_index: loaded.source_unit_index, source_identity: loaded.source_identity.copy(), package_identity: loaded.package_identity.copy(), module_identity: loaded.module_identity, module_name: loaded.module_name.copy(), program: program, declared_module: loaded.declared_module.copy()})
+    }
+    ^imports: [SemaRegistrationImportEdge]{}
+    loop edge in load.imports {
+        if edge.source_module_identity == load.entry_module_identity { skip }
+        if !(kept.get(edge.target_module_identity.id) ?? false) || !(kept.get(edge.source_module_identity.id) ?? false) { skip }
+        imports.push(edge.copy())
+    }
+    JetDriverLoadResult{
+        package_identity: load.package_identity,
+        packages: load.packages,
+        source_units: load.source_units,
+        entry_source_identity: load.entry_source_identity,
+        entry_module_identity: load.entry_module_identity,
+        module_table: load.module_table,
+        modules: modules.move(),
+        imports: imports.move(),
+        source_files: load.source_files,
+        generated_source_files: load.generated_source_files,
+        diagnostics: [Diagnostic]{},
+        failed_stage: None,
+        complete: true,
+        names: load.names,
+        compilation_names: batch_names,
+        spells_program: load.spells_program,
+        typed_goals: load.typed_goals,
+    }
+}

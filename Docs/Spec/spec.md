@@ -1412,6 +1412,33 @@ hand-written codecs opt in explicitly. `FieldChecks.over(value)` used directly
 checks a value against outside context, and `finish()` returns
 `T ValidationError!` (`Examples/Data/Validate.jet`).
 
+A rule a value keeps wherever it exists is written once with `#Check`:
+`#Check(.end > .start, "ends after it starts")` above a struct reads the
+whole value, `#Check(.len() > 0, "a guest is named")` before a field reads
+that field, and `at: .field` reports a type rule at one field. The compiler
+generates `impl T.Validate` from the rules, so `validate()` and every derived
+decode run them and report each failing rule as a `FieldError` (a rule over
+one field at that field). A written `impl T.Validate` beside `#Check` is
+E2431, and a `#Check` that isn't a condition, a message and an optional
+`at:` field is E2432.
+A construction `T{…}` and a field write `x.field = v` of such a type must
+keep the rules where they happen: the compiler proves each rule from the
+literals written, the other fields' values, and the conditions of the `if`
+arms around it. A rule it can't prove is E2434 (a construction) or E2433 (a
+field write); a rule it proves false is E2435. Guard the construction with
+a condition that implies the rules, or decode the value
+(`Examples/Data/Check.jet`). A compiler-generated body (a decode, the
+generated `validate`) builds the values it checks itself.
+
+Every rule is one `Predicate<T>` value (`core.predicate`): an expression
+written where a `Predicate<T>` is expected, such as `.floor > 1 && .beds >=
+least`, is lifted to a value whose `test(row)` is the compiled function and
+whose `source()` is the rule's canonical text, with each captured name kept
+as a parameter. `Table.where(rule)` runs the rule in the database as SQL,
+binding every captured value as a parameter, never splicing it into the
+text; a rule the database can't run exactly (a call, a byte length) is
+E2430 while building (`Examples/Data/TableWhere.jet`).
+
 ### Computed fields, tags, and applied rules
 
 `name: T -> expr` is an unmarked read-time formula over sibling fields. Put bare

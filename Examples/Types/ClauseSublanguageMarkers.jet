@@ -1,5 +1,5 @@
 // Clause-sublanguage markers and wrappers: `#Defer`, `x.freeze()`,
-// `Name: Distinct<Base>`, `#States({…}, groups: {…})`, and the library
+// `Name: distinct Base`, the `States{…}` member, and the library
 // `Protocol{…}` from core.tasks.protocol.
 package: {
     name: "clause_sublanguage_markers"
@@ -8,28 +8,27 @@ package: {
 
 use core.tasks.protocol.[Protocol]
 
-// 1. `Name: Distinct<Base>` nominal wrappers, bundle derives, and range bounds.
-AccountID: Distinct<Int>
+// 1. `Name: distinct Base` nominal types, bundle derives, and range bounds.
+AccountID: distinct Int
 
 #Numeric
-Meters: Distinct<Float>
+Meters: distinct Float
 
-Percent: Distinct<Int(0..100)>
+Percent: distinct Int(0..100)
 
 describe_account: fn(id: AccountID) -> String { "acct:{id.raw()}" }
 
-// 2. `#States({…}, groups: {…})` above a struct (auto-including terminal states),
-//    in-body `#States: ({…})`, and on an enum.
-#States(
-    {
-        Draft: [.Confirmed, .Canceled],
-        Confirmed: [.Shipped, .Canceled],
-    },
-    groups: {
-        Open: [.Draft, .Confirmed],
-    },
-)
+// 2. The `States{…}` member, read by Core's `States`: a struct's states,
+//    moves and a group; a struct's two-state loop; an enum's cases.
 Order: struct {
+    States{
+        Draft -> Confirmed, Canceled
+        Confirmed -> Shipped, Canceled
+        Shipped
+        Canceled
+        Open: Draft | Confirmed
+    }
+
     id: Int,
 
     start: fn(id: Int) -> Order.Draft { Order{id: id} }
@@ -46,7 +45,8 @@ remind_open: fn(order: Order.Open) -> String { "open:{order.id}" }
 receipt_shipped: fn(order: Order.Shipped) -> String { "shipped:{order.id}" }
 
 Lamp: struct {
-    #States: ({Off: [.On], On: [.Off]})
+    States{ Off -> On; On -> Off }
+
     watts: Int,
 
     make: fn(watts: Int) -> Lamp.Off { Lamp{watts: watts} }
@@ -54,17 +54,16 @@ Lamp: struct {
     turn_on: fn(self: ^^Lamp.Off) -> Lamp.On { self }
 }
 
-#States(
-    {
-        Shut: [.Open, .Locked],
-        Open: [.Shut],
-        Locked: [.Shut],
-    },
-)
 Door: enum {
     Shut,
     Open,
     Locked(code: Int),
+
+    States{
+        Shut -> Open, Locked
+        Open -> Shut
+        Locked -> Shut
+    }
 
     open: fn(self: Door.Shut) -> Door.Open { .Open }
 
@@ -141,7 +140,7 @@ Snapshot: struct {
 }
 
 run: fn() {
-    // Distinct<Base>
+    // distinct Base
     aid: AccountID.from_int(42)
     print(describe_account(aid))
     dist: Meters.from_float(3.0) + Meters.from_float(1.5)
@@ -149,7 +148,7 @@ run: fn() {
     pct: Percent.from_int(75)
     print("pct:{pct.raw()}")
 
-    // #States (struct above-decl, struct in-body, enum)
+    // States{…} (struct with a group, struct, enum)
     order: Order.start(7)
     print(remind_open(order))
     shipped: order.confirm().ship()

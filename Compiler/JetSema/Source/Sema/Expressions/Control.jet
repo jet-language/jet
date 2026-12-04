@@ -4007,7 +4007,16 @@ priv sema_expression_if_append_continue: fn(body: [StmtNode], span: Span, check:
     out
 }
 
+// An `if`, its then arm checked where its condition holds as a fact for
+// `#Check` refinement (Refinement.jet): the facts it pushes end with it.
 sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, condition: ExprNode, then_body: [StmtNode], then_value: ExprNode, else_body: [StmtNode], else_value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    guards: check.context.refinement_guards.len()
+    checked: sema_expression_if_arms(^type_delta, tables, condition, then_body, then_value, else_body, else_value, span, expected, program, environment, ^check)
+    loop check.context.refinement_guards.len() > guards { ^_: check.context.refinement_guards.pop() }
+    checked
+}
+
+sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, condition: ExprNode, then_body: [StmtNode], then_value: ExprNode, else_body: [StmtNode], else_value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     then_next: sema_expression_if_next_word(program.registration_graph.interner.names, tables, check.tables_own, then_value, check.scopes, condition, true)
     else_next: sema_expression_if_next_word(program.registration_graph.interner.names, tables, check.tables_own, else_value, check.scopes, condition, false)
     if {
@@ -4117,6 +4126,8 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     then_mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "if.then@{span.start}")
     sema_expression_declare_condition_bindings(^type_delta, tables, condition_check.bindings, program, environment, ^check, true)
+    guards_before_then: check.context.refinement_guards.len()
+    check.context.refinement_guards.push(SemaRefinementGuard{condition: condition, within: span})
     then_result: if caught == .Val(found) { sema_catch_all_err_check_body(^type_delta, tables, found, then_body, Val(then_value), then_mark.return_type, program, environment, ^check, then_mark.loop_depth) } else { sema_check_statements_before(^type_delta, tables, then_body, Val(then_value), then_mark.return_type, program, environment, ^check, then_mark.loop_depth) }
     if !then_result.complete {
         sema_scope_leave(^check.scopes, ^check.state)
@@ -4179,6 +4190,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     sema_ownership_fork_rollback(^check.state, fork)
     then_found: if defer_then { deferred_then_state[0].share_found } else { then_path.share_found }
 
+    loop check.context.refinement_guards.len() > guards_before_then { ^_: check.context.refinement_guards.pop() }
     else_mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "if.else@{span.start}")
     else_result: sema_check_statements_before(^type_delta, tables, else_body, Val(else_value), else_mark.return_type, program, environment, ^check, else_mark.loop_depth)

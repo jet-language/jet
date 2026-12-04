@@ -276,15 +276,8 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             value: parser_parse_type_alias(^state, modifiers)
             return ParsedItemOrImport{item: Val(Item.TypeAlias{value: value}), handled: true}
         }
-        parser_state_section_ahead(^state) -> {
-            section_start: parser_current(^state).span
-            section: parser_parse_state_section(^state, "", section_start)
-            parser_report_ineligible_state_section(^state, section, "module")
-            return ParsedItemOrImport{item: None, handled: true}
-        }
-        parser_state_ahead(^state) -> {
-            declaration: parser_parse_state_decl(^state, modifiers)
-            parser_report_top_level_state_decl(^state, declaration)
+        parser_states_member_ahead(^state) -> {
+            _: parser_refuse_states_member(^state, "module")
             return ParsedItemOrImport{item: None, handled: true}
         }
         parser_item_declaration_ahead_at(^state, 0) && parser_extern_ahead(^state) -> {
@@ -376,28 +369,6 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
         token.kind == TOKEN_KW_EXTERN -> return ParsedItemOrImport{item: Val(parser_parse_extern_rust(^state)), handled: true}
     }
     ParsedItemOrImport{item: None, handled: false}
-}
-
-parser_report_top_level_state_decl: fn(state: ^JetParserState, declaration: StateDecl) {
-    ^state_names: ""
-    ^index: 0
-    loop index < declaration.states.len() {
-        if index > 0 { state_names = "{state_names}, " }
-        state_name: declaration.states[index]
-        state_names = "{state_names}{parser_name_text(state, state_name.name)}"
-        index += 1
-    }
-    states: "{{ {state_names} }}"
-    interp_name_393_0: parser_name_text(state, declaration.type_name)
-    parser_add_error_code(^state, "E0157", declaration.span, "`state {interp_name_393_0} {{ … }}` is not a type declaration", "Typestate facts belong to the struct that owns them; a sibling declaration repeats the type name and creates a false namespace boundary", "move the states into the owner: write `{interp_name_393_0}: struct` with `state {states}` inside its body")
-}
-
-parser_report_ineligible_state_section: fn(state: ^JetParserState, section: StateDecl, owner: String) {
-    parser_add_error_code(^state, "E0158", section.span, "`state {{ … }}` is not valid inside a {owner}", "state sections attach only to named struct and enum bodies; traits, aliases, impls, modules, and anonymous shapes have no state-set owner", "Move `state {{ … }}` into a named struct or enum body")
-}
-
-parser_report_repeated_state_section: fn(state: ^JetParserState, section: StateDecl, type_name_value: String) {
-    parser_add_error_code(^state, "E0168", section.span, "`{type_name_value}` may declare only one `state {{ … }}` section", "A type's states and moves form one list", "Merge the states and moves into one `state {{ … }}` section")
 }
 
 // Detects `Name: error { ... }` (or `Name<T>: error { ... }`) so the parser
@@ -2529,12 +2500,12 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
         }
         member_start: state.position
         ^member_modifiers: parser_parse_item_modifiers(^state, false)
-        if parser_state_section_ahead(^state) {
+        if parser_states_member_ahead(^state) {
             type_name: parser_value(state, name)
-            section: parser_parse_state_section(^state, type_name, name.span)
+            member: parser_parse_states_member(^state, type_name, name.span)
             if value.state == {
-                .None -> { value.state = Val(section) }
-                .Val(_) -> parser_report_repeated_state_section(^state, section, type_name)
+                .None -> { value.state = Val(member) }
+                .Val(_) -> parser_report_repeated_states_member(^state, member, type_name)
             }
             parser_skip_semicolons(^state)
             skip
@@ -2587,7 +2558,6 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
     value.span = parser_cover(modifiers.start_span, close.span)
     interp_name_2615_0: parser_name_text(state, value.name)
     markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "struct `{interp_name_2615_0}`")
-    parser_apply_states_marker(^state, parser_name_text(state, value.name), value.name_span, ^value.state, markers)
     value.cap = parser_type_fx_cap(^state, markers, parser_name_text(state, value.name), "type")
     parser_apply_struct_markers(^state, ^value, markers, modifiers.grouped_markers)
     parser_finish_marker_struct(^state, ^value)
@@ -2710,11 +2680,11 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
             if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if parser_state_section_ahead(^state) {
-            section: parser_parse_state_section(^state, parser_name_text(state, value.name), value.name_span)
+        if parser_states_member_ahead(^state) {
+            member: parser_parse_states_member(^state, parser_name_text(state, value.name), value.name_span)
             if value.state == {
-                .None -> { value.state = Val(section) }
-                .Val(_) -> parser_report_repeated_state_section(^state, section, parser_name_text(state, value.name))
+                .None -> { value.state = Val(member) }
+                .Val(_) -> parser_report_repeated_states_member(^state, member, parser_name_text(state, value.name))
             }
             skip
         }
@@ -2794,7 +2764,6 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     // body (and every marker line in it) is read.
     interp_name_2747_0: parser_name_text(state, value.name)
     markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "enum `{interp_name_2747_0}`")
-    parser_apply_states_marker(^state, parser_name_text(state, value.name), value.name_span, ^value.state, markers)
     value.cap = parser_type_fx_cap(^state, markers, parser_name_text(state, value.name), "type")
     ^_: parser_layout_marker_fact(^state, markers, modifiers.grouped_markers, true)
     parser_apply_enum_type_markers(state, ^value, markers)
@@ -3032,9 +3001,8 @@ parser_parse_trait_impl_block: fn(state: ^JetParserState, above: [Marker]) -> Tr
             if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if parser_state_section_ahead(^state) {
-            section: parser_parse_state_section(^state, "", token.span)
-            parser_report_ineligible_state_section(^state, section, "impl")
+        if parser_states_member_ahead(^state) {
+            _: parser_refuse_states_member(^state, "impl")
             skip
         }
         if parser_impl_assoc_type_ahead(^state) {
@@ -3302,15 +3270,7 @@ parser_parse_type_alias: fn(state: ^JetParserState, modifiers: ParsedItemModifie
     name: parser_bump(^state)
     type_params: parser_parse_type_params(^state)
     parser_expect(^state, TOKEN_COLON, "`:` before the aliased type")
-    target: if {
-        parser_state_section_ahead(^state) -> {
-            section_start: parser_current(^state).span
-            section: parser_parse_state_section(^state, "", section_start)
-            parser_report_ineligible_state_section(^state, section, "alias")
-            ParsedType{ty: Type.Named{name: "__jet_error"}, span: section.span}
-        }
-        else -> parser_parse_type(^state, 0)
-    }
+    target: parser_parse_type(^state, 0)
     ^choices: [TypeAliasChoice]{}
     ^end: target.span.end
     if parser_prep_verb_ahead(^state, 0, TOKEN_LBRACE) && parser_token_text_is_id(parser_current(^state), state.words.id_run) {
@@ -3443,10 +3403,8 @@ parser_parse_trait: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
             if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if parser_state_section_ahead(^state) {
-            section_start: parser_current(^state).span
-            section: parser_parse_state_section(^state, "", section_start)
-            parser_report_ineligible_state_section(^state, section, "trait")
+        if parser_states_member_ahead(^state) {
+            _: parser_refuse_states_member(^state, "trait")
             skip
         }
         // An unregistered marker before a trait member applies to the method
@@ -3838,9 +3796,8 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
             if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if parser_state_section_ahead(^state) {
-            section: parser_parse_state_section(^state, "", token.span)
-            parser_report_ineligible_state_section(^state, section, "impl")
+        if parser_states_member_ahead(^state) {
+            _: parser_refuse_states_member(^state, "impl")
             skip
         }
         if parser_impl_assoc_type_ahead(^state) {

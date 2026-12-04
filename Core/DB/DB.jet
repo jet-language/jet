@@ -31,6 +31,8 @@ use {
     // A typed table's `query` is a data query over its rows.
     data: core.data
     core.data.[Query]
+    // Table.where runs a rule as the SQL condition it writes.
+    predicate: core.predicate
     // DBScope.live bindings share app's process-wide live registry.
     app
     app.[Live]
@@ -1798,6 +1800,44 @@ priv TablePolicyJoin: struct {
     clauses: [TablePolicyJoinClause],
 }
 
+// `Table.where` runs its rule in SQL, so a rule written in the call with no
+// exact SQL condition over the field columns is refused there: the compiler
+// gives the rule's canonical source as the argument's value, and a captured
+// name stands for a bound value.
+priv WhereSQL: struct {
+    impl Marker {
+        sites: [.Method],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() == 0 { return None }
+            rule: call.args[0]
+            if rule.value == .Val(.Text(source)) {
+                if predicate.sql_where(predicate.lift(source, "", None), TABLE_ROW_COLUMN) == {
+                    .Ok(_) -> {}
+                    .Err(failure) -> reject(PredicateNotSQL{leaf: failure.leaf, reason: failure.reason}, at: rule)
+                }
+            }
+        }
+    }
+}
+
+priv PredicateNotSQL: struct {
+    leaf: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2430",
+
+        what: fn(self) -> String { "this rule has no SQL condition: `{self.leaf}`" }
+
+        why: fn(self) -> String {
+            "`Table.where` runs its rule in the database, and `{self.leaf}` has no exact SQL form ({self.reason}); Jet refuses it rather than read every row behind your back"
+        }
+
+        fix: fn(self) -> String { predicate.sql_fix() }
+    }
+}
+
 Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     priv state: Shared<DBState>,
     priv name: String,
@@ -1976,6 +2016,19 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
             }),
         )
         Ok(deferred)
+    }
+
+    // The rows `rule` holds for, which the caller may read, in key order, as
+    // a data query. The rule runs in SQL as the condition it writes over the
+    // field columns (`predicate.sql_where`), and its compiled function then
+    // tests each row read, so a row is kept by exactly the rule `test` asks.
+    // A rule with no exact SQL condition is refused where it is written
+    // (`WhereSQL`), and one assembled at run time fails here, never reading
+    // the whole table behind the caller's back.
+    #WhereSQL where: fn(self, rule: ^^predicate.Predicate<T>) -[DB.Read]> Query<T> DBError! {
+        sql: predicate.sql_where(rule.expr, TABLE_ROW_COLUMN) !! return Err(db_error("{err.detail()}; {predicate.sql_fix()}"))
+        rows: self.query() !! return Err(err)
+        Ok(data.__query_filter<T>(rows, sql.condition, sql.values, fn(row: T) -> Bool Err! { Ok(rule.test(row)) }))
     }
 
     // The rows whose search text (the table's `search` function) holds

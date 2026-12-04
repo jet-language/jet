@@ -500,6 +500,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.package` — the checked values a package's metadata states: `LicenseExpr` SPDX license expressions over the bundled SPDX License List, with `LicenseRef-` custom licenses
 - `core.perf` — patched-site `perf.zone` intervals, causal progress points, and heap marks unified with `#Frame(text) { … }` on the task's shared frame stack for `jet perf run` / `jet perf view`
 - `core.plugin`
+- `core.predicate` — `Predicate<T>`: one rule value that tests a row as a compiled function, spells its canonical source, and is read as SQL by `Table.where` and as the rules `#Check` generates `validate` from (see [`Examples/Data/TableWhere.jet`](../../../Examples/Data/TableWhere.jet) and [`Examples/Data/Check.jet`](../../../Examples/Data/Check.jet))
 - `core.prelude`
 - `jet_builtins` — the compiler-provided builtins module, first in the Core prelude ([`Core/package.jet`](../../../Core/package.jet))
 - `core.process`
@@ -509,6 +510,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.regex`
 - `core.rt`
 - `core.service`
+- `core.states` — `States`: Core's reading of a `States{…}` member of a struct or enum body into its owner's states, moves, and groups (see [`Examples/Types/StatesDSL.jet`](../../../Examples/Types/StatesDSL.jet))
 - `core.sync`
 - `core.sys`
 - `core.tasks`

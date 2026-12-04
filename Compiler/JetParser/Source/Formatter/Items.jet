@@ -37,7 +37,6 @@ use {
         ItemTemplateLoop,
         MARKER_INLINE,
         MARKER_META,
-        MARKER_STATES,
         MARKER_STATIC,
         Marker,
         MarkerCallArg,
@@ -99,7 +98,6 @@ use {
         NAME_MARKER_FFI,
         NAME_MARKER_INLINE,
         NAME_MARKER_META,
-        NAME_MARKER_STATES,
         NAME_MARKER_STATIC,
         NAME_MARKER_TARGET,
         NAME_MARKER_UNSAFE,
@@ -1486,17 +1484,9 @@ jfmt_fmt_distinct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, d: Distinct
     jfmt_fmt_type_markers(tables, own, ^f, d.type_markers, true)
     jfmt_fmt_written_privacy(^f, d.is_pub, d.name_span.start)
     jfmt_write(^f, jfmt_name(f, d.name))
-    is_wrapper: jfmt_src_text(f, d.name_span.end, d.base_span.start).contains("Distinct<")
-    if is_wrapper {
-        jfmt_write(^f, ": Distinct<")
-        jfmt_fmt_type_at(^f, d.base, Val(d.base_span))
-        if d.range == .Val(range) { jfmt_write(^f, "({range.lo}..{range.hi})") }
-        jfmt_write(^f, ">")
-    } else {
-        jfmt_write(^f, ": distinct ")
-        jfmt_fmt_type_at(^f, d.base, Val(d.base_span))
-        if d.range == .Val(range) { jfmt_write(^f, "({range.lo}..{range.hi})") }
-    }
+    jfmt_write(^f, ": distinct ")
+    jfmt_fmt_type_at(^f, d.base, Val(d.base_span))
+    if d.range == .Val(range) { jfmt_write(^f, "({range.lo}..{range.hi})") }
 }
 
 jfmt_fmt_type_alias: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, a: TypeAliasDef) {
@@ -2186,66 +2176,14 @@ jfmt_fmt_view_source_union: fn(f: ^JetFmt, provenance: ViewProvenance, params: [
     }
 }
 
-// A state list with no moves and no groups keeps the comma form
-// `state { A, B }`; any move or group puts one entry on each line.
+// A `States{…}` member prints its body exactly as written: Core's `States`
+// owns the body's grammar, so the formatter neither reads nor re-lays it.
 jfmt_fmt_state_section: fn(f: ^JetFmt, state: StateDecl) {
     jfmt_emit_leading(^f, state.span.start)
-    jfmt_write(^f, "state {{")
-    ^lines: state.groups.len() > 0
-    loop arrow_value in state.arrows {
-        if arrow_value.to.len() > 0 { lines = true }
-    }
-    if !lines {
-        if state.states.len() > 0 {
-            source: jfmt_source_list_span_after(f, state.span.start, JFMT_DELIM_BRACE)
-            multiline: if source == .Val(list) { jfmt_source_span_multiline(f, list.span) } else { false }
-            if !multiline { jfmt_write(^f, " ") }
-            comma_multiline: jfmt_comma_begin(^f, state.states.len(), source)
-            loop index in 0..<state.states.len() {
-                entry: state.states[index]
-                jfmt_comma_before(^f, index, comma_multiline, entry.span.start)
-                jfmt_write(^f, jfmt_name(f, entry.name))
-                jfmt_comma_after(^f, comma_multiline, entry.span.end)
-            }
-            jfmt_comma_end(^f, comma_multiline, source)
-            if !multiline { jfmt_write(^f, " ") }
-        }
-        jfmt_write(^f, "}}")
-        return
-    }
-    f.indent += 1
-    // Entries and groups print in source order.
-    ^arrow_at: 0
-    ^group_at: 0
-    loop arrow_at < state.arrows.len() || group_at < state.groups.len() {
-        jfmt_newline(^f)
-        take_arrow: group_at >= state.groups.len() || (arrow_at < state.arrows.len() && state.arrows[arrow_at].span.start < state.groups[group_at].span.start)
-        if {
-            take_arrow -> {
-                arrow_value: state.arrows[arrow_at]
-                arrow_at += 1
-                jfmt_emit_leading(^f, arrow_value.span.start)
-                jfmt_write(^f, jfmt_name(f, arrow_value.from.name))
-                loop index in 0..<arrow_value.to.len() {
-                    jfmt_write(^f, if index == 0 { " -> " } else { ", " })
-                    jfmt_write(^f, jfmt_name(f, arrow_value.to[index].name))
-                }
-            }
-            else -> {
-                group: state.groups[group_at]
-                group_at += 1
-                jfmt_emit_leading(^f, group.span.start)
-                grp_t: jfmt_name(f, group.name.name)
-                jfmt_write(^f, "{grp_t}: ")
-                loop index in 0..<group.members.len() {
-                    if index > 0 { jfmt_write(^f, " | ") }
-                    jfmt_write(^f, jfmt_name(f, group.members[index].name))
-                }
-            }
-        }
-    }
-    f.indent -= 1
-    jfmt_end_block(^f)
+    jfmt_write(^f, "States{{")
+    jfmt_write(^f, state.raw)
+    jfmt_write(^f, "}}")
+    jfmt_skip_verbatim_comments(^f, state.span.end)
 }
 
 // Print one type-body member. `derives_decode` is the type-level `Decode`
@@ -2506,7 +2444,7 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
     type_source: jfmt_source_list_span_after(f, s.name_span.end, JFMT_DELIM_ANGLE)
     jfmt_fmt_type_params(^f, s.type_params, type_source)
     ^members: [JetFmtMember]{}
-    if s.state == .Val(state) && !jfmt_has_states_marker(s.type_markers) {
+    if s.state == .Val(state) {
         members.push(JetFmtMember{kind: JFMT_MEMBER_STATE, index: 0, start: state.span.start})
     }
     loop index in 0..<s.fields.len() {
@@ -2602,7 +2540,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
     loop marker in e.type_markers {
         if marker.inside { inside_marker = true }
     }
-    has_written_state: e.state != None && !jfmt_has_states_marker(e.type_markers)
+    has_written_state: e.state != None
     if e.variants.len() == 0 && e.groups.len() == 0 && e.trait_impls.len() == 0 && e.methods.len() == 0 && e.effect_impl == None && !has_written_state && !inside_marker {
         jfmt_fmt_empty_type_body(^f, e.name_span.end, e.span.end)
         return
@@ -2684,7 +2622,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
     if e.effect_impl == .Val(declared) {
         members.push(JetFmtMember{kind: JFMT_MEMBER_EFFECT_IMPL, index: 0, start: declared.span.start})
     }
-    if e.state == .Val(state) && !jfmt_has_states_marker(e.type_markers) {
+    if e.state == .Val(state) {
         members.push(JetFmtMember{kind: JFMT_MEMBER_STATE, index: 0, start: state.span.start})
     }
     loop index in 0..<e.type_markers.len() {
@@ -2696,13 +2634,6 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
     jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)
-}
-
-jfmt_has_states_marker: fn(markers: [Marker]) -> Bool {
-    loop marker in markers {
-        if marker.name == NAME_MARKER_STATES { return true }
-    }
-    false
 }
 
 jfmt_fmt_variant: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant, derives_decode: Bool) {

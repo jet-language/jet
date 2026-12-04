@@ -1,0 +1,346 @@
+// core.states — the typestate list of a struct or enum.
+//
+// A `States{…}` member in a named struct or enum body lists the owner's
+// states and the moves between them:
+//
+//     Order: struct {
+//         States{
+//             Draft -> Confirmed, Canceled
+//             Confirmed -> Shipped, Canceled
+//             Shipped
+//             Canceled
+//             Open: Draft | Confirmed
+//         }
+//         id: Int
+//     }
+//
+// Each entry is a state (`Shipped`), a state with its moves
+// (`Draft -> Confirmed, Canceled`; after `->`, commas join the targets until
+// the line ends), or a named group of states (`Open: Draft | Confirmed`).
+// Entries are separated by line ends, commas or `;`, and `//` starts a
+// comment. `parse` reads the body before the program runs; sema checks the
+// shape: every state, move and group of the owner, its state types
+// (`Order.Draft`, `Order.Open`), and the calls that move between them.
+//
+// A body with a syntax error still declares every entry it read, so one
+// typo does not hide the rest of the list. A `States{…}` literal anywhere
+// else is an ordinary value and declares no states.
+
+// A name a `States{…}` body writes, and where the body writes it.
+StatesName: struct {
+    name: String,
+    span: DSLSpan,
+}
+
+// `From -> To, Other`: a state and the states it moves to; a bare state
+// has no moves.
+StatesArrow: struct {
+    from: StatesName,
+    to: [StatesName],
+    span: DSLSpan,
+}
+
+// `Open: Draft | Confirmed`: a named group of states.
+StatesGroup: struct {
+    name: StatesName,
+    members: [StatesName],
+    span: DSLSpan,
+}
+
+// The entries of a `States{…}` body in order: `states` lists each entry's
+// state, `arrows` each entry with its moves, and `groups` the named groups.
+StatesShape: struct {
+    states: [StatesName],
+    arrows: [StatesArrow],
+    groups: [StatesGroup],
+}
+
+/// The typestate list of a struct or enum: its states, the legal moves
+/// between them, and named groups of states. Written as a `States{…}`
+/// member of the owning type's body; see the module comment for the form.
+States: struct {
+    shape: StatesShape,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: StatesShape,
+
+        parse: fn(raw: String) -[]> DSLParseResult<StatesShape, DSLSlot> {
+            states_parse(raw)
+        }
+
+        highlight: fn(raw: String) -[]> [DSLToken] {
+            states_parse(raw).tokens
+        }
+
+        format: fn(raw: String) -[]> String? {
+            states_format(raw)
+        }
+
+        build: fn(shape: StatesShape, _holes: [String]) -[]> States { States{shape: shape} }
+    }
+}
+
+// The registered row every `States{…}` body-syntax error reports under.
+priv STATES_SYNTAX_CODE: "E3632"
+
+priv STATES_SYNTAX_WHY: "A `States{{…}}` body lists states (`Draft`), states with their moves (`Draft -> Confirmed, Canceled`) and groups (`Open: Draft | Confirmed`), separated by line ends, commas or `;`"
+
+// One lexed piece of a `States{…}` body: a name, an entry break (line end,
+// `,` or `;`), `->`, `:`, `|`, or any other byte.
+priv StatesPiece: struct {
+    kind: Int,
+    start: Int,
+    end: Int,
+}
+
+priv STATES_NAME: 0
+priv STATES_LINE: 1
+priv STATES_COMMA: 2
+priv STATES_ARROW: 3
+priv STATES_COLON: 4
+priv STATES_PIPE: 5
+priv STATES_OTHER: 6
+
+// Name bytes: ASCII letters, digits and `_`. A name starts with a letter
+// or `_`.
+priv states_name_byte: fn(b: Int) -[]> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv StatesLexed: struct {
+    pieces: [StatesPiece],
+    comments: [DSLToken],
+}
+
+priv states_lex: fn(bytes: [U8]) -[]> StatesLexed {
+    n: bytes.len()
+    ^pieces: [StatesPiece]{}
+    ^comments: [DSLToken]{}
+    ^i: 0
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 10 || b == 59 {
+            pieces.push(StatesPiece{kind: STATES_LINE, start: i, end: i + 1})
+            i += 1
+            skip
+        }
+        if b == 32 || b == 9 || b == 13 {
+            i += 1
+            skip
+        }
+        if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 47 {
+            start: i
+            loop i < n && (Int{bytes[i]}) != 10 { i += 1 }
+            comments.push(DSLToken.comment(start, i))
+            skip
+        }
+        if states_name_byte(b) {
+            start: i
+            loop i < n && states_name_byte(Int{bytes[i]}) { i += 1 }
+            // A run that starts with a digit is a number, not a name.
+            pieces.push(StatesPiece{kind: if b >= 48 && b <= 57 { STATES_OTHER } else { STATES_NAME }, start: start, end: i})
+            skip
+        }
+        if b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 62 {
+            pieces.push(StatesPiece{kind: STATES_ARROW, start: i, end: i + 2})
+            i += 2
+            skip
+        }
+        kind: if b == {
+            44 -> STATES_COMMA
+            58 -> STATES_COLON
+            124 -> STATES_PIPE
+            else -> STATES_OTHER
+        }
+        // A character outside ASCII is one piece, never part of one.
+        ^end: i + 1
+        if b >= 192 {
+            loop end < n && (Int{bytes[end]}) >= 128 && (Int{bytes[end]}) < 192 { end += 1 }
+        }
+        pieces.push(StatesPiece{kind: kind, start: i, end: end})
+        i = end
+    }
+    StatesLexed{pieces: pieces, comments: comments}
+}
+
+priv StatesParse: struct {
+    bytes: [U8],
+    pieces: [StatesPiece],
+    at: Int,
+    states: [StatesName],
+    arrows: [StatesArrow],
+    groups: [StatesGroup],
+    tokens: [DSLToken],
+    errors: [DSLError],
+}
+
+priv states_kind: fn(state: StatesParse, at: Int) -[]> Int {
+    if at < state.pieces.len() { state.pieces[at].kind } else { STATES_LINE }
+}
+
+priv states_piece_text: fn(state: StatesParse, at: Int) -[]> String {
+    DSLSpan.byte_slice(state.bytes, state.pieces[at].start, state.pieces[at].end)
+}
+
+priv states_piece_span: fn(state: StatesParse, at: Int) -[]> DSLSpan {
+    DSLSpan{start: state.pieces[at].start, end: state.pieces[at].end}
+}
+
+priv states_fail: fn(state: ^StatesParse, span: DSLSpan, message: String, fix: String) {
+    state.errors.push(DSLError{span: span, message: message, why: STATES_SYNTAX_WHY, fix: fix, code: STATES_SYNTAX_CODE})
+}
+
+// The name at the cursor, highlighted as a group's name or a state's.
+// Otherwise one error: at the piece that is no name, which is skipped, or
+// at `blame` (the `->`, `:` or `|` that wants a name) when the entry ends.
+priv states_name: fn(state: ^StatesParse, context: String, blame: Int, group: Bool) -[]> StatesName? {
+    at: state.at
+    kind: states_kind(state, at)
+    if kind == STATES_NAME {
+        span: states_piece_span(state, at)
+        state.tokens.push(if group { DSLToken.type_tok(span.start, span.end) } else { DSLToken.enum_member(span.start, span.end) })
+        state.at += 1
+        return Val(StatesName{name: states_piece_text(state, at), span: span})
+    }
+    if kind == STATES_LINE || kind == STATES_COMMA || at >= state.pieces.len() {
+        blamed: if {
+            blame >= 0 -> blame
+            at < state.pieces.len() -> at
+            else -> state.pieces.len() - 1
+        }
+        span: states_piece_span(state, blamed)
+        states_fail(^state, span, "expected a state name {context}", "write a state name {context}, or remove the dangling punctuation")
+        return None
+    }
+    states_fail(^state, states_piece_span(state, at), "expected a state name {context}, found `{states_piece_text(state, at)}`", "write a state name {context}; a state name is a plain name such as `Draft`")
+    state.at += 1
+    None
+}
+
+priv states_operator: fn(state: ^StatesParse) {
+    piece: state.pieces[state.at]
+    state.tokens.push(DSLToken.operator(piece.start, piece.end))
+    state.at += 1
+}
+
+// `G: A | B`, with the cursor on the `:`.
+priv states_parse_group: fn(state: ^StatesParse, head: StatesName) {
+    colon: state.at
+    states_operator(^state)
+    ^members: [StatesName]{}
+    ^end: state.pieces[colon].end
+    ^blame: colon
+    loop {
+        if states_name(^state, "in the group `{head.name}`", blame, false) == .Val(member) {
+            end = member.span.end
+            members.push(member)
+        }
+        if states_kind(state, state.at) != STATES_PIPE { break }
+        blame = state.at
+        end = state.pieces[blame].end
+        states_operator(^state)
+    }
+    state.groups.push(StatesGroup{name: head.copy(), members: members, span: DSLSpan{start: head.span.start, end: end}})
+}
+
+// `A` or `A -> B, C`, with the cursor after `A`. After `->`, a comma
+// followed by a name on the same line joins another target.
+priv states_parse_arrow: fn(state: ^StatesParse, head: StatesName) {
+    ^targets: [StatesName]{}
+    ^end: head.span.end
+    if states_kind(state, state.at) == STATES_ARROW {
+        arrow: state.at
+        end = state.pieces[arrow].end
+        states_operator(^state)
+        if states_name(^state, "after `->`", arrow, false) == .Val(target) {
+            end = target.span.end
+            targets.push(target)
+        }
+        loop states_kind(state, state.at) == STATES_COMMA && states_kind(state, state.at + 1) == STATES_NAME {
+            state.at += 1
+            if states_name(^state, "after `,` in the moves of `{head.name}`", -1, false) == .Val(target) {
+                end = target.span.end
+                targets.push(target)
+            }
+        }
+    }
+    state.arrows.push(StatesArrow{from: head.copy(), to: targets, span: DSLSpan{start: head.span.start, end: end}})
+    state.states.push(head.copy())
+}
+
+priv states_parse: fn(raw: String) -[]> DSLParseResult<StatesShape, DSLSlot> {
+    bytes: raw.bytes()
+    lexed: states_lex(bytes)
+    ^state: StatesParse{
+        bytes: bytes,
+        pieces: lexed.pieces,
+        at: 0,
+        states: [StatesName]{},
+        arrows: [StatesArrow]{},
+        groups: [StatesGroup]{},
+        tokens: lexed.comments,
+        errors: [DSLError]{},
+    }
+    count: state.pieces.len()
+    loop state.at < count {
+        kind: states_kind(state, state.at)
+        if kind == STATES_LINE || kind == STATES_COMMA {
+            state.at += 1
+            skip
+        }
+        group: kind == STATES_NAME && states_kind(state, state.at + 1) == STATES_COLON
+        head: states_name(^state, "to start an entry", -1, group) ?? skip
+        if {
+            group -> states_parse_group(^state, head)
+            else -> states_parse_arrow(^state, head)
+        }
+    }
+    shape: StatesShape{states: state.states, arrows: state.arrows, groups: state.groups}
+    DSLParseResult{shape: Val(shape), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: state.errors}
+}
+
+// One entry per line: states with their moves first, in order, then the
+// groups. None when the body has a syntax error, so a broken body stays as
+// written.
+priv states_format: fn(raw: String) -[]> String? {
+    parsed: states_parse(raw)
+    if parsed.errors.len() > 0 { return None }
+    shape: parsed.shape ?? return None
+    ^lines: [String]{}
+    loop arrow in shape.arrows {
+        if {
+            arrow.to.len() == 0 -> lines.push(arrow.from.name)
+            else -> lines.push("{arrow.from.name} -> {[loop target in arrow.to { target.name }].join(", ")}")
+        }
+    }
+    loop group in shape.groups {
+        lines.push("{group.name.name}: {[loop member in group.members { member.name }].join(" | ")}")
+    }
+    Val(lines.join("\n"))
+}
+
+#Test("parse reads states, moves and groups in order") {
+    parsed: states_parse("Draft -> Confirmed, Canceled\nConfirmed -> Shipped; Shipped, Canceled\nOpen: Draft | Confirmed")
+    assert_eq(parsed.errors.len(), 0)
+    shape: parsed.shape ?? panic("no shape")
+    assert_eq([loop state in shape.states { state.name }].join(" "), "Draft Confirmed Shipped Canceled")
+    assert_eq([loop target in shape.arrows[0].to { target.name }].join(" "), "Confirmed Canceled")
+    assert_eq(shape.arrows[2].to.len(), 0)
+    assert_eq(shape.groups[0].name.name, "Open")
+    assert_eq([loop member in shape.groups[0].members { member.name }].join(" "), "Draft Confirmed")
+}
+
+#Test("a syntax error reports E3632 and keeps every entry it read") {
+    parsed: states_parse("Draft -> \nShipped\nOpen: Draft |")
+    assert(parsed.errors.len() > 0)
+    assert_eq(parsed.errors[0].code, "E3632")
+    shape: parsed.shape ?? panic("no shape")
+    assert_eq([loop state in shape.states { state.name }].join(" "), "Draft Shipped")
+}
+
+#Test("format writes one entry per line, moves before groups") {
+    assert_eq(states_format("Open: Draft|Confirmed, Draft->Confirmed,Canceled\nConfirmed") ?? "", "Draft -> Confirmed, Canceled\nConfirmed\nOpen: Draft | Confirmed")
+    assert_eq(states_format("Draft -> -> Shipped"), None)
+}

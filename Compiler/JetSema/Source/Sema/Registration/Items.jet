@@ -929,6 +929,10 @@ SemaRegistrationModule: struct {
     // from this module contains `.`, so dotted canonical lookups must probe
     // local scope first (computed by sema_registration_index_canonical_nominals).
     has_dotted_symbols: Bool{false},
+    // The module's `#Check` rules, the type's first and then each field's,
+    // in declaration order (Checks.jet sema_checks_expand): what
+    // refinement, `TypeInfo.predicates()` and the schema snapshot read.
+    check_rules: [SemaCheckRule]{[SemaCheckRule]{}},
 }
 
 SemaRegistrationImportBindingRef: struct {
@@ -4452,6 +4456,10 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     // A `#Layout(U8)` enum gains its `to_int` and `from_int` methods
     // (EnumNumbers.jet).
     sema_enum_numbers_expand(^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
+    // Each struct with `#Check` rules gains its generated `impl T.Validate`
+    // (Checks.jet) before the codecs expand, so the generated decode
+    // validates every value it decodes.
+    module_row.check_rules = sema_checks_expand(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
     // `#As` sits on one stored field of a struct (E1129, E1131), read
     // before the computed fields become getters.
     sema_registration_as_fields(ast_names, module_row.program.items, ^diagnostics)
@@ -6237,6 +6245,9 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     // #6176: a `Name: path` binding whose path names a type is a type
     // alias; it is rewritten before markers bind or casing reads the items.
     sema_alias_classify_inputs(^ast_names, ^prepared_inputs, edges)
+    // Each written `States{…}` member lowers from Core's reading of its body
+    // into its owner's state list before state types read the lists.
+    sema_states_lower_inputs(^ast_names, ^prepared_inputs, ^diagnostics)
     // A parameter or result typed by states (`Order.Draft`) takes its
     // owner's plain type before any module registers; the function keeps
     // the states for the typestate checks.

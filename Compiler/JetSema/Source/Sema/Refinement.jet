@@ -1,0 +1,222 @@
+// Refinement: a value of a type with `#Check` rules satisfies them wherever
+// it exists, so a construction or a field write that could break a rule is
+// refused where it is written, not discovered when the value is next
+// decoded.
+//
+// - A construction `T{…}` the prover proves needs no check at run time: a
+//   literal (`Person{age: 30}`, `Person{name: "Ada"}` for `.name.len() > 0`,
+//   computed as `holds` computes it), or a value built under an `if` whose
+//   condition implies each rule (`if years >= 18 && years < 150 {
+//   Person{age: years} }`), or built from fields that imply it
+//   (`Span{start: s, end: s + 1}` for `.end > .start`).
+// - Any other construction is E2434: guard it, or build the value through a
+//   decode, which runs the checks and reports every failing field. A
+//   compiler-generated body (a decode, the generated `validate`) builds
+//   the values it checks itself.
+// - A field write keeps every rule over the field: the prover proves the
+//   new value against each rule that reads only that field, and a rule that
+//   also reads another field is E2433, since a piecemeal write can't be
+//   proved against values it doesn't know; build the whole new value
+//   instead.
+// - A construction or write the prover shows always breaks a rule is E2435.
+//
+// The prover trusts `#Check`: a value that exists satisfies its rules, so a
+// guard over a `#Check` value's fields is as good as the rule itself. The
+// decision is core.predicate's `prove`, the same Predicate structure every
+// other reader takes; this file only spells the expressions for it.
+use {
+    jet_foundation.[
+        ASTTables,
+        BinOp,
+        Diagnostic,
+        ExprField,
+        ExprNode,
+        InternerDelta,
+        ModuleID,
+        NameTable,
+        Span,
+        TypeID,
+    ]
+    predicate: core.predicate
+}
+
+// One field of the value being built: its name and the expression written
+// for it (a defaulted field's default).
+SemaRefinementField: struct {
+    name: String,
+    value: ExprNode,
+}
+
+// An `if` condition that holds while its then arm is checked, and the
+// `if`'s span: a construction inside the span reads it as a fact.
+SemaRefinementGuard: struct {
+    condition: ExprNode,
+    within: Span,
+}
+
+// The `#Check` rules of the type `ty` names, as the module that declares it
+// published them; empty for a type without any.
+sema_refinement_rules_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> [SemaCheckRule] {
+    ^rules: [SemaCheckRule]{}
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return rules
+    if graph.modules[row.module_index].check_rules.len() == 0 { return rules }
+    name: graph.modules[row.module_index].nominals[row.row].symbol.name
+    loop rule in graph.modules[row.module_index].check_rules {
+        if rule.type_name == name { rules.push(rule.copy()) }
+    }
+    rules
+}
+
+// The conditions of the guards whose `if` holds `span`, outermost first.
+sema_refinement_guards_at: fn(guards: [SemaRefinementGuard], span: Span) -> [ExprNode] {
+    [loop guard in guards {
+        if span.start < guard.within.start || span.end > guard.within.end { skip }
+        guard.condition
+    }]
+}
+
+// E2434 or E2435 at the construction `T{…}` at `span`, checked as type
+// `ty`, with its written `fields`.
+sema_refinement_check_construction: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, fields: [ExprField], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if check.context.compiler_generated { return }
+    rules: sema_refinement_rules_of(^type_delta, program.registration_graph, ty, environment.module_identity)
+    if rules.len() == 0 { return }
+    // A `...base` spread supplies the fields it doesn't write; the prover
+    // knows nothing of them, so the rules over them stay unproved.
+    written: [loop field in fields {
+        name: sema_name_text(program, check.context, field.name)
+        if name == "..." { skip }
+        SemaRefinementField{name: name, value: field.value}
+    }]
+    guards: sema_refinement_guards_at(check.context.refinement_guards, span)
+    outcome: sema_refinement_construct(program.registration_graph.interner.names, tables, check.tables_own, rules, written, guards)
+    if outcome.verdict == {
+        .Proved -> {}
+        .Unproved -> check.diagnostics.push(sema_refinement_unproved_construction(rules[outcome.rule], span))
+        .Refuted -> check.diagnostics.push(sema_refinement_refuted(rules[outcome.rule], span))
+    }
+}
+
+// E2433 or E2435 at the field write `<receiver>.<field> = value` (`op` a
+// compound write's operator) at `span`, whose receiver checked as type
+// `receiver_type`. A compound write's new value reads the old one, which
+// the prover doesn't know, so each rule over the field is unproved.
+sema_refinement_check_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, field: String, op: BinOp?, value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if check.context.compiler_generated { return }
+    rules: sema_refinement_rules_of(^type_delta, program.registration_graph, receiver_type, environment.module_identity)
+    if rules.len() == 0 { return }
+    if op != None {
+        loop rule in rules {
+            if sema_refinement_roots(sema_refinement_rule(rule)).contains(field) {
+                check.diagnostics.push(sema_refinement_unproved_write(rule, field, span))
+                return
+            }
+        }
+        return
+    }
+    guards: sema_refinement_guards_at(check.context.refinement_guards, span)
+    outcome: sema_refinement_assign(program.registration_graph.interner.names, tables, check.tables_own, rules, field, value, guards)
+    if outcome.verdict == {
+        .Proved -> {}
+        .Unproved -> check.diagnostics.push(sema_refinement_unproved_write(rules[outcome.rule], field, span))
+        .Refuted -> check.diagnostics.push(sema_refinement_refuted(rules[outcome.rule], span))
+    }
+}
+
+// What the checker makes of a construction or a field write.
+SemaRefinementVerdict: enum {
+    // Every rule holds: no check runs.
+    Proved,
+    // The prover can't show the rule holds.
+    Unproved,
+    // The prover shows the rule never holds.
+    Refuted,
+}
+
+// A verdict and the index of the rule it names (-1 for `Proved`).
+SemaRefinementOutcome: struct {
+    verdict: SemaRefinementVerdict,
+    rule: Int,
+}
+
+// `rules` (every rule of the type being built) against a value whose
+// fields are `fields`, where each condition of `guards` holds (the `if`
+// conditions enclosing the construction, innermost last).
+sema_refinement_construct: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, rules: [SemaCheckRule], fields: [SemaRefinementField], guards: [ExprNode]) -> SemaRefinementOutcome {
+    bindings: [loop field in fields { predicate.PredicateBinding{field: field.name.copy(), value: predicate.lift(sema_predicate_source(ast_names, tables, own, field.value, ""), "", None)} }]
+    known: sema_refinement_guards(ast_names, tables, own, guards)
+    ^unproved: -1
+    loop index in 0..<rules.len() {
+        if predicate.prove(sema_refinement_rule(rules[index]), bindings, known) == {
+            .Holds -> {}
+            .Fails -> return SemaRefinementOutcome{verdict: .Refuted, rule: index}
+            .Unknown -> if unproved < 0 { unproved = index }
+        }
+    }
+    if unproved >= 0 { return SemaRefinementOutcome{verdict: .Unproved, rule: unproved} }
+    SemaRefinementOutcome{verdict: .Proved, rule: -1}
+}
+
+// The write `place.<field> = value` against `rules`: each rule that reads
+// `field` must read nothing else and be proved of `value`.
+sema_refinement_assign: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, rules: [SemaCheckRule], field: String, value: ExprNode, guards: [ExprNode]) -> SemaRefinementOutcome {
+    bindings: [predicate.PredicateBinding]{predicate.PredicateBinding{field: field.copy(), value: predicate.lift(sema_predicate_source(ast_names, tables, own, value, ""), "", None)}}
+    known: sema_refinement_guards(ast_names, tables, own, guards)
+    loop index in 0..<rules.len() {
+        expr: sema_refinement_rule(rules[index])
+        roots: sema_refinement_roots(expr)
+        if !roots.contains(field) { skip }
+        if roots.len() != 1 { return SemaRefinementOutcome{verdict: .Unproved, rule: index} }
+        if predicate.prove(expr, bindings, known) == {
+            .Holds -> {}
+            .Fails -> return SemaRefinementOutcome{verdict: .Refuted, rule: index}
+            .Unknown -> return SemaRefinementOutcome{verdict: .Unproved, rule: index}
+        }
+    }
+    SemaRefinementOutcome{verdict: .Proved, rule: -1}
+}
+
+// The rule over the whole value: a field's rule is rebased onto its field.
+sema_refinement_rule: fn(rule: SemaCheckRule) -> predicate.PredicateExpr {
+    relative: predicate.lift(rule.source, "", None)
+    if rule.site == "" { return relative }
+    relative.rebased(rule.site)
+}
+
+sema_refinement_guards: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, guards: [ExprNode]) -> [predicate.PredicateExpr] {
+    [loop guard in guards { predicate.lift(sema_predicate_source(ast_names, tables, own, guard, ""), "", None) }]
+}
+
+// The top-level fields `expr` reads.
+sema_refinement_roots: fn(expr: predicate.PredicateExpr) -> [String] {
+    ^roots: [String]{}
+    loop path in expr.paths() {
+        parts: path.split(".").to_list()
+        if parts.len() == 0 { skip }
+        if !roots.contains(parts[0]) { roots.push(parts[0].copy()) }
+    }
+    roots
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics.
+
+// E2434: a construction the prover can't show keeps `rule`.
+sema_refinement_unproved_construction: fn(rule: SemaCheckRule, span: Span) -> Diagnostic {
+    sema_error("E2434", span, "this `{rule.type_name}` may break its check `{sema_refinement_rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists, and the compiler can't prove this one does: it proves literals, values built under an `if` that implies the rule, and fields that imply it", "build it under a condition that implies the rule (`if <condition> {{ {rule.type_name}{{…}} }}`), or decode it, which runs the checks and reports every failing field")
+}
+
+// E2433: a field write the prover can't show keeps `rule`.
+sema_refinement_unproved_write: fn(rule: SemaCheckRule, field: String, span: Span) -> Diagnostic {
+    sema_error("E2433", span, "writing `{field}` may break `{rule.type_name}`'s check `{sema_refinement_rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists; a write to one field keeps only the rules over that field alone that the compiler proves of the new value", "build the whole new value, as `{rule.type_name}{{…, {field}: …}}`, under a condition that implies the rule")
+}
+
+// E2435: a construction or write the prover shows breaks `rule`.
+sema_refinement_refuted: fn(rule: SemaCheckRule, span: Span) -> Diagnostic {
+    sema_error("E2435", span, "this `{rule.type_name}` breaks its check `{sema_refinement_rule_text(rule)}`: {rule.message}", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists, and these values never satisfy this one", "change the values so `{sema_refinement_rule_text(rule)}` holds")
+}
+
+// The rule as the reader wrote it, a field's rule on its field.
+sema_refinement_rule_text: fn(rule: SemaCheckRule) -> String {
+    sema_refinement_rule(rule).source()
+}

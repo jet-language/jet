@@ -1,0 +1,212 @@
+// A pure expression over a leading-dot subject, written where a
+// `Predicate<T>` is expected, is that predicate: `.age >= 18` at a
+// `Predicate<Person>` slot is
+//
+//     Predicate<Person>.__lift(".age >= 18", [PredicateCapture]{…},
+//         fn(__jet_subject: Person) -[]> Bool {
+//             loop [__jet_subject.copy()] { return .age >= 18 }
+//             false
+//         })
+//
+// - the canonical spelling (sema_predicate_source) is the structure every
+//   translating reader takes: SQL, JSON Schema, schema lines, the prover;
+// - each local name the structure reads as a value is bound by name
+//   (`PredicateCapture.of("max", max)`), so `.price < max` pushes `max`
+//   down as a bound parameter, never as text;
+// - `holds` is the expression compiled as an ordinary pure function: the
+//   bindingless loop gives every bare chain its subject, exactly as the
+//   loop form does everywhere else, so the rule has one meaning on every
+//   tier and the effect check refuses an effectful rule (`-[]>`).
+//
+// An expression that reads no leading-dot subject is an ordinary value of
+// the slot's type (a `Predicate<T>` binding passed on), never lifted.
+use jet_foundation.[
+    ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
+    AST_NODE_GENERATED,
+    AccessConvention,
+    CallArg,
+    EffectRowEntry,
+    ExprNode,
+    ForKind,
+    INTERNAL_LOOP_ITEM,
+    Interner,
+    InternerDelta,
+    Lambda,
+    LambdaBody,
+    LambdaParam,
+    NamedSpan,
+    NameTable,
+    Span,
+    StmtNode,
+    StrPart,
+    Type,
+    TComptimeValue,
+    TYPE_ID_STRING,
+    TypeID,
+    ast_add_expr_bool,
+    ast_add_expr_copy,
+    ast_add_expr_ident,
+    ast_add_expr_lambda,
+    ast_add_expr_list_lit,
+    ast_add_expr_method_call,
+    ast_add_expr_str,
+    ast_add_stmt_expr,
+    ast_add_stmt_for,
+    ast_add_stmt_return,
+    ast_empty_lambda_meta,
+    ast_over_expr_binary,
+    ast_over_expr_call,
+    ast_over_expr_compare_chain,
+    ast_over_expr_field,
+    ast_over_expr_index,
+    ast_over_expr_kind,
+    ast_over_expr_list_lit,
+    ast_over_expr_method_call,
+    ast_over_expr_paren,
+    ast_over_expr_span,
+    ast_over_expr_unary,
+    core_identity_is,
+    type_is_none,
+    types_syntax,
+    types_view,
+]
+
+// The generated `holds` function's parameter.
+SEMA_PREDICATE_SUBJECT: "__jet_subject"
+
+// Lift `expr` when `expected` is `Predicate<T>` and `expr` reads a
+// leading-dot subject; unhandled otherwise. Inside a bindingless loop a bare
+// chain reads the loop item, so nothing there is lifted.
+sema_predicate_lift_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if type_is_none(expected) || check.context.implicit_loop_subject_depth > 0 {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    type_table: program.registration_graph.interner
+    subject_type: sema_predicate_lift_subject(type_table, type_delta, expected) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    // `.name(…)` alone on the empty receiver is a static call on the
+    // expected type (sema_expr_check_method_call), never a rule.
+    if !sema_predicate_reads_subject(tables, check.tables_own, expr) || sema_expr_is_inferred_static_call(tables, check.tables_own, expr) {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    ast_names: program.registration_graph.interner.names
+    lifted: sema_predicate_lift_build(type_table, type_delta, ast_names, tables, expr, subject_type, ^check)
+    SemaMethodSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, lifted, expected, program, environment, ^check)}
+}
+
+// `T` of an expected `Predicate<T>`.
+sema_predicate_lift_subject: fn(type_table: Interner, type_delta: [InternerDelta], expected: TypeID) -> TypeID? {
+    if types_view(type_table, type_delta, expected) == .Apply(name, args) {
+        if args.len() == 1 && (name == "Predicate" || core_identity_is(name, "core.predicate", "Predicate")) { return Val(args[0]) }
+    }
+    None
+}
+
+// A rule written at a `Predicate<T>` parameter, as a call's rules hear it
+// (CheckRules.jet sema_rule_call_value): its canonical source as a String,
+// the text `__lift` gets, so a marker's `check` reads the rule's structure
+// (core.db `WhereSQL`). None for any other argument.
+sema_predicate_rule_heard: fn(type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, parameter: TypeID, program: SemaProgramTables) -> SemaRuleHeardArg? {
+    if type_is_none(parameter) { return None }
+    type_table: program.registration_graph.interner
+    _: sema_predicate_lift_subject(type_table, type_delta, parameter) ?? return None
+    if !sema_predicate_reads_subject(tables, own, expr) || sema_expr_is_inferred_static_call(tables, own, expr) { return None }
+    source: sema_predicate_source(type_table.names, tables, own, expr, "")
+    Val(SemaRuleHeardArg{ty: TYPE_ID_STRING, known: Val(TComptimeValue.String{value: source})})
+}
+
+// The `Predicate<T>.__lift(…)` call `expr` lowers to.
+sema_predicate_lift_build: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, subject_type: TypeID, check: ^SemaBodyCheck) -> ExprNode {
+    span: ast_over_expr_span(tables, check.tables_own, expr)
+    source: sema_predicate_source(ast_names, tables, check.tables_own, expr, "")
+    captured: sema_predicate_captures(ast_names, tables, check.tables_own, expr)
+    // `[PredicateCapture.of("max", max), …]`
+    ^captures: [ExprNode]{}
+    loop name in captured {
+        owner: sema_predicate_lift_ident(ast_names, ^check, "PredicateCapture", span)
+        label: sema_predicate_lift_text(ast_names, ^check, name, span)
+        value: sema_predicate_lift_ident(ast_names, ^check, name, span)
+        captures.push(sema_predicate_lift_call(ast_names, ^check, owner, "of", [Type]{}, [ExprNode]{label, value}, span))
+    }
+    capture_list: ast_add_expr_list_lit(^check.tables_own, captures, span, AST_NODE_GENERATED)
+    // `fn(__jet_subject: T) -[]> Bool { loop [__jet_subject.copy()] { return <expr> }; false }`
+    subject: sema_predicate_lift_ident(ast_names, ^check, SEMA_PREDICATE_SUBJECT, span)
+    copied: ast_add_expr_copy(^check.tables_own, subject, span, AST_NODE_GENERATED)
+    collection: ast_add_expr_list_lit(^check.tables_own, [ExprNode]{copied}, span, AST_NODE_GENERATED)
+    returned: ast_add_stmt_return(^check.tables_own, Val(expr), span)
+    reads: ast_add_stmt_for(^check.tables_own, INTERNAL_LOOP_ITEM, span, None, ForKind.In{collection: collection, step: None, failure_mark: None}, [StmtNode]{returned}, span, false, None, None)
+    otherwise: ast_add_expr_bool(^check.tables_own, false, span, AST_NODE_GENERATED)
+    fallthrough: ast_add_stmt_expr(^check.tables_own, otherwise)
+    parameter_name: sema_check_intern_name(ast_names, ^check.context, SEMA_PREDICATE_SUBJECT)
+    holds: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{LambdaParam{name: parameter_name, name_span: span, ty: Val(types_syntax(type_table, type_delta, subject_type)), ty_span: None, convention: AccessConvention.Read}}, effects: Val([EffectRowEntry]{}), body: LambdaBody.Block{body: [StmtNode]{reads, fallthrough}}, span: span, meta: ast_empty_lambda_meta()}
+    function: ast_add_expr_lambda(^check.tables_own, holds, AST_NODE_GENERATED)
+    text: sema_predicate_lift_text(ast_names, ^check, source, span)
+    owner: sema_predicate_lift_ident(ast_names, ^check, "Predicate", span)
+    sema_predicate_lift_call(ast_names, ^check, owner, "__lift", [Type]{types_syntax(type_table, type_delta, subject_type)}, [ExprNode]{text, capture_list, function}, span)
+}
+
+sema_predicate_lift_ident: fn(ast_names: NameTable, check: ^SemaBodyCheck, name: String, span: Span) -> ExprNode {
+    interned: sema_check_intern_name(ast_names, ^check.context, name)
+    ast_add_expr_ident(^check.tables_own, interned, span, AST_NODE_GENERATED)
+}
+
+sema_predicate_lift_text: fn(ast_names: NameTable, check: ^SemaBodyCheck, text: String, span: Span) -> ExprNode {
+    interned: sema_check_intern_name(ast_names, ^check.context, text)
+    ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned}}, span, AST_NODE_GENERATED)
+}
+
+// `owner<owner_args>.method(args…)`.
+sema_predicate_lift_call: fn(ast_names: NameTable, check: ^SemaBodyCheck, owner: ExprNode, method: String, owner_args: ^^[Type], args: ^^[ExprNode], span: Span) -> ExprNode {
+    call_args: [loop argument in args.move() { CallArg{convention: AccessConvention.Read, expr: argument, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false} }]
+    interned: sema_check_intern_name(ast_names, ^check.context, method)
+    ast_add_expr_method_call(^check.tables_own, owner, interned, span, owner_args, [Type]{}, call_args, AST_NODE_GENERATED)
+}
+
+// Whether `expr` reads a leading-dot subject anywhere its structure or its
+// calls' arguments reach.
+sema_predicate_reads_subject: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Field -> {
+            base: ast_over_expr_field(tables, own, expr).base
+            sema_expr_is_bare_subject(tables, own, base) || sema_predicate_reads_subject(tables, own, base)
+        }
+        .MethodCall -> {
+            view: ast_over_expr_method_call(tables, own, expr)
+            if sema_expr_is_bare_subject(tables, own, view.receiver) { return true }
+            if sema_predicate_reads_subject(tables, own, view.receiver) { return true }
+            loop arg in view.args {
+                if sema_predicate_reads_subject(tables, own, arg.expr) { return true }
+            }
+            false
+        }
+        .Call -> {
+            loop arg in ast_over_expr_call(tables, own, expr).call.args {
+                if sema_predicate_reads_subject(tables, own, arg.expr) { return true }
+            }
+            false
+        }
+        .Unary -> sema_predicate_reads_subject(tables, own, ast_over_expr_unary(tables, own, expr).operand)
+        .Binary -> {
+            view: ast_over_expr_binary(tables, own, expr)
+            sema_predicate_reads_subject(tables, own, view.left) || sema_predicate_reads_subject(tables, own, view.right)
+        }
+        .CompareChain -> {
+            loop operand in ast_over_expr_compare_chain(tables, own, expr).operands {
+                if sema_predicate_reads_subject(tables, own, operand) { return true }
+            }
+            false
+        }
+        .Paren -> sema_predicate_reads_subject(tables, own, ast_over_expr_paren(tables, own, expr).value)
+        .Index -> {
+            view: ast_over_expr_index(tables, own, expr)
+            sema_predicate_reads_subject(tables, own, view.base) || sema_predicate_reads_subject(tables, own, view.index)
+        }
+        .ListLit -> {
+            loop element in ast_over_expr_list_lit(tables, own, expr).elements {
+                if sema_predicate_reads_subject(tables, own, element) { return true }
+            }
+            false
+        }
+        .Ident | .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}

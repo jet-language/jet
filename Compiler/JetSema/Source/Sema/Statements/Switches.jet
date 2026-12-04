@@ -448,15 +448,19 @@ sema_stmt_check_unit_if_parts: fn(type_delta: ^[InternerDelta], tables: ASTTable
             condition_check = sema_expression_condition_checked(sema_stmt_type_test_condition(^type_delta, program.registration_graph.interner, param, type_target, ast_over_expr_span(tables, check.tables_own, condition), ^check.context))
         }
     } else { condition_check = sema_expression_check_condition(^type_delta, tables, condition, program, environment, ^check) }
-    sema_stmt_check_unit_if_arms(^type_delta, tables, condition_check, type_param, type_target, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
+    // A type test is no fact over values, so it guards no `#Check` rule.
+    guard: if type_param == None { Val(condition) } else { ExprNode?{None} }
+    sema_stmt_check_unit_if_arms(^type_delta, tables, condition_check, guard, type_param, type_target, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
 }
 
 // The arms of an `if` whose condition `condition_check` holds, inside the
 // source nesting level the `if` entered, which this leaves. A one-arm type
 // test (`type_param` at `type_target`) checks its then arm with the
-// parameter read as the named type.
+// parameter read as the named type. `guard`, the condition as written, holds
+// as a fact for `#Check` refinement (Refinement.jet) in the then arm only.
 sema_stmt_check_unit_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     condition_check: SemaConditionCheck,
+    guard: ExprNode?,
     type_param: String?,
     type_target: TypeID,
     then_body: [StmtNode],
@@ -490,12 +494,15 @@ sema_stmt_check_unit_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables
         sema_stmt_type_switch_rebind(program.registration_graph.interner, ^type_delta, ^check.scopes, param, target)
     }
     ^then_result: SemaStatementResult{value: [TStmt]{}, complete: false}
+    guards_before_then: check.context.refinement_guards.len()
+    if guard == .Val(written) { check.context.refinement_guards.push(SemaRefinementGuard{condition: written, within: span}) }
     if then_return_substituted == .Val(_) {
         then_return_substituted_id: if then_return_substituted == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
         then_result = sema_stmt_check_unit_branch(^type_delta, tables, then_body, then_value, condition_bindings, then_return_substituted_id, program, environment, ^check, "if.then@{span.start}", loop_depth)
     } else {
         then_result = sema_stmt_check_unit_branch(^type_delta, tables, then_body, then_value, condition_bindings, return_type, program, environment, ^check, "if.then@{span.start}", loop_depth)
     }
+    loop check.context.refinement_guards.len() > guards_before_then { ^_: check.context.refinement_guards.pop() }
     then_path: sema_ownership_fork_path(check.state, fork)
     sema_ownership_fork_rollback(^check.state, fork)
     sema_scope_rollback(^check.scopes, then_mark)
@@ -751,6 +758,19 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
         if value_tail {
             check.context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, arms[arm_index].body)
         }
+        // A guard arm's condition holds in its body as a fact for `#Check`
+        // refinement (Refinement.jet); a type test or a readiness head is no
+        // fact over values. The arm's span is its condition's, so the fact
+        // reaches to the end of the arm's last statement.
+        guards_before_arm: check.context.refinement_guards.len()
+        if subject_is_true && !readiness && guard_param == None {
+            ^arm_end: arms[arm_index].span.end
+            loop statement in arms[arm_index].body {
+                statement_end: sema_compiler_index_stmt_span(tables, check.tables_own, statement).end
+                if statement_end > arm_end { arm_end = statement_end }
+            }
+            check.context.refinement_guards.push(SemaRefinementGuard{condition: arms[arm_index].cond, within: Span{start: arms[arm_index].span.start, end: arm_end}})
+        }
         ^branch: if {
             caught == .Val(found) -> if arm_return == .Val(each_type) {
             arm_ret_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type)
@@ -762,6 +782,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
             }
             else -> sema_check_statements(^type_delta, tables, arms[arm_index].body, return_type, program, environment, ^check, loop_depth)
         }
+        loop check.context.refinement_guards.len() > guards_before_arm { ^_: check.context.refinement_guards.pop() }
         // An arm whose body did not check leaves no complete checked tree for it; the
         // table must not lower that arm as an empty fall-through.
         if !branch.complete { complete = false }

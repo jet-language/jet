@@ -175,6 +175,8 @@ The old keyword spellings still outnumber the new markers in `Core/`, `Examples/
 | **Three Job / Schedule Surfaces** | Prelude `#Job(every:)` (workspace task runner, `Sema/Jobs.jet`) + `#App.Job`/`#App.Every(cron:)` (`Core/App/App.jet:166–195`) + `JobQueue` string-matching `"Job"` (`Core/Jobs/Jobs.jet:203`) | Ambiguous name resolution + duplicate `every:` / `Every(cron:)` scheduling. | **Unify naming and schema across workspace tasks vs. runtime service jobs.** |
 | **Four Method Attachment Homes** | In-body, `impl Type {}`, external `Type.method: fn(self)`, and `#Root` free-fn UFCS (`spec.md:1155`, `Markers.jet:805`) | External `Type.method:` duplicates `impl Type {}`; `#Root` adds a 4th non-local lookup path. | **Consolidate via ballot (compare keeping `#Root` UFCS + dropping `Type.method:` vs. dropping both).** |
 
+> Correction (2026-12-03): the `#States` vs. `state {` row landed as neither form. Both were deleted; a type's states are now one `States{…}` member of its struct or enum body, read by Core's `States` DSL (`Core/States/States.jet`).
+
 ### 4.2 Name Collisions, Overloaded Markers, & Dead Registry Rows
 
 - **Overloaded markers:** `#On` (`BuildCondition` on blocks vs. compiler/LSP hook on functions), `#Local` (reactive single-thread binding vs. `!Send` type), `#Target` (`Web` default vs. `Wasm|JS` partition vs. `OS.*` `impl` gating, bypassing `Markers.jet:788`).

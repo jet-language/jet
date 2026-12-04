@@ -1,0 +1,1662 @@
+use core.encoding.[Dyn, Encode]
+
+// core.predicate: the one value a rule over a `T` is. `#Check`, a `Range`
+// field, `#Pre` and `#Post` each publish a `PredicateInfo`, and a `.member`
+// expression written where a `Predicate<T>` is expected becomes a
+// `Predicate<T>`; every reader takes the same value:
+// - `holds`, the rule compiled as an ordinary pure Jet function, decides a
+//   value on every tier (Validate, decode, forms, a filter);
+// - `expr`, the rule's structure as a flat node arena, is what the readers
+//   that translate a rule read: SQL `WHERE` and `CHECK`, JSON Schema
+//   keywords, schema snapshot lines, the prover's linear facts and testgen's
+//   integer domains.
+// The structure never decides a value at run time; `holds` does. A part of
+// the rule the structure can't spell (a call of a function, an enum case, an
+// operator it doesn't model) is an `Opaque` leaf holding its source text, so
+// `holds` still checks it and a reader that needs the structure refuses it.
+//
+// `lift` reads the canonical spelling: leading-dot paths (`.end`,
+// `.address.city`), literals, captured names, `== != < <= > >=` (a chain
+// `a < b < c` is `a < b && b < c`), `&& || !`, `+ - *`, unary `-`, and the
+// String methods `len()`, `starts_with(s)`, `ends_with(s)` and
+// `contains(s)`. `String.len()` is UTF-8 bytes, so every reader that counts
+// characters instead (SQL `length`, JSON Schema `minLength`) translates it
+// only where the translation is sound.
+
+#Equatable
+PredicateKind: enum {
+    Path,
+    Int,
+    Float,
+    Text,
+    Bool,
+    Absent,
+    Capture,
+    Compare,
+    And,
+    Or,
+    Not,
+    Add,
+    Sub,
+    Mul,
+    Neg,
+    Len,
+    StartsWith,
+    EndsWith,
+    Contains,
+    Opaque,
+}
+
+// One node of a rule. `text` is a path (`address.city`, `""` for the
+// subject itself), a Text literal, a capture's name, a comparison's operator
+// or an Opaque leaf's source; `int` is an Int literal or a Bool's 1 or 0;
+// `left` and `right` index the node's operands in its arena, -1 for none.
+// `start` and `end` are the node's bytes in the source it was lifted from.
+PredicateNode: struct {
+    kind: PredicateKind,
+    text: String,
+    int: Int,
+    float: Float,
+    left: Int,
+    right: Int,
+    start: Int,
+    end: Int,
+}
+
+// A rule as a flat arena of nodes, `root` its top node.
+PredicateExpr: struct {
+    nodes: [PredicateNode],
+    root: Int,
+
+    // The rule in its canonical spelling.
+    source: fn(self) -> String { predicate_render(self, self.root) }
+
+    // The field paths the rule reads, each once, in first-read order.
+    paths: fn(self) -> [String] {
+        ^out: [String]{}
+        loop node in self.nodes {
+            if node.kind == .Path && !out.contains(node.text) { out.push(node.text.copy()) }
+        }
+        out
+    }
+
+    // The source of every part the structure can't spell, in order.
+    opaque_leaves: fn(self) -> [String] {
+        ^out: [String]{}
+        loop node in self.nodes {
+            if node.kind == .Opaque { out.push(node.text.copy()) }
+        }
+        out
+    }
+
+    // The rule read from `prefix`'s value: `.len() > 0` under `name` is
+    // `.name.len() > 0`.
+    rebased: fn(self, prefix: String) -> PredicateExpr {
+        ^nodes: [PredicateNode]{}
+        loop node in self.nodes {
+            ^moved: node.copy()
+            if moved.kind == .Path { moved.text = predicate_join_path(prefix, moved.text) }
+            nodes.push(moved)
+        }
+        PredicateExpr{nodes: nodes, root: self.root}
+    }
+
+    // The rule with each unbound name read as the path `prefix` + name, so
+    // the prover relates a condition over local names (`age >= 18`) to the
+    // fields a value builds from them.
+    opened: fn(self, prefix: String) -> PredicateExpr {
+        ^nodes: [PredicateNode]{}
+        loop node in self.nodes {
+            ^moved: node.copy()
+            if moved.kind == .Capture {
+                moved.kind = .Path
+                moved.text = "{prefix}{node.text}"
+            }
+            nodes.push(moved)
+        }
+        PredicateExpr{nodes: nodes, root: self.root}
+    }
+}
+
+// A captured name's value, bound into the rule where `lift` reads the name.
+PredicateCapture: struct {
+    name: String,
+    value: Dyn,
+
+    // `value`, captured under `name`.
+    of: fn<V: Encode>(name: String, value: V) -> PredicateCapture {
+        PredicateCapture{name: name.copy(), value: value.encode()}
+    }
+}
+
+// A rule over `T`: its structure and the compiled function that decides it.
+Predicate: struct<T> {
+    expr: PredicateExpr,
+    holds: fn(T) -[]> Bool,
+
+    // Whether `value` satisfies the rule.
+    test: fn(self, value: T) -> Bool { self.holds(value) }
+
+    // The rule in its canonical spelling.
+    source: fn(self) -> String { self.expr.source() }
+
+    // Both rules.
+    and: fn(^^self, other: ^^Predicate<T>) -> Predicate<T> {
+        Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.And), holds: predicate_both<T>(self.holds, other.holds)}
+    }
+
+    // Either rule.
+    or: fn(^^self, other: ^^Predicate<T>) -> Predicate<T> {
+        Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.Or), holds: predicate_either<T>(self.holds, other.holds)}
+    }
+
+    // The rule's negation.
+    not: fn(^^self) -> Predicate<T> {
+        ^nodes: self.expr.nodes.copy()
+        nodes.push(predicate_node(PredicateKind.Not, "", 0, self.expr.root, -1))
+        Predicate<T>{expr: PredicateExpr{nodes: nodes, root: nodes.len() - 1}, holds: predicate_negated<T>(self.holds)}
+    }
+
+    // The compiler's lowering of a `.member` expression written where a
+    // `Predicate<T>` is expected: `source` is the expression's canonical
+    // spelling, each captured name with its value, and `holds` the
+    // expression compiled over the subject.
+    __lift: fn(source: String, captures: [PredicateCapture], holds: ^^fn(T) -[]> Bool) -> Predicate<T> {
+        Predicate<T>{expr: lift(source, "", captures), holds: holds}
+    }
+}
+
+priv predicate_both: fn<T>(left: ^^fn(T) -[]> Bool, right: ^^fn(T) -[]> Bool) -> fn(T) -[]> Bool {
+    fn(value: T) -[]> Bool { left(value.copy()) && right(value) }
+}
+
+priv predicate_either: fn<T>(left: ^^fn(T) -[]> Bool, right: ^^fn(T) -[]> Bool) -> fn(T) -[]> Bool {
+    fn(value: T) -[]> Bool { left(value.copy()) || right(value) }
+}
+
+priv predicate_negated: fn<T>(inner: ^^fn(T) -[]> Bool) -> fn(T) -[]> Bool {
+    fn(value: T) -[]> Bool { !inner(value) }
+}
+
+// Where a rule comes from.
+#Equatable
+PredicateOrigin: enum {
+    Check,
+    Range,
+    Pre,
+    Post,
+}
+
+// One published rule of a type: where it is written (`site` is the field it
+// is written on, `""` on the type), the field path a failure is reported
+// against (`""` is the value itself), its message, and its structure read
+// from the type's value.
+PredicateInfo: struct {
+    origin: PredicateOrigin,
+    site: String,
+    path: String,
+    message: String,
+    expr: PredicateExpr,
+
+    // The published rule `source`, written at `site` (`""` on the type) and
+    // reported at `path`. The compiler resolves `path` once, as its
+    // generated `validate` reports it: the `at:` field when written, else
+    // the field the rule is written on, else the one top-level field the
+    // rule reads, else the value itself.
+    of: fn(origin: PredicateOrigin, site: String, path: String, message: String, source: String) -> PredicateInfo {
+        relative: lift(source, "", None)
+        expr: if site == "" { relative } else { relative.rebased(site) }
+        PredicateInfo{origin: origin, site: site.copy(), path: path.copy(), message: message.copy(), expr: expr}
+    }
+
+    // The rule in its canonical spelling.
+    source: fn(self) -> String { self.expr.source() }
+}
+
+// ---------------------------------------------------------------------------
+// Lifting: the canonical spelling read into a node arena.
+
+#Equatable
+priv PredicateTokKind: enum {
+    Member,
+    Ident,
+    Int,
+    Float,
+    Text,
+    Op,
+    Open,
+    Close,
+    Comma,
+    End,
+    Bad,
+}
+
+priv PredicateTok: struct {
+    kind: PredicateTokKind,
+    text: String,
+    start: Int,
+    end: Int,
+}
+
+priv PredicateParser: struct {
+    source: String,
+    toks: [PredicateTok],
+    at: Int,
+    nodes: [PredicateNode],
+    subject: String,
+    captures: [PredicateCapture],
+    bound: Bool,
+    failed: Bool,
+}
+
+// `source` as a rule over the value `subject` names (`""` for the value
+// itself). Given captures, a name reads its capture's value, and a name with
+// no capture is Opaque; given None, a name is a `Capture` placeholder, as a
+// compile-time check reads a rule whose captured values it doesn't know.
+// Source the canonical spelling can't read at all is one Opaque leaf.
+lift: fn(source: String, subject: String, captures: [PredicateCapture]?) -> PredicateExpr {
+    bound: captures != None
+    ^parser: PredicateParser{source: source.copy(), toks: predicate_tokens(source), at: 0, nodes: [PredicateNode]{}, subject: subject.copy(), captures: captures ?? [PredicateCapture]{}, bound: bound, failed: false}
+    root: predicate_parse_or(^parser)
+    if !parser.failed && predicate_peek(parser).kind == .End {
+        return PredicateExpr{nodes: parser.nodes, root: root}
+    }
+    whole: source.trim()
+    ^node: predicate_node(PredicateKind.Opaque, whole, 0, -1, -1)
+    node.end = source.bytes().len()
+    PredicateExpr{nodes: [PredicateNode]{node}, root: 0}
+}
+
+priv predicate_node: fn(kind: PredicateKind, text: String, int: Int, left: Int, right: Int) -> PredicateNode {
+    PredicateNode{kind: kind, text: text.copy(), int: int, float: 0.0, left: left, right: right, start: 0, end: 0}
+}
+
+priv predicate_combine: fn(left: PredicateExpr, right: PredicateExpr, kind: PredicateKind) -> PredicateExpr {
+    ^nodes: left.nodes.copy()
+    offset: nodes.len()
+    loop node in right.nodes {
+        ^moved: node.copy()
+        if moved.left >= 0 { moved.left += offset }
+        if moved.right >= 0 { moved.right += offset }
+        nodes.push(moved)
+    }
+    nodes.push(predicate_node(kind, "", 0, left.root, right.root + offset))
+    PredicateExpr{nodes: nodes, root: nodes.len() - 1}
+}
+
+priv predicate_join_path: fn(prefix: String, path: String) -> String {
+    if prefix == "" { return path.copy() }
+    if path == "" { return prefix.copy() }
+    "{prefix}.{path}"
+}
+
+priv predicate_is_letter: fn(byte: U8) -> Bool {
+    (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
+}
+
+priv predicate_is_digit: fn(byte: U8) -> Bool { byte >= U8{48} && byte <= U8{57} }
+
+priv predicate_is_space: fn(byte: U8) -> Bool {
+    byte == U8{32} || byte == U8{9} || byte == U8{10} || byte == U8{13}
+}
+
+priv predicate_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(bytes.slice(start, end)) !! ""
+}
+
+priv predicate_tok: fn(kind: PredicateTokKind, text: String, start: Int, end: Int) -> PredicateTok {
+    PredicateTok{kind: kind, text: text.copy(), start: start, end: end}
+}
+
+priv predicate_tokens: fn(source: String) -> [PredicateTok] {
+    bytes: source.bytes()
+    ^out: [PredicateTok]{}
+    ^i: 0
+    loop i < bytes.len() {
+        byte: bytes[i]
+        if predicate_is_space(byte) {
+            i += 1
+            skip
+        }
+        start: i
+        if byte == U8{46} {
+            ^j: i + 1
+            if j < bytes.len() && predicate_is_letter(bytes[j]) {
+                loop j < bytes.len() && (predicate_is_letter(bytes[j]) || predicate_is_digit(bytes[j])) { j += 1 }
+                out.push(predicate_tok(PredicateTokKind.Member, predicate_slice(bytes, i + 1, j), start, j))
+                i = j
+                skip
+            }
+            out.push(predicate_tok(PredicateTokKind.Bad, ".", start, i + 1))
+            return out
+        }
+        if predicate_is_letter(byte) {
+            ^j: i + 1
+            loop j < bytes.len() && (predicate_is_letter(bytes[j]) || predicate_is_digit(bytes[j])) { j += 1 }
+            out.push(predicate_tok(PredicateTokKind.Ident, predicate_slice(bytes, i, j), start, j))
+            i = j
+            skip
+        }
+        if predicate_is_digit(byte) {
+            ^j: i
+            loop j < bytes.len() && (predicate_is_digit(bytes[j]) || bytes[j] == U8{95}) { j += 1 }
+            kind: if {
+                j + 1 < bytes.len() && bytes[j] == U8{46} && predicate_is_digit(bytes[j + 1]) -> PredicateTokKind.Float
+                else -> PredicateTokKind.Int
+            }
+            if kind == .Float {
+                j += 1
+                loop j < bytes.len() && (predicate_is_digit(bytes[j]) || bytes[j] == U8{95}) { j += 1 }
+            }
+            out.push(predicate_tok(kind, predicate_slice(bytes, i, j).replace("_", ""), start, j))
+            i = j
+            skip
+        }
+        if byte == U8{34} {
+            ^text: [U8]{}
+            ^j: i + 1
+            ^closed: false
+            loop j < bytes.len() {
+                at: bytes[j]
+                // An interpolation or a brace escape is no literal the rule can spell.
+                if at == U8{123} || at == U8{125} { return predicate_bad(out, start) }
+                if at == U8{34} {
+                    closed = true
+                    j += 1
+                    break
+                }
+                if at == U8{92} {
+                    if j + 1 >= bytes.len() { return predicate_bad(out, start) }
+                    escaped: bytes[j + 1]
+                    if escaped == {
+                        U8{110} -> text.push(U8{10})
+                        U8{116} -> text.push(U8{9})
+                        U8{34} | U8{92} -> text.push(escaped)
+                        else -> { return predicate_bad(out, start) }
+                    }
+                    j += 2
+                    skip
+                }
+                text.push(at)
+                j += 1
+            }
+            if !closed { return predicate_bad(out, start) }
+            out.push(predicate_tok(PredicateTokKind.Text, String.from_bytes(text) !! "", start, j))
+            i = j
+            skip
+        }
+        if byte == U8{40} {
+            out.push(predicate_tok(PredicateTokKind.Open, "(", start, i + 1))
+            i += 1
+            skip
+        }
+        if byte == U8{41} {
+            out.push(predicate_tok(PredicateTokKind.Close, ")", start, i + 1))
+            i += 1
+            skip
+        }
+        if byte == U8{44} {
+            out.push(predicate_tok(PredicateTokKind.Comma, ",", start, i + 1))
+            i += 1
+            skip
+        }
+        two: if i + 1 < bytes.len() { predicate_slice(bytes, i, i + 2) } else { "" }
+        if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||" {
+            out.push(predicate_tok(PredicateTokKind.Op, two, start, i + 2))
+            i += 2
+            skip
+        }
+        one: predicate_slice(bytes, i, i + 1)
+        if one == "<" || one == ">" || one == "!" || one == "+" || one == "-" || one == "*" || one == "/" || one == "%" {
+            out.push(predicate_tok(PredicateTokKind.Op, one, start, i + 1))
+            i += 1
+            skip
+        }
+        return predicate_bad(out, start)
+    }
+    out.push(predicate_tok(PredicateTokKind.End, "", bytes.len(), bytes.len()))
+    out
+}
+
+priv predicate_bad: fn(toks: [PredicateTok], start: Int) -> [PredicateTok] {
+    ^out: toks.copy()
+    out.push(predicate_tok(PredicateTokKind.Bad, "", start, start))
+    out
+}
+
+priv predicate_peek: fn(parser: PredicateParser) -> PredicateTok {
+    if parser.at < parser.toks.len() { return parser.toks[parser.at].copy() }
+    predicate_tok(PredicateTokKind.End, "", parser.source.bytes().len(), parser.source.bytes().len())
+}
+
+priv predicate_peek_after: fn(parser: PredicateParser) -> PredicateTok {
+    if parser.at + 1 < parser.toks.len() { return parser.toks[parser.at + 1].copy() }
+    predicate_tok(PredicateTokKind.End, "", parser.source.bytes().len(), parser.source.bytes().len())
+}
+
+priv predicate_is_op: fn(parser: PredicateParser, op: String) -> Bool {
+    tok: predicate_peek(parser)
+    tok.kind == .Op && tok.text == op
+}
+
+priv predicate_add: fn(parser: ^PredicateParser, node: ^^PredicateNode) -> Int {
+    parser.nodes.push(node)
+    parser.nodes.len() - 1
+}
+
+// A node over `left` and `right`, spanning both.
+priv predicate_binary: fn(parser: ^PredicateParser, kind: PredicateKind, text: String, left: Int, right: Int) -> Int {
+    ^node: predicate_node(kind, text, 0, left, right)
+    node.start = parser.nodes[left].start
+    node.end = parser.nodes[right].end
+    predicate_add(^parser, ^^node)
+}
+
+// The source bytes `start` to `end` as one Opaque leaf.
+priv predicate_opaque: fn(parser: ^PredicateParser, start: Int, end: Int) -> Int {
+    bytes: parser.source.bytes()
+    ^node: predicate_node(PredicateKind.Opaque, predicate_slice(bytes, start, end).trim(), 0, -1, -1)
+    node.start = start
+    node.end = end
+    predicate_add(^parser, ^^node)
+}
+
+// The index a failed parse gives in place of a node.
+priv PREDICATE_NO_NODE: -1
+
+priv predicate_fail: fn(parser: ^PredicateParser) -> Int {
+    parser.failed = true
+    PREDICATE_NO_NODE
+}
+
+priv predicate_parse_or: fn(parser: ^PredicateParser) -> Int {
+    ^left: predicate_parse_and(^parser)
+    loop !parser.failed && predicate_is_op(parser, "||") {
+        parser.at += 1
+        right: predicate_parse_and(^parser)
+        if parser.failed { return -1 }
+        left = predicate_binary(^parser, PredicateKind.Or, "", left, right)
+    }
+    left
+}
+
+priv predicate_parse_and: fn(parser: ^PredicateParser) -> Int {
+    ^left: predicate_parse_not(^parser)
+    loop !parser.failed && predicate_is_op(parser, "&&") {
+        parser.at += 1
+        right: predicate_parse_not(^parser)
+        if parser.failed { return -1 }
+        left = predicate_binary(^parser, PredicateKind.And, "", left, right)
+    }
+    left
+}
+
+priv predicate_parse_not: fn(parser: ^PredicateParser) -> Int {
+    if predicate_is_op(parser, "!") {
+        start: predicate_peek(parser).start
+        parser.at += 1
+        inner: predicate_parse_not(^parser)
+        if parser.failed { return -1 }
+        ^node: predicate_node(PredicateKind.Not, "", 0, inner, -1)
+        node.start = start
+        node.end = parser.nodes[inner].end
+        return predicate_add(^parser, ^^node)
+    }
+    predicate_parse_compare(^parser)
+}
+
+priv predicate_compare_op: fn(parser: PredicateParser) -> String {
+    tok: predicate_peek(parser)
+    if tok.kind != .Op { return "" }
+    if tok.text == "==" || tok.text == "!=" || tok.text == "<" || tok.text == "<=" || tok.text == ">" || tok.text == ">=" { return tok.text.copy() }
+    ""
+}
+
+priv predicate_parse_compare: fn(parser: ^PredicateParser) -> Int {
+    left: predicate_parse_add(^parser)
+    if parser.failed { return -1 }
+    first: predicate_compare_op(parser)
+    if first == "" { return left }
+    parser.at += 1
+    ^right: predicate_parse_add(^parser)
+    if parser.failed { return -1 }
+    ^chain: predicate_binary(^parser, PredicateKind.Compare, first, left, right)
+    // `a < b < c` is `a < b && b < c`; the arena shares `b`.
+    loop !parser.failed && predicate_compare_op(parser) != "" {
+        op: predicate_compare_op(parser)
+        parser.at += 1
+        next: predicate_parse_add(^parser)
+        if parser.failed { return -1 }
+        link: predicate_binary(^parser, PredicateKind.Compare, op, right, next)
+        chain = predicate_binary(^parser, PredicateKind.And, "", chain, link)
+        right = next
+    }
+    chain
+}
+
+priv predicate_parse_add: fn(parser: ^PredicateParser) -> Int {
+    ^left: predicate_parse_mul(^parser)
+    loop !parser.failed && (predicate_is_op(parser, "+") || predicate_is_op(parser, "-")) {
+        kind: if predicate_is_op(parser, "+") { PredicateKind.Add } else { PredicateKind.Sub }
+        parser.at += 1
+        right: predicate_parse_mul(^parser)
+        if parser.failed { return -1 }
+        left = predicate_binary(^parser, kind, "", left, right)
+    }
+    left
+}
+
+priv predicate_parse_mul: fn(parser: ^PredicateParser) -> Int {
+    ^left: predicate_parse_unary(^parser)
+    loop !parser.failed && (predicate_is_op(parser, "*") || predicate_is_op(parser, "/") || predicate_is_op(parser, "%")) {
+        modeled: predicate_is_op(parser, "*")
+        parser.at += 1
+        right: predicate_parse_unary(^parser)
+        if parser.failed { return -1 }
+        // Division and remainder round differently in SQL and solvers; the
+        // structure keeps them as source.
+        left = if modeled { predicate_binary(^parser, PredicateKind.Mul, "", left, right) } else { predicate_opaque(^parser, parser.nodes[left].start, parser.nodes[right].end) }
+    }
+    left
+}
+
+priv predicate_parse_unary: fn(parser: ^PredicateParser) -> Int {
+    if predicate_is_op(parser, "-") {
+        start: predicate_peek(parser).start
+        parser.at += 1
+        inner: predicate_parse_unary(^parser)
+        if parser.failed { return -1 }
+        held: parser.nodes[inner].copy()
+        if held.kind == .Int && held.left < 0 {
+            ^negated: held
+            negated.int = 0 - negated.int
+            negated.start = start
+            return predicate_add(^parser, ^^negated)
+        }
+        if held.kind == .Float {
+            ^negated: held
+            negated.float = 0.0 - negated.float
+            negated.start = start
+            return predicate_add(^parser, ^^negated)
+        }
+        ^node: predicate_node(PredicateKind.Neg, "", 0, inner, -1)
+        node.start = start
+        node.end = held.end
+        return predicate_add(^parser, ^^node)
+    }
+    predicate_parse_postfix(^parser)
+}
+
+priv predicate_parse_postfix: fn(parser: ^PredicateParser) -> Int {
+    ^base: predicate_parse_primary(^parser)
+    loop !parser.failed {
+        tok: predicate_peek(parser)
+        if tok.kind != .Member { break }
+        if predicate_peek_after(parser).kind == .Open {
+            base = predicate_parse_method(^parser, base)
+            skip
+        }
+        parser.at += 1
+        start: parser.nodes[base].start
+        if parser.nodes[base].kind != .Path {
+            base = predicate_opaque(^parser, start, tok.end)
+            skip
+        }
+        parser.nodes[base].text = predicate_join_path(parser.nodes[base].text, tok.text)
+        parser.nodes[base].end = tok.end
+    }
+    base
+}
+
+// `.name(args)` on `base`: a modeled String method, or an Opaque leaf.
+priv predicate_parse_method: fn(parser: ^PredicateParser, base: Int) -> Int {
+    name: predicate_peek(parser).text
+    parser.at += 2
+    ^args: [Int]{}
+    if predicate_peek(parser).kind != .Close {
+        loop {
+            arg: predicate_parse_or(^parser)
+            if parser.failed { return -1 }
+            args.push(arg)
+            if predicate_peek(parser).kind == .Comma {
+                parser.at += 1
+                skip
+            }
+            break
+        }
+    }
+    close: predicate_peek(parser)
+    if close.kind != .Close { return predicate_fail(^parser) }
+    parser.at += 1
+    start: parser.nodes[base].start
+    if name == "len" && args.len() == 0 {
+        ^node: predicate_node(PredicateKind.Len, "", 0, base, -1)
+        node.start = start
+        node.end = close.end
+        return predicate_add(^parser, ^^node)
+    }
+    if args.len() == 1 && (name == "starts_with" || name == "ends_with" || name == "contains") {
+        kind: if name == {
+            "starts_with" -> PredicateKind.StartsWith
+            "ends_with" -> PredicateKind.EndsWith
+            else -> PredicateKind.Contains
+        }
+        ^node: predicate_node(kind, "", 0, base, args[0])
+        node.start = start
+        node.end = close.end
+        return predicate_add(^parser, ^^node)
+    }
+    predicate_opaque(^parser, start, close.end)
+}
+
+priv predicate_parse_primary: fn(parser: ^PredicateParser) -> Int {
+    tok: predicate_peek(parser)
+    if tok.kind == {
+        .Member -> {
+            // `.len()` with no path first reads the subject itself.
+            if predicate_peek_after(parser).kind == .Open {
+                ^node: predicate_node(PredicateKind.Path, parser.subject, 0, -1, -1)
+                node.start = tok.start
+                node.end = tok.start
+                return predicate_add(^parser, ^^node)
+            }
+            parser.at += 1
+            first: tok.text.bytes()[0]
+            // `.Name` is an enum case, which the structure keeps as source.
+            if first >= U8{65} && first <= U8{90} { return predicate_opaque(^parser, tok.start, tok.end) }
+            ^node: predicate_node(PredicateKind.Path, predicate_join_path(parser.subject, tok.text), 0, -1, -1)
+            node.start = tok.start
+            node.end = tok.end
+            predicate_add(^parser, ^^node)
+        }
+        .Ident -> {
+            parser.at += 1
+            if predicate_peek(parser).kind == .Open { return predicate_parse_call(^parser, tok.start) }
+            if tok.text == "true" || tok.text == "false" {
+                ^node: predicate_node(PredicateKind.Bool, "", if tok.text == "true" { 1 } else { 0 }, -1, -1)
+                node.start = tok.start
+                node.end = tok.end
+                return predicate_add(^parser, ^^node)
+            }
+            if tok.text == "None" {
+                ^node: predicate_node(PredicateKind.Absent, "", 0, -1, -1)
+                node.start = tok.start
+                node.end = tok.end
+                return predicate_add(^parser, ^^node)
+            }
+            predicate_capture_node(^parser, tok)
+        }
+        .Int -> {
+            parser.at += 1
+            value: Int.parse(tok.text) !! return predicate_opaque(^parser, tok.start, tok.end)
+            ^node: predicate_node(PredicateKind.Int, "", value, -1, -1)
+            node.start = tok.start
+            node.end = tok.end
+            predicate_add(^parser, ^^node)
+        }
+        .Float -> {
+            parser.at += 1
+            value: Float.parse(tok.text) !! return predicate_opaque(^parser, tok.start, tok.end)
+            ^node: predicate_node(PredicateKind.Float, "", 0, -1, -1)
+            node.float = value
+            node.start = tok.start
+            node.end = tok.end
+            predicate_add(^parser, ^^node)
+        }
+        .Text -> {
+            parser.at += 1
+            ^node: predicate_node(PredicateKind.Text, tok.text, 0, -1, -1)
+            node.start = tok.start
+            node.end = tok.end
+            predicate_add(^parser, ^^node)
+        }
+        .Open -> {
+            parser.at += 1
+            inner: predicate_parse_or(^parser)
+            if parser.failed { return -1 }
+            close: predicate_peek(parser)
+            if close.kind != .Close { return predicate_fail(^parser) }
+            parser.at += 1
+            ^held: parser.nodes[inner].copy()
+            held.start = tok.start
+            held.end = close.end
+            parser.nodes[inner] = held
+            inner
+        }
+        .Op | .Close | .Comma | .End | .Bad -> predicate_fail(^parser)
+    }
+}
+
+// `name(args)`: a call of a function, which the structure keeps as source.
+priv predicate_parse_call: fn(parser: ^PredicateParser, start: Int) -> Int {
+    ^depth: 0
+    loop parser.at < parser.toks.len() {
+        tok: predicate_peek(parser)
+        if tok.kind == .End || tok.kind == .Bad { return predicate_fail(^parser) }
+        parser.at += 1
+        if tok.kind == .Open { depth += 1 }
+        if tok.kind == .Close {
+            depth -= 1
+            if depth == 0 { return predicate_opaque(^parser, start, tok.end) }
+        }
+    }
+    predicate_fail(^parser)
+}
+
+priv predicate_capture_node: fn(parser: ^PredicateParser, tok: PredicateTok) -> Int {
+    if !parser.bound {
+        ^node: predicate_node(PredicateKind.Capture, tok.text, 0, -1, -1)
+        node.start = tok.start
+        node.end = tok.end
+        return predicate_add(^parser, ^^node)
+    }
+    loop held in parser.captures {
+        if held.name != tok.text { skip }
+        ^node: if held.value == {
+            .Int(number) -> predicate_node(PredicateKind.Int, "", number, -1, -1)
+            .Bool(flag) -> predicate_node(PredicateKind.Bool, "", if flag { 1 } else { 0 }, -1, -1)
+            .Text(text) -> predicate_node(PredicateKind.Text, text, 0, -1, -1)
+            .Float(number) -> {
+                ^made: predicate_node(PredicateKind.Float, "", 0, -1, -1)
+                made.float = number
+                made
+            }
+            .Null -> predicate_node(PredicateKind.Absent, "", 0, -1, -1)
+            .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> predicate_node(PredicateKind.Opaque, tok.text, 0, -1, -1)
+        }
+        node.start = tok.start
+        node.end = tok.end
+        return predicate_add(^parser, ^^node)
+    }
+    predicate_opaque(^parser, tok.start, tok.end)
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: the canonical spelling, with the parentheses precedence needs.
+
+priv predicate_precedence: fn(node: PredicateNode) -> Int {
+    if node.kind == {
+        .Or -> 1
+        .And -> 2
+        .Not -> 7
+        .Compare -> 4
+        .Add | .Sub -> 5
+        .Mul -> 6
+        .Neg -> 7
+        .Opaque -> if node.text.contains(" ") { 0 } else { 8 }
+        .Path | .Int | .Float | .Text | .Bool | .Absent | .Capture | .Len | .StartsWith | .EndsWith | .Contains -> 8
+    }
+}
+
+priv predicate_render_at: fn(expr: PredicateExpr, index: Int, least: Int) -> String {
+    text: predicate_render(expr, index)
+    if predicate_precedence(expr.nodes[index]) < least { return "({text})" }
+    text
+}
+
+priv predicate_render: fn(expr: PredicateExpr, index: Int) -> String {
+    if index < 0 || index >= expr.nodes.len() { return "" }
+    node: expr.nodes[index]
+    if node.kind == {
+        .Path -> if node.text == "" { "" } else { ".{node.text}" }
+        .Int -> "{node.int}"
+        .Float -> "{node.float}"
+        .Text -> predicate_quote(node.text)
+        .Bool -> if node.int == 1 { "true" } else { "false" }
+        .Absent -> "None"
+        .Capture | .Opaque -> node.text.copy()
+        .Compare -> "{predicate_render_at(expr, node.left, 5)} {node.text} {predicate_render_at(expr, node.right, 5)}"
+        .And -> "{predicate_render_at(expr, node.left, 2)} && {predicate_render_at(expr, node.right, 3)}"
+        .Or -> "{predicate_render_at(expr, node.left, 1)} || {predicate_render_at(expr, node.right, 2)}"
+        .Not -> "!{predicate_render_at(expr, node.left, 7)}"
+        .Add -> "{predicate_render_at(expr, node.left, 5)} + {predicate_render_at(expr, node.right, 6)}"
+        .Sub -> "{predicate_render_at(expr, node.left, 5)} - {predicate_render_at(expr, node.right, 6)}"
+        .Mul -> "{predicate_render_at(expr, node.left, 6)} * {predicate_render_at(expr, node.right, 7)}"
+        .Neg -> "-{predicate_render_at(expr, node.left, 7)}"
+        .Len -> "{predicate_render_at(expr, node.left, 8)}.len()"
+        .StartsWith -> "{predicate_render_at(expr, node.left, 8)}.starts_with({predicate_render(expr, node.right)})"
+        .EndsWith -> "{predicate_render_at(expr, node.left, 8)}.ends_with({predicate_render(expr, node.right)})"
+        .Contains -> "{predicate_render_at(expr, node.left, 8)}.contains({predicate_render(expr, node.right)})"
+    }
+}
+
+// `text` as a Jet string literal.
+priv predicate_quote: fn(text: String) -> String {
+    "\"{text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")}\""
+}
+
+// ---------------------------------------------------------------------------
+// SQL: a rule as a condition over a table's field columns.
+
+// A `WHERE` condition over a table's field columns, with the text each `?`
+// binds in order: the convention of a compiled `Query.filter`
+// (core.data `__query_filter`), where an Int is cast from its text and a
+// Bool compares as the 1 or 0 its column holds.
+PredicateSQL: struct {
+    condition: String,
+    values: [String],
+}
+
+// Why a rule has no SQL condition: the part that has none, and why.
+#Error
+PredicateSQLError: struct {
+    leaf: String,
+    reason: String,
+
+    impl Describe {
+        public: fn(self) -> String { "The filter cannot run in SQL." }
+
+        detail: fn(self) -> String { "`{self.leaf}` has no SQL form: {self.reason}" }
+    }
+}
+
+// What to write instead when a rule has no SQL condition: Table.where
+// refuses it rather than read every row behind the caller's back.
+sql_fix: fn() -> String {
+    "filter in memory, where the whole rule runs as Jet: `rows: table.query()!.collect()!` then `rows.filter(fn(row) {{ … }})`; or rewrite the rule as comparisons of top-level fields"
+}
+
+// `expr` as a condition over the field columns named `<prefix>.<field>`
+// (`jet_row` for a table), exact for every row: a part with no exact SQL
+// form is an error, never a condition that reads more rows than asked.
+sql_where: fn(expr: PredicateExpr, prefix: String) -> PredicateSQL PredicateSQLError! {
+    ^values: [String]{}
+    condition: predicate_sql_bool(expr, expr.root, prefix, ^values)!
+    Ok(PredicateSQL{condition: condition, values: values})
+}
+
+priv predicate_sql_refuse: fn(expr: PredicateExpr, index: Int, reason: String) -> PredicateSQLError {
+    PredicateSQLError{leaf: predicate_render(expr, index), reason: reason.copy()}
+}
+
+priv predicate_sql_bool: fn(expr: PredicateExpr, index: Int, prefix: String, values: ^[String]) -> String PredicateSQLError! {
+    node: expr.nodes[index]
+    if node.kind == {
+        .And | .Or -> {
+            left: predicate_sql_bool(expr, node.left, prefix, ^values)!
+            right: predicate_sql_bool(expr, node.right, prefix, ^values)!
+            word: if node.kind == .And { "AND" } else { "OR" }
+            Ok("({left}) {word} ({right})")
+        }
+        .Not -> {
+            inner: predicate_sql_bool(expr, node.left, prefix, ^values)!
+            Ok("NOT ({inner})")
+        }
+        .Bool -> Ok(if node.int == 1 { "1" } else { "0" })
+        .Path -> {
+            column: predicate_sql_column(expr, index, prefix)!
+            Ok("{column} = 1")
+        }
+        .Compare -> predicate_sql_compare(expr, index, prefix, ^values)!
+        .StartsWith | .EndsWith | .Contains -> {
+            column: predicate_sql_column(expr, node.left, prefix)!
+            needle: expr.nodes[node.right]
+            if needle.kind != .Text && needle.kind != .Capture { return Err(predicate_sql_refuse(expr, node.right, "the text searched for must be a literal or a captured value")) }
+            bind: needle.text.copy()
+            if node.kind == .StartsWith {
+                values.push(bind)
+                return Ok("instr({column}, ?) = 1")
+            }
+            if node.kind == .Contains {
+                values.push(bind)
+                return Ok("instr({column}, ?) > 0")
+            }
+            values.push(bind.copy())
+            values.push(bind.copy())
+            values.push(bind)
+            Ok("(length(?) = 0 OR substr({column}, -length(?)) = ?)")
+        }
+        .Opaque -> Err(predicate_sql_refuse(expr, index, "it calls code that runs only in Jet"))
+        .Len -> Err(predicate_sql_refuse(expr, index, "`len()` counts UTF-8 bytes in Jet and characters in SQL"))
+        .Int | .Float | .Text | .Absent | .Capture | .Add | .Sub | .Mul | .Neg -> Err(predicate_sql_refuse(expr, index, "it is no condition"))
+    }
+}
+
+priv predicate_sql_column: fn(expr: PredicateExpr, index: Int, prefix: String) -> String PredicateSQLError! {
+    node: expr.nodes[index]
+    if node.kind != .Path { return Err(predicate_sql_refuse(expr, index, "only a field has a column")) }
+    if node.text == "" { return Err(predicate_sql_refuse(expr, index, "the row itself has no column")) }
+    if node.text.contains(".") {
+        return Err(predicate_sql_refuse(expr, index, "a table keeps a column for each top-level field, not for a nested one"))
+    }
+    Ok("\"{prefix}.{node.text}\"")
+}
+
+priv predicate_sql_compare: fn(expr: PredicateExpr, index: Int, prefix: String, values: ^[String]) -> String PredicateSQLError! {
+    node: expr.nodes[index]
+    left: expr.nodes[node.left]
+    right: expr.nodes[node.right]
+    if right.kind == .Absent || left.kind == .Absent {
+        other: if right.kind == .Absent { node.left } else { node.right }
+        if node.text != "==" && node.text != "!=" { return Err(predicate_sql_refuse(expr, index, "`None` only compares with `==` and `!=`")) }
+        column: predicate_sql_column(expr, other, prefix)!
+        return Ok(if node.text == "==" { "{column} IS NULL" } else { "{column} IS NOT NULL" })
+    }
+    a: predicate_sql_operand(expr, node.left, prefix, ^values)!
+    b: predicate_sql_operand(expr, node.right, prefix, ^values)!
+    // `IS` and `IS NOT` are `==` and `!=` that hold for an absent value as
+    // Jet's do: an optional field that is None equals no number.
+    word: if node.text == {
+        "==" -> "IS"
+        "!=" -> "IS NOT"
+        else -> node.text.copy()
+    }
+    Ok("{a} {word} {b}")
+}
+
+priv predicate_sql_operand: fn(expr: PredicateExpr, index: Int, prefix: String, values: ^[String]) -> String PredicateSQLError! {
+    node: expr.nodes[index]
+    if node.kind == {
+        .Path -> predicate_sql_column(expr, index, prefix)!
+        .Int -> {
+            values.push("{node.int}")
+            Ok("CAST(? AS INTEGER)")
+        }
+        .Float -> {
+            values.push("{node.float}")
+            Ok("CAST(? AS REAL)")
+        }
+        .Text -> {
+            values.push(node.text.copy())
+            Ok("?")
+        }
+        .Bool -> {
+            values.push(if node.int == 1 { "true" } else { "false" })
+            Ok("(? = 'true')")
+        }
+        .Capture -> {
+            values.push(node.text.copy())
+            Ok("?")
+        }
+        .Add | .Sub | .Mul -> {
+            a: predicate_sql_operand(expr, node.left, prefix, ^values)!
+            b: predicate_sql_operand(expr, node.right, prefix, ^values)!
+            op: if node.kind == {
+                .Add -> "+"
+                .Sub -> "-"
+                .Path | .Int | .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Mul | .Neg | .Len | .StartsWith | .EndsWith | .Contains | .Opaque -> "*"
+            }
+            Ok("({a} {op} {b})")
+        }
+        .Neg -> {
+            a: predicate_sql_operand(expr, node.left, prefix, ^values)!
+            Ok("(-{a})")
+        }
+        .Opaque -> Err(predicate_sql_refuse(expr, index, "it calls code that runs only in Jet"))
+        .Len -> Err(predicate_sql_refuse(expr, index, "`len()` counts UTF-8 bytes in Jet and characters in SQL"))
+        .Absent | .Compare | .And | .Or | .Not | .StartsWith | .EndsWith | .Contains -> Err(predicate_sql_refuse(expr, index, "a condition is no value to compare"))
+    }
+}
+
+// The `CHECK` constraint a table can hold for `rule`, with its literals
+// written in (a constraint binds no values): the conjuncts with an exact SQL
+// form, so the constraint never refuses a row the rule accepts. None when
+// no conjunct has one.
+sql_check: fn(rule: PredicateInfo, prefix: String) -> String? {
+    ^kept: [String]{}
+    loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
+        ^values: [String]{}
+        held: predicate_sql_bool(rule.expr, conjunct, prefix, ^values) !! skip
+        if predicate_has_capture(rule.expr, conjunct) { skip }
+        kept.push(predicate_sql_inline(held, values))
+    }
+    if kept.len() == 0 { return None }
+    Val("CHECK ({kept.join(" AND ")})")
+}
+
+priv predicate_conjuncts: fn(expr: PredicateExpr, index: Int) -> [Int] {
+    node: expr.nodes[index]
+    if node.kind == .And {
+        ^out: predicate_conjuncts(expr, node.left)
+        out.extend(predicate_conjuncts(expr, node.right))
+        return out
+    }
+    [Int]{index}
+}
+
+priv predicate_has_capture: fn(expr: PredicateExpr, index: Int) -> Bool {
+    if index < 0 { return false }
+    node: expr.nodes[index]
+    if node.kind == .Capture { return true }
+    predicate_has_capture(expr, node.left) || predicate_has_capture(expr, node.right)
+}
+
+// `condition` with each `?` replaced by its value as a SQL literal.
+priv predicate_sql_inline: fn(condition: String, values: [String]) -> String {
+    parts: condition.split("?").to_list()
+    ^out: parts[0].copy()
+    loop index in 1..<parts.len() {
+        value: if index - 1 < values.len() { values[index - 1] } else { "" }
+        out = "{out}'{value.replace("'", "''")}'{parts[index]}"
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// JSON Schema: the keywords a field's rules give its property schema.
+
+// The JSON Schema members (comma-joined, without braces) the rules of
+// `rules` written on or about the top-level field `field` add to its
+// property schema; `""` for none. A bound is exact for a number; a length
+// rule counts UTF-8 bytes, which JSON Schema can't, so it gives the sound
+// code-point bound (`maxLength` n; `minLength` n/4 rounded up); prefix,
+// suffix and substring rules give one `pattern`. Every rule also travels
+// whole as `x-jet-checks` (its source and message), which a Jet client reads.
+json_schema_field: fn(rules: [PredicateInfo], field: String) -> String {
+    ^members: [String]{}
+    ^patterns: [String]{}
+    ^checks: [String]{}
+    loop rule in rules {
+        if rule.path != field { skip }
+        loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
+            predicate_json_keyword(rule.expr, conjunct, field, ^members, ^patterns)
+        }
+        checks.push("{{\"source\":{predicate_json_quote(rule.source())},\"message\":{predicate_json_quote(rule.message)}}}")
+    }
+    if patterns.len() > 0 { members.push("\"pattern\":{predicate_json_quote(patterns.join(""))}") }
+    if checks.len() > 0 { members.push("\"x-jet-checks\":[{checks.join(",")}]") }
+    members.join(",")
+}
+
+// The `x-jet-checks` member of an object schema for the rules reported on
+// the value itself (path `""`), such as `.end > .start`; `""` for none.
+json_schema_object: fn(rules: [PredicateInfo]) -> String { json_schema_field(rules, "") }
+
+priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, members: ^[String], patterns: ^[String]) {
+    node: expr.nodes[index]
+    if node.kind == .StartsWith || node.kind == .EndsWith || node.kind == .Contains {
+        base: expr.nodes[node.left]
+        needle: expr.nodes[node.right]
+        if base.kind != .Path || base.text != field || needle.kind != .Text { return }
+        escaped: predicate_regex_escape(needle.text)
+        if node.kind == {
+            .StartsWith -> patterns.push("^{escaped}")
+            .EndsWith -> patterns.push("{escaped}$")
+            .Path | .Int | .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Add | .Sub | .Mul | .Neg | .Len | .Contains | .Opaque -> patterns.push("(?=.*{escaped})")
+        }
+        return
+    }
+    if node.kind != .Compare { return }
+    ^op: node.text.copy()
+    ^subject: expr.nodes[node.left]
+    ^bound: expr.nodes[node.right]
+    if bound.kind == .Path || bound.kind == .Len {
+        subject = expr.nodes[node.right]
+        bound = expr.nodes[node.left]
+        op = predicate_flip(op)
+    }
+    if bound.kind != .Int && bound.kind != .Float { return }
+    number: if bound.kind == .Int { "{bound.int}" } else { "{bound.float}" }
+    if subject.kind == .Path && subject.text == field {
+        if op == {
+            ">=" -> members.push("\"minimum\":{number}")
+            ">" -> members.push("\"exclusiveMinimum\":{number}")
+            "<=" -> members.push("\"maximum\":{number}")
+            "<" -> members.push("\"exclusiveMaximum\":{number}")
+            "==" -> members.push("\"const\":{number}")
+            else -> {}
+        }
+        return
+    }
+    if subject.kind == .Len && bound.kind == .Int {
+        base: expr.nodes[subject.left]
+        if base.kind != .Path || base.text != field { return }
+        bytes: bound.int
+        // n bytes hold at most n and at least n/4 code points.
+        if op == {
+            "<=" -> members.push("\"maxLength\":{bytes}")
+            "<" -> members.push("\"maxLength\":{bytes - 1}")
+            ">=" -> members.push("\"minLength\":{(bytes + 3) / 4}")
+            ">" -> members.push("\"minLength\":{(bytes + 4) / 4}")
+            else -> {}
+        }
+    }
+}
+
+priv predicate_flip: fn(op: String) -> String {
+    if op == {
+        "<" -> ">"
+        ">" -> "<"
+        "<=" -> ">="
+        ">=" -> "<="
+        else -> op.copy()
+    }
+}
+
+priv predicate_regex_escape: fn(text: String) -> String {
+    special: "\\^$.|?*+()[]{{}}/".bytes()
+    ^out: [U8]{}
+    loop byte in text.bytes() {
+        if special.contains(byte) { out.push(U8{92}) }
+        out.push(byte)
+    }
+    String.from_bytes(out) !! ""
+}
+
+priv predicate_json_quote: fn(text: String) -> String {
+    "\"{text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")}\""
+}
+
+// ---------------------------------------------------------------------------
+// Schema snapshot lines and testgen domains.
+
+// A rule's published-schema line: `check <path>: <source>`, `*` for the
+// value itself, so a snapshot diff names a tightened rule.
+schema_line: fn(rule: PredicateInfo) -> String {
+    path: if rule.path == "" { "*" } else { rule.path.copy() }
+    "check {path}: {rule.source()}"
+}
+
+// The integer range `rules` leave the Int field `field`, inside `low` to
+// `high` inclusive: each `.field op n` conjunct narrows it, and any other
+// rule leaves it alone (testgen still filters every value it makes through
+// `holds`).
+int_domain: fn(rules: [PredicateInfo], field: String, low: Int, high: Int) -> {low: Int, high: Int} {
+    ^lo: low
+    ^hi: high
+    loop rule in rules {
+        loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
+            node: rule.expr.nodes[conjunct]
+            if node.kind != .Compare { skip }
+            ^op: node.text.copy()
+            ^subject: rule.expr.nodes[node.left]
+            ^bound: rule.expr.nodes[node.right]
+            if bound.kind == .Path {
+                subject = rule.expr.nodes[node.right]
+                bound = rule.expr.nodes[node.left]
+                op = predicate_flip(op)
+            }
+            if subject.kind != .Path || subject.text != field || bound.kind != .Int { skip }
+            n: bound.int
+            if op == ">=" && n > lo { lo = n }
+            if op == ">" && n + 1 > lo { lo = n + 1 }
+            if op == "<=" && n < hi { hi = n }
+            if op == "<" && n - 1 < hi { hi = n - 1 }
+            if op == "==" {
+                if n > lo { lo = n }
+                if n < hi { hi = n }
+            }
+        }
+    }
+    {low: lo, high: hi}
+}
+
+// One linear fact `sum(coefficient * path) op constant` over Int fields, as
+// the prover's affine solver reads a rule.
+#Equatable
+PredicateLinear: struct {
+    paths: [String],
+    coefficients: [Int],
+    op: String,
+    constant: Int,
+}
+
+// The conjuncts of `expr` that are linear comparisons of Int paths and
+// literals, each moved to `terms op constant`; the others carry no fact the
+// solver reads.
+linear_facts: fn(expr: PredicateExpr) -> [PredicateLinear] {
+    ^out: [PredicateLinear]{}
+    loop conjunct in predicate_conjuncts(expr, expr.root) {
+        node: expr.nodes[conjunct]
+        if node.kind != .Compare || node.text == "!=" { skip }
+        ^terms: {paths: [String]{}, coefficients: [Int]{}, constant: 0, linear: true}
+        predicate_linear_terms(expr, node.left, 1, ^terms)
+        predicate_linear_terms(expr, node.right, -1, ^terms)
+        if !terms.linear || terms.paths.len() == 0 { skip }
+        out.push(PredicateLinear{paths: terms.paths, coefficients: terms.coefficients, op: node.text.copy(), constant: 0 - terms.constant})
+    }
+    out
+}
+
+// Every conjunct of `expr` as a linear fact, or None when one conjunct is
+// not one (a `!=`, a disjunction, a call, a length): the prover proves a
+// rule only when it reads the whole rule.
+linear_rule: fn(expr: PredicateExpr) -> [PredicateLinear]? {
+    facts: linear_facts(expr)
+    if facts.len() != predicate_conjuncts(expr, expr.root).len() { return None }
+    Val(facts)
+}
+
+priv predicate_linear_terms: fn(expr: PredicateExpr, index: Int, sign: Int, terms: ^{paths: [String], coefficients: [Int], constant: Int, linear: Bool}) {
+    node: expr.nodes[index]
+    if node.kind == {
+        .Int -> terms.constant += sign * node.int
+        .Path -> {
+            loop at in 0..<terms.paths.len() {
+                if terms.paths[at] == node.text {
+                    terms.coefficients[at] = terms.coefficients[at] + sign
+                    return
+                }
+            }
+            terms.paths.push(node.text.copy())
+            terms.coefficients.push(sign)
+        }
+        .Add -> {
+            predicate_linear_terms(expr, node.left, sign, ^terms)
+            predicate_linear_terms(expr, node.right, sign, ^terms)
+        }
+        .Sub -> {
+            predicate_linear_terms(expr, node.left, sign, ^terms)
+            predicate_linear_terms(expr, node.right, 0 - sign, ^terms)
+        }
+        .Neg -> predicate_linear_terms(expr, node.left, 0 - sign, ^terms)
+        .Mul -> {
+            a: expr.nodes[node.left]
+            b: expr.nodes[node.right]
+            if {
+                a.kind == .Int -> predicate_linear_terms(expr, node.right, sign * a.int, ^terms)
+                b.kind == .Int -> predicate_linear_terms(expr, node.left, sign * b.int, ^terms)
+                else -> { terms.linear = false }
+            }
+        }
+        .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Len | .StartsWith | .EndsWith | .Contains | .Opaque -> terms.linear = false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The refinement prover's decision: what the facts known where a value is
+// built make of a rule over it.
+
+// What the facts decide about a rule.
+#Equatable
+PredicateVerdict: enum {
+    // Every value the facts allow satisfies the rule.
+    Holds,
+    // No value the facts allow satisfies it.
+    Fails,
+    // The facts decide neither.
+    Unknown,
+}
+
+// One field of a value being built, and the expression its value is,
+// read by `lift` with unbound names (`age + 1`, `18`).
+PredicateBinding: struct {
+    field: String,
+    value: PredicateExpr,
+}
+
+// What a value built from `fields` makes of `rule` where every condition of
+// `guards` holds (each read by `lift` with unbound names, as `age >= 18`).
+// Each field the rule reads is replaced by the expression it is built from,
+// and then each conjunct of the rule
+// - holds when it is spelled exactly as a conjunct of a guard
+//   (`.name.len() > 0` of `Person{name: name}` under `name.len() > 0`);
+// - else is computed when it reads only literals (a value built from
+//   literals, `Person{name: "Ada"}` for `.name.len() > 0`), as `holds`
+//   computes it (predicate_fold);
+// - else is decided when it is a linear comparison of Int literals and local
+//   names: each guard conjunct with one name bounds that name, and the
+//   conjunct's sum is bounded over those bounds;
+// - else is Unknown.
+// Unknown is the sound answer whenever the facts can't decide, and a field
+// the rule reads but `fields` doesn't build is Unknown too.
+prove: fn(rule: PredicateExpr, fields: [PredicateBinding], guards: [PredicateExpr]) -> PredicateVerdict {
+    built: predicate_substituted(rule, fields) ?? return PredicateVerdict.Unknown
+    ^facts: [PredicateLinear]{}
+    ^known: [String]{}
+    loop guard in guards {
+        opened: guard.opened(PREDICATE_LOCAL)
+        loop fact in linear_facts(opened) { facts.push(fact) }
+        loop conjunct in predicate_conjuncts(opened, opened.root) { known.push(predicate_render(opened, conjunct)) }
+    }
+    ^verdict: PredicateVerdict.Holds
+    loop conjunct in predicate_conjuncts(built, built.root) {
+        if known.contains(predicate_render(built, conjunct)) { skip }
+        if predicate_fold(built, conjunct) == .Val(computed) && computed.kind == .Bool {
+            if computed.int == 1 { skip }
+            return PredicateVerdict.Fails
+        }
+        node: built.nodes[conjunct]
+        if node.kind != .Compare || node.text == "!=" {
+            verdict = PredicateVerdict.Unknown
+            skip
+        }
+        ^terms: {paths: [String]{}, coefficients: [Int]{}, constant: 0, linear: true}
+        predicate_linear_terms(built, node.left, 1, ^terms)
+        predicate_linear_terms(built, node.right, -1, ^terms)
+        if !terms.linear {
+            verdict = PredicateVerdict.Unknown
+            skip
+        }
+        goal: PredicateLinear{paths: terms.paths, coefficients: terms.coefficients, op: node.text.copy(), constant: 0 - terms.constant}
+        if decide(facts, goal) == {
+            .Fails -> return PredicateVerdict.Fails
+            .Unknown -> verdict = PredicateVerdict.Unknown
+            .Holds -> {}
+        }
+    }
+    verdict
+}
+
+// A value the fold computes: an Int (`int`), a Text (`text`) or a Bool
+// (`int` 1 or 0).
+priv PredicateConstant: struct {
+    kind: PredicateKind,
+    int: Int,
+    text: String,
+}
+
+// The largest Int an operand of a folded `+ - *` may be, so the fold never
+// computes past what `holds` would.
+priv PREDICATE_FOLD_LIMIT: 1000000000
+
+// Node `index` of `expr` computed from its literals as `holds` computes it:
+// `len()` is UTF-8 bytes, a Text compares only by `==` and `!=`. None when it
+// reads a path, a capture, a Float, `None` or an Opaque leaf, or an operand
+// of `+ - *` is past PREDICATE_FOLD_LIMIT.
+priv predicate_fold: fn(expr: PredicateExpr, index: Int) -> PredicateConstant? {
+    if index < 0 || index >= expr.nodes.len() { return None }
+    node: expr.nodes[index]
+    if node.kind == {
+        .Int -> Val(PredicateConstant{kind: .Int, int: node.int, text: ""})
+        .Text -> Val(PredicateConstant{kind: .Text, int: 0, text: node.text.copy()})
+        .Bool -> Val(PredicateConstant{kind: .Bool, int: node.int, text: ""})
+        .Neg -> {
+            operand: predicate_fold_int(expr, node.left) ?? return None
+            Val(PredicateConstant{kind: .Int, int: 0 - operand, text: ""})
+        }
+        .Add | .Sub | .Mul -> {
+            left: predicate_fold_int(expr, node.left) ?? return None
+            right: predicate_fold_int(expr, node.right) ?? return None
+            value: if node.kind == .Add { left + right } else if node.kind == .Sub { left - right } else { left * right }
+            Val(PredicateConstant{kind: .Int, int: value, text: ""})
+        }
+        .Len -> {
+            receiver: predicate_fold(expr, node.left) ?? return None
+            if receiver.kind != .Text { return None }
+            Val(PredicateConstant{kind: .Int, int: receiver.text.len(), text: ""})
+        }
+        .StartsWith | .EndsWith | .Contains -> {
+            receiver: predicate_fold(expr, node.left) ?? return None
+            argument: predicate_fold(expr, node.right) ?? return None
+            if receiver.kind != .Text || argument.kind != .Text { return None }
+            holds: if node.kind == .StartsWith { receiver.text.starts_with(argument.text) } else if node.kind == .EndsWith { receiver.text.ends_with(argument.text) } else { receiver.text.contains(argument.text) }
+            Val(predicate_fold_bool(holds))
+        }
+        .Not -> {
+            operand: predicate_fold(expr, node.left) ?? return None
+            if operand.kind != .Bool { return None }
+            Val(predicate_fold_bool(operand.int == 0))
+        }
+        .And | .Or -> {
+            left: predicate_fold(expr, node.left) ?? return None
+            right: predicate_fold(expr, node.right) ?? return None
+            if left.kind != .Bool || right.kind != .Bool { return None }
+            Val(predicate_fold_bool(if node.kind == .And { left.int == 1 && right.int == 1 } else { left.int == 1 || right.int == 1 }))
+        }
+        .Compare -> {
+            left: predicate_fold(expr, node.left) ?? return None
+            right: predicate_fold(expr, node.right) ?? return None
+            if left.kind != right.kind { return None }
+            if left.kind == .Int {
+                return Val(predicate_fold_bool(if node.text == {
+                    "==" -> left.int == right.int
+                    "!=" -> left.int != right.int
+                    "<" -> left.int < right.int
+                    "<=" -> left.int <= right.int
+                    ">" -> left.int > right.int
+                    ">=" -> left.int >= right.int
+                    else -> return None
+                }))
+            }
+            if node.text == "==" || node.text == "!=" {
+                same: if left.kind == .Text { left.text == right.text } else { left.int == right.int }
+                return Val(predicate_fold_bool(if node.text == "==" { same } else { !same }))
+            }
+            None
+        }
+        .Path | .Float | .Absent | .Capture | .Opaque -> None
+    }
+}
+
+// Node `index` folded to an Int within PREDICATE_FOLD_LIMIT.
+priv predicate_fold_int: fn(expr: PredicateExpr, index: Int) -> Int? {
+    value: predicate_fold(expr, index) ?? return None
+    if value.kind != .Int || value.int > PREDICATE_FOLD_LIMIT || value.int < 0 - PREDICATE_FOLD_LIMIT { return None }
+    Val(value.int)
+}
+
+priv predicate_fold_bool: fn(holds: Bool) -> PredicateConstant {
+    PredicateConstant{kind: .Bool, int: if holds { 1 } else { 0 }, text: ""}
+}
+
+// The prefix a local name's path takes in the prover, apart from every
+// field path.
+priv PREDICATE_LOCAL: "$"
+
+// `rule` with each field path replaced by the expression `fields` builds the
+// field from, its names opened as local paths. None when the rule reads a
+// field `fields` doesn't build, or reads below one.
+priv predicate_substituted: fn(rule: PredicateExpr, fields: [PredicateBinding]) -> PredicateExpr? {
+    ^nodes: rule.nodes.copy()
+    loop index in 0..<rule.nodes.len() {
+        node: rule.nodes[index]
+        if node.kind != .Path || node.text == "" { skip }
+        field: node.text.split(".").to_list()[0].copy()
+        value: predicate_binding(fields, field) ?? return None
+        // A read below the field (`.address.city`) is beyond the prover.
+        if field.len() < node.text.len() { return None }
+        offset: nodes.len()
+        loop each in value.nodes { nodes.push(predicate_shifted(each, offset)) }
+        nodes[index] = predicate_shifted(value.nodes[value.root], offset)
+    }
+    Val(PredicateExpr{nodes: nodes, root: rule.root})
+}
+
+// The opened expression `fields` builds `field` from.
+priv predicate_binding: fn(fields: [PredicateBinding], field: String) -> PredicateExpr? {
+    loop binding in fields {
+        if binding.field == field { return Val(binding.value.opened(PREDICATE_LOCAL)) }
+    }
+    None
+}
+
+// `node` with its operands moved `offset` places along the arena.
+priv predicate_shifted: fn(node: PredicateNode, offset: Int) -> PredicateNode {
+    ^moved: node.copy()
+    if moved.left >= 0 { moved.left = moved.left + offset }
+    if moved.right >= 0 { moved.right = moved.right + offset }
+    moved
+}
+
+// Whether `facts` decide `goal`. Each fact over one path bounds it; the
+// goal's sum is bounded over those bounds, a path with no bound leaving its
+// side open.
+decide: fn(facts: [PredicateLinear], goal: PredicateLinear) -> PredicateVerdict {
+    ^low: Int?{Val(0)}
+    ^high: Int?{Val(0)}
+    loop at in 0..<goal.paths.len() {
+        coefficient: goal.coefficients[at]
+        if coefficient == 0 { skip }
+        bounds: predicate_bounds(facts, goal.paths[at])
+        least: if coefficient > 0 { bounds.low } else { bounds.high }
+        most: if coefficient > 0 { bounds.high } else { bounds.low }
+        low = if low == .Val(sum) && least == .Val(bound) { Val(sum + coefficient * bound) } else { None }
+        high = if high == .Val(sum) && most == .Val(bound) { Val(sum + coefficient * bound) } else { None }
+    }
+    k: goal.constant
+    // An open side reads as unbounded: no comparison against it decides.
+    bounded_low: low != None
+    bounded_high: high != None
+    least: low ?? 0
+    most: high ?? 0
+    holds: if goal.op == {
+        "<=" -> bounded_high && most <= k
+        "<" -> bounded_high && most < k
+        ">=" -> bounded_low && least >= k
+        ">" -> bounded_low && least > k
+        "==" -> bounded_low && bounded_high && least == k && most == k
+        else -> false
+    }
+    if holds { return PredicateVerdict.Holds }
+    fails: if goal.op == {
+        "<=" -> bounded_low && least > k
+        "<" -> bounded_low && least >= k
+        ">=" -> bounded_high && most < k
+        ">" -> bounded_high && most <= k
+        "==" -> (bounded_low && least > k) || (bounded_high && most < k)
+        else -> false
+    }
+    if fails { return PredicateVerdict.Fails }
+    PredicateVerdict.Unknown
+}
+
+// The tightest bounds the one-path facts of `facts` give `path`.
+priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?, high: Int?} {
+    ^low: Int?{None}
+    ^high: Int?{None}
+    loop fact in facts {
+        if fact.paths.len() != 1 || fact.paths[0] != path || fact.coefficients[0] == 0 { skip }
+        // `c * x op k`, turned so the coefficient is positive.
+        c: if fact.coefficients[0] > 0 { fact.coefficients[0] } else { 0 - fact.coefficients[0] }
+        k: if fact.coefficients[0] > 0 { fact.constant } else { 0 - fact.constant }
+        op: if fact.coefficients[0] > 0 { fact.op.copy() } else { predicate_flip(fact.op) }
+        if op == "<=" || op == "<" || op == "==" {
+            limit: if op == "<" { k - 1 } else { k }
+            top: limit /% c
+            if high == .Val(current) { if top < current { high = Val(top) } } else { high = Val(top) }
+        }
+        if op == ">=" || op == ">" || op == "==" {
+            floor: if op == ">" { k + 1 } else { k }
+            bottom: 0 - ((0 - floor) /% c)
+            if low == .Val(current) { if bottom > current { low = Val(bottom) } } else { low = Val(bottom) }
+        }
+    }
+    {low: low, high: high}
+}
+
+// ---------------------------------------------------------------------------
+
+#Test("a rule lifts to its canonical spelling, paths and leaves") {
+    rule: lift(".end   >  .start&&(.title.len() >= 1 || .draft)", "", [PredicateCapture]{})
+    assert_eq(rule.source(), ".end > .start && (.title.len() >= 1 || .draft)")
+    assert_eq(rule.paths(), [String]{"end", "start", "title", "draft"})
+    assert(rule.opaque_leaves().is_empty())
+}
+
+#Test("a call, an enum case and division stay as source leaves") {
+    rule: lift("is_slug(.name) && .status == .Active && .total / 2 > 1", "", [PredicateCapture]{})
+    assert_eq(rule.opaque_leaves(), [String]{"is_slug(.name)", ".Active", ".total / 2"})
+    assert_eq(rule.source(), "is_slug(.name) && .status == .Active && (.total / 2) > 1")
+}
+
+#Test("source the canonical spelling can't read is one leaf") {
+    rule: lift(".a in 0..10", "", [PredicateCapture]{})
+    assert_eq(rule.nodes.len(), 1)
+    assert(rule.nodes[0].kind == .Opaque)
+    assert_eq(rule.source(), ".a in 0..10")
+}
+
+#Test("a comparison chain is two comparisons sharing the middle") {
+    rule: lift("0 <= .score <= 100", "", [PredicateCapture]{})
+    assert_eq(rule.source(), "0 <= .score && .score <= 100")
+}
+
+#Test("captures bind their values; an unbound name is a placeholder") {
+    bound: lift(".price < max && .owner == who", "", [PredicateCapture]{PredicateCapture.of("max", 20), PredicateCapture.of("who", "ana")})
+    assert_eq(bound.source(), ".price < 20 && .owner == \"ana\"")
+    open: lift(".price < max", "", None)
+    assert(open.nodes[open.nodes[open.root].right].kind == .Capture)
+}
+
+#Test("a field rule reads from its field") {
+    rule: PredicateInfo.of(PredicateOrigin.Check, "password", "password", "at least 12 bytes", ".len() >= 12")
+    assert_eq(rule.source(), ".password.len() >= 12")
+    assert_eq(rule.path, "password")
+}
+
+#Test("a rule is all linear facts, or the prover reads none of it") {
+    whole: linear_rule(lift(".age >= 18 && .age - .floor < 150", "", None)) ?? panic("every conjunct is linear")
+    assert_eq(whole.len(), 2)
+    assert_eq(linear_rule(lift(".age >= 18 && .name.len() > 0", "", None)), None)
+    assert_eq(linear_rule(lift(".age >= 18 || .admin", "", None)), None)
+}
+
+#Test("a rule with exact SQL becomes a parameterized condition") {
+    rule: lift(".price < 20 && (.title.starts_with(\"Jet\") || .done) && .note != None", "", [PredicateCapture]{})
+    sql: sql_where(rule, "jet_row") !! panic("no SQL: {err}")
+    assert_eq(sql.condition, "((\"jet_row.price\" < CAST(? AS INTEGER)) AND ((instr(\"jet_row.title\", ?) = 1) OR (\"jet_row.done\" = 1))) AND (\"jet_row.note\" IS NOT NULL)")
+    assert_eq(sql.values, [String]{"20", "Jet"})
+    eq: sql_where(lift(".owner == \"o'k\"", "", [PredicateCapture]{}), "jet_row") !! panic("no SQL")
+    assert_eq(eq.condition, "\"jet_row.owner\" IS ?")
+}
+
+#Test("a rule without exact SQL fails closed and names its leaf") {
+    if sql_where(lift(".price < 20 && is_cheap(.price)", "", [PredicateCapture]{}), "jet_row") == {
+        .Ok(_) -> panic("an opaque call must not become SQL")
+        .Err(failure) -> assert_eq(failure.leaf, "is_cheap(.price)")
+    }
+    if sql_where(lift(".title.len() > 3", "", [PredicateCapture]{}), "jet_row") == {
+        .Ok(_) -> panic("byte length must not become SQL length")
+        .Err(failure) -> assert_eq(failure.leaf, ".title.len()")
+    }
+    if sql_where(lift(".address.city == \"Oslo\"", "", [PredicateCapture]{}), "jet_row") == {
+        .Ok(_) -> panic("a nested field has no column")
+        .Err(failure) -> assert_eq(failure.leaf, ".address.city")
+    }
+}
+
+#Test("a CHECK keeps only the exact conjuncts, with literals written in") {
+    rule: PredicateInfo.of(PredicateOrigin.Check, "", "", "m", ".end > .start && .name.len() > 0 && .kind != \"x'y\"")
+    assert_eq(sql_check(rule, "jet_row"), Val("CHECK (\"jet_row.end\" > \"jet_row.start\" AND \"jet_row.kind\" IS NOT 'x''y')"))
+    assert_eq(sql_check(PredicateInfo.of(PredicateOrigin.Check, "", "", "m", "valid(.name)"), "jet_row"), None)
+}
+
+#Test("JSON Schema keywords are exact for numbers and sound for byte lengths") {
+    rules: [PredicateInfo]{
+        PredicateInfo.of(PredicateOrigin.Check, "", "age", "an adult", ".age >= 18 && .age < 150"),
+        PredicateInfo.of(PredicateOrigin.Check, "code", "code", "short code", ".len() <= 8 && .len() >= 5 && .starts_with(\"A-\")"),
+        PredicateInfo.of(PredicateOrigin.Check, "", "", "ends after it starts", ".end > .start"),
+    }
+    assert_eq(json_schema_field(rules, "age"), "\"minimum\":18,\"exclusiveMaximum\":150,\"x-jet-checks\":[{{\"source\":\".age >= 18 && .age < 150\",\"message\":\"an adult\"}}]")
+    assert_eq(json_schema_field(rules, "code"), "\"maxLength\":8,\"minLength\":2,\"pattern\":\"^A-\",\"x-jet-checks\":[{{\"source\":\".code.len() <= 8 && .code.len() >= 5 && .code.starts_with(\\\"A-\\\")\",\"message\":\"short code\"}}]")
+    assert_eq(json_schema_object(rules), "\"x-jet-checks\":[{{\"source\":\".end > .start\",\"message\":\"ends after it starts\"}}]")
+}
+
+#Test("schema lines, testgen domains and linear facts read the same rule") {
+    rule: PredicateInfo.of(PredicateOrigin.Check, "", "", "m", "0 <= .score && .score < 100 && 2 * .end - .start > 3")
+    assert_eq(schema_line(rule), "check *: 0 <= .score && .score < 100 && 2 * .end - .start > 3")
+    domain: int_domain([PredicateInfo]{rule}, "score", -1000, 1000)
+    assert_eq(domain.low, 0)
+    assert_eq(domain.high, 99)
+    facts: linear_facts(rule.expr)
+    assert_eq(facts.len(), 3)
+    assert_eq(facts[2].paths, [String]{"end", "start"})
+    assert_eq(facts[2].coefficients, [Int]{2, -1})
+    assert_eq(facts[2].constant, 3)
+}
+
+#Test("a predicate tests through its compiled function and combines") {
+    small: fn() -> Predicate<Int> { Predicate.__lift(". < 10", [PredicateCapture]{}, fn(n: Int) -[]> Bool { n < 10 }) }
+    even: fn() -> Predicate<Int> { Predicate.__lift(". % 2 == 0", [PredicateCapture]{}, fn(n: Int) -[]> Bool { n % 2 == 0 }) }
+    both: small().and(even())
+    assert(both.test(4))
+    assert(!both.test(5))
+    assert(!both.test(12))
+    assert_eq(both.source(), "(. < 10) && (. % 2 == 0)")
+    assert(small().or(even()).test(12))
+    assert(!small().or(even()).test(13))
+    assert(small().not().test(12))
+}
+
+#Test("the prover decides literals, guards and affine fields, and nothing else") {
+    adult: lift(".age >= 18 && .age < 150", "", None)
+    built: fn(field: String, value: String) -> [PredicateBinding] { [PredicateBinding]{PredicateBinding{field: field, value: lift(value, "", None)}} }
+    assert_eq(prove(adult, built("age", "20"), [PredicateExpr]{}), PredicateVerdict.Holds)
+    assert_eq(prove(adult, built("age", "12"), [PredicateExpr]{}), PredicateVerdict.Fails)
+    assert_eq(prove(adult, built("age", "years"), [PredicateExpr]{lift("years >= 18 && years <= 149", "", None)}), PredicateVerdict.Holds)
+    assert_eq(prove(adult, built("age", "years"), [PredicateExpr]{lift("years >= 18", "", None)}), PredicateVerdict.Unknown)
+    assert_eq(prove(adult, built("age", "years + 1"), [PredicateExpr]{lift("17 <= years && years < 100", "", None)}), PredicateVerdict.Holds)
+    span: [PredicateBinding]{PredicateBinding{field: "start", value: lift("s", "", None)}, PredicateBinding{field: "end", value: lift("s + 1", "", None)}}
+    assert_eq(prove(lift(".end > .start", "", None), span, [PredicateExpr]{}), PredicateVerdict.Holds)
+    assert_eq(prove(lift(".name.len() > 0", "", None), built("name", "\"jet\""), [PredicateExpr]{}), PredicateVerdict.Holds)
+    assert_eq(prove(lift(".name.len() > 0", "", None), built("name", "\"\""), [PredicateExpr]{}), PredicateVerdict.Fails)
+    assert_eq(prove(lift(".name.starts_with(\"j\") && .name != \"x\"", "", None), built("name", "\"jet\""), [PredicateExpr]{}), PredicateVerdict.Holds)
+    assert_eq(prove(lift(".name.len() > 0", "", None), built("name", "label(3)"), [PredicateExpr]{}), PredicateVerdict.Unknown)
+    assert_eq(prove(adult, built("age", "2 * years"), [PredicateExpr]{lift("3 * years > 26 && years < 70", "", None)}), PredicateVerdict.Holds)
+    named: lift(".name.len() > 0", "", None)
+    assert_eq(prove(named, built("name", "guest"), [PredicateExpr]{lift("guest.len() > 0 && guest != \"x\"", "", None)}), PredicateVerdict.Holds)
+    assert_eq(prove(named, built("name", "guest"), [PredicateExpr]{lift("other.len() > 0", "", None)}), PredicateVerdict.Unknown)
+    assert_eq(prove(adult, [PredicateBinding]{}, [PredicateExpr]{}), PredicateVerdict.Unknown)
+    assert_eq(prove(lift(".home.city.len() > 0", "", None), built("home", "place"), [PredicateExpr]{lift("place.city.len() > 0", "", None)}), PredicateVerdict.Unknown)
+}
