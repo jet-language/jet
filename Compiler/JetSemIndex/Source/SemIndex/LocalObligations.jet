@@ -8,10 +8,13 @@
 use {
     jet_driver.[JetDriverDocModule]
     jet_foundation.[
+        DiagnosticSourceText,
         LOCAL_OBLIGATIONS_SCHEMA,
         LOCAL_OBLIGATIONS_SCHEMA_VERSION,
         LocalObligationActiveView,
         Span,
+        diagnostic_source_line_index,
+        diagnostic_source_text,
         foundation_json_quote,
         sha256_hex,
     ]
@@ -122,22 +125,13 @@ SemLineCol: struct {
     column: Int,
 }
 
-semindex_lo_line_col: fn(source: String, offset: Int) -> SemLineCol {
-    bytes: source.bytes()
-    ^line: 1
-    ^col: 1
-    limit: if offset < 0 { 0 } else if offset > bytes.len() { bytes.len() } else { offset }
-    ^i: 0
-    loop i < limit {
-        if bytes[i] == (U8{10}) {
-            line += 1
-            col = 1
-        } else {
-            col += 1
-        }
-        i += 1
-    }
-    SemLineCol{line: line, column: col}
+// The 1-based line and byte column of `offset` in an indexed source: a
+// binary search of its line starts, so a module's points read its text
+// indexed once, never a copy and scan of the whole text per point.
+semindex_lo_line_col: fn(text: DiagnosticSourceText, offset: Int) -> SemLineCol {
+    limit: if offset < 0 { 0 } else if offset > text.bytes.len() { text.bytes.len() } else { offset }
+    line: diagnostic_source_line_index(text, limit)
+    SemLineCol{line: line + 1, column: limit - text.line_starts[line] + 1}
 }
 
 semindex_lo_view_from_fact: fn(view: LocalObligationActiveView) -> SemLocalObligationView {
@@ -221,10 +215,11 @@ semindex_local_obligations_build: fn(modules: [JetDriverDocModule]) -> SemLocalO
     loop doc_module in modules {
         source_sha: sha256_hex(doc_module.source)
         digests["{doc_module.path}"] = "{source_sha}"
+        text: diagnostic_source_text(doc_module.source)
         loop function in doc_module.functions {
             if function.local_obligations_truncated { any_truncated = true }
             loop fact in function.local_obligations {
-                pos: semindex_lo_line_col(doc_module.source, fact.span.start)
+                pos: semindex_lo_line_col(text, fact.span.start)
                 line: pos.line
                 col: pos.column
                 definition_id: "binding:{function.key}:{fact.binding_name}@{fact.binding_span.start}"

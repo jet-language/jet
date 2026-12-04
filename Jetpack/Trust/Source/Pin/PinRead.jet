@@ -294,6 +294,12 @@ trust_pin_read_manifest: fn(root: String) -[FS]> String? {
     Val(text)
 }
 
+// Whether the project at `root` declares a `jet:` toolchain pin.
+trust_pin_declared: fn(root: String) -[FS]> Bool {
+    manifest: trust_pin_read_manifest(root) ?? return false
+    trust_pin_identity_preparse(manifest).jet != None
+}
+
 // The executable `jet` inside the toolchain object directory, if present.
 trust_pin_realized_binary: fn() -[FS, Env]> String? {
     dir: sys.get(TOOLCHAIN_OBJECT_ENV) ?? return None
@@ -310,7 +316,9 @@ trust_pin_is_executable: fn(path: String) -[FS, Env]> Bool {
 
 // ── T4: verbs ──
 
-// `jet self toolchain`: a read-only pin, lock, and realization report.
+// `jet self toolchain`: a read-only pin, lock, and realization report. A
+// realized toolchain's `binary:` line is the jet `jet self lsp` hands the
+// project's language server to when the pin is another than the running jet.
 trust_pin_report: fn(root: String) -[FS, Env]> String {
     manifest: trust_pin_read_manifest(root)
     identity: if manifest == {
@@ -323,8 +331,13 @@ trust_pin_report: fn(root: String) -[FS, Env]> String {
         .Val(toolchain) -> {
             out.push("locked:   {toolchain.version}\n")
             out.push("object:   {toolchain.id}\n")
-            realized: if trust_pin_realized_binary() != None { "realized" } else { "not realized" }
-            out.push("state:    {realized}\n")
+            if trust_pin_realized_binary() == {
+                .Val(binary) -> {
+                    out.push("state:    realized\n")
+                    out.push("binary:   {binary}\n")
+                }
+                .None -> out.push("state:    not realized\n")
+            }
         }
         .None -> {
             out.push("locked:   (unresolved — run `jet update jet`)\n")

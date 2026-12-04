@@ -34,9 +34,15 @@ The extension chooses the executable in this order:
 2. the legacy `jet.languageServerPath` setting;
 3. `jet` on `PATH`.
 
-The server is started as `jet self lsp` over stdio. It does not invoke a host
-compiler, so a plain Jet executable is sufficient. After rebuilding the executable, use
-**Jet: Restart Language Server** or reload the editor window.
+The server is started as `jet self lsp` over stdio, in the workspace folder. It
+does not invoke a host compiler, so a plain Jet executable is sufficient. When
+the workspace selects another jet than the one started — a project whose
+`jet:` pin is realized, or a Jet toolchain tree whose compiler build wrote its
+own jet — that jet serves the workspace: `jet self toolchain` in the
+workspace folder names it on its `binary:` line. A workspace that selects a
+toolchain the server cannot hand to gets one E2239 diagnostic instead of
+checks. After rebuilding the executable, use **Jet: Restart Language Server**
+or reload the editor window.
 
 Example settings:
 

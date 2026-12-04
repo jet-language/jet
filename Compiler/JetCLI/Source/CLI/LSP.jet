@@ -7,19 +7,30 @@
 // a module its package's last `jet build` generated carries what made it.
 // The check carries the automatic choices its modules record, which hovers
 // show on their lines. A call through a `use core.…` alias shows the Core
-// module's own declaration, read from the Core source.
+// module's own declaration, read from the Core source. A workspace that
+// selects another jet that is there to run is served by that jet; one that
+// selects another toolchain this jet cannot hand to is not checked: its one
+// diagnostic (E2239) names both toolchains.
 use {
     cli_files: core.files
+    cli_process: core.process
+    cli_sys: core.sys
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, jet_driver_compile_keep_going, jet_driver_present_diagnostics]
-    jet_foundation.[CORE_BARE_MARKERS, interner, Diagnostic, Span, diagnostic_headline]
+    jet_foundation.[CORE_BARE_MARKERS, CORE_DECLARATIONS_BUILT_DIGESTS, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
     jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, LSPServeHook, lsp_serve, lsp_serve_with_hook, lsp_write_log]
+    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jet_semindex.[SemDeclared, SemSymbol, semindex_build_symbols, semindex_declared, semindex_imports]
+    jetpack_foundation.[TOOLCHAIN_EXEC_MARKER_ENV]
+    jetpack_trust.[trust_pin_other]
 }
 
 JetCLILSPChecker: struct {
     impl LSPChecker {
         check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, State]> LSPChecked {
             producer: jet_cli_lsp_producer(entry)
+            if jet_cli_lsp_mismatch(entry) == .Val(mismatch) {
+                return LSPChecked{diagnostics: [Diagnostic]{mismatch}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer, toolchain_mismatch: true}
+            }
             alone: jet_cli_lsp_unsaved_loose(entry)
             entry_path: jet_cli_overlay_path(entry)
             ^given: [JetDriverSourceDocument]{}
@@ -107,6 +118,58 @@ JetCLILSPChecker: struct {
 jet_cli_lsp_reports: fn(entry: String, given: [JetDriverSourceDocument], slot: Int, diagnostics: [Diagnostic]) -> [String] {
     if slot < 0 { return jet_cli_reports_json(None, entry, "", diagnostics) }
     jet_cli_reports_json(None, entry, given[slot].source, diagnostics)
+}
+
+// The one diagnostic (E2239) of a workspace that selects another toolchain
+// than this jet, which checks nothing there: a Jet toolchain tree whose
+// Core.rows or syntax registry differs from the ones this jet was built with
+// (CORE_DECLARATIONS_BUILT_DIGESTS), or a project that pins another
+// toolchain (trust_pin_other). It lands at the start of the document.
+jet_cli_lsp_mismatch: fn(entry: String) -[FS, Env]> Diagnostic? {
+    server: jet_cli_compiler_identity() ?? "jet {JET_VERSION}"
+    if jet_cli_named_toolchain(entry) == .Val(tree) {
+        changed: jet_cli_lsp_tree_changed(tree) ?? return None
+        built: jet_cli_identity_file(jet_cli_authority_path(tree, JET_CLI_TREE_IDENTITY))
+        workspace: if built == {
+            .Val(identity) -> "the toolchain tree `{tree}`, whose own jet is `{identity}`"
+            .None -> "the toolchain tree `{tree}`, whose own jet is not built"
+        }
+        return Val(jet_cli_lsp_mismatch_diagnostic(server, workspace, "its `{changed}` differs from the one this server was built with", "Build the tree's jet with `jet build Compiler` in `{tree}`"))
+    }
+    if cli_sys.get(TOOLCHAIN_EXEC_MARKER_ENV) != None { return None }
+    start: jet_cli_parent(entry) ?? "."
+    ^cache: WorkspaceDeclarationCache.new()
+    root: if jet_cli_find_package_root_checked(^cache, start) == {
+        .Ok(found) -> found ?? return None
+        .Err(_) -> return None
+    }
+    other: trust_pin_other(root, JET_VERSION) ?? return None
+    selected: if other.version == {
+        .Val(version) -> "the toolchain `{other.channel}` its `package.jet` pins, locked at `{version}`"
+        .None -> "the toolchain `{other.channel}` its `package.jet` pins"
+    }
+    Val(jet_cli_lsp_mismatch_diagnostic(server, selected, "this server is jet {JET_VERSION}", "Run `jet self toolchain` in `{root}` to see the pinned toolchain, and install it with `jet update jet`"))
+}
+
+// The first of the files CORE_DECLARATIONS_BUILT_DIGESTS names whose copy
+// in `tree` is missing or differs; None when every one matches.
+jet_cli_lsp_tree_changed: fn(tree: String) -[FS]> String? {
+    loop built in CORE_DECLARATIONS_BUILT_DIGESTS {
+        text: cli_files.read(jet_cli_authority_path(tree, built.path)) !! return Val(built.path.copy())
+        if sha256_hex(text) != built.digest { return Val(built.path.copy()) }
+    }
+    None
+}
+
+// E2239 with the registry row's prose, filled for this workspace.
+jet_cli_lsp_mismatch_diagnostic: fn(server: String, workspace: String, difference: String, step: String) -> Diagnostic {
+    diagnostic_from_registry(
+        "E2239",
+        Val(Span{start: 0, end: 0}),
+        "The language server is `{server}`, but this workspace selects {workspace}: {difference}.",
+        "The server checks every file by the syntax registry and Core it was built with, so a workspace whose toolchain differs would be judged by another language; this one diagnostic stands in for the errors that would follow.",
+        "{step}, then restart the language server: `jet self lsp` hands a workspace to the jet `jet self toolchain` reports for it.",
+    )
 }
 
 // The functions of the Core modules the checked modules import by name, from
@@ -248,7 +311,17 @@ JetCLILSPSessionHook: struct {
 // With `--serve`, acquires the workspace session lock and serves build/check/test
 // clients over the workspace Unix socket until shutdown, cleaning up the endpoint
 // on exit; if another owner already holds the lock, attaches as a client instead.
+// A workspace (the working directory the editor starts the server in) that
+// selects another jet than this one (jet_cli_selected_jet: a project's
+// realized pin, a toolchain tree's built jet) is served by that jet: this
+// one hands it the client's stdio, marked so it serves rather than hands
+// off again, and exits with its status.
 jet_cli_lsp: fn(serve: Bool{false}) -> JetDriverVerbOutput {
+    if cli_sys.get(TOOLCHAIN_EXEC_MARKER_ENV) == None {
+        if jet_cli_selected_jet(cli_files.cwd() !! ".") == .Val(selected) {
+            return jet_cli_lsp_handoff(selected, serve)
+        }
+    }
     if !serve {
         return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: lsp_serve(JetCLILSPChecker{})}
     }
@@ -268,4 +341,17 @@ jet_cli_lsp: fn(serve: Bool{false}) -> JetDriverVerbOutput {
             jet_cli_report_output("", "E2104", "could not start workspace session for `jet self lsp --serve`: {reason}", jet_cli_why("E2104"), "ensure `{workspace}/.jet` and your runtime directory are private and contain no symlinks", false, JET_DRIVER_EXIT_USAGE)
         }
     }
+}
+
+// The workspace's own jet serves the client on this server's stdio.
+jet_cli_lsp_handoff: fn(selected: String, serve: Bool) -> JetDriverVerbOutput {
+    lsp_write_log("this workspace selects the jet `{selected}`; it serves the workspace").drop("standard error is the log; a failed log write has nowhere to go")
+    ^command: [String]{selected, "self", "lsp"}
+    if serve { command.push("--serve") }
+    receipt: cli_process.cmd(command).env(TOOLCHAIN_EXEC_MARKER_ENV, JET_VERSION).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
+        lsp_write_log("couldn't start the workspace's jet `{selected}`: {jet_cli_io_error_text(err)}; serving with this jet").drop("standard error is the log; a failed log write has nowhere to go")
+        return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: lsp_serve(JetCLILSPChecker{})}
+    }
+    exit_code: if receipt.signal != None { 1 } else { receipt.code }
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }

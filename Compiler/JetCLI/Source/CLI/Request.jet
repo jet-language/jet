@@ -830,7 +830,13 @@ jet_cli_executable_dir: fn() -[Env]> String { jet_cli_parent(cli_sys.executable(
 jet_cli_compiler_identity: fn() -> String? {
     if cli_sys.get(JET_CLI_COMPILER_IDENTITY_ENV) == .Val(value) { return Val(value) }
     if jet_cli_identity_part() == .Val(own) { return Val(own) }
-    text: cli_files.read(jet_cli_authority_path(jet_cli_executable_dir(), JET_CLI_IDENTITY_FILE)) !! return None
+    jet_cli_identity_file(jet_cli_authority_path(jet_cli_executable_dir(), JET_CLI_IDENTITY_FILE))
+}
+
+// The one identity line of the IDENTITY file at `path`; None when it is
+// unreadable, empty or more than one line.
+jet_cli_identity_file: fn(path: String) -> String? {
+    text: cli_files.read(path) !! return None
     identity: text.trim()
     if identity == "" || identity.contains("\n") { return None }
     Val(identity)
@@ -887,24 +893,31 @@ JetCLIToolchainRoot: enum {
 
 // The checkout a tool that reads a checkout's other files works in (`jet
 // fmt`, `jet inspect coverage`, `jet devtools grammars`):
-// JET_TOOLCHAIN_ROOT, else the nearest directory at or above `input` that
-// holds a toolchain. Missing names both places. A compile never searches: it
-// reads the tree it names (jet_cli_named_toolchain).
+// JET_TOOLCHAIN_ROOT, else jet_cli_enclosing_toolchain. Missing names both
+// places. A compile never searches: it reads the tree it names
+// (jet_cli_named_toolchain).
 jet_cli_toolchain_root: fn(input: String) -> JetCLIToolchainRoot {
     if cli_sys.get(JET_CLI_TOOLCHAIN_ROOT_ENV) == .Val(root) {
         return JetCLIToolchainRoot.Found{root: root}
     }
+    if jet_cli_enclosing_toolchain(input) == .Val(root) { return JetCLIToolchainRoot.Found{root: root} }
     start: cli_files.realpath(input) !! input
-    ^current: start
-    loop {
-        if jet_cli_is_toolchain(current) { return JetCLIToolchainRoot.Found{root: current} }
-        if current == "/" { break }
-        current = jet_cli_parent(current) ?? break
-    }
     JetCLIToolchainRoot.Missing{
         what: "can't find the Jet toolchain sources: `{JET_CLI_TOOLCHAIN_ROOT_ENV}` is not set and no directory at or above `{start}` holds `Core/` and `Compiler/Prelude/`",
         fix: "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, or run jet inside a Jet checkout",
     }
+}
+
+// The nearest directory at or above `input` that holds a toolchain, by the
+// path alone: no environment names it. None when no such directory does.
+jet_cli_enclosing_toolchain: fn(input: String) -> String? {
+    ^current: cli_files.realpath(input) !! input
+    loop {
+        if jet_cli_is_toolchain(current) { return Val(current) }
+        if current == "/" { break }
+        current = jet_cli_parent(current) ?? break
+    }
+    None
 }
 
 // The toolchain tree a compile of `input` takes Core from, the one it names,

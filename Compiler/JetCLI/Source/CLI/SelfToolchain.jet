@@ -2,13 +2,14 @@
 // selection is the checked package authority, not receipt/repository selection
 // or a text scan.
 use {
+    cli_sys: core.sys
     cli_files: core.files
     cli_process: core.process
     jet_foundation.[diagnostic_render_all, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_USER_ERROR]
     jetpack_foundation.[TOOLCHAIN_EXEC_MARKER_ENV]
-    jetpack_trust.[trust_core_pin_check, trust_pin_decide, trust_pin_handoff_line, trust_pin_report]
+    jetpack_trust.[trust_core_pin_check, trust_pin_declared, trust_pin_decide, trust_pin_handoff_line, trust_pin_other, trust_pin_realized_binary, trust_pin_report]
 }
 
 // The manifest-driven verbs a version-pinned project hands to its pinned `jet`.
@@ -18,6 +19,17 @@ CLI_PINNED_VERBS: [String]{"run", "build", "test", "check", "fill", "jobs"}
 // stops the build naming any verb that is not one.
 CLI_PINNED_VERB_COUNT: #run effect_vocabulary_list_view_count("CLI/SelfToolchain.jet", CLI_PINNED_VERBS, "CLI_PINNED_VERBS", effect_vocabulary_lowered(effect_vocabulary_enum_names("CLI/Front.jet", embed_file("Front.jet"), "JetCLIPlan")), "`JetCLIPlan` in CLI/Front.jet", [String]{})
 
+// The jet a toolchain tree's compiler build writes (Compiler/build.jet, the
+// core-embed step's outputs) and the IDENTITY file beside it, relative to
+// the tree.
+JET_CLI_TREE_JET: "Compiler/JetCLI/.jet/build/jet"
+JET_CLI_TREE_IDENTITY: "Compiler/JetCLI/.jet/build/IDENTITY"
+
+// The project's pin report, or, in a Jet toolchain tree where no project
+// pins a toolchain, the tree's: the jet its compiler build wrote is the
+// toolchain that tree selects. Either report's `binary:` line is the jet
+// `jet self lsp` hands the workspace's language server to
+// (jet_cli_selected_jet).
 jet_cli_self_toolchain: fn(json: Bool) -[FS, Env]> JetCLIPlan {
     cwd: cli_files.cwd() !! "."
     ^cache: WorkspaceDeclarationCache.new()
@@ -26,8 +38,59 @@ jet_cli_self_toolchain: fn(json: Bool) -[FS, Env]> JetCLIPlan {
         .Ok(found) -> root = found
         .Err(error) -> return jet_cli_done("", diagnostic_render_all(JET_CLI_PACKAGE_FILE, "", [error.diagnostic], false), JET_DRIVER_EXIT_USER_ERROR)
     }
+    if root == .Val(path) {
+        if trust_pin_declared(path) { return jet_cli_renderable(trust_pin_report(path), json) }
+    }
+    if jet_cli_enclosing_toolchain(cwd) == .Val(tree) { return jet_cli_renderable(jet_cli_tree_toolchain_report(tree), json) }
     if root == .Val(path) { return jet_cli_renderable(trust_pin_report(path), json) }
     jet_cli_done("", "Error: `jet self toolchain` needs a project — no `package.jet` found here or above\n", JET_DRIVER_EXIT_USER_ERROR)
+}
+
+// The jet the workspace at `directory` selects, as `jet self toolchain`
+// there reports it, when that is not the running jet: a pinned project's
+// realized toolchain when the pin is another than this jet
+// (trust_pin_other), else the jet the enclosing toolchain tree's compiler
+// build wrote. None when the workspace selects this jet, or names one that
+// is not there to run.
+jet_cli_selected_jet: fn(directory: String) -[FS, Env]> String? {
+    ^cache: WorkspaceDeclarationCache.new()
+    if jet_cli_find_package_root_checked(^cache, directory) == .Ok(found) {
+        if found == .Val(root) {
+            if trust_pin_declared(root) {
+                other: trust_pin_other(root, JET_VERSION) ?? return None
+                if other.version == None { return None }
+                return jet_cli_other_jet(trust_pin_realized_binary() ?? return None)
+            }
+        }
+    }
+    tree: jet_cli_enclosing_toolchain(directory) ?? return None
+    binary: jet_cli_authority_path(tree, JET_CLI_TREE_JET)
+    if !cli_files.is_file(binary) { return None }
+    jet_cli_other_jet(binary)
+}
+
+// `binary`, unless it is the running jet's own executable.
+jet_cli_other_jet: fn(binary: String) -[FS, Env]> String? {
+    own: cli_files.realpath(cli_sys.executable()) !! cli_sys.executable()
+    if (cli_files.realpath(binary) !! binary) == own { return None }
+    Val(binary)
+}
+
+// A Jet toolchain tree's toolchain: the jet its compiler build wrote, with
+// that jet's identity, or how to build it.
+jet_cli_tree_toolchain_report: fn(tree: String) -[FS]> String {
+    ^out: [String]{"tree:     {tree}\n"}
+    binary: jet_cli_authority_path(tree, JET_CLI_TREE_JET)
+    if !cli_files.is_file(binary) {
+        out.push("state:    not built (run `jet build Compiler` in `{tree}`)\n")
+        return out.join("")
+    }
+    out.push("state:    built\n")
+    out.push("binary:   {binary}\n")
+    if jet_cli_identity_file(jet_cli_authority_path(tree, JET_CLI_TREE_IDENTITY)) == .Val(identity) {
+        out.push("identity: {identity}\n")
+    }
+    out.join("")
 }
 
 // A pinned project runs the verb on its pinned toolchain: None when this `jet`

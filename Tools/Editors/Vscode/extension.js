@@ -5,6 +5,8 @@
 //   2. legacy jet.languageServerPath setting
 //   3. `jet` on PATH                        (installed, or editor launched from dev shell)
 // `jet self lsp` does not invoke a host compiler, so the plain jet executable is enough.
+// It starts in the workspace folder and hands a workspace that selects another
+// jet (a realized pin, a toolchain tree's own build) to that jet.
 
 const crypto = require("crypto");
 const fs = require("fs");

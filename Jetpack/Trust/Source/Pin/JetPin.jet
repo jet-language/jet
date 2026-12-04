@@ -159,13 +159,8 @@ trust_pin_decide: fn(root: String, running_version: String, offline: Bool) -[FS,
     if !trust_pin_is_version_channel(channel_value) && !trust_pin_is_named_channel(channel_value) {
         return JetPinDecision.Report(trust_pin_e1249(raw_pin))
     }
-    running_channel: trust_pin_channel_of(running_version)
     locked: trust_pin_locked_toolchain(root)
-    satisfied: if locked == {
-        .Val(toolchain) -> running_version == toolchain.version || running_channel == trust_pin_channel_of(toolchain.version)
-        .None -> trust_pin_is_version_channel(channel_value) && running_channel == channel_value
-    }
-    if satisfied { return JetPinDecision.RunNative }
+    if trust_pin_admits(running_version, channel_value, locked) { return JetPinDecision.RunNative }
     target_version: if locked == {
         .Val(toolchain) -> toolchain.version
         .None -> {
@@ -176,7 +171,7 @@ trust_pin_decide: fn(root: String, running_version: String, offline: Bool) -[FS,
             trust_pin_version_of_channel(channel_value)
         }
     }
-    if running_version == target_version || running_channel == trust_pin_channel_of(target_version) {
+    if trust_pin_runs(running_version, target_version) {
         return JetPinDecision.RunNative
     }
     binary: trust_pin_realized_binary() ?? return JetPinDecision.Report(trust_pin_e1251(channel_value, target_version, trust_pin_current_platform()))
@@ -185,6 +180,52 @@ trust_pin_decide: fn(root: String, running_version: String, offline: Bool) -[FS,
         pkg_lock_record_toolchain(root, trust_pin_toolchain_record(channel_value, target_version)) !! return JetPinDecision.Report(trust_pin_lock_write_diagnostic("{err:Debug}"))
     }
     JetPinDecision.ReExec{binary: binary, channel: channel_value, version: target_version}
+}
+
+// Whether the running version is the one a pin selects: the locked
+// version or its channel, else the pinned version channel itself.
+trust_pin_admits: fn(running_version: String, channel_value: String, locked: LockedToolchain?) -> Bool {
+    running_channel: trust_pin_channel_of(running_version)
+    if locked == {
+        .Val(toolchain) -> running_version == toolchain.version || running_channel == trust_pin_channel_of(toolchain.version)
+        .None -> trust_pin_is_version_channel(channel_value) && running_channel == channel_value
+    }
+}
+
+// Whether the running version runs the exact version `target` natively: it
+// is that version or in its channel.
+trust_pin_runs: fn(running_version: String, target: String) -> Bool {
+    running_version == target || trust_pin_channel_of(running_version) == trust_pin_channel_of(target)
+}
+
+// The toolchain a project pins when the running `jet` is not it: the pin's
+// channel and the exact version it selects (the lock's, else the version
+// channel's; None for an unlocked named channel).
+JetPinOther: struct {
+    channel: String,
+    version: String?,
+}
+
+// What the project at `root` pins when `running_version` is not the
+// toolchain trust_pin_decide would run: None when it pins no valid channel,
+// pins a range, or the running version is the one the pin selects. It reads
+// the manifest and lock only; nothing is resolved or recorded.
+trust_pin_other: fn(root: String, running_version: String) -[FS]> JetPinOther? {
+    manifest: trust_pin_read_manifest(root) ?? return None
+    raw_pin: trust_pin_identity_preparse(manifest).jet ?? return None
+    if trust_pin_is_range_pin(raw_pin) { return None }
+    channel_value: trust_pin_channel_text(raw_pin)
+    if !trust_pin_is_version_channel(channel_value) && !trust_pin_is_named_channel(channel_value) { return None }
+    locked: trust_pin_locked_toolchain(root)
+    if trust_pin_admits(running_version, channel_value, locked) { return None }
+    version: if locked == {
+        .Val(toolchain) -> Val(toolchain.version)
+        .None -> if trust_pin_is_version_channel(channel_value) { Val(trust_pin_version_of_channel(channel_value)) } else { None }
+    }
+    if version == .Val(target) {
+        if trust_pin_runs(running_version, target) { return None }
+    }
+    Val(JetPinOther{channel: channel_value, version: version})
 }
 
 // The honest one-liner printed before handing off to a pinned toolchain.
