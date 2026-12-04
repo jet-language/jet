@@ -242,7 +242,21 @@ vocabulary](vocabulary.md).
   CompilerCall: its written `name` (a CompilerName), its `args` in written
   order and its `receiver`, each a CompilerArg with its `label`, `type` (a
   Type; `_` when the argument's own check fails), `value`, the
-  `function` it names, its `span` and the parts it is `written` with. An
+  `function` it names, its `span`, the parts it is `written` with and its
+  `expr`. `expr` is the argument's written expression as an ExprInfo tree:
+  each node has a `kind` (`.Lambda`, `.Block`, `.Let`, `.Param`, `.Name`,
+  `.Field`, `.Binary`, `.Unary`, `.Call`, `.Method`, `.Try`, a literal
+  kind, `.Template`, `.List` or `.Other`), its `text` (the name, member,
+  operator, literal or bound name), its `type` (`_` when the build does
+  not know it), its `span` and its operands in `args`.
+  `fn(u) { u.age >= 18 }` is a `.Lambda` over the `.Param` `u` and the
+  `.Binary` `>=` of the `.Field` `age` and the `.Int` `18`, typed as the
+  lambda's result; a lambda body of more than one expression is a `.Block`
+  of its statements, each binding a `.Let` over its value. A String with
+  holes is a `.Template` of its text runs (each a `.String`) and its holes'
+  expressions, and `call()!` a `.Try` of `call()`. Each call
+  in a FunctionInfo's `recorded` carries `loops`, the number of loops
+  around it in its function's body. An
   argument that names a declared
   function by its bare name, as `f.reflect()` resolves it, carries that
   function's FunctionInfo in `function`; any other argument's is None. A type
@@ -296,6 +310,33 @@ vocabulary](vocabulary.md).
   E0907; a second `row` is E0105. Core's HTTP and App route tables are one
   such rule: two routes of one table with one method and path shape are
   E2804, reported at the later one beside the earlier.
+  A marker may also declare
+  `lower: fn(self, call: CompilerCall) -> CompilerLowering? { … }`. At each
+  direct call of a function the marker marks that its `check` lets
+  through, `lower` answers None to keep the call as written, or a
+  CompilerLowering: the `function` its own module declares and the `args`
+  of the call that replaces it, each a `.Text`, `.Int` or `.Bool` literal
+  or `.Written{expr}`, the part of the heard call an ExprInfo the rule read
+  from `CompilerArg.expr` stands for. The replacement is checked in the
+  call's place, as if written there, and runs at every tier. A
+  `lower` whose signature differs is E0907, a second one E0105; a
+  `function` the module does not declare, or a `.Written` expression that
+  is no part of the call, is E0916.
+  A function marked `#On(compiler.settled)` takes the `compiler.Round` and
+  returns `[CompilerRejection]` (E0930 otherwise). Once the program checks
+  with no errors, each such function of a loaded module (the package being
+  compiled, a dependency package or a loaded Core module) runs as
+  compile-time code on the settled round, whose `functions` hold the
+  FunctionInfo of every function and written method the program declares
+  (its name, module, span, markers, `type_params` by name, effect rows,
+  direct `callees`, each by its `identity`, a method's `main.Point.norm`,
+  and `recorded` calls); each
+  MarkerInfo names its `identity`, the module declaring the marker struct
+  and the struct's name (`app.Job` for a written `#App.Job`), and
+  each `reject(finding, at: part)` it returns is reported like a rule's,
+  at `part`. In the hook, `at:` is required and `reject` makes the
+  CompilerRejection value instead of ending the function. A hook reads the
+  program; it does not change it.
   `expand` runs at each site its `sites` names, and `target` is the record a
   derive reads there: a struct's or enum's TypeInfo, a field's FieldInfo, an
   enum case's CaseInfo, a method's MethodInfo, a function's FunctionInfo, an impl's

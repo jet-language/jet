@@ -1,0 +1,50 @@
+use {
+    compiler: core.compiler
+}
+
+// The dependency's own marker: a function or method marked `#Audit.Slow`
+// must not query inside a loop.
+Slow: struct {
+    impl Marker {
+        sites: [.Function, .Method],
+    }
+}
+
+SlowInLoop: struct {
+    caller: String,
+    marker: String,
+    params: String,
+
+    impl Diagnostic {
+        code: "audit.SlowInLoop",
+
+        what: fn(self) -> String { "`{self.caller}` <{self.params}> is marked {self.marker} and runs a query inside a loop" }
+
+        why: fn(self) -> String { "a query per item makes one round trip per item" }
+
+        fix: fn(self) -> String { "query once before the loop" }
+    }
+}
+
+#Recorded
+query: fn(text: String) -> Int { text.len() }
+
+// A dependency's settled hook reads the program that loads it: each
+// function and written method, its markers by identity, so a marker of the
+// same written name another module declares is not this one.
+#On(compiler.settled) slow_in_loop: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    loop function in round.functions {
+        loop marker in function.markers {
+            if marker.identity == "audit.Slow" {
+                loop call in function.recorded {
+                    if call.loops > 0 {
+                        params: function.type_params.join(", ")
+                        found.push(reject(SlowInLoop{caller: function.identity, marker: marker.identity, params: params}, at: call))
+                    }
+                }
+            }
+        }
+    }
+    found
+}

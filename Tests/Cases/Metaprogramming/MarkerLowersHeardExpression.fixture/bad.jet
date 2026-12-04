@@ -1,0 +1,73 @@
+// `check` refuses a lambda whose body is no field comparison, at the
+// argument, before any lowering, and names the parts it heard: a block
+// body is a `.Block` of its statements (a binding as a `.Let` of its
+// name), and a String with a hole is a `.Template`.
+NotAComparison: struct {
+    heard: String,
+
+    impl Diagnostic {
+        code: "known.NotAComparison",
+
+        what: fn(self) -> String { "`filter` hears {self.heard}, not a field compared with a value" }
+
+        why: fn(self) -> String { "the filter is lowered to a field comparison while building" }
+
+        fix: fn(self) -> String { "write `fn(row) {{ row.field <op> value }}`" }
+    }
+}
+
+Where: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            argument: call.args[0]
+            expr: argument.expr ?? return None
+            ^heard: "a {expr.kind:Debug}"
+            if expr.kind == .Lambda && expr.args.len() == 2 {
+                body: expr.args[1]
+                heard = "a lambda over a {body.kind:Debug}"
+                if body.kind == .Binary && body.args[0].kind == .Field && body.args[0].args[0].kind == .Param {
+                    return None
+                }
+                if body.kind == .Block || body.kind == .Binary {
+                    ^parts: [String]{}
+                    loop part in body.args {
+                        if part.kind == .Let { parts.push("Let {part.text}") } else { parts.push("{part.kind:Debug}") }
+                    }
+                    joined: parts.join(", ")
+                    heard = "{heard} of {joined}"
+                }
+            }
+            reject(NotAComparison{heard: heard}, at: argument)
+        }
+
+        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+            expr: call.args[0].expr ?? return None
+            body: expr.args[1]
+            Val(CompilerLowering{function: "where_field", args: [CompilerLoweredArg]{.Text{value: body.args[0].text}, .Text{value: body.text}, .Written{expr: body.args[1]}}})
+        }
+    }
+}
+
+Row: struct {
+    name: String,
+    age: Int,
+}
+
+where_field: fn(field: String, op: String, value: Int) -> String {
+    "{field} {op} {value}"
+}
+
+#Where filter: fn(predicate: fn(Row) -> Bool) -> String {
+    "ran the lambda"
+}
+
+run: fn() {
+    print(filter(fn(row) { row.name.contains("a") }))
+    print(filter(fn(row) {
+        adult: row.age >= 18
+        adult
+    }))
+    print(filter(fn(row) { "{row.name}!" == "a!" }))
+}

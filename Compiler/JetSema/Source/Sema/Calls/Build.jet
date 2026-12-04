@@ -1098,7 +1098,11 @@ sema_call_compiler_report_finding: fn(type_delta: ^[InternerDelta], tables: ASTT
 //     also: <other>.span
 //     label: <text>
 //     return CompilerRejection{code: <code>, tier: <tier>, what: finding.what(), why: finding.why(), fix: finding.fix(), span: at, also: Val(also), label: label}
-// in a frame of its own: the rule reads `part` without taking it.
+// in a frame of its own: the rule reads `part` without taking it. In a
+// `#On(compiler.settled)` hook (`context.settled_hook`), `at:` is required
+// and `also:`/`label:` are not taken: the call is the CompilerRejection
+// itself, a value of the hook's `[CompilerRejection]` answer, with no
+// `return`.
 sema_call_check_marker_reject: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     heard: check.context.marker_check_call ?? return None
     ^end: call.name_span.end
@@ -1122,6 +1126,11 @@ sema_call_check_marker_reject: fn(type_delta: ^[InternerDelta], tables: ASTTable
             written == "label" && label_part == None -> label_part = Val(call.args[index].expr)
             else -> shaped = false
         }
+    }
+    settled: check.context.settled_hook
+    if settled && (at_part == None || also_part != None || label_part != None) {
+        check.diagnostics.push(sema_error("E0104", span, "`reject` in a `compiler.settled` hook takes a finding and `at:` the part of the round it names", "the hook answers each finding at a part of the settled program, a function or one of its recorded calls, and has no heard call to fall back to", "write `reject(Unbounded{{name: f.name}}, at: f)`"))
+        return None
     }
     if !shaped {
         check.diagnostics.push(sema_error("E0104", span, "`reject` takes a finding and, optionally, `at:` the part of the call it names, `also:` the part of another call it clashes with and `label:` the text under that part", "a finding is a value whose type implements `Diagnostic`, raised at the heard call or at its name or one of its arguments", "write `reject(BadRoute{{path: text}}, at: call.args[0])`"))
@@ -1206,6 +1215,20 @@ sema_call_check_marker_reject: fn(type_delta: ^[InternerDelta], tables: ASTTable
     fields.push(ExprField{name: Name{id: U32{1303}}, name_span: span, value: label_value})
     interned_name_1143_0: sema_intern_name(program, ^check.context, "CompilerRejection")
     rejection: ast_add_expr_struct_lit(^check.tables_own, interned_name_1143_0, [Type]{}, name_empty(), name_empty(), fields, false, span, AST_NODE_GENERATED)
+    if settled {
+        // A settled hook's `reject` is the finding itself, a value of the
+        // `[CompilerRejection]` the hook answers.
+        made: sema_check_expression(^type_delta, tables, rejection, named_id, program, environment, ^check) ?? {
+            sema_scope_leave(^check.scopes, ^check.state)
+            return None
+        }
+        sema_linear_leave_scope(^check)
+        sema_scope_rollback(^check.scopes, mark)
+        ^made_body: bound.value.move()
+        made_body.push(TStmt.ExprStmt{value: made, span: span})
+        made_value: sema_tree_node(program.registration_graph.interner, type_delta, named_id, TExprKind.InlineBlock{body: made_body}, span)
+        return sema_expr_expected(^type_delta, made_value, expected, environment, program, ^check.diagnostics)
+    }
     returned: [StmtNode]{ast_add_stmt_return(^check.tables_own, Val(rejection), span)}
     checked: sema_check_statements(^type_delta, tables, returned, return_type ?? type_none(), program, environment, ^check, check.scopes.loop_depth)
     if !checked.complete {

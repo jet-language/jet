@@ -74,6 +74,14 @@ use {
         types_intern_syntax,
     types_syntax,
     ast_view_owned,
+    SymbolTable,
+    symbol_table_key,
+    symbol_table_range,
+    symbol_key_leaf,
+    symbol_is_none,
+    symbol_is_local,
+    foundation_byte_text,
+    module_text,
 ]
 }
 
@@ -169,6 +177,7 @@ sema_recorded_call_value: fn(type_table: Interner, type_delta: ^[InternerDelta],
             TComptimeField{name: "receiver", value: receiver},
             TComptimeField{name: "source", value: source},
             TComptimeField{name: "type_args", value: TComptimeValue.List{values: type_args}},
+            TComptimeField{name: "loops", value: TComptimeValue.Int{value: heard.words[SEMA_CALL_RULE_LOOPS_WORD]}},
         },
     }
 }
@@ -180,6 +189,7 @@ sema_recorded_arg_value: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     value: heard.words[at + 2]
     function: heard.words[at + 3]
     written: heard.words[at + 6]
+    expr: heard.words[at + 7]
     written_elem_ty: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_COMPILER_WRITTEN_PART})
     written_list_ty: types_make(type_table, ^type_delta, TypeView.List{element: written_elem_ty})
     TComptimeValue.Struct{
@@ -191,6 +201,7 @@ sema_recorded_arg_value: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             TComptimeField{name: "function", value: if function == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})) } else { TComptimeValue.Present{value: heard.functions[function - 1]} }},
             TComptimeField{name: "span", value: sema_compiler_index_span(Span{start: heard.words[at + 4], end: heard.words[at + 5]}, file)},
             TComptimeField{name: "written", value: if written == 0 { sema_comptime_reflection_none(written_list_ty) } else { TComptimeValue.Present{value: heard.written[written - 1]} }},
+            TComptimeField{name: "expr", value: if expr == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EXPR_INFO})) } else { TComptimeValue.Present{value: heard.exprs[expr - 1]} }},
         },
     }
 }
@@ -211,6 +222,52 @@ sema_recorded_lists: fn(calls: [SemaRecordedCall], source: SemaRuleFunctionSourc
         if returned { lists.returns.push(call.call) }
     }
     lists
+}
+
+// The functions the check of the function keyed `key` calls directly, as
+// `call_facts` (its module's SemaCallSiteFacts) hold them: each by its
+// identity as its own FunctionInfo names it (`main.double`, a method
+// `main.Point.norm`), in first-call order. A FunctionInfo's `callees`.
+sema_recorded_callees: fn(graph: SemaRegistrationGraph, call_facts: [SemaCallSiteFact], key: String) -> [TComptimeValue] {
+    ^called: [String]{}
+    loop fact in call_facts {
+        if fact.caller_key != key { skip }
+        callee: fact.callee ?? skip
+        if symbol_is_none(callee) || symbol_is_local(callee) { skip }
+        identity: sema_recorded_callee_identity(graph, callee)
+        if !called.contains(identity) { called.push(identity) }
+    }
+    [loop identity in called { TComptimeValue.String{value: "{identity}"} }]
+}
+
+// The identity of declaration `callee`: its module's name, its owner type's
+// name when it has one, then its own name, joined by `.`. Its symbol key
+// spells its module by identity text, then the owner's key and the name
+// (symbol_key_text).
+sema_recorded_callee_identity: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> String {
+    key: symbol_table_key(graph.symbols, callee)
+    name: symbol_key_leaf(key)
+    module_identity: graph.symbols.ranges[symbol_table_range(graph.symbols, callee)].module_identity
+    module_name: loop registration_module in graph.modules {
+        if registration_module.module_identity == module_identity { break "{registration_module.module_name}" }
+    } ?? return sema_recorded_symbol_identity(key)
+    // `rest`: the owner's key and the name, past the kind and the module.
+    unkinded: sema_recorded_symbol_identity(key)
+    module_key: "{module_text(graph.module_table, module_identity)}."
+    if !unkinded.starts_with(module_key) { return "{module_name}.{name}" }
+    rest: foundation_byte_text(unkinded.bytes(), module_key.count_bytes(), unkinded.count_bytes())
+    if rest == name { return "{module_name}.{name}" }
+    owner_key: foundation_byte_text(rest.bytes(), 0, rest.count_bytes() - name.count_bytes() - 1)
+    "{module_name}.{symbol_key_leaf(owner_key)}.{name}"
+}
+
+// Symbol key `key` past its kind and `:` (symbol_key_text).
+sema_recorded_symbol_identity: fn(key: String) -> String {
+    bytes: key.bytes()
+    loop at in 0..<bytes.len() {
+        if bytes[at] == (U8{58}) { return foundation_byte_text(bytes, at + 1, bytes.len()) }
+    }
+    "{key}"
 }
 
 // `info`, a FunctionInfo of the function `source` names, with the calls its

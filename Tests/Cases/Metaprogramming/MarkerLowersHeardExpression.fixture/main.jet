@@ -1,0 +1,70 @@
+// A marker reads the expression its call's argument writes (`CompilerArg.expr`):
+// `check` accepts only a lambda that compares a field of its row with a
+// value, and `lower` replaces the call with a call of `where_field` that
+// names the field, the operator and the value the lambda wrote. The lambda
+// itself never runs.
+NotAComparison: struct {
+    heard: String,
+
+    impl Diagnostic {
+        code: "known.NotAComparison",
+
+        what: fn(self) -> String { "`filter` hears {self.heard}, not a field compared with a value" }
+
+        why: fn(self) -> String { "the filter is lowered to a field comparison while building" }
+
+        fix: fn(self) -> String { "write `fn(row) {{ row.field <op> value }}`" }
+    }
+}
+
+Where: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            argument: call.args[0]
+            expr: argument.expr ?? return None
+            ^heard: "a {expr.kind:Debug}"
+            if expr.kind == .Lambda && expr.args.len() == 2 {
+                body: expr.args[1]
+                heard = "a lambda over a {body.kind:Debug}"
+                if body.kind == .Binary && body.args[0].kind == .Field && body.args[0].args[0].kind == .Param {
+                    return None
+                }
+            }
+            reject(NotAComparison{heard: heard}, at: argument)
+        }
+
+        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+            expr: call.args[0].expr ?? return None
+            body: expr.args[1]
+            Val(CompilerLowering{
+                function: "where_field",
+                args: [CompilerLoweredArg]{
+                    .Text{value: body.args[0].text},
+                    .Text{value: body.text},
+                    .Written{expr: body.args[1]},
+                },
+            })
+        }
+    }
+}
+
+Row: struct {
+    name: String,
+    age: Int,
+}
+
+where_field: fn(field: String, op: String, value: Int) -> String {
+    "{field} {op} {value}"
+}
+
+#Where filter: fn(predicate: fn(Row) -> Bool) -> String {
+    "ran the lambda"
+}
+
+run: fn() {
+    limit: 18
+    print(filter(fn(row) { row.age >= 18 }))
+    print(filter(fn(row) { row.age < limit + 3 }))
+}

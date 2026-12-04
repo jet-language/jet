@@ -565,9 +565,22 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, validation.internal_problem)
     }
     graph = validation.graph.move()
+    ^validated_values: validation.values.move()
+    validation.values = [SemaComptimeItemValue]{}
+    ^validated_functions: validation.functions.move()
+    validation.functions = [SemaComptimeFunctionResult]{}
+    // The settled round's hooks (SettledHooks.jet), as a compile runs them.
+    stage_diagnostics = load.diagnostics
+    load.diagnostics = [Diagnostic]{}
+    settled: jet_driver_settled_hooks(registration, ^graph, ^validated_values, ^validated_functions, input.request, ^stage_diagnostics, ^core_cache)!
+    load.diagnostics = stage_diagnostics
+    registration = settled.registration.move()
+    if settled.internal_problem != None {
+        return jet_driver_compiler_check_failure(load, JetDriverStage.Comptime, settled.internal_problem)
+    }
     if input.retain_projection {
         schema_ingress: schema_check.ingress ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Check, Val("the retained compiler query lost its actual schema input"))
-        resolved_registration: sema_comptime_graph_with_values(registration, validation.values)
+        resolved_registration: sema_comptime_graph_with_values(registration, validated_values)
         entry_slot: module_index(load.entry_module_identity)
         if entry_slot > 0 {
             entry_text: module_text(resolved_registration.module_table, load.entry_module_identity)
@@ -576,7 +589,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             entry_table.identities.texts.push(entry_text)
             load.module_table = entry_table.move()
         }
-        projection: jet_driver_project_completed_check(input.request, load, resolved_registration, graph, validation.values, canonical_identity, schema_ingress, validation.trace)
+        projection: jet_driver_project_completed_check(input.request, load, resolved_registration, graph, validated_values, canonical_identity, schema_ingress, validation.trace)
         diagnostics: projection.compile.diagnostics
         generated_source_files: projection.compile.generated_source_files
         failed_stage: projection.compile.failed_stage

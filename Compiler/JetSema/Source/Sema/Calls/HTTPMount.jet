@@ -192,22 +192,6 @@ sema_app_marker_is: fn(marker: Marker, name: String, graph: SemaRegistrationGrap
 // marker may mark a method one of them marks.
 SEMA_APP_SERVER_ONLY_MARKERS: [String]{SEMA_APP_JOB_MARKER, SEMA_APP_EVERY_MARKER, SEMA_APP_WEBHOOK_MARKER, SEMA_APP_SIGNING_KEY_MARKER}
 
-// E2819 when an endpoint marker marks `func`, a method a server-only app
-// marker also marks, both written in module `module_identity`.
-sema_app_server_only_endpoint_check: fn(func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic]) {
-    loop marker in func.markers {
-        if !sema_app_endpoint_marker(marker, graph, module_identity) { skip }
-        loop other in func.markers {
-            loop name in SEMA_APP_SERVER_ONLY_MARKERS {
-                if !sema_app_marker_is(other, name, graph, module_identity) { skip }
-                entry: sema_diagnostic_row("E2819")
-                diagnostics.push(sema_error("E2819", marker.span, entry.what.replace("{{method}}", sema_graph_name_text(graph, func.name)).replace("{{marker}}", sema_graph_name_text(graph, other.name)).replace("{{endpoint}}", sema_graph_name_text(graph, marker.name)), entry.why, entry.fix.replace("{{method}}", sema_graph_name_text(graph, func.name)).replace("{{endpoint}}", sema_graph_name_text(graph, marker.name))))
-                return
-            }
-        }
-    }
-}
-
 // The index in `marker.args` of the written argument labeled `label`, else
 // of the unlabeled one at `position`.
 sema_app_marker_arg_at: fn(ast_names: NameTable, marker: Marker, label: String, position: Int) -> Int? {
@@ -774,7 +758,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                         check.diagnostics.push(sema_app_graph_mount_refused(sema_name_text(program, check.context, method.name), "a webhook", marker.span))
                         break
                     }
-                    hook: sema_app_mount_webhook(^type_delta, tables, sema_tree_node(program.registration_graph.interner, type_delta, receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, definition.methods, method, method_module, marker, prefix, span, program, environment, ^check)
+                    hook: sema_app_mount_webhook(^type_delta, tables, sema_tree_node(program.registration_graph.interner, type_delta, receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, definition.methods, method, method_module, marker, prefix, span, program, environment, ^check)
                     if hook == .Val(value) { body.push(TStmt.ExprStmt{value: value, span: span}) }
                     break
                 }
@@ -1067,15 +1051,14 @@ sema_app_signing_key_at: fn(methods: [Func], name: String, graph: SemaRegistrati
     None
 }
 
-// The webhook method `method` of the mounted value `value_name`, of the
-// service `service`, answers POST `{prefix}{path}` on the App `mux` through
-// its `__webhook`, by its `#App.Webhook` `marker`. Its parameters named for
-// the path's parameters take them; one more, last, takes the delivery's
-// decoded body. `key:` names the method of `methods` that `#App.SigningKey`
-// marks (E2814 otherwise), whose key each delivery is checked under
-// (`sema_app_webhook_key`). The generated code is the mount call's, at
-// `span`.
-sema_app_mount_webhook: fn(type_delta: ^[InternerDelta], tables: ASTTables, mux: TExpr, value_name: String, service: String, methods: [Func], method: Func, method_module: ModuleID, marker: Marker, prefix: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+// The webhook method `method` of the mounted value `value_name` answers
+// POST `{prefix}{path}` on the App `mux` through its `__webhook`, by its
+// `#App.Webhook` `marker`. Its parameters named for the path's parameters
+// take them; one more, last, takes the delivery's decoded body. `key:` names
+// the method of `methods` that `#App.SigningKey` marks, whose key each
+// delivery is checked under (`sema_app_webhook_key`). The generated code is
+// the mount call's, at `span`.
+sema_app_mount_webhook: fn(type_delta: ^[InternerDelta], tables: ASTTables, mux: TExpr, value_name: String, methods: [Func], method: Func, method_module: ModuleID, marker: Marker, prefix: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     graph: program.registration_graph
     if !sema_app_mount_concrete(method) {
         check.diagnostics.push(sema_error("E2805", marker.span, "webhook method `{sema_name_text(program, check.context, method.name)}` needs read-only self, read parameters and a concrete signature", "a mounted webhook decodes its arguments from the delivery and runs on request workers", "write `{sema_name_text(program, check.context, method.name)}: fn(self, ...)` with read parameters and without method type parameters"))
@@ -1118,12 +1101,9 @@ sema_app_mount_webhook: fn(type_delta: ^[InternerDelta], tables: ASTTables, mux:
             return None
         }
     }
-    key_name: sema_app_marker_string(^type_delta, tables, marker, key_at, program, environment, check) ?? "…"
-    key_method_at: sema_app_signing_key_at(methods, key_name, graph, method_module) ?? {
-        entry: sema_diagnostic_row("E2814")
-        check.diagnostics.push(sema_error("E2814", sema_app_marker_span(tables, check.tables_own, marker, key_at), entry.what.replace("{{key}}", key_name).replace("{{service}}", service), entry.why, entry.fix.replace("{{key}}", key_name)))
-        return None
-    }
+    key_name: sema_app_marker_string(^type_delta, tables, marker, key_at, program, environment, check) ?? return None
+    // The `Webhook` marker's own check reports a key no method answers.
+    key_method_at: sema_app_signing_key_at(methods, key_name, graph, method_module) ?? return None
     key: sema_app_webhook_key(^type_delta, tables, mux, value_name, methods[key_method_at], method, method_module, path_params, address, span, program, environment, ^check) ?? return None
     param_type: sema_app_mux_param_type(^type_delta, tables, mux, "__webhook", 1, span, program, environment, ^check)
     if type_is_none(param_type) { return None }

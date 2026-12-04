@@ -1,0 +1,24 @@
+# Claim: a dependency package's `#On(compiler.settled)` hook runs on the program that loads it. Its `round.functions` holds written methods as well as functions (a method by its owner-qualified identity, with its `type_params`), and each MarkerInfo names its `identity`, so the hook tells its own `#Audit.Slow` from the loading package's `#Slow`. Its findings are reported under the dependency's code, on every tier.
+# Hand-derived: in good/main.jet the method `Store.load<T>` is marked `#Audit.Slow` and calls `audit.query` once, ahead of its loop, so the hook finds nothing and the program prints 1 (`[T]{7}.len()`) + 6 ("select") + 1 + 1 (the lengths of "a" and "b") = 9. In app/main.jet `Store.load` calls `audit.query(name)` inside `loop name in self.names` (line 17), so the hook rejects it, naming the method's identity, its type parameter `T` and the marker `audit.Slow`. `warm` also queries inside a loop, but its `#Slow` is the app's own marker, whose identity is not `audit.Slow`, so it is not reported.
+fixture: SettledHookOfDependency.fixture
+env: NO_COLOR=1
+step: jet check good/main.jet
+exit: 0 # the marked method queries ahead of its loop
+step: jet run -O0 good/main.jet
+exit: 0
+stdout: = "9\n"
+step: jet run -O1 good/main.jet
+exit: 0
+stdout: = "9\n"
+step: jet run -O2 good/main.jet
+exit: 0
+stdout: = "9\n"
+step: jet check app/main.jet
+exit: 1
+stderr: ~ "audit.SlowInLoop" # the dependency hook's finding, under the dependency's code
+stderr: ~ "Store.load` <T> is marked audit.Slow and runs a query inside a loop" # a written method in the round, by identity, with its type parameters and the marker's identity
+stderr: ~ "main.jet:17:" # at the recorded call inside the method's loop
+stderr: !~ "warm" # the app's own `#Slow` has another identity
+step: jet run -O2 app/main.jet
+exit: 1
+stderr: ~ "audit.SlowInLoop" # a build reports it as well

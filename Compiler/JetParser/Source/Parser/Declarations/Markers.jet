@@ -141,13 +141,17 @@ parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
             parser_parse_marker_wrap(^state, ^value, ^declaration)
             skip
         }
+        if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "lower" {
+            parser_parse_marker_lower(^state, ^value, ^declaration)
+            skip
+        }
         if token.kind == TOKEN_KW_FN {
             span: parser_parse_marker_expand(^state, ^declaration)
             if expand_span == None { expand_span = Val(span) }
             skip
         }
         found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn`, `row: fn` or `wrap: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule, the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls and the `wrap: fn(self, call: fn() -> R) -> R` that runs around the marked body", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
+        parser_add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn`, `row: fn`, `wrap: fn` or `lower: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule, the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls, the `wrap: fn(self, call: fn() -> R) -> R` that runs around the marked body and the `lower: fn(self, call: CompilerCall) -> CompilerLowering?` call that replaces a call", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
         break
     }
     parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Marker` body")
@@ -263,6 +267,33 @@ parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declarat
     }
     method.marker_check = true
     declaration.wrap = Val(method.name_span)
+    value.methods.push(method)
+}
+
+// `lower: fn(self, call: CompilerCall) -> CompilerLowering? { … }`: the
+// call that replaces the heard one, or None to keep the call as written. A
+// CompilerLowering names a function of the marker's own module and its
+// arguments; the compiler checks that call in the heard call's place
+// (sema_rule_lowered_call). Validation stays in `check`, which hears the
+// call first. It is the marker struct's method `lower`, kept with `check`
+// in the `impl Marker` block (Func.marker_check).
+parser_parse_marker_lower: fn(state: ^JetParserState, value: ^StructDef, declaration: ^MarkerDecl) {
+    ^method: parser_parse_type_method(^state)
+    signature: Span{start: method.span.start, end: method.name_span.end}
+    ^shaped: method.params.len() == 2 && method.return_type == Val(Type.Option{inner: Type.Named{name: "CompilerLowering"}}) && method.type_params.len() == 0 && method.declared_effects == None && !method.is_comptime
+    if shaped {
+        shaped = parser_marker_rule_param(method.params[0], NAME_SELF, None) && parser_marker_rule_param(method.params[1], name_empty(), Val(Type.Named{name: "CompilerCall"}))
+    }
+    if !shaped {
+        parser_add_error_code(^state, "E0907", signature, "`lower: fn` doesn't match the `Marker` contract", "a marker's `lower` reads its own value and the call it hears and gives the call that replaces it, or None to keep the call as written", "write `lower: fn(self, call: CompilerCall) -> CompilerLowering? {{ … }}`")
+        return
+    }
+    if declaration.lower != None {
+        parser_add_error_code(^state, "E0105", method.name_span, "`lower: fn` is defined twice in `impl Marker`", "`impl Marker` holds one lowering", "remove one of the definitions")
+        return
+    }
+    method.marker_check = true
+    declaration.lower = Val(method.name_span)
     value.methods.push(method)
 }
 

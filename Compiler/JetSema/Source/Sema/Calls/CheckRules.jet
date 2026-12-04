@@ -128,6 +128,8 @@ SEMA_CALL_RULE_FUNCTIONS_LOCAL: "__jet_call_functions"
 
 SEMA_CALL_RULE_WRITTEN_LOCAL: "__jet_call_written"
 
+SEMA_CALL_RULE_EXPRS_LOCAL: "__jet_call_exprs"
+
 // The compiler records a batch's check builds from its columns; only a
 // batch's own check writes their literals (SemaCheckContext.compiler_records).
 SEMA_CALL_RULE_RECORDS: [String]{"CompilerCall", "CompilerName", "CompilerArg", "SourceSpan"}
@@ -136,41 +138,57 @@ SEMA_CALL_RULE_RECORDS: [String]{"CompilerCall", "CompilerName", "CompilerArg", 
 // `module_identity` at `span` (its `check` name), with the marker's value
 // where it is written. `paired`: the marker declares a `row`, so the rule
 // hears each call with the first earlier call of its table that has the
-// same row (sema_call_rule_batch_expression).
+// same row (sema_call_rule_batch_expression). `lowers`: the rule is the
+// marker's `lower` (its name at `span`), whose answer is the call the
+// heard call is checked as (sema_rule_lowered_call).
 SemaCallRule: struct {
     module_identity: ModuleID,
     marker: String,
     span: Span,
     value: TComptimeValue,
     paired: Bool{false},
+    lowers: Bool{false},
 }
 
 // What hearing a call's rules decided. `rejected`: a landed `.Error`
 // rejection, whose diagnostic is pushed, replaces the call's checks.
 // `staged`: a rule has no answer yet; its site was staged from row `from` of
 // the context's body sources, and the call's errors wait for the answer
-// (sema_call_rules_hold).
+// (sema_call_rules_hold). `lowering`: a landed `lower` answer, the
+// CompilerLowering the call is checked as, from the rule at `lowered_by`.
 SemaCallRuleHearing: struct {
     rejected: Bool{false},
     staged: Bool{false},
     from: Int{0},
+    lowering: TComptimeValue?{None},
+    lowered_by: Int{-1},
 }
 
 // The rules the markers written in module `written_in` bring: each marker a
-// declared marker with a `check` resolves to. A builtin rule is bound to no
-// declaring module (sema_marker_module_bind_marker) and brings none.
-sema_call_rules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, markers: [Marker], written_in: ModuleID) -> [SemaCallRule] {
+// declared marker with a `check` or a `lower` resolves to, its `check`
+// first. `lowers`: the markers mark a function, whose direct calls a
+// `lower` replaces; a method's calls hear only `check`. A builtin rule is
+// bound to no declaring module (sema_marker_module_bind_marker) and brings
+// none.
+sema_call_rules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, markers: [Marker], written_in: ModuleID, lowers: Bool{false}) -> [SemaCallRule] {
     written_index: sema_registration_module_index(graph, written_in) ?? return [SemaCallRule]{}
-    rules: [loop marker in markers {
+    ^rules: [SemaCallRule]{}
+    loop marker in markers {
         if marker.negated || marker.declaration_module == None { skip }
         resolved: sema_marker_module_resolve_application(graph, written_in, marker)
         declaration: resolved.declaration ?? skip
-        span: declaration.check ?? skip
+        if declaration.check == None && (declaration.lower == None || !lowers) { skip }
         declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
         rule_receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, graph.modules[written_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
-        value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
-        SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value, paired: declaration.pairs != None}
-    }]
+        if declaration.check == .Val(span) {
+            value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
+            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value.move(), paired: declaration.pairs != None})
+        }
+        if lowers && declaration.lower == .Val(span) {
+            value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
+            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value, lowers: true})
+        }
+    }
     rules
 }
 
@@ -178,7 +196,7 @@ sema_call_rules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, 
 sema_call_rules_of_callee: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, callee: SymbolID) -> [SemaCallRule] {
     row: sema_registration_callable_row_of(graph, callee) ?? return [SemaCallRule]{}
     if row == {
-        .Function(module_index, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].functions[index].declaration.markers, graph.modules[module_index].module_identity)
+        .Function(module_index, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].functions[index].declaration.markers, graph.modules[module_index].module_identity, lowers: true)
         .Foreign(_, _) -> [SemaCallRule]{}
         .NominalMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].nominals[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
         .ImplMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].impls[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
@@ -252,6 +270,13 @@ sema_call_rules_hear: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     span: Span{start: name_span.start, end: end}
     waiting: [loop index in 0..<rules.len() {
         if sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, site_owner, rules[index].span, name_span) == .Val(landed) {
+            if rules[index].lowers {
+                if landed.value == .Present(lowered) && hearing.lowering == None {
+                    hearing.lowering = Val(lowered)
+                    hearing.lowered_by = index
+                }
+                skip
+            }
             if sema_call_rule_rejects(landed.value, span, ^check.diagnostics) {
                 hearing.rejected = true
                 return hearing
@@ -516,14 +541,14 @@ sema_call_rule_stage: fn(type_delta: ^[InternerDelta], program: SemaProgramTable
             source_file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, site_span),
             key: "{environment.module_identity.id}.{destination_key}",
             destination_key: destination_key,
-            name: "{rule.marker}.check",
+            name: if rule.lowers { "{rule.marker}.lower" } else { "{rule.marker}.check" },
             expression: unit_node,
             tables: unit_tables,
-            expected_type: sema_call_rule_answer_type(program.registration_graph.interner, ^type_delta),
+            expected_type: sema_call_rule_answer_type(program.registration_graph.interner, ^type_delta, rule.lowers),
             span: rule.span,
             site_span: site_span,
             prepared: [SemaComptimePreparedLocal]{},
-            rule: Val(SemaComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker, value: rule.value, call: call.move()}),
+            rule: Val(SemaComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker, value: rule.value, call: call.move(), lowers: rule.lowers}),
         },
     )
 }
@@ -571,13 +596,14 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
         callee_identity = sema_rule_identity(graph, callee_key, ^check.context.rule_identities)
     }
     ^heard: SemaCallRuleHeard{
-        words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0},
+        words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0, check.scopes.loop_depth},
         texts: [String]{caller, callee_identity, "{environment.module_name}", file, "{name}"},
         types: [TComptimeValue]{},
         values: [TComptimeValue]{},
         functions: [TComptimeValue]{},
         function_sources: [SemaRuleFunctionSource]{},
         written: [TComptimeValue]{},
+        exprs: [TComptimeValue]{},
     }
     if source == .Val(text) {
         heard.texts.push("{text}")
@@ -587,9 +613,9 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
         !type_is_none(receiver_type) -> {
             ty: TypeID{id: receiver_type.id}
             heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] = 1
-            sema_rule_call_arg(^heard, None, ty, receiver_known, None, None, receiver_span, graph, ^type_delta, environment)
+            sema_rule_call_arg(^heard, None, ty, receiver_known, None, None, None, receiver_span, graph, ^type_delta, environment)
         }
-        else -> heard.words.extend([Int]{0, 0, 0, 0, 0, 0, 0})
+        else -> heard.words.extend([Int]{0, 0, 0, 0, 0, 0, 0, 0})
     }
     loop (index, argument) in args {
         parameter: if ast_over_expr_kind(environment_tables, check.tables_own, argument.expr) == .Lambda && index < bound.len() { bound[index] } else { type_none() }
@@ -598,7 +624,8 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
         ^label: String?{None}
         if argument.label == .Val(written) { label = Val("{sema_name_text(program, check.context, written.name)}") }
         function: sema_rule_function_of(^type_delta, environment_tables, argument.expr, heard_arg.ty, argument.span, program, environment, ^check)
-        sema_rule_call_arg(^heard, label, heard_arg.ty, heard_arg.known, function, sema_rule_written(graph.interner.names, environment_tables, check.tables_own, argument.expr, file), sema_rule_arg_span(environment_tables, check.tables_own, argument), graph, ^type_delta, environment)
+        expr: sema_rule_expr_info(^type_delta, environment_tables, argument.expr, heard_arg.ty, file, program, environment, check)
+        sema_rule_call_arg(^heard, label, heard_arg.ty, heard_arg.known, function, sema_rule_written(graph.interner.names, environment_tables, check.tables_own, argument.expr, file), Val(expr), sema_rule_arg_span(environment_tables, check.tables_own, argument), graph, ^type_delta, environment)
     }
     heard.words.push(tables.len())
     loop table in tables {
@@ -833,10 +860,11 @@ sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, l
 
 // Appends the words of one CompilerArg of a heard call, whose value the
 // build knows as `known`, which names or writes the function `function`
-// (sema_rule_function_of) and which spells the parts `parts`
-// (sema_rule_written), to `heard`; its type is the Type the one maker
+// (sema_rule_function_of), which spells the parts `parts`
+// (sema_rule_written) and whose expression is `expr`
+// (sema_rule_expr_info), to `heard`; its type is the Type the one maker
 // makes in `graph`.
-sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: TypeID, known: TComptimeValue?, function: ^^SemaRuleFunction?, parts: ^^TComptimeValue?, span: Span, graph: SemaRegistrationGraph, types: ^[InternerDelta], environment: SemaScopeEnvironment) {
+sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: TypeID, known: TComptimeValue?, function: ^^SemaRuleFunction?, parts: ^^TComptimeValue?, expr: ^^TComptimeValue?, span: Span, graph: SemaRegistrationGraph, types: ^[InternerDelta], environment: SemaScopeEnvironment) {
     ^labeled: 0
     if label.move() == .Val(text) {
         heard.texts.push(^^text)
@@ -861,8 +889,13 @@ sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: TypeID, 
         heard.written.push(^^list)
         spelled = heard.written.len()
     }
+    ^tree: 0
+    if expr.move() == .Val(node) {
+        heard.exprs.push(^^node)
+        tree = heard.exprs.len()
+    }
     heard.types.push(sema_comptime_reflection_type_id(graph, ^types, environment.module_row, ty))
-    heard.words.extend([Int]{labeled, heard.types.len() - 1, value, named, span.start, span.end, spelled})
+    heard.words.extend([Int]{labeled, heard.types.len() - 1, value, named, span.start, span.end, spelled, tree})
 }
 
 // The parts the argument `expression` spells when it is a String literal
@@ -1534,12 +1567,13 @@ sema_call_rule_rejects: fn(answer: TComptimeValue, fallback: Span, diagnostics: 
     false
 }
 
-// One run's calls of one rule, the `check` of `marker` declared in
-// `module_identity`, heard at once by the batch item keyed `key`
-// (sema_call_rule_batch_source), whose value answers each call in order;
-// `sites` are those calls' own sources, in that order, at their `rows` of
-// the pending sources. `paired`: the rule hears each call with the first
-// earlier call of its table that has its row (SemaCallRule.paired).
+// One run's calls of one rule, the `check` (or, when `lowers`, the
+// `lower`) of `marker` declared in `module_identity`, heard at once by the
+// batch item keyed `key` (sema_call_rule_batch_source), whose value answers
+// each call in order; `sites` are those calls' own sources, in that order,
+// at their `rows` of the pending sources. `paired`: the rule hears each
+// call with the first earlier call of its table that has its row
+// (SemaCallRule.paired).
 SemaCallRuleBatch: struct {
     module_identity: ModuleID,
     marker: String,
@@ -1548,6 +1582,7 @@ SemaCallRuleBatch: struct {
     paired: Bool,
     sites: [SemaCallRuleBatchSite],
     rows: [Int],
+    lowers: Bool{false},
 }
 
 SemaCallRuleBatchSite: struct {
@@ -1569,17 +1604,18 @@ sema_call_rule_batches: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
         site: pending[index].rule ?? skip
         // A run holds few rules, so a batch is found by a scan.
         ^row: 0
-        loop row < batches.len() && (batches[row].module_identity != site.module_identity || batches[row].marker != site.marker) {
+        loop row < batches.len() && (batches[row].module_identity != site.module_identity || batches[row].marker != site.marker || batches[row].lowers != site.lowers) {
             row += 1
         }
         if row == batches.len() {
-            batches.push(SemaCallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{pass}", paired: site.call.words[SEMA_CALL_RULE_PAIRED_WORD] == 1, sites: [SemaCallRuleBatchSite]{}, rows: [Int]{}})
+            member: if site.lowers { "lower" } else { "check" }
+            batches.push(SemaCallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[SEMA_CALL_RULE_PAIRED_WORD] == 1, sites: [SemaCallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers})
         }
         batches[row].rows.push(index)
         batches[row].sites.push(SemaCallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key, destination_key: pending[index].destination_key, place: sema_comptime_body_source_place(pending[index])})
     }
     loop batch in batches {
-        ^columns: SemaCallRuleColumns{rules: [TComptimeValue]{}, words: [U8]{}, names: name_column_table(batch.rows.len()), types: [TComptimeValue]{}, values: [TComptimeValue]{}, functions: [TComptimeValue]{}, written: [TComptimeValue]{}}
+        ^columns: SemaCallRuleColumns{rules: [TComptimeValue]{}, words: [U8]{}, names: name_column_table(batch.rows.len()), types: [TComptimeValue]{}, values: [TComptimeValue]{}, functions: [TComptimeValue]{}, written: [TComptimeValue]{}, exprs: [TComptimeValue]{}}
         loop row in batch.rows { sema_call_rule_columns_add(^columns, replace(^pending[row].rule, None), modules) }
         sources.push(sema_call_rule_batch_source(^type_delta, graph, batch, pass, columns))
     }
@@ -1588,13 +1624,13 @@ sema_call_rule_batches: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
 
 // One batch's heard calls as columns, so a batch carries no CompilerCall
 // value per call: each call is one row of `words`, and names its rule,
-// texts, argument types, known argument values, named functions and
-// written parts by index into `rules`, `names`' texts, `types`, `values`,
-// `functions` and `written`. The words are packed seven bits to a byte, low
-// bits first, the high bit set on every byte but a word's last
-// (sema_call_rule_word_put), so the column is one byte list, not a value
-// per word. The batch's check unpacks them, finds each row from its counts
-// and builds each CompilerCall from its row
+// texts, argument types, known argument values, named functions, written
+// parts and expressions by index into `rules`, `names`' texts, `types`,
+// `values`, `functions`, `written` and `exprs`. The words are packed seven
+// bits to a byte, low bits first, the high bit set on every byte but a
+// word's last (sema_call_rule_word_put), so the column is one byte list,
+// not a value per word. The batch's check unpacks them, finds each row from
+// its counts and builds each CompilerCall from its row
 // (sema_call_rule_batch_expression).
 SemaCallRuleColumns: struct {
     rules: [TComptimeValue],
@@ -1604,6 +1640,7 @@ SemaCallRuleColumns: struct {
     values: [TComptimeValue],
     functions: [TComptimeValue],
     written: [TComptimeValue],
+    exprs: [TComptimeValue],
 }
 
 // Packs word `word`, which is never negative (an index, a count, a flag or
@@ -1620,16 +1657,18 @@ sema_call_rule_word_put: fn(out: ^[U8], word: Int) {
 // A row's words: its rule, caller, callee, module, file, span start and
 // end, name text, name start and end, argument count, whether it has a
 // receiver, its source (0 when it has none, else its text's index plus
-// one) and whether its rule is paired, then its receiver's argument words
-// (zeros when it has none) and each argument's, then the count of its
-// table's keys and each key's text, then the count of its explicit type
-// arguments and each one's type, which end the row: the next row starts
-// after its last type argument. An argument's words are its label (0
-// when it has none, else its text's index plus one), type, known value (0
-// when the build does not know it, else its index plus one), named
-// function (0 when it names none, else its FunctionInfo's index plus one),
-// span start and end, and written parts (0 when it spells none, else their
-// index plus one); its span's file is the call's.
+// one), whether its rule is paired and how many loops the call is written
+// in, then its receiver's argument words (zeros when it has none) and each
+// argument's, then the count of its table's keys and each key's text, then
+// the count of its explicit type arguments and each one's type, which end
+// the row: the next row starts after its last type argument. An argument's
+// words are its label (0 when it has none, else its text's index plus
+// one), type, known value (0 when the build does not know it, else its
+// index plus one), named function (0 when it names none, else its
+// FunctionInfo's index plus one), span start and end, written parts (0
+// when it spells none, else their index plus one) and expression (0 when
+// the build has none, else its ExprInfo's index plus one); its span's file
+// is the call's.
 SEMA_CALL_RULE_COUNT_WORD: 10
 
 SEMA_CALL_RULE_HAS_RECEIVER_WORD: 11
@@ -1638,19 +1677,21 @@ SEMA_CALL_RULE_SOURCE_WORD: 12
 
 SEMA_CALL_RULE_PAIRED_WORD: 13
 
-SEMA_CALL_RULE_RECEIVER_WORD: 14
+SEMA_CALL_RULE_LOOPS_WORD: 14
 
-SEMA_CALL_RULE_ARGS_WORD: 21
+SEMA_CALL_RULE_RECEIVER_WORD: 15
 
-SEMA_CALL_RULE_ARG_WORDS: 7
+SEMA_CALL_RULE_ARGS_WORD: 23
+
+SEMA_CALL_RULE_ARG_WORDS: 8
 
 // The words that name a text: caller, callee, module, file and name.
 SEMA_CALL_RULE_TEXT_WORDS: [Int]{1, 2, 3, 4, 7}
 
 // Moves one staged site's marker value and call row into `columns`,
-// renumbering the row's own text, type, value, function and written-part
-// indices into the batch's. Each FunctionInfo the call names gets the
-// recorded calls of its function's check in `modules`
+// renumbering the row's own text, type, value, function, written-part and
+// expression indices into the batch's. Each FunctionInfo the call names
+// gets the recorded calls of its function's check in `modules`
 // (sema_recorded_info_filled).
 sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComptimeRuleSite?, modules: [SemaGraphModuleResult]) {
     site: staged.move() ?? return
@@ -1666,7 +1707,7 @@ sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComp
         types.push(sema_call_rule_columns_type(^columns, ^^ty))
     }
     types.reverse()
-    offsets: SemaCallRuleArgOffsets{values: columns.values.len(), functions: columns.functions.len(), written: columns.written.len()}
+    offsets: SemaCallRuleArgOffsets{values: columns.values.len(), functions: columns.functions.len(), written: columns.written.len(), exprs: columns.exprs.len()}
     columns.values.extend(call.values.move())
     // The call's FunctionInfos, popped (an owned move) from its first.
     ^functions: call.functions.move()
@@ -1676,6 +1717,7 @@ sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComp
         columns.functions.push(sema_recorded_info_filled(^^info, source, modules))
     }
     columns.written.extend(call.written.move())
+    columns.exprs.extend(call.exprs.move())
     ^words: call.words.move()
     words[0] = rule
     loop at in SEMA_CALL_RULE_TEXT_WORDS { words[at] = texts[words[at]] }
@@ -1695,23 +1737,25 @@ sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComp
     loop word in words { sema_call_rule_word_put(^columns.words, word) }
 }
 
-// Where one call's known values, named functions and written parts start
-// among the batch's.
+// Where one call's known values, named functions, written parts and
+// expressions start among the batch's.
 SemaCallRuleArgOffsets: struct {
     values: Int,
     functions: Int,
     written: Int,
+    exprs: Int,
 }
 
 // Renumbers the argument words at `at` of a call row by its texts' and
-// types' batch indices and its values, functions and written parts by the
-// batch's `offsets`.
+// types' batch indices and its values, functions, written parts and
+// expressions by the batch's `offsets`.
 sema_call_rule_columns_arg: fn(words: ^[Int], at: Int, texts: [Int], types: [Int], offsets: SemaCallRuleArgOffsets) {
     if words[at] > 0 { words[at] = texts[words[at] - 1] + 1 }
     words[at + 1] = types[words[at + 1]]
     if words[at + 2] > 0 { words[at + 2] = words[at + 2] + offsets.values }
     if words[at + 3] > 0 { words[at + 3] = words[at + 3] + offsets.functions }
     if words[at + 6] > 0 { words[at + 6] = words[at + 6] + offsets.written }
+    if words[at + 7] > 0 { words[at + 7] = words[at + 7] + offsets.exprs }
 }
 
 // The index of a Type among the batch's types: a batch's arguments have
@@ -1733,13 +1777,13 @@ sema_call_rule_batch_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
     }
     marker: types_make(graph.interner, ^type_delta, TypeView.Named{name: sema_checked_module_key(module_text(graph.module_table, batch.module_identity), batch.marker)})
     texts: TComptimeValue.List{values: [loop text in columns.names.texts { TComptimeValue.String{value: "{text}"} }]}
-    _tid_1631: sema_call_rule_answer_type(graph.interner, ^type_delta)
+    _tid_1631: sema_call_rule_answer_type(graph.interner, ^type_delta, batch.lowers)
     written_part_list_ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_COMPILER_WRITTEN_PART)
     SemaComptimeItemSource{
         module_identity: batch.module_identity,
         key: batch.key,
-        destination_key: "rules.{batch.marker}.{pass}",
-        name: "{batch.marker}.check",
+        destination_key: if batch.lowers { "rules.{batch.marker}.lower.{pass}" } else { "rules.{batch.marker}.{pass}" },
+        name: if batch.lowers { "{batch.marker}.lower" } else { "{batch.marker}.check" },
         source_file: file,
         kind: SemaComptimeItemKind.BodyExpression,
         expression: sema_call_rule_batch_expression(batch),
@@ -1756,6 +1800,7 @@ sema_call_rule_batch_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_VALUES_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_DYN), value: TComptimeValue.List{values: columns.values.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_FUNCTIONS_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, "FunctionInfo"), value: TComptimeValue.List{values: columns.functions.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WRITTEN_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: written_part_list_ty}), value: TComptimeValue.List{values: columns.written.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_EXPRS_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_EXPR_INFO), value: TComptimeValue.List{values: columns.exprs.move()}, span: batch.span},
         },
     }
 }
@@ -1767,16 +1812,24 @@ sema_call_rule_batch_item: fn(source: SemaComptimeItemSource) -> Bool {
 }
 
 // The collecting loop a batch runs, parsed from sema_call_rule_batch_text.
-// SEMA_CALL_RULE_BATCH_LOOP and SEMA_CALL_RULE_BATCH_PAIRED_LOOP
-// (PreludeRows.jet) are what sema_call_rule_batch_read returns for each,
-// written by Compiler/Toolchain/PreludeRows, so a compile never parses the
-// text.
+// SEMA_CALL_RULE_BATCH_LOOP, SEMA_CALL_RULE_BATCH_PAIRED_LOOP and
+// SEMA_CALL_RULE_BATCH_LOWER_LOOP (PreludeRows.jet) are what
+// sema_call_rule_batch_read returns for each, written by
+// Compiler/Toolchain/PreludeRows, so a compile never parses the text.
 sema_call_rule_batch_expression: fn(batch: SemaCallRuleBatch) -> ExprNode {
-    if batch.paired { SEMA_CALL_RULE_BATCH_PAIRED_LOOP } else { SEMA_CALL_RULE_BATCH_LOOP }
+    if {
+        batch.lowers -> SEMA_CALL_RULE_BATCH_LOWER_LOOP
+        batch.paired -> SEMA_CALL_RULE_BATCH_PAIRED_LOOP
+        else -> SEMA_CALL_RULE_BATCH_LOOP
+    }
 }
 
 sema_call_rule_batch_tables: fn(batch: SemaCallRuleBatch) -> ASTTables {
-    if batch.paired { SEMA_CALL_RULE_BATCH_PAIRED_LOOP_TABLES } else { SEMA_CALL_RULE_BATCH_LOOP_TABLES }
+    if {
+        batch.lowers -> SEMA_CALL_RULE_BATCH_LOWER_LOOP_TABLES
+        batch.paired -> SEMA_CALL_RULE_BATCH_PAIRED_LOOP_TABLES
+        else -> SEMA_CALL_RULE_BATCH_LOOP_TABLES
+    }
 }
 
 // The text of the collecting loop, as the language writes it, as one
@@ -1787,21 +1840,24 @@ sema_call_rule_batch_tables: fn(batch: SemaCallRuleBatch) -> ASTTables {
 // argument and key counts. Each call's CompilerCall is built from its row
 // of words. The batch of a `paired` rule first finds each call's row (its
 // marker's `row`) and the first earlier call with that row under one of its
-// table's keys, then checks each call with that call, or None.
-sema_call_rule_batch_text: fn(paired: Bool{false}) -> String {
+// table's keys, then checks each call with that call, or None. The batch of
+// a `lower` rule lowers each call (SemaCallRule.lowers).
+sema_call_rule_batch_text: fn(paired: Bool{false}, lowers: Bool{false}) -> String {
     w: "__jet_w"
     t: "__jet_t"
+    answer: if lowers { "CompilerLowering?" } else { "CompilerRejection?" }
     call: sema_call_rule_call_text("row")
     unpack: "        ^{w}: [Int]{{}}\n        ^__jet_word: 0\n        ^__jet_shift: 0\n        loop __jet_byte in __jet_b {{\n            __jet_part: Int{{__jet_byte}}\n            __jet_word += (__jet_part & 127) << __jet_shift\n            __jet_shift += 7\n            if __jet_part < 128 {{\n                {w}.push(__jet_word)\n                __jet_word = 0\n                __jet_shift = 0\n            }}\n        }}\n        ^__jet_rows: [Int]{{}}\n        ^__jet_at: 0\n        loop __jet_at < {w}.len() {{\n            __jet_rows.push(__jet_at)\n            __jet_keys: __jet_at + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[__jet_at + {SEMA_CALL_RULE_COUNT_WORD}]\n            __jet_types: __jet_keys + 1 + {w}[__jet_keys]\n            __jet_at = __jet_types + 1 + {w}[__jet_types]\n        }}\n"
-    checks: if paired { "        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop row in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row({call}) == .Val(key) {{\n                at: row + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[row + {SEMA_CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) {{ first = earlier }}\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None {{ __jet_seen[own] = row }}\n            }}\n            __jet_first.push(first)\n        }}\n        [loop (at, row) in __jet_rows {{ __jet_r[{w}[row]].check({call}, if __jet_first[at] < 0 {{ None }} else {{ Val({sema_call_rule_call_text("__jet_first[at]")}) }})! }}]\n" } else { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].check({call})! }}]\n" }
-    "RULE_BATCH: if {{\n    true -> {{\n        __jet_r: {SEMA_CALL_RULE_RULES_LOCAL}\n        __jet_b: {SEMA_CALL_RULE_WORDS_LOCAL}\n        {t}: {SEMA_CALL_RULE_TEXTS_LOCAL}\n        __jet_y: {SEMA_CALL_RULE_TYPES_LOCAL}\n        __jet_v: {SEMA_CALL_RULE_VALUES_LOCAL}\n        __jet_f: {SEMA_CALL_RULE_FUNCTIONS_LOCAL}\n        __jet_p: {SEMA_CALL_RULE_WRITTEN_LOCAL}\n{unpack}{checks}    }}\n    else -> [CompilerRejection?]{{}}\n}}\n"
+    checks: if lowers { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].lower({call}) }}]\n" } else if paired { "        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop row in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row({call}) == .Val(key) {{\n                at: row + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[row + {SEMA_CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) {{ first = earlier }}\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None {{ __jet_seen[own] = row }}\n            }}\n            __jet_first.push(first)\n        }}\n        [loop (at, row) in __jet_rows {{ __jet_r[{w}[row]].check({call}, if __jet_first[at] < 0 {{ None }} else {{ Val({sema_call_rule_call_text("__jet_first[at]")}) }})! }}]\n" } else { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].check({call})! }}]\n" }
+    "RULE_BATCH: if {{\n    true -> {{\n        __jet_r: {SEMA_CALL_RULE_RULES_LOCAL}\n        __jet_b: {SEMA_CALL_RULE_WORDS_LOCAL}\n        {t}: {SEMA_CALL_RULE_TEXTS_LOCAL}\n        __jet_y: {SEMA_CALL_RULE_TYPES_LOCAL}\n        __jet_v: {SEMA_CALL_RULE_VALUES_LOCAL}\n        __jet_f: {SEMA_CALL_RULE_FUNCTIONS_LOCAL}\n        __jet_p: {SEMA_CALL_RULE_WRITTEN_LOCAL}\n        __jet_x: {SEMA_CALL_RULE_EXPRS_LOCAL}\n{unpack}{checks}    }}\n    else -> [{answer}]{{}}\n}}\n"
 }
 
-// The collecting loop of a `paired` or unpaired rule batch, parsed from its
-// text. Only an error makes it the tool's error; a lint never does.
-sema_call_rule_batch_read: fn(paired: Bool{false}) -> ExprNode SemaPreludeTextError! {
+// The collecting loop of a `paired`, unpaired or `lower` rule batch, parsed
+// from its text. Only an error makes it the tool's error; a lint never
+// does.
+sema_call_rule_batch_read: fn(paired: Bool{false}, lowers: Bool{false}) -> ExprNode SemaPreludeTextError! {
     file: "the rule batch loop"
-    text: sema_call_rule_batch_text(paired: paired)
+    text: sema_call_rule_batch_text(paired: paired, lowers: lowers)
     parsed: parse_generated_source(text.bytes())
     errors: [loop diagnostic in parsed.diagnostics if diagnostic.severity == DIAGNOSTIC_ERROR { diagnostic }]
     if errors.len() > 0 { return Err(sema_prelude_text_error(file, text, errors)) }
@@ -1811,9 +1867,9 @@ sema_call_rule_batch_read: fn(paired: Bool{false}) -> ExprNode SemaPreludeTextEr
     Err(SemaPreludeTextError{file: file, line: None, message: "is not one constant"})
 }
 
-sema_call_rule_batch_read_tables: fn(paired: Bool{false}) -> ASTTables SemaPreludeTextError! {
+sema_call_rule_batch_read_tables: fn(paired: Bool{false}, lowers: Bool{false}) -> ASTTables SemaPreludeTextError! {
     file: "the rule batch loop"
-    text: sema_call_rule_batch_text(paired: paired)
+    text: sema_call_rule_batch_text(paired: paired, lowers: lowers)
     parsed: parse_generated_source(text.bytes())
     errors: [loop diagnostic in parsed.diagnostics if diagnostic.severity == DIAGNOSTIC_ERROR { diagnostic }]
     if errors.len() > 0 { return Err(sema_prelude_text_error(file, text, errors)) }
@@ -1834,7 +1890,7 @@ sema_call_rule_call_text: fn(row: String) -> String {
     source: "{w}[{row} + {SEMA_CALL_RULE_SOURCE_WORD}]"
     keys: "{row} + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}]"
     types: "{keys} + 1 + {w}[{keys}]"
-    "CompilerCall{{caller: {t}[{w}[{row} + 1]], callee: {t}[{w}[{row} + 2]], module: {t}[{w}[{row} + 3]], span: {span}, name: CompilerName{{text: {t}[{w}[{row} + 7]], span: {name_span}}}, args: [loop arg in 0..<{w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}] {{ {argument} }}], receiver: if {w}[{row} + {SEMA_CALL_RULE_HAS_RECEIVER_WORD}] == 0 {{ None }} else {{ Val({receiver}) }}, source: if {source} == 0 {{ None }} else {{ Val({t}[{source} - 1]) }}, type_args: [loop k in 0..<{w}[{types}] {{ __jet_y[{w}[{types} + 1 + k]] }}]}}"
+    "CompilerCall{{caller: {t}[{w}[{row} + 1]], callee: {t}[{w}[{row} + 2]], module: {t}[{w}[{row} + 3]], span: {span}, name: CompilerName{{text: {t}[{w}[{row} + 7]], span: {name_span}}}, args: [loop arg in 0..<{w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}] {{ {argument} }}], receiver: if {w}[{row} + {SEMA_CALL_RULE_HAS_RECEIVER_WORD}] == 0 {{ None }} else {{ Val({receiver}) }}, source: if {source} == 0 {{ None }} else {{ Val({t}[{source} - 1]) }}, type_args: [loop k in 0..<{w}[{types}] {{ __jet_y[{w}[{types} + 1 + k]] }}], loops: {w}[{row} + {SEMA_CALL_RULE_LOOPS_WORD}]}}"
 }
 
 // The SourceSpan in the file of the call whose row starts at the word
@@ -1846,13 +1902,14 @@ sema_call_rule_span_text: fn(row: String, at: String) -> String {
 // The CompilerArg of the call whose row starts at the word `row`, whose
 // words start at `at`.
 sema_call_rule_arg_text: fn(row: String, at: String) -> String {
-    "CompilerArg{{label: if __jet_w[{at}] == 0 {{ None }} else {{ Val(__jet_t[__jet_w[{at}] - 1]) }}, type: __jet_y[__jet_w[{at} + 1]], value: if __jet_w[{at} + 2] == 0 {{ None }} else {{ Val(__jet_v[__jet_w[{at} + 2] - 1]) }}, function: if __jet_w[{at} + 3] == 0 {{ None }} else {{ Val(__jet_f[__jet_w[{at} + 3] - 1]) }}, span: {sema_call_rule_span_text(row, "{at} + 4")}, written: if __jet_w[{at} + 6] == 0 {{ None }} else {{ Val(__jet_p[__jet_w[{at} + 6] - 1]) }}}}"
+    "CompilerArg{{label: if __jet_w[{at}] == 0 {{ None }} else {{ Val(__jet_t[__jet_w[{at}] - 1]) }}, type: __jet_y[__jet_w[{at} + 1]], value: if __jet_w[{at} + 2] == 0 {{ None }} else {{ Val(__jet_v[__jet_w[{at} + 2] - 1]) }}, function: if __jet_w[{at} + 3] == 0 {{ None }} else {{ Val(__jet_f[__jet_w[{at} + 3] - 1]) }}, span: {sema_call_rule_span_text(row, "{at} + 4")}, written: if __jet_w[{at} + 6] == 0 {{ None }} else {{ Val(__jet_p[__jet_w[{at} + 6] - 1]) }}, expr: if __jet_w[{at} + 7] == 0 {{ None }} else {{ Val(__jet_x[__jet_w[{at} + 7] - 1]) }}}}"
 }
 
 // Lands each batched call's answer under its own site's key, in place of the
 // batches' own values: the batch's answer at the call's place, or, when the
 // batch has no answer for every call, a failure, which rejects nothing.
-// True when an answer is a rejection, which the recheck reports.
+// True when an answer is a rejection or a lowering, which the recheck
+// applies.
 sema_call_rule_batches_land: fn(type_table: Interner, type_delta: ^[InternerDelta], batches: [SemaCallRuleBatch], values: ^[SemaComptimeItemValue]) -> Bool {
     if batches.len() == 0 { return false }
     ^rejected: false
@@ -1885,23 +1942,25 @@ sema_call_rule_batches_land: fn(type_table: Interner, type_delta: ^[InternerDelt
 }
 
 // One batch's answers landed as its sites' values (in reverse, as the rows
-// around them are); true when one is a rejection of any tier (a `None`
-// answer or a failure is none).
+// around them are); true when one is a rejection of any tier or a lowering
+// (a `None` answer or a failure is none).
 sema_call_rule_batch_land: fn(type_table: Interner, type_delta: ^[InternerDelta], batch: SemaCallRuleBatch, answers: ^[TComptimeValue], values: ^[SemaComptimeItemValue]) -> Bool {
     whole: answers.len() == batch.sites.len()
     ^rejected: false
     ^index: batch.sites.len()
     loop index > 0 {
         index -= 1
-        answer: if whole { answers.pop() ?? TComptimeValue.Unit } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: sema_call_rule_answer_type(type_table, ^type_delta)}} }
+        answer: if whole { answers.pop() ?? TComptimeValue.Unit } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers)}} }
         if answer == .Present(_) || answer == .Struct(_, _) { rejected = true }
-        values.push(SemaComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key, destination_key: batch.sites[index].destination_key, kind: SemaComptimeItemKind.BodyExpression, value: answer, ty: sema_call_rule_answer_type(type_table, ^type_delta), place: Val(batch.sites[index].place)})
+        values.push(SemaComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key, destination_key: batch.sites[index].destination_key, kind: SemaComptimeItemKind.BodyExpression, value: answer, ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers), place: Val(batch.sites[index].place)})
     }
     rejected
 }
 
-sema_call_rule_answer_type: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID {
-    inner: types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerRejection"})
+// What a rule answers: a `check` a `CompilerRejection?`, a `lower` a
+// `CompilerLowering?`.
+sema_call_rule_answer_type: fn(type_table: Interner, type_delta: ^[InternerDelta], lowers: Bool{false}) -> TypeID {
+    inner: types_make(type_table, ^type_delta, TypeView.Named{name: if lowers { "CompilerLowering" } else { "CompilerRejection" }})
     types_make(type_table, ^type_delta, TypeView.Option{inner: inner})
 }
 

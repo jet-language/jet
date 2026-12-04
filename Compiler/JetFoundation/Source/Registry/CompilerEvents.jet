@@ -11,7 +11,9 @@
 // payload struct the variant carries, and what its hook returns: "" for
 // nothing, else the Core type whose value Jet acts on (`build.link`'s
 // `BuildAction`, the step that links the output; `build.before_write`'s,
-// the step that turns the linked file into the one written).
+// the step that turns the linked file into the one written;
+// `compiler.settled`'s `[CompilerRejection]`, the findings the check
+// reports, raised with `reject`).
 CompilerEvent: struct {
     name: String,
     variant: String,
@@ -20,8 +22,8 @@ CompilerEvent: struct {
 }
 
 // One field of a payload struct: its name and its type as Core spells it
-// (`String`, `Int`, `Bool`, `Effect`, `[String]`, or another payload,
-// `CheckedProgram`).
+// (`String`, `Int`, `Bool`, `Effect`, `[String]`, another payload,
+// `CheckedProgram`, or a Core record, `[FunctionInfo]`).
 CompilerEventField: struct {
     name: String,
     ty: String,
@@ -66,7 +68,7 @@ COMPILER_EVENTS: [CompilerEvent]{
     CompilerEvent{name: COMPILER_EVENT_IMPORTED, variant: "Imported", payload: "Module"},
     CompilerEvent{name: COMPILER_EVENT_DECLARED, variant: "Declared", payload: "Declaration"},
     CompilerEvent{name: COMPILER_EVENT_CHECKED, variant: "Checked", payload: "CheckedProgram"},
-    CompilerEvent{name: COMPILER_EVENT_SETTLED, variant: "Settled", payload: "Round"},
+    CompilerEvent{name: COMPILER_EVENT_SETTLED, variant: "Settled", payload: "Round", answer: "[CompilerRejection]"},
     CompilerEvent{name: COMPILER_EVENT_EMITTED, variant: "Emitted", payload: "Artifact"},
     CompilerEvent{name: COMPILER_EVENT_FINISHED, variant: "Finished", payload: "Outcome"},
     CompilerEvent{name: COMPILER_EVENT_BUILD_PLANNED, variant: "Planned", payload: "Plan"},
@@ -114,6 +116,7 @@ COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
             CompilerEventField{name: "round", ty: "Int"},
             CompilerEventField{name: "program", ty: "CheckedProgram"},
             CompilerEventField{name: "new_items", ty: "[Declaration]"},
+            CompilerEventField{name: "functions", ty: "[FunctionInfo]"},
         },
     },
     CompilerEventPayload{
@@ -263,8 +266,9 @@ compiler_event_value_json: fn(value: TComptimeValue) -> String {
 // <name>, "data": <its payload>}`, and each payload a closed object of its
 // row's fields. A field of type String, Int or Bool is a JSON string,
 // integer or boolean, an `Effect` the string of its name, `[T]` an array of
-// T, and any other type the payload of that name. `jet inspect events
-// --schema` prints it.
+// T, any other payload row's type the payload of that name, and a Core
+// record no payload row describes (`FunctionInfo`) an object. `jet inspect
+// events --schema` prints it.
 compiler_event_schema: fn() -> String {
     ^refs: [String]{}
     ^defs: [String]{}
@@ -292,7 +296,9 @@ compiler_event_schema_object: fn(name: String, properties: String, required: [St
     "    {foundation_json_quote(name)}: {{\n      \"type\": \"object\",\n      \"properties\": {{\n{properties}\n      }},\n      \"required\": [{required.join(", ")}],\n      \"additionalProperties\": false\n    }}"
 }
 
-// The JSON Schema of a payload field of row type `ty`.
+// The JSON Schema of a payload field of row type `ty`: a payload row's by
+// reference, and a Core record no payload row describes (a round's
+// `FunctionInfo`) as an object.
 compiler_event_schema_type: fn(ty: String) -> String {
     if ty == {
         "String" | "Effect" -> return "{{\"type\": \"string\"}}"
@@ -303,5 +309,8 @@ compiler_event_schema_type: fn(ty: String) -> String {
     if ty.starts_with("[") && ty.ends_with("]") {
         return "{{\"type\": \"array\", \"items\": {compiler_event_schema_type(ty.removeprefix("[").removesuffix("]"))}}}"
     }
-    "{{\"$ref\": {foundation_json_quote("#/$defs/{ty}")}}}"
+    loop row in COMPILER_EVENT_PAYLOADS {
+        if row.name == ty { return "{{\"$ref\": {foundation_json_quote("#/$defs/{ty}")}}}" }
+    }
+    "{{\"type\": \"object\"}}"
 }

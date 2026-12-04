@@ -1,0 +1,309 @@
+// The settled round's hooks: each function a loaded module marks
+// `#On(compiler.settled)` (the root package's, a dependency package's or a
+// loaded Core module's) reads the settled program (core.compiler `Round`,
+// whose `functions` are the FunctionInfo of each function the program
+// declares) once its check finishes with no errors, and answers the
+// findings the check reports, each a `CompilerRejection` its `reject` made
+// (sema_call_check_marker_reject). The hook runs through the one comptime
+// path (jet_driver_run_comptime) as a body item of its own module, on every
+// tier alike: it reads the round and cannot change the program.
+use {
+    jet_foundation.[
+        ASTTables,
+        COMPILER_EVENT_SETTLED,
+        DIAGNOSTIC_ERROR,
+        Diagnostic,
+        ExprNode,
+        InternerDelta,
+        ModuleID,
+        Span,
+        TComptimeValue,
+        TypeID,
+        ast_name_text,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        compiler_take_rows,
+        stage_hook_settled,
+        type_none,
+        types_view,
+    ]
+    jet_parser.[parse_generated_source]
+    jet_sema.[
+        SemaComptimeFunctionResult,
+        SemaComptimeItemKind,
+        SemaComptimeItemSource,
+        SemaComptimeItemValue,
+        SemaComptimePreparedLocal,
+        SemaCoreBodiesCache,
+        SemaDSLEvaluation,
+        SemaFunctionMemoryPlan,
+        SemaGraphModuleResult,
+        SemaGraphResult,
+        SemaRegistrationGraph,
+        sema_call_rule_rejects,
+        sema_comptime_reflection_drop_types,
+        sema_fact_declared_value,
+        sema_graph_trail_undo,
+    ]
+    jet_eval.[jet_eval_compiler_services_functions]
+}
+
+// The local a hook's item calls the hook with: the round.
+JET_DRIVER_SETTLED_ROUND_LOCAL: "__jet_settled_round"
+
+// The key prefix of a hook's item; its value is the hook's answer.
+JET_DRIVER_SETTLED_KEY: "settled."
+
+// The settled round's `functions`: the FunctionInfo of each function and
+// written method the checked program declares
+// (jet_eval_compiler_services_functions), each Type of a type
+// `registration` has no row for read as none. The round is a constant of
+// the hook's program, so each record keeps only the fields its Core record
+// rows declare (sema_fact_declared_value).
+jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult) -> TComptimeValue {
+    ^reflected: [InternerDelta]{}
+    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true)}
+    sema_comptime_reflection_drop_types(^listed, ^reflected)
+    sema_fact_declared_value(listed)
+}
+
+// One `#On(compiler.settled)` hook: its module, its name, its path
+// (`tools.peek`) and where it is written, the round type its one parameter
+// takes, and its module's file.
+JetDriverSettledHook: struct {
+    module_identity: ModuleID,
+    name: String,
+    path: String,
+    span: Span,
+    round: TypeID,
+    answer: TypeID,
+    file: String,
+}
+
+// The hooks of the moment `compiler.settled` the modules of `registration`
+// declare, by module then declaration order: the root package's, each
+// dependency package's and each loaded Core module's, as a marker's rules
+// run wherever its module is loaded. E0930 holds each to one
+// `compiler.Round` parameter (sema_marker_rules_check_moment_hook).
+jet_driver_settled_hooks_declared: fn(registration: SemaRegistrationGraph) -> [JetDriverSettledHook] {
+    ^hooks: [JetDriverSettledHook]{}
+    no_delta: [InternerDelta]{}
+    loop registration_module in registration.modules {
+        loop registered in registration_module.functions {
+            if registered.symbol.owner != None || registered.parameters.len() != 1 || registered.declaration.markers.len() == 0 { skip }
+            if !stage_hook_settled(registration.interner.names, registration_module.program.tables, registered.declaration.markers) { skip }
+            ^answer: type_none()
+            if types_view(registration.interner, no_delta, registered.signature) == .Fn(_, ret, _, _, _, _) { answer = ret }
+            name: ast_name_text(registration.interner.names, registered.declaration.name)
+            hooks.push(JetDriverSettledHook{
+                module_identity: registration_module.module_identity,
+                name: "{name}",
+                path: "{registration_module.module_name}.{name}",
+                span: registered.declaration.name_span,
+                round: registered.parameters[0].ty,
+                answer: answer,
+                file: "{registration_module.source_file}",
+            })
+        }
+    }
+    hooks
+}
+
+// The key of `hook`'s item: JET_DRIVER_SETTLED_KEY, its file and its name.
+jet_driver_settled_key: fn(hook: JetDriverSettledHook) -> String {
+    "{JET_DRIVER_SETTLED_KEY}{hook.file}.{hook.name}"
+}
+
+// The call `hook(__jet_settled_round)`, parsed as generated source and its
+// names taken into `names`: its expression and the tables that hold it.
+JetDriverSettledCall: struct {
+    expression: ExprNode,
+    tables: ASTTables,
+}
+
+jet_driver_settled_call: fn(registration: ^SemaRegistrationGraph, hook: String) -> JetDriverSettledCall? {
+    ^parsed: parse_generated_source("__jet_settled: fn() {{\n    {hook}({JET_DRIVER_SETTLED_ROUND_LOCAL})\n}}\n".bytes())
+    if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 { return None }
+    jet_driver_remap_parsed_tables(^registration.interner.names, parsed.names.move(), ^parsed.program.tables)
+    if parsed.program.items.pop() == .Val(.Func(function)) {
+        if function.body.len() != 1 || ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr { return None }
+        expression: ast_stmt_expr(parsed.program.tables, function.body[0]).expr
+        return Val(JetDriverSettledCall{expression: expression, tables: parsed.program.tables.move()})
+    }
+    None
+}
+
+// What the settled hooks of a compile did: the registration graph moved in,
+// handed back, and why their run failed when it did not complete.
+JetDriverSettledRun: struct {
+    registration: SemaRegistrationGraph,
+    internal_problem: String?,
+}
+
+// Runs each `#On(compiler.settled)` hook `registration` declares on the
+// settled round of `checked`, when the check left no error in
+// `diagnostics`, and adds each finding a hook answers to `diagnostics`, at
+// the part of the round its `reject` names. The run's values and functions
+// join `values` and `functions`; the hooks' own answers do not.
+jet_driver_settled_hooks: fn(
+    graph: ^^SemaRegistrationGraph,
+    checked: ^SemaGraphResult,
+    values: ^[SemaComptimeItemValue],
+    functions: ^[SemaComptimeFunctionResult],
+    request: JetDriverCompileRequest,
+    diagnostics: ^[Diagnostic],
+    core_cache: ^SemaCoreBodiesCache,
+) -> JetDriverSettledRun Err! {
+    ^registration: graph.move()
+    if jet_driver_has_errors(diagnostics) { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
+    hooks: jet_driver_settled_hooks_declared(registration)
+    if hooks.len() == 0 { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
+    // One round for every hook: each hook's item takes its own copy.
+    ^records: jet_driver_checked_events(checked, registration)
+    round: (records.pop() ?? return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the checked program has no settled round")}).data
+    ^sources: [SemaComptimeItemSource]{}
+    loop hook in hooks {
+        call: jet_driver_settled_call(^registration, hook.name) ?? {
+            return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the call of the settled hook `{hook.name}` did not parse")}
+        }
+        sources.push(SemaComptimeItemSource{
+            module_identity: hook.module_identity,
+            key: jet_driver_settled_key(hook),
+            destination_key: jet_driver_settled_key(hook),
+            name: "{hook.name}",
+            source_file: hook.file,
+            kind: SemaComptimeItemKind.BodyExpression,
+            expression: call.expression,
+            tables: [ASTTables]{call.tables.move()},
+            expected_type: hook.answer,
+            span: hook.span,
+            dependencies: [String]{},
+            dsl: [SemaDSLEvaluation]{},
+            prepared: [SemaComptimePreparedLocal]{
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round, value: round.copy(), span: hook.span},
+            },
+        })
+    }
+    ^memory_plan: [SemaFunctionMemoryPlan]{}
+    ^run_diagnostics: [Diagnostic]{}
+    lent_declared: compiler_take_rows<SemaGraphModuleResult>(^checked.modules)
+    ^run: jet_driver_run_comptime(
+        registration,
+        lent_declared,
+        None,
+        sources,
+        compiler_take_rows<SemaComptimeItemValue>(^values),
+        compiler_take_rows<SemaComptimeFunctionResult>(^functions),
+        request,
+        ^run_diagnostics,
+        ^memory_plan,
+        ^core_cache,
+    )!
+    checked.modules = run.declared.move()
+    ^framed: [Diagnostic]{}
+    loop diagnostic in run_diagnostics.move() { framed.push(jet_driver_settled_framed(diagnostic, hooks)) }
+    jet_driver_comptime_diagnostics_add(^diagnostics, framed)
+    finished_registration: run.graph.move()
+    run.graph = None
+    partial_registration: run.partial_graph.move()
+    run.partial_graph = None
+    ^returned: jet_driver_comptime_take_registration(finished_registration, partial_registration)
+    sema_graph_trail_undo(^returned, ^run.trail)
+    functions.extend(run.functions.move())
+    ^answered: 0
+    // AGENTS.md I2: a hook's checked answer is a `[CompilerRejection]`; any
+    // other value the run hands back is the compiler's own fault.
+    ^malformed: String?{None}
+    loop value in run.values.move() {
+        if !value.key.starts_with(JET_DRIVER_SETTLED_KEY) {
+            values.push(value)
+            skip
+        }
+        answered += 1
+        ^fallback: Span{start: 0, end: 0}
+        ^home: ModuleID?{None}
+        loop hook in hooks {
+            if value.key == jet_driver_settled_key(hook) {
+                fallback = hook.span
+                home = Val(hook.module_identity)
+            }
+        }
+        // The run lands the answer as a present value, as it lands a rule's.
+        answer: if value.value == .Present(inner) { inner } else { value.value }
+        findings: if answer == .List(listed) { listed } else {
+            malformed = Val("the settled hook item `{value.key}` answered {answer:Debug}, not a list of findings")
+            skip
+        }
+        loop finding in findings {
+            rejection: if finding == .Struct(type_name, _) { type_name == "CompilerRejection" } else { false }
+            if rejection {
+                // The finding names the part of the round it is at by its
+                // SourceSpan, whose `file` is that part's module's file.
+                ^found: [Diagnostic]{}
+                ^_: sema_call_rule_rejects(finding, fallback, ^found)
+                ^owner: home
+                if jet_driver_settled_finding_module(returned, finding) == .Val(named) { owner = Val(named) }
+                loop diagnostic in found.move() {
+                    if owner == .Val(at) {
+                        diagnostics.push(jet_driver_attach_registration_source_location(diagnostic, returned, at))
+                    } else {
+                        diagnostics.push(diagnostic)
+                    }
+                }
+                skip
+            }
+            malformed = Val("the settled hook item `{value.key}` answered {finding:Debug}, not a CompilerRejection")
+        }
+    }
+    if malformed != None {
+        return JetDriverSettledRun{registration: returned.move(), internal_problem: malformed.move()}
+    }
+    if !run.complete || (answered < hooks.len() && !jet_driver_has_errors(diagnostics)) {
+        problem: run.internal_problem ?? "a settled hook's run did not return its findings or a diagnostic"
+        if !jet_driver_has_errors(diagnostics) {
+            return JetDriverSettledRun{registration: returned.move(), internal_problem: Val(problem)}
+        }
+    }
+    JetDriverSettledRun{registration: returned, internal_problem: None}
+}
+
+// `diagnostic`, a report of the settled hooks' run. An error names the hook
+// that did not run, as a stopped moment hook's report does
+// (jet_cli_moment_hooks_run), under the error's own code: the hook its span
+// is at, or the one hook when only one ran.
+jet_driver_settled_framed: fn(diagnostic: ^^Diagnostic, hooks: [JetDriverSettledHook]) -> Diagnostic {
+    ^framed: diagnostic
+    if framed.severity != DIAGNOSTIC_ERROR { return framed }
+    ^named: "A `{COMPILER_EVENT_SETTLED}` hook"
+    if hooks.len() == 1 { named = "The `{COMPILER_EVENT_SETTLED}` hook `{hooks[0].path}`" }
+    if framed.span == .Val(span) {
+        loop hook in hooks {
+            if hook.span.start == span.start && hook.span.end == span.end {
+                named = "The `{COMPILER_EVENT_SETTLED}` hook `{hook.path}`"
+            }
+        }
+    }
+    framed.what = "{named} did not run: {framed.what}"
+    framed
+}
+
+// The module whose file the `span` of `finding`, a CompilerRejection, names
+// (its SourceSpan's `file`); None when it names no module of `registration`.
+jet_driver_settled_finding_module: fn(registration: SemaRegistrationGraph, finding: TComptimeValue) -> ModuleID? {
+    ^file: ""
+    if finding == .Struct(_, fields) {
+        loop field in fields {
+            if field.name != "span" { skip }
+            if field.value == .Struct(_, parts) {
+                loop part in parts {
+                    if part.name == "file" && part.value == .String(text) { file = "{text}" }
+                }
+            }
+        }
+    }
+    if file == "" { return None }
+    loop registration_module in registration.modules {
+        if "{registration_module.source_file}" == file { return Val(registration_module.module_identity) }
+    }
+    None
+}

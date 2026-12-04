@@ -68,6 +68,7 @@ use {
         module_none,
         module_text,
         name_empty,
+        stage_hook_settled,
         symbol_intern,
         symbol_is_local,
         symbol_is_none,
@@ -853,8 +854,15 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     check_func_name: sema_name_text(program, check.context, func.name)
     check.context.compiler_generated = func.compiler_generated && !check_func_name.starts_with(sema_test_synthetic_prefix()) && !check_func_name.starts_with("__computed_")
     check.context.marker_check_call = None
+    check.context.settled_hook = false
     if func.marker_check && func.name == Name{id: U32{388}} && func.params.len() >= 2 {
         check.context.marker_check_call = Val("{sema_name_text(program, check.context, func.params[1].name)}")
+    }
+    // A `#On(compiler.settled)` hook makes its findings with `reject`, each
+    // at a part of the round it names (sema_call_check_marker_reject).
+    if function_kind == .TopLevel && stage_hook_settled(program.registration_graph.interner.names, tables, func.markers) {
+        check.context.marker_check_call = Val("")
+        check.context.settled_hook = true
     }
     check.context.return_view_declared = func.declared_return_view_provenance != None
     if !check.context.compiler_generated && stand_in == None {
@@ -1105,10 +1113,6 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         }
     }
     check.scopes.position_free = marker_position_free
-    if stand_in == None && markers_valid {
-        graph: program.registration_graph
-        sema_app_server_only_endpoint_check(func, graph, module_identity, ^check.diagnostics)
-    }
     if func.return_type == .Val(declared_return) {
         ^resolved_return: declared_return
         declared_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declared_return)

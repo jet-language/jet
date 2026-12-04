@@ -101,6 +101,23 @@ SignedIn: struct {
 
     impl Marker {
         sites: [.Method],
+
+        // E2819 when a server-only marker also marks the method: reported
+        // by the method's first endpoint marker only. An expansion reads
+        // reflected facts directly, so the written names are matched inline.
+        expand: fn(self, target: Target) -[]> {
+            ^endpoint: -1
+            ^server: -1
+            loop (at, marker) in target.markers {
+                if endpoint < 0 && (marker.name.ends_with(".SignedIn") || marker.name.ends_with(".Public")) { endpoint = at }
+                if server < 0 && (marker.name.ends_with(".Job") || marker.name.ends_with(".Every") || marker.name.ends_with(".Webhook") || marker.name.ends_with(".SigningKey")) { server = at }
+            }
+            if endpoint >= 0 && server >= 0 {
+                if target.markers[endpoint].name.ends_with(".SignedIn") {
+                    reject(ServerOnlyMethodMarkedEndpoint{method: target.name, marker: target.markers[server].name, endpoint: target.markers[endpoint].name}, at: target.markers[endpoint].span)
+                }
+            }
+        }
     }
 }
 
@@ -112,6 +129,47 @@ Public: struct {
 
     impl Marker {
         sites: [.Method],
+
+        // E2819, as `SignedIn`'s rule, when `Public` is the method's first
+        // endpoint marker.
+        expand: fn(self, target: Target) -[]> {
+            ^endpoint: -1
+            ^server: -1
+            loop (at, marker) in target.markers {
+                if endpoint < 0 && (marker.name.ends_with(".SignedIn") || marker.name.ends_with(".Public")) { endpoint = at }
+                if server < 0 && (marker.name.ends_with(".Job") || marker.name.ends_with(".Every") || marker.name.ends_with(".Webhook") || marker.name.ends_with(".SigningKey")) { server = at }
+            }
+            if endpoint >= 0 && server >= 0 {
+                if target.markers[endpoint].name.ends_with(".Public") {
+                    reject(ServerOnlyMethodMarkedEndpoint{method: target.name, marker: target.markers[server].name, endpoint: target.markers[endpoint].name}, at: target.markers[endpoint].span)
+                }
+            }
+        }
+    }
+}
+
+// E2819: a method marked both server-only and as an endpoint.
+priv ServerOnlyMethodMarkedEndpoint: struct {
+    method: String,
+    marker: String,
+    endpoint: String,
+
+    impl Diagnostic {
+        code: "E2819",
+        safety_class: .Soundness,
+        safety_reason: "A job, a schedule, a webhook or a signing key that an endpoint marker also marks would be called by any client directly: a job outside the call that queued it and as that client rather than the system, a schedule off its clock, a webhook without its sender's signature, a signing key by anyone who asks for it.",
+        expert_path: "none: an endpoint method that does its own work and queues the job with `app.enqueue` gives clients the call",
+        stage: [.Compile],
+        meaning: "A method marked both server-only (`#App.Job`, `#App.Every`, `#App.Webhook`, `#App.SigningKey`) and as an endpoint (`#App.SignedIn`, `#App.Public`)",
+        detail: true,
+
+        what: fn(self) -> String { "`{self.method}` is marked `#{self.marker}`, which keeps it on the server, and `#{self.endpoint}`, which makes it an endpoint." }
+
+        why: fn(self) -> String {
+            "A job runs after the call that queued it commits, as the system; a schedule runs on its clock, as the system; a webhook runs for a sender that signs its deliveries; a signing key gives the key that checks them. Only the server runs each, so no client may call one through `app.Remote`."
+        }
+
+        fix: fn(self) -> String { "Remove `#{self.endpoint}` from `{self.method}`, and give clients an endpoint method of their own; it can queue a job with `app.enqueue`." }
     }
 }
 
@@ -120,10 +178,10 @@ Public: struct {
 /// service answer POST `path` for a sender that signs each delivery. Its
 /// parameters are the path's parameters, then the delivery's decoded JSON
 /// body. `key:` names the service's `#App.SigningKey` method, which gives the
-/// delivery's key from the same path parameters. A delivery runs only when
-/// that key is there and the delivery carries a valid `signature` under it,
-/// checked in constant time before the body is decoded; any other is answered
-/// 401. A webhook is no endpoint: no Remote calls it.
+/// delivery's key from the same path parameters (E2814 otherwise). A delivery
+/// runs only when that key is there and the delivery carries a valid
+/// `signature` under it, checked in constant time before the body is decoded;
+/// any other is answered 401. A webhook is no endpoint: no Remote calls it.
 Webhook: struct {
     path: String,
     signature: Signature,
@@ -131,6 +189,55 @@ Webhook: struct {
 
     impl Marker {
         sites: [.Method],
+
+        // E2814 when `key:` names no `#App.SigningKey` method of the
+        // service, reported at the `key:` argument.
+        expand: fn(self, target: Target) -[]> {
+            ^found: false
+            loop method in owner.methods {
+                if method.name == self.key {
+                    loop marker in method.markers {
+                        if marker.name.ends_with(".SigningKey") { found = true }
+                    }
+                }
+            }
+            if !found {
+                ^at: target.span
+                loop marker in target.markers {
+                    if marker.name.ends_with(".Webhook") {
+                        at = marker.span
+                        loop (index, arg) in marker.args {
+                            if arg.name == "key" || (arg.name == "" && index == 2) { at = arg.span }
+                        }
+                    }
+                }
+                reject(WebhookKeyNotSigningKey{key: self.key, service: owner.name}, at: at)
+            }
+        }
+    }
+}
+
+// E2814: a webhook whose `key:` names no signing-key method.
+priv WebhookKeyNotSigningKey: struct {
+    key: String,
+    service: String,
+
+    impl Diagnostic {
+        code: "E2814",
+        safety_class: .Soundness,
+        safety_reason: "A webhook with no signing-key method has no key to check a delivery's signature under, so a forged delivery would run.",
+        expert_path: "none: a webhook checks each delivery under the key its `#App.SigningKey` method gives",
+        stage: [.Compile],
+        meaning: "A webhook whose `key:` names no `#App.SigningKey` method of its service",
+        detail: true,
+
+        what: fn(self) -> String { "`key: \"{self.key}\"` names no `#App.SigningKey` method of `{self.service}`." }
+
+        why: fn(self) -> String {
+            "A webhook runs a delivery only when its signature matches the key that the service's signing-key method gives, so `key:` must name such a method."
+        }
+
+        fix: fn(self) -> String { "Mark the method `{self.key}` names `#App.SigningKey`, or name one that it marks." }
     }
 }
 

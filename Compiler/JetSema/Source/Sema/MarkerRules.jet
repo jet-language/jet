@@ -1404,7 +1404,9 @@ sema_marker_rules_check_stage_hook: fn(ast_names: NameTable, tables: ASTTables, 
 // A moment hook names a row of COMPILER_EVENTS (`compiler.settled`), takes
 // the one payload that row's `compiler.Event` variant carries, and returns
 // the row's answer when it has one: a `build.link` or `build.before_write`
-// hook returns the `BuildAction` Jet runs at that moment (E0930).
+// hook returns the `BuildAction` Jet runs at that moment, and a
+// `compiler.settled` hook the `[CompilerRejection]` findings the check
+// reports (E0930).
 sema_marker_rules_check_moment_hook: fn(ast_names: NameTable, func: Func, marker: Marker, moment: String, diagnostics: ^[Diagnostic]) -> Bool {
     ^payload: ""
     ^answer: ""
@@ -1419,16 +1421,18 @@ sema_marker_rules_check_moment_hook: fn(ast_names: NameTable, func: Func, marker
         diagnostics.push(sema_error("E0930", marker.span, "`{moment}` is not a compiler or build moment", "a function hooks a moment of `compiler.Event` with `#On(moment)`; the moments are {moments}", "name one of the moments"))
         return false
     }
+    spelled: if answer == "BuildAction" { "build.{answer}" } else { "{answer}" }
+    shape: if answer == "" { "" } else { " -> {spelled}" }
     takes_payload: func.params.len() == 1 && func.type_params.len() == 0 && sema_marker_rules_unqualified_type(type_name(func.params[0].ty)) == payload
     if !takes_payload {
-        shape: if answer == "" { "" } else { " -> build.{answer}" }
         diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook takes one `compiler.{payload}`", "the compiler calls the function with the payload of the moment's `compiler.Event` variant", "declare `{ast_name_text(ast_names, func.name)}: fn(value: compiler.{payload}){shape}`"))
         return false
     }
     if answer == "" { return true }
     returned: if func.return_type == .Val(ty) { sema_marker_rules_unqualified_type(type_name(ty)) } else { "" }
     if returned != answer {
-        diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook returns a `build.{answer}`", "Jet runs the step the hook returns at that moment", "declare `{ast_name_text(ast_names, func.name)}: fn(value: compiler.{payload}) -> build.{answer}`"))
+        why: if answer == "BuildAction" { "Jet runs the step the hook returns at that moment" } else { "the check reports each finding the hook returns" }
+        diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook returns a `{spelled}`", why, "declare `{ast_name_text(ast_names, func.name)}: fn(value: compiler.{payload}){shape}`"))
         return false
     }
     true

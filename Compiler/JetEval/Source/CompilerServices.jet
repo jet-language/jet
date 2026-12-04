@@ -202,6 +202,8 @@ use {
         sema_registration_module_index,
         SemaRegistrationRowRef,
         sema_recorded_lists,
+        sema_recorded_callees,
+        sema_recorded_callee_identity,
         sema_diagnostic_checked_origins,
         sema_diagnostic_loaded_origins,
         sema_diagnostic_origin_file_row,
@@ -701,8 +703,11 @@ jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> J
 // `registration`. `markers` are the function's written MarkerInfo rows
 // (sema_comptime_reflection_written_markers); `source` is its module's text,
 // read for the function's documentation. Its `recorded` and `returns` calls
-// are the ones its check in `checked_module` recorded.
-jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, function: Func, source: SemaComptimeReflectionSource, checked_module: SemaGraphModuleResult?, function_key: String?, markers: [TComptimeValue]) -> TComptimeValue {
+// are the ones its check in `checked_module` recorded, and its `callees` the
+// functions that check calls (sema_recorded_callees). `identity` names a
+// method by its owner (`main.Point.norm`, sema_recorded_callee_identity);
+// None names a function by its module and name.
+jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, function: Func, source: SemaComptimeReflectionSource, checked_module: SemaGraphModuleResult?, function_key: String?, markers: [TComptimeValue], identity: String?{None}) -> TComptimeValue {
     registration_module: registration.modules[module_index]
     // The solved row, when the check solved this function (a failed check
     // leaves it None, read as not yet inferred), and the library effects it
@@ -711,6 +716,7 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
     ^library_reached: [TEffectLibraryFact]{}
     ^reaches_panic: false
     ^recorded: SemaRecordedLists{recorded: [TComptimeValue]{}, returns: [TComptimeValue]{}}
+    ^callees: [TComptimeValue]{}
     if checked_module == .Val(checked) {
         if function_key == .Val(key) {
             loop checked_function in checked.functions {
@@ -722,17 +728,18 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
                 }
             }
             recorded = sema_recorded_lists(checked.recorded_calls, SemaRuleFunctionSource{key: key, within: None, returned: [Int]{}})
+            callees = sema_recorded_callees(registration, checked.call_facts, key)
         }
     }
     function_name: ast_name_text(registration.interner.names, function.name)
-    identity: "{registration_module.module_name}.{function_name}"
-    facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity)
+    identity_text: identity ?? "{registration_module.module_name}.{function_name}"
+    facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity_text)
     TComptimeValue.Struct{
         type_name: "FunctionInfo",
         fields: [TComptimeField]{
             TComptimeField{name: "name", value: jet_eval_compiler_services_string(function_name)},
             TComptimeField{name: "module", value: jet_eval_compiler_services_string(registration_module.module_name)},
-            TComptimeField{name: "identity", value: jet_eval_compiler_services_string(identity)},
+            TComptimeField{name: "identity", value: jet_eval_compiler_services_string(identity_text)},
             TComptimeField{name: "package", value: jet_eval_compiler_services_string(registration_module.package_identity)},
             TComptimeField{name: "signature", value: sema_comptime_reflection_callable_signature(registration, ^types, module_index, function, solved_effects, library_reached, registration_module.source_file)},
             TComptimeField{name: "span", value: jet_eval_compiler_services_span(function.name_span, registration_module.source_file)},
@@ -744,6 +751,8 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
             TComptimeField{name: "recorded", value: TComptimeValue.List{values: recorded.recorded}},
             TComptimeField{name: "returns", value: TComptimeValue.List{values: recorded.returns}},
             TComptimeField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, function, solved_effects, library_reached)}},
+            TComptimeField{name: "callees", value: TComptimeValue.List{values: callees}},
+            TComptimeField{name: "type_params", value: TComptimeValue.List{values: [loop param in function.type_params { jet_eval_compiler_services_string(ast_name_text(registration.interner.names, param.name)) }]}},
         },
     }
 }
@@ -869,30 +878,20 @@ jet_eval_compiler_services_name_entry: fn(registration: ^SemaRegistrationGraph, 
     }
 }
 
-// The checked source's own functions and their effects; a module the
-// compiler supplies adds none.
-jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -> JetCompilerServicesCheckedFacts {
-    diagnostics: input.diagnostics
-    // The checked text is hashed once: the semantic index and the
-    // diagnostics' origins share its digest.
-    source_digest: sema_source_digest(input.parsed.source)
-    // The origins read the files as the loader named them; every record
-    // after them names the entry as its caller does.
-    origins: sema_diagnostic_checked_origins(diagnostics, input.registration, source_digest, input.entry_path)
-    ^registration: input.registration
-    jet_eval_compiler_services_name_entry(^registration, input.entry_path ?? "")
+// The FunctionInfo of each function the checked program's modules declare,
+// by module and declaration order, and with `methods` each module's written
+// methods after its functions, each named by its owner; a module the
+// compiler supplies adds none. Its Types are of `registration` and
+// `reflected`.
+jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, reflected: ^[InternerDelta], methods: Bool{false}) -> [TComptimeValue] {
     ^functions: [TComptimeValue]{}
-    ^effects: [TComptimeValue]{}
     catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
-    // The registration is read-only here, so a Type of a type it has no
-    // row for keeps no handle (sema_comptime_reflection_drop_types).
-    ^reflected: [InternerDelta]{}
     package_registry: sema_comptime_reflection_package_registry(^reflected, registration, catalog)
     loop (module_index, registration_module) in registration.modules {
         if jet_eval_compiler_services_module_is_supplied(registration_module) { skip }
         module_text_value: sema_comptime_reflection_doc_source(registration_module.source, registration_module.source_file)
         ^checked_module: SemaGraphModuleResult?{None}
-        loop candidate in input.graph.modules {
+        loop candidate in graph.modules {
             if candidate.module_identity == registration_module.module_identity {
                 checked_module = Val(candidate)
             }
@@ -912,7 +911,40 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
                 functions.push(jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, module_text_value, checked_module, function_key, markers))
             }
         }
-        if checked_module == .Val(checked) {
+        if !methods { skip }
+        loop registered in registration_module.functions {
+            if registered.symbol.owner == None || registered.declaration.compiler_generated { skip }
+            function: registered.declaration
+            function_key: Val(symbol_table_key(registration.symbols, registered.symbol.id))
+            markers: sema_comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, ^registry) ?? [TComptimeValue]{}
+            identity: sema_recorded_callee_identity(registration, registered.symbol.id)
+            functions.push(jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, module_text_value, checked_module, function_key, markers, identity: Val(identity)))
+        }
+    }
+    functions
+}
+
+// The checked source's own functions and their effects; a module the
+// compiler supplies adds none.
+jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -> JetCompilerServicesCheckedFacts {
+    diagnostics: input.diagnostics
+    // The checked text is hashed once: the semantic index and the
+    // diagnostics' origins share its digest.
+    source_digest: sema_source_digest(input.parsed.source)
+    // The origins read the files as the loader named them; every record
+    // after them names the entry as its caller does.
+    origins: sema_diagnostic_checked_origins(diagnostics, input.registration, source_digest, input.entry_path)
+    ^registration: input.registration
+    jet_eval_compiler_services_name_entry(^registration, input.entry_path ?? "")
+    ^effects: [TComptimeValue]{}
+    // The registration is read-only here, so a Type of a type it has no
+    // row for keeps no handle (sema_comptime_reflection_drop_types).
+    ^reflected: [InternerDelta]{}
+    functions: jet_eval_compiler_services_functions(registration, input.graph, ^reflected)
+    loop registration_module in registration.modules {
+        if jet_eval_compiler_services_module_is_supplied(registration_module) { skip }
+        loop checked in input.graph.modules {
+            if checked.module_identity != registration_module.module_identity { skip }
             loop function in checked.functions {
                 ^declared: [String]?{None}
                 function_id: symbol_find(registration.symbols, function.key)

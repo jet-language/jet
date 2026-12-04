@@ -1,0 +1,485 @@
+// The expression a marker's `check` or `lower` rule hears an argument as
+// (CompilerArg.expr): an ExprInfo tree (Core/Prelude/Prelude.jet) built
+// from the argument's written syntax, each node with the type the build
+// knows for it, so a rule reads `fn(u) { u.age >= 18 }` as a lambda over a
+// parameter of the row type whose body compares the row's Int field `age`
+// with the literal 18.
+use {
+    jet_foundation.[
+        ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
+        AST_NODE_GENERATED,
+        AccessConvention,
+        BinOp,
+        Call,
+        CallArg,
+        Diagnostic,
+        ExprNode,
+        InternerDelta,
+        NameTable,
+        Span,
+        StmtNode,
+        StrPart,
+        TComptimeEnumArg,
+        TComptimeField,
+        TComptimeValue,
+        TYPE_ID_BOOL,
+        TYPE_ID_FLOAT,
+        TYPE_ID_INT,
+        TYPE_ID_STRING,
+        Type,
+        TypeID,
+        TypeView,
+        UnOp,
+        ast_add_expr_bool,
+        ast_add_expr_int,
+        ast_add_expr_str,
+        ast_over_expr_binary,
+        ast_over_expr_bool,
+        ast_over_expr_call,
+        ast_over_expr_field,
+        ast_over_expr_float,
+        ast_over_expr_ident,
+        ast_over_expr_int,
+        ast_over_expr_kind,
+        ast_over_expr_lambda,
+        ast_over_expr_list_lit,
+        ast_over_expr_method_call,
+        ast_over_expr_paren,
+        ast_over_expr_source_span,
+        ast_over_expr_str,
+        ast_over_expr_try,
+        ast_over_expr_unary,
+        ast_over_name_text,
+        ast_over_stmt_expr,
+        ast_over_stmt_kind,
+        ast_over_stmt_val,
+        name_empty,
+        type_is_none,
+        type_none,
+        types_make,
+        types_view,
+    ]
+}
+
+// The names in scope where a node is written: each lambda parameter with
+// the type its lambda binds it to, and each binding a lambda's block wrote
+// before the node (`lets` true) with its value's type; and the file the
+// nodes' spans name.
+SemaRuleExprScope: struct {
+    names: [String],
+    types: [TypeID],
+    lets: [Bool],
+    file: String,
+}
+
+// One built node: its ExprInfo value and the type it carries (none when
+// the build does not know it).
+SemaRuleExprNode: struct {
+    value: TComptimeValue,
+    ty: TypeID,
+}
+
+// The ExprInfo of the argument `expression`, which the call's check heard
+// as `ty` (a lambda as the function type it bound to).
+sema_rule_expr_info: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, ty: TypeID, file: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue {
+    ^scope: SemaRuleExprScope{names: [String]{}, types: [TypeID]{}, lets: [Bool]{}, file: "{file}"}
+    sema_rule_expr_node(^type_delta, tables, expression, ty, ^scope, program, environment, check).value
+}
+
+sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, known: TypeID, scope: ^SemaRuleExprScope, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaRuleExprNode {
+    own: check.tables_own
+    names: program.registration_graph.interner.names
+    span: ast_over_expr_source_span(tables, own, expression)
+    ^args: [TComptimeValue]{}
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Paren {
+        return sema_rule_expr_node(^type_delta, tables, ast_over_expr_paren(tables, own, expression).value, known, ^scope, program, environment, check)
+    }
+    if kind == .Lambda {
+        lambda: ast_over_expr_lambda(tables, own, expression).lambda
+        ^param_types: [TypeID]{}
+        ^result: type_none()
+        if types_view(program.registration_graph.interner, type_delta, known) == .Fn(params, ret, _, _, _, _) {
+            param_types = params
+            result = ret
+        }
+        outer: scope.names.len()
+        loop (index, param) in lambda.params {
+            name: ast_over_name_text(names, own, param.name)
+            param_ty: if index < param_types.len() { param_types[index] } else { type_none() }
+            ^no_args: [TComptimeValue]{}
+            args.push(sema_rule_expr_value(^type_delta, program, environment, "Param", name, param_ty, param.name_span, scope.file, ^no_args))
+            scope.names.push(name)
+            scope.types.push(param_ty)
+            scope.lets.push(false)
+        }
+        // The body: one expression as itself, with the lambda's result
+        // type; any other block as a `.Block` of its statements.
+        if lambda.body == .Expr(value) {
+            args.push(sema_rule_expr_node(^type_delta, tables, value, result, ^scope, program, environment, check).value)
+        }
+        if lambda.body == .Block(statements) {
+            if statements.len() == 1 && ast_over_stmt_kind(tables, own, statements[0]) == .Expr {
+                args.push(sema_rule_expr_node(^type_delta, tables, ast_over_stmt_expr(tables, own, statements[0]).expr, result, ^scope, program, environment, check).value)
+            } else {
+                args.push(sema_rule_expr_block(^type_delta, tables, statements, result, span, ^scope, program, environment, check))
+            }
+        }
+        loop scope.names.len() > outer {
+            _: scope.names.pop()
+            _: scope.types.pop()
+            _: scope.lets.pop()
+        }
+        return sema_rule_expr_built(^type_delta, program, environment, "Lambda", "", known, span, scope.file, ^args)
+    }
+    if kind == .Try {
+        attempted: ast_over_expr_try(tables, own, expression)
+        args.push(sema_rule_expr_node(^type_delta, tables, attempted.value, type_none(), ^scope, program, environment, check).value)
+        return sema_rule_expr_built(^type_delta, program, environment, "Try", "", known, span, scope.file, ^args)
+    }
+    if kind == .Ident {
+        name: ast_over_name_text(names, own, ast_over_expr_ident(tables, own, expression).name)
+        ^at: scope.names.len()
+        loop at > 0 {
+            at -= 1
+            if scope.names[at] == name {
+                return sema_rule_expr_built(^type_delta, program, environment, if scope.lets[at] { "Name" } else { "Param" }, name, scope.types[at], span, scope.file, ^args)
+            }
+        }
+        ^ty: known
+        if type_is_none(ty) && sema_scope_resolve_index(check.scopes, name) == .Val(index) {
+            ty = sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+        }
+        return sema_rule_expr_built(^type_delta, program, environment, "Name", name, ty, span, scope.file, ^args)
+    }
+    if kind == .Field {
+        field: ast_over_expr_field(tables, own, expression)
+        base: sema_rule_expr_node(^type_delta, tables, field.base, type_none(), ^scope, program, environment, check)
+        member: ast_over_name_text(names, own, field.member)
+        ty: sema_rule_expr_field_type(^type_delta, tables, base.ty, member, program, environment, check)
+        args.push(base.value)
+        return sema_rule_expr_built(^type_delta, program, environment, "Field", member, ty, span, scope.file, ^args)
+    }
+    if kind == .Binary {
+        binary: ast_over_expr_binary(tables, own, expression)
+        left: sema_rule_expr_node(^type_delta, tables, binary.left, type_none(), ^scope, program, environment, check)
+        right: sema_rule_expr_node(^type_delta, tables, binary.right, type_none(), ^scope, program, environment, check)
+        logical: binary.op == BinOp.And || binary.op == BinOp.Or
+        compares: binary.op == BinOp.Eq || binary.op == BinOp.Ne || binary.op == BinOp.Lt || binary.op == BinOp.Gt || binary.op == BinOp.Le || binary.op == BinOp.Ge
+        ty: if logical || compares { TYPE_ID_BOOL } else if binary.op == BinOp.Compare { type_none() } else { left.ty }
+        args.push(left.value)
+        args.push(right.value)
+        return sema_rule_expr_built(^type_delta, program, environment, "Binary", sema_expr_binary_name(binary.op), ty, span, scope.file, ^args)
+    }
+    if kind == .Unary {
+        unary: ast_over_expr_unary(tables, own, expression)
+        operand: sema_rule_expr_node(^type_delta, tables, unary.operand, type_none(), ^scope, program, environment, check)
+        text: if unary.op == {
+            .Neg -> "-"
+            .Not -> "!"
+            .Complement -> "~"
+        }
+        ty: if unary.op == UnOp.Not { TYPE_ID_BOOL } else { operand.ty }
+        args.push(operand.value)
+        return sema_rule_expr_built(^type_delta, program, environment, "Unary", text, ty, span, scope.file, ^args)
+    }
+    if kind == .Call {
+        call: ast_over_expr_call(tables, own, expression).call
+        loop argument in call.args {
+            args.push(sema_rule_expr_node(^type_delta, tables, argument.expr, type_none(), ^scope, program, environment, check).value)
+        }
+        return sema_rule_expr_built(^type_delta, program, environment, "Call", ast_over_name_text(names, own, call.name), known, span, scope.file, ^args)
+    }
+    if kind == .MethodCall {
+        method: ast_over_expr_method_call(tables, own, expression)
+        args.push(sema_rule_expr_node(^type_delta, tables, method.receiver, type_none(), ^scope, program, environment, check).value)
+        loop argument in method.args {
+            args.push(sema_rule_expr_node(^type_delta, tables, argument.expr, type_none(), ^scope, program, environment, check).value)
+        }
+        return sema_rule_expr_built(^type_delta, program, environment, "Method", ast_over_name_text(names, own, method.method), known, span, scope.file, ^args)
+    }
+    if kind == .Int {
+        return sema_rule_expr_built(^type_delta, program, environment, "Int", ast_over_name_text(names, own, ast_over_expr_int(tables, own, expression).raw), TYPE_ID_INT, span, scope.file, ^args)
+    }
+    if kind == .Float {
+        return sema_rule_expr_built(^type_delta, program, environment, "Float", ast_over_name_text(names, own, ast_over_expr_float(tables, own, expression).raw), TYPE_ID_FLOAT, span, scope.file, ^args)
+    }
+    if kind == .Bool {
+        return sema_rule_expr_built(^type_delta, program, environment, "Bool", if ast_over_expr_bool(tables, own, expression).value { "true" } else { "false" }, TYPE_ID_BOOL, span, scope.file, ^args)
+    }
+    if kind == .Str {
+        if sema_rule_literal_text(names, tables, own, expression) == .Val(text) {
+            return sema_rule_expr_built(^type_delta, program, environment, "String", text, TYPE_ID_STRING, span, scope.file, ^args)
+        }
+        // A String with holes: a `.Template` of its text runs, each a
+        // `.String`, and its holes' expressions, in written order.
+        ^run: ""
+        ^has_run: false
+        loop part in ast_over_expr_str(tables, own, expression).parts {
+            if part == {
+                .Lit(piece) -> {
+                    run = "{run}{ast_over_name_text(names, own, piece)}"
+                    has_run = true
+                }
+                .Byte(value) -> {
+                    run = "{run}{sema_expr_byte_text(value)}"
+                    has_run = true
+                }
+                .Interp(hole, _) -> {
+                    if has_run {
+                        ^no_args: [TComptimeValue]{}
+                        args.push(sema_rule_expr_value(^type_delta, program, environment, "String", run, TYPE_ID_STRING, span, scope.file, ^no_args))
+                        run = ""
+                        has_run = false
+                    }
+                    args.push(sema_rule_expr_node(^type_delta, tables, hole, type_none(), ^scope, program, environment, check).value)
+                }
+            }
+        }
+        if has_run {
+            ^no_args: [TComptimeValue]{}
+            args.push(sema_rule_expr_value(^type_delta, program, environment, "String", run, TYPE_ID_STRING, span, scope.file, ^no_args))
+        }
+        return sema_rule_expr_built(^type_delta, program, environment, "Template", "", TYPE_ID_STRING, span, scope.file, ^args)
+    }
+    if kind == .ListLit {
+        loop element in ast_over_expr_list_lit(tables, own, expression).elements {
+            args.push(sema_rule_expr_node(^type_delta, tables, element, type_none(), ^scope, program, environment, check).value)
+        }
+        return sema_rule_expr_built(^type_delta, program, environment, "List", "", known, span, scope.file, ^args)
+    }
+    sema_rule_expr_built(^type_delta, program, environment, "Other", "", known, span, scope.file, ^args)
+}
+
+sema_rule_expr_built: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, kind: String, text: String, ty: TypeID, span: Span, file: String, args: ^[TComptimeValue]) -> SemaRuleExprNode {
+    SemaRuleExprNode{value: sema_rule_expr_value(^type_delta, program, environment, kind, text, ty, span, file, ^args), ty: ty}
+}
+
+// A lambda body of more than one expression, as a `.Block` of `result`
+// whose args are its statements in order: an expression statement as its
+// expression (the last with the type `result`), a binding `name: value` as
+// a `.Let` whose text is the name and whose one operand is the value, and
+// any other statement as an `.Other` at the lambda's `span`.
+sema_rule_expr_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, statements: [StmtNode], result: TypeID, span: Span, scope: ^SemaRuleExprScope, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue {
+    own: check.tables_own
+    names: program.registration_graph.interner.names
+    ^parts: [TComptimeValue]{}
+    loop (index, statement) in statements {
+        last: index + 1 == statements.len()
+        statement_kind: ast_over_stmt_kind(tables, own, statement)
+        if statement_kind == .Expr {
+            parts.push(sema_rule_expr_node(^type_delta, tables, ast_over_stmt_expr(tables, own, statement).expr, if last { result } else { type_none() }, ^scope, program, environment, check).value)
+            skip
+        }
+        if statement_kind == .Val {
+            binding: ast_over_stmt_val(tables, own, statement).binding
+            value: sema_rule_expr_node(^type_delta, tables, binding.init, type_none(), ^scope, program, environment, check)
+            init_span: ast_over_expr_source_span(tables, own, binding.init)
+            ^operand: [TComptimeValue]{value.value}
+            parts.push(sema_rule_expr_value(^type_delta, program, environment, "Let", ast_over_name_text(names, own, binding.name), value.ty, Span{start: binding.name_span.start, end: init_span.end}, scope.file, ^operand))
+            scope.names.push(ast_over_name_text(names, own, binding.name))
+            scope.types.push(value.ty)
+            scope.lets.push(true)
+            skip
+        }
+        ^no_args: [TComptimeValue]{}
+        parts.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "", type_none(), span, scope.file, ^no_args))
+    }
+    sema_rule_expr_value(^type_delta, program, environment, "Block", "", result, span, scope.file, ^parts)
+}
+
+// One ExprInfo value: its kind, text, type (`_` when `ty` is none), span in
+// `file` and operands.
+sema_rule_expr_value: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, kind: String, text: String, ty: TypeID, span: Span, file: String, args: ^[TComptimeValue]) -> TComptimeValue {
+    graph: program.registration_graph
+    shown: if type_is_none(ty) { types_make(graph.interner, ^type_delta, TypeView.Named{name: "_"}) } else { ty }
+    TComptimeValue.Struct{type_name: "ExprInfo", fields: [TComptimeField]{
+        TComptimeField{name: "kind", value: TComptimeValue.Enum{type_name: "ExprInfoKind", variant: "{kind}", args: [TComptimeEnumArg]{}}},
+        TComptimeField{name: "text", value: TComptimeValue.String{value: "{text}"}},
+        TComptimeField{name: "type", value: sema_comptime_reflection_type_id(graph, ^type_delta, environment.module_row, shown)},
+        TComptimeField{name: "span", value: sema_compiler_index_span(span, file)},
+        TComptimeField{name: "args", value: TComptimeValue.List{values: replace(^args, [TComptimeValue]{})}},
+    }}
+}
+
+// The text of a String literal with no hole; None for one with a hole.
+sema_rule_literal_text: fn(names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    ^text: ""
+    loop part in ast_over_expr_str(tables, own, expression).parts {
+        if part == {
+            .Lit(piece) -> { text = "{text}{ast_over_name_text(names, own, piece)}" }
+            .Byte(value) -> { text = "{text}{sema_expr_byte_text(value)}" }
+            .Interp(_, _) -> return None
+        }
+    }
+    Val(text)
+}
+
+// The type of the field `member` of a struct of type `base`; none when
+// `base` is not a struct the module sees or has no such field.
+sema_rule_expr_field_type: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: TypeID, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+    if type_is_none(base) { return type_none() }
+    if types_view(program.registration_graph.interner, type_delta, base) == .Named(name) {
+        definition: sema_comparability_definition(^type_delta, tables, check.tables_own, environment, program, environment.module_identity, name) ?? return type_none()
+        if definition.kind == .Struct(fields, _) {
+            loop field in fields {
+                if field.name == member { return field.ty }
+            }
+        }
+    }
+    type_none()
+}
+
+// The call a marker's `lower` answered for a heard call written at
+// `span` with `args`: the function `lowering` names, which the marker's
+// own module declares, called with its arguments in order, checked in the
+// heard call's place against `expected`. A `.Text`, `.Int` or `.Bool`
+// argument is that literal; a `.Written(expr)` argument is the node of the
+// heard call that `expr` was heard from (sema_rule_lowered_find). A name
+// the module does not declare as a function is E0916.
+sema_rule_lowered_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rule: SemaCallRule, lowering: TComptimeValue, args: [CallArg], span: Span, expected: TypeID) -> SemaCallChecked? {
+    ^function: ""
+    if lowering == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "function" {
+                if field.value == .String(text) { function = "{text}" }
+            }
+        }
+    }
+    graph: program.registration_graph
+    module_index: sema_registration_module_index(graph, rule.module_identity) ?? return None
+    export: sema_registration_resolve_export(^type_delta, graph, module_index, function, rule.module_identity, graph.modules[module_index].package_identity) ?? {
+        check.diagnostics.push(sema_rule_lowered_unknown(rule.marker, function, graph.modules[module_index].module_name, span))
+        return None
+    }
+    row: sema_call_export_function_row(environment, program, export) ?? {
+        check.diagnostics.push(sema_rule_lowered_unknown(rule.marker, function, graph.modules[module_index].module_name, span))
+        return None
+    }
+    target: sema_call_export_function_target(^type_delta, environment, program, export, row, [TypeID]{}, span, ^check.diagnostics) ?? return None
+    ^call_args: [CallArg]{}
+    // The lowering's `args`, read where it holds them.
+    if lowering == .Struct(_, fields) {
+        loop field in fields {
+            if field.name != "args" { skip }
+            if field.value == .List(lowered) {
+                loop value in lowered {
+                    node: sema_rule_lowered_arg(tables, ^check, program, value, args, span) ?? {
+                        check.diagnostics.push(sema_error("E0916", span, "`{rule.marker}.lower` passes `{function}` an argument the call doesn't write", "a `.Written(expr)` argument stands for a part of the heard call, so its `expr` is one the rule heard there", "pass `.Written(expr)` with an `expr` read from this call's `CompilerArg.expr`, or a `.Text`, `.Int` or `.Bool` value"))
+                        return None
+                    }
+                    call_args.push(CallArg{convention: AccessConvention.Read, expr: node, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
+                }
+            }
+        }
+    }
+    ^probe_args: call_args
+    binding: sema_call_bind_direct(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, function, target.signature, ^probe_args, span, ^check.diagnostics) ?? return None
+    defaults: sema_call_registration_defaults(graph, binding, ^check.tables_own) ?? return None
+    call: Call{name: sema_intern_name(program, ^check.context, function), name_span: span, type_args: [Type]{}, args: call_args}
+    ^bound: [TypeID]{}
+    sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound)
+}
+
+sema_rule_lowered_unknown: fn(marker: String, function: String, module_name: String, span: Span) -> Diagnostic {
+    sema_error("E0916", span, "`{marker}.lower` names `{function}`, which `{module_name}` doesn't declare as a function", "a lowering replaces the call with a call of a function the marker's own module declares, so the replacement is checked like any call there", "declare `{function}` as a function in `{module_name}`, or name one it declares")
+}
+
+// The node one CompilerLoweredArg stands for at a heard call written at
+// `span` with `args`; None for a `.Written(expr)` whose span is no node of
+// the call.
+sema_rule_lowered_arg: fn(tables: ASTTables, check: ^SemaBodyCheck, program: SemaProgramTables, value: TComptimeValue, args: [CallArg], span: Span) -> ExprNode? {
+    if value == .Enum(_, variant, payload) {
+        if payload.len() != 1 { return None }
+        if variant == "Text" {
+            if payload[0].value == .String(text) {
+                return Val(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: sema_intern_name(program, ^check.context, text)}}, span, AST_NODE_GENERATED))
+            }
+        }
+        if variant == "Int" {
+            if payload[0].value == .Int(number) {
+                return Val(ast_add_expr_int(^check.tables_own, number, span, None, name_empty(), AST_NODE_GENERATED))
+            }
+        }
+        if variant == "Bool" {
+            if payload[0].value == .Bool(flag) {
+                return Val(ast_add_expr_bool(^check.tables_own, flag, span, AST_NODE_GENERATED))
+            }
+        }
+        if variant == "Written" {
+            ^start: -1
+            ^end: -1
+            if payload[0].value == .Struct(_, fields) {
+                loop field in fields {
+                    if field.name == "span" {
+                        if field.value == .Struct(_, bounds) {
+                            loop bound in bounds {
+                                if bound.name == "start" {
+                                    if bound.value == .Int(at) { start = at }
+                                }
+                                if bound.name == "end" {
+                                    if bound.value == .Int(at) { end = at }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            loop argument in args {
+                if sema_rule_lowered_find(tables, check.tables_own, argument.expr, start, end) == .Val(found) { return Val(found) }
+            }
+        }
+    }
+    None
+}
+
+// The node of `expression` written from `start` to `end`: the expression
+// itself or one of its operands, at any depth.
+sema_rule_lowered_find: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, start: Int, end: Int) -> ExprNode? {
+    span: ast_over_expr_source_span(tables, own, expression)
+    if span.start == start && span.end == end { return Val(expression) }
+    if start < span.start || end > span.end { return None }
+    ^inner: [ExprNode]{}
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Paren { inner.push(ast_over_expr_paren(tables, own, expression).value) }
+    if kind == .Lambda {
+        lambda: ast_over_expr_lambda(tables, own, expression).lambda
+        if lambda.body == .Expr(value) { inner.push(value) }
+        if lambda.body == .Block(statements) {
+            loop statement in statements {
+                statement_kind: ast_over_stmt_kind(tables, own, statement)
+                if statement_kind == .Expr { inner.push(ast_over_stmt_expr(tables, own, statement).expr) }
+                if statement_kind == .Val { inner.push(ast_over_stmt_val(tables, own, statement).binding.init) }
+            }
+        }
+    }
+    if kind == .Try { inner.push(ast_over_expr_try(tables, own, expression).value) }
+    if kind == .Str {
+        loop part in ast_over_expr_str(tables, own, expression).parts {
+            if part == .Interp(hole, _) { inner.push(hole) }
+        }
+    }
+    if kind == .Field { inner.push(ast_over_expr_field(tables, own, expression).base) }
+    if kind == .Binary {
+        binary: ast_over_expr_binary(tables, own, expression)
+        inner.push(binary.left)
+        inner.push(binary.right)
+    }
+    if kind == .Unary { inner.push(ast_over_expr_unary(tables, own, expression).operand) }
+    if kind == .Call {
+        loop argument in ast_over_expr_call(tables, own, expression).call.args { inner.push(argument.expr) }
+    }
+    if kind == .MethodCall {
+        method: ast_over_expr_method_call(tables, own, expression)
+        inner.push(method.receiver)
+        loop argument in method.args { inner.push(argument.expr) }
+    }
+    if kind == .ListLit {
+        loop element in ast_over_expr_list_lit(tables, own, expression).elements { inner.push(element) }
+    }
+    loop node in inner {
+        if sema_rule_lowered_find(tables, own, node, start, end) == .Val(found) { return Val(found) }
+    }
+    None
+}

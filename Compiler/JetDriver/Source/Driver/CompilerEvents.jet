@@ -25,7 +25,6 @@ use {
         DIAGNOSTIC_ERROR,
         DIAGNOSTIC_LINT,
         ModuleID,
-        SymbolTable,
         TComptimeValue,
         compiler_event_payload,
         compiler_event_payload_name,
@@ -41,7 +40,7 @@ use {
         symbol_key_leaf,
         symbol_table_key,
     ]
-    jet_sema.[JET_CANONICAL_EFFECT_PACKAGE_IDENTITY, SemaGraphResult]
+    jet_sema.[JET_CANONICAL_EFFECT_PACKAGE_IDENTITY, SemaGraphResult, SemaRegistrationGraph]
 }
 
 // One row to order by: its path and its position in the list it indexes.
@@ -118,8 +117,9 @@ jet_driver_load_events: fn(load: JetDriverLoadResult) -> [CompilerEventRecord] {
 // The declared, checked and settled moments of a checked program: each
 // function written in a module the compiler does not supply (not one sema
 // injected), by module path and declaration order, with the names of the
-// declarations it calls in first-call order.
-jet_driver_checked_events: fn(graph: SemaGraphResult, symbols: SymbolTable) -> [CompilerEventRecord] {
+// declarations it calls in first-call order. The settled round lists the
+// FunctionInfo of each (jet_driver_settled_functions).
+jet_driver_checked_events: fn(graph: SemaGraphResult, registration: SemaRegistrationGraph) -> [CompilerEventRecord] {
     ^order: [JetDriverEventOrder]{}
     loop (index, graph_module) in graph.modules {
         if jet_driver_event_module_is_supplied(graph_module.module_identity, graph_module.package_identity) {
@@ -145,7 +145,7 @@ jet_driver_checked_events: fn(graph: SemaGraphResult, symbols: SymbolTable) -> [
         loop fact in graph_module.call_facts {
             callee: fact.callee ?? skip
             if symbol_is_none(callee) || symbol_is_local(callee) { skip }
-            called: symbol_key_leaf(symbol_table_key(symbols, callee))
+            called: symbol_key_leaf(symbol_table_key(registration.symbols, callee))
             caller: name_find(keys, fact.caller_key) ?? skip
             at: places[name_index(caller)]
             if at < 0 { skip }
@@ -157,7 +157,7 @@ jet_driver_checked_events: fn(graph: SemaGraphResult, symbols: SymbolTable) -> [
     }
     program: compiler_event_payload(compiler_event_payload_name(COMPILER_EVENT_CHECKED), [TComptimeValue]{jet_driver_declaration_list(declared)})
     events.push(compiler_event_record(COMPILER_EVENT_CHECKED, [TComptimeValue]{jet_driver_declaration_list(declared)}))
-    events.push(compiler_event_record(COMPILER_EVENT_SETTLED, [TComptimeValue]{TComptimeValue.Int{value: 1}, program.move(), jet_driver_declaration_list(declared)}))
+    events.push(compiler_event_record(COMPILER_EVENT_SETTLED, [TComptimeValue]{TComptimeValue.Int{value: 1}, program.move(), jet_driver_declaration_list(declared), jet_driver_settled_functions(registration, graph)}))
     events
 }
 
@@ -177,13 +177,13 @@ jet_driver_finished_event: fn(result: JetDriverCompileResult) -> CompilerEventRe
 // moments, then its checked declarations', each as its
 // `core.compiler.Event`, in the fixed order above. The build runs before the
 // program is emitted, so the list ends at the settled round.
-jet_driver_stages: fn(load: JetDriverLoadResult, graph: SemaGraphResult, symbols: SymbolTable) -> [TComptimeValue] {
+jet_driver_stages: fn(load: JetDriverLoadResult, graph: SemaGraphResult, registration: SemaRegistrationGraph) -> [TComptimeValue] {
     ^stages: [TComptimeValue]{}
     loaded: jet_driver_load_events(load)
     loop record in loaded.move() {
         stages.push(compiler_event_stage(record.name, record.data.move()))
     }
-    checked: jet_driver_checked_events(graph, symbols)
+    checked: jet_driver_checked_events(graph, registration)
     loop record in checked.move() {
         stages.push(compiler_event_stage(record.name, record.data.move()))
     }

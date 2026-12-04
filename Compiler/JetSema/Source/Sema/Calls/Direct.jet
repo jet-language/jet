@@ -2379,9 +2379,11 @@ sema_call_written_arg_for_slot: fn(slots: [Int], slot: Int) -> Int? {
 }
 
 // A direct call is recorded when its callee carries `#Recorded`
-// (Calls/Recorded.jet), and hears the `check` rules of its callee's markers
-// before its arguments bind (Calls/CheckRules.jet), or, with a lambda
-// argument, once they have bound.
+// (Calls/Recorded.jet), and hears the `check` and `lower` rules of its
+// callee's markers before its arguments bind (Calls/CheckRules.jet), or,
+// with a lambda argument, once they have bound. A call whose rules all
+// landed and whose `lower` answered a CompilerLowering is checked as the
+// call that lowering names (sema_rule_lowered_call).
 sema_call_check_direct_target_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, target: SemaCallDirectTarget, call: Call, defaults: [SemaCallDefaultValue], expected: TypeID) -> SemaCallChecked? {
     if sema_recorded_here(program, environment, check, target.symbol.id) {
         sema_recorded_note(^type_delta, tables, program, environment, ^check, target.symbol.id, sema_name_text(program, check.context, call.name), call.name_span, call.args, target.type_args, None)
@@ -2402,11 +2404,19 @@ sema_call_check_direct_target_owned: fn(type_delta: ^[InternerDelta], tables: AS
         checked: sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound, binds_for_rules: true)
         sema_body_check_swap_diagnostics(^check, ^held)
         hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(target.symbol.id), sema_name_text(program, check.context, call.name), call.name_span, call.args, bound, target.type_args, None, type_none(), None, call.name_span, None, "", check.scopes.current, program, environment, ^check)
+        if !hearing.rejected && !hearing.staged {
+            if hearing.lowering == .Val(lowering) {
+                return sema_rule_lowered_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, call.args, call.name_span, expected)
+            }
+        }
         return sema_call_rules_after_binding(hearing, from, held, checked, ^check)
     }
     hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(target.symbol.id), sema_name_text(program, check.context, call.name), call.name_span, call.args, bound, target.type_args, None, type_none(), None, call.name_span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return None }
     if !hearing.staged {
+        if hearing.lowering == .Val(lowering) {
+            return sema_rule_lowered_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, call.args, call.name_span, expected)
+        }
         return sema_call_direct_checked_from_target(^type_delta, tables, program, environment, ^check, target, call, defaults, expected, ^bound)
     }
     ^held: [Diagnostic]{}
