@@ -537,11 +537,11 @@ ir_dyn_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, dyn_row
 }
 
 // `tree.decode<T>()`: T's own Decode implementation, called with the tree
-// (F32 and Dyn have theirs in core.encoding); a container target's Core
-// decode helper, the function that fills its jet_builtins role
-// (ir_codec_decode_helper, ir_dyn_fixed_decode); else the runtime's
-// canonical scalar adapter jet_rt_codec_decode_<scalar>, which borrows the
-// tree.
+// (F32 and Dyn have theirs in core.encoding); a container or range target's
+// Core decode helper, the function that fills its jet_builtins role
+// (ir_codec_decode_helper, ir_dyn_fixed_decode, ir_dyn_range_decode); else
+// the runtime's canonical scalar adapter jet_rt_codec_decode_<scalar>, which
+// borrows the tree.
 // `tree.decode_stored<T>()` (`stored`) calls T's derived `decode_stored`
 // when T has one, a struct with a `#Secret` field; any other target decodes
 // as `decode<T>()` does.
@@ -561,6 +561,9 @@ ir_dyn_decode: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
     if ir_type_view(m, p, ir_untag(m, p, concrete)) == .FixedList(element, measure) {
         return ir_dyn_fixed_decode(^m, p, ^b, ty, receiver, concrete, element, measure, span)
     }
+    if ir_type_view(m, p, ir_untag(m, p, concrete)) == .InlineRange(_, lo, hi) {
+        return ir_dyn_range_decode(^m, p, ^b, ty, receiver, concrete, lo, hi, span)
+    }
     if ir_type_view(m, p, ir_untag(m, p, concrete)) == .Union(members) {
         return ir_dyn_union_decode(^m, p, ^b, ty, receiver, concrete, members, span)
     }
@@ -573,6 +576,19 @@ ir_dyn_decode: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
         }
     }
     ir_route(^m, p, ^b, "jet_rt_codec_decode_{scalar}", [Int]{tree}, [Bool]{true}, ty, span)
+}
+
+// `tree.decode<Int(lo..hi)>()`: the Core decode helper of role DecodeRange
+// decodes the Int and refuses one outside `lo..hi` as a decode error, so a
+// decoded range value is always in its range. The range lays out as its Int.
+ir_dyn_range_decode: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, ranged: TypeID, lo: Int, hi: Int, span: Span) -> Int {
+    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    key: ir_codec_decode_key(p, "DecodeRange") ?? return ir_fail_slot(^b, span, "Dyn.decode into {ir_type_name(m, p, ranged)}: the Core decode helper of role DecodeRange is outside the checked program")
+    low: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.IntLit{value: lo, width: None}, span)
+    high: ir_node(^m, p, ^b, TYPE_ID_INT, NodeKind.IntLit{value: hi, width: None}, span)
+    decoded: ir_call(^m, p, ^b, key, [TypeID]{}, -1, [IRWriteBack]{}, [BodyCallArg]{ir_codec_arg(receiver), ir_codec_arg(low), ir_codec_arg(high)}, span)
+    if ir_failed(b) || decoded < 0 { return -1 }
+    ir_adapt(^m, p, ^b, decoded, result_row, span)
 }
 
 // `tree.decode<[T#N]>()`: the Core decode helper of role DecodeFixedList
@@ -750,13 +766,13 @@ ir_codec_scalar: fn(m: IRModule, p: IRProgram, target: TypeID) -> String? {
 }
 
 // `value.encode()` into a Dyn: a Dyn is itself, a type with its own Encode
-// implementation calls it, an Int, fixed-width integer, Float, F32, Bool, Char
-// or String value is boxed as its Dyn variant (a Char is the Text of its one
-// character), and a String-keyed Map or a List or fixed List encodes as an
-// Object or Array of its encoded values. The builtin and typed codec routes
-// have no lowering here. `value.encode_stored()` (`stored`) calls the
-// derived `encode_stored` of a struct with a `#Secret` field; any other value
-// encodes as `value.encode()` does.
+// implementation calls it, an Int, range Int, fixed-width integer, Float,
+// F32, Bool, Char or String value is boxed as its Dyn variant (a Char is the
+// Text of its one character), and a String-keyed Map or a List or fixed List
+// encodes as an Object or Array of its encoded values. The builtin and typed
+// codec routes have no lowering here. `value.encode_stored()` (`stored`)
+// calls the derived `encode_stored` of a struct with a `#Secret` field; any
+// other value encodes as `value.encode()` does.
 ir_serde_encode: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, stored: Bool, span: Span) -> Int {
     concrete: ir_ty(^m, p, b, receiver)
     if ir_dyn_def(m, p, concrete) != None { return ir_expr(^m, p, ^b, receiver) }
@@ -796,11 +812,12 @@ ir_serde_encode: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
         }
     }
     variant: if ir_type_view(m, p, ir_untag(m, p, concrete)) == {
-        .Int | .IntN(_, _) -> "Int"
+        // A range value is its Int.
+        .Int | .IntN(_, _) | .InlineRange(_, _, _) -> "Int"
         .Float | .Float32 -> "Float"
         .Bool -> "Bool"
         .String | .Char -> "Text"
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
     if variant == "" || ir_dyn_def(m, p, ty) == None {
         return ir_fail_slot(^b, span, "handle method SerdeEncode of {ir_type_name(m, p, concrete)}")
@@ -1035,7 +1052,8 @@ ir_codec_method_args: fn(m: ^IRModule, p: IRProgram, function: FnBody, concrete:
 // else the sibling read (ir_decoding_reads) of a list (not bytes), option,
 // String-keyed map, Int, Bool, Float or String, each with its arguments and
 // then Source. None for another call, and for any other target, which takes
-// the reference body: the value's captured tree, decoded.
+// the reference body: the value's captured tree, decoded (a range Int's
+// decode refuses a value outside its range, ir_dyn_range_decode).
 ir_decoding_read: fn(m: ^IRModule, p: IRProgram, function: FnBody, type_args: [TypeID]) -> {key: String, args: [TypeID]}? {
     if function.role != CORE_ROLE_TYPED_DECODE_READ || type_args.len() != 2 || !function.key.ends_with(function.name) {
         return None

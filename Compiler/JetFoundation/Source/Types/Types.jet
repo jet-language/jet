@@ -1494,6 +1494,52 @@ type_carrier_identity_grouped: fn(ty: Type) -> String {
     }
 }
 
+// A generic function instance's identity for type argument `ty`: its
+// carrier identity, then its written form when a range type lies inside it.
+// A range type lays out as its Int, but a body can read its range (a decode
+// refuses a value outside it), so each range has an instance of its own.
+type_instance_identity: fn(ty: Type) -> String {
+    carrier: type_carrier_identity(ty)
+    if !type_holds_inline_range(ty) { return carrier }
+    "{carrier} as {type_name(ty)}"
+}
+
+// Whether a range type `Int(lo..hi)` lies anywhere inside `ty`.
+type_holds_inline_range: fn(ty: Type) -> Bool {
+    if ty == {
+        .InlineRange(_, _, _) -> true
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> type_holds_inline_range(inner)
+        .Map(key, _, value) -> type_holds_inline_range(key) || type_holds_inline_range(value)
+        .Result(ok, err) -> type_holds_inline_range(ok) || type_holds_inline_range(err)
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if type_holds_inline_range(param) { return true }
+            }
+            if ret == .Val(value) { return type_holds_inline_range(value) }
+            false
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if type_holds_inline_range(arg) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if type_holds_inline_range(member) { return true }
+            }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if type_holds_inline_range(field.ty) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
 // The name a nominal type is written with: a named or applied type's head,
 // `Never` for Never, "" for any other type.
 type_written_head: fn(ty: Type) -> String {

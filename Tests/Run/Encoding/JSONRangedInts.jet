@@ -1,0 +1,62 @@
+// A range Int `Int(lo..hi)` codes as its Int on every tier: it encodes as
+// that Int, and its decode refuses a value outside the range as a decode
+// error at its path, never a silent out-of-range value. A plain Int beside it
+// decodes with no range, and two ranges each keep their own.
+use core.encoding.[Dyn, json]
+
+Booking: struct {
+    seats: Int(1..8),
+}
+
+Party: struct {
+    sizes: [Int(1..8)],
+    counts: [Int],
+    floor: Int(0..3)?,
+    spare: Int?,
+}
+
+seats: fn(label: String, raw: String) {
+    if json.decode<Booking>(raw) == {
+        .Ok(value) -> { print("{label}: seats {value.seats}") }
+        .Err(errors) -> print("{label}: rejected {errors}")
+    }
+}
+
+party: fn(label: String, raw: String) {
+    if json.decode<Party>(raw) == {
+        .Ok(value) -> {
+            ^sizes: [String]{}
+            loop size in value.sizes { sizes.push("{size}") }
+            ^counts: [String]{}
+            loop count in value.counts { counts.push("{count}") }
+            floor: if value.floor == .Val(level) { "{level}" } else { "none" }
+            spare: if value.spare == .Val(extra) { "{extra}" } else { "none" }
+            print("{label}: sizes {sizes.join(" ")}, counts {counts.join(" ")}, floor {floor}, spare {spare}")
+        }
+        .Err(errors) -> print("{label}: rejected {errors}")
+    }
+}
+
+alone: fn(label: String, tree: Dyn) {
+    if tree.decode<Int(1..8)>() == {
+        .Ok(value) -> { print("alone {label}: {value}") }
+        .Err(errors) -> print("alone {label}: rejected {errors}")
+    }
+}
+
+run: fn() {
+    seats("low end", "{{\"seats\":1}}")
+    seats("high end", "{{\"seats\":8}}")
+    seats("above", "{{\"seats\":9}}")
+    seats("below", "{{\"seats\":0}}")
+    seats("text", "{{\"seats\":\"3\"}}")
+    party("in range", "{{\"sizes\":[1,8],\"counts\":[9,-40],\"floor\":0,\"spare\":99}}")
+    party("item above", "{{\"sizes\":[3,9],\"counts\":[],\"floor\":null,\"spare\":null}}")
+    party("floor above", "{{\"sizes\":[],\"counts\":[],\"floor\":4,\"spare\":null}}")
+    alone("in range", Dyn.Int(3))
+    alone("above", Dyn.Int(9))
+    booked: Booking{seats: 5}
+    encoded: json.stringify(booked)
+    print("encoded: {encoded}")
+    seats("round trip", encoded)
+}
