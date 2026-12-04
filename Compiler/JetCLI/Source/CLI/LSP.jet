@@ -16,7 +16,7 @@ use {
     cli_process: core.process
     cli_sys: core.sys
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, jet_driver_compile_keep_going, jet_driver_present_diagnostics]
-    jet_foundation.[CORE_BARE_MARKERS, CORE_DECLARATIONS_BUILT_DIGESTS, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
+    jet_foundation.[CORE_BARE_MARKERS, CORE_BARE_SOURCE_MODULES, CORE_DECLARATIONS_BUILT_DIGESTS, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
     jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, LSPServeHook, lsp_serve, lsp_serve_with_hook, lsp_write_log]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jet_semindex.[SemDeclared, SemSymbol, semindex_build_symbols, semindex_declared, semindex_imports]
@@ -172,18 +172,21 @@ jet_cli_lsp_mismatch_diagnostic: fn(server: String, workspace: String, differenc
     )
 }
 
-// The functions of the Core modules the checked modules import by name, from
-// the Core sources a compile of `entry` reads: the module's own source,
+// The functions and struct methods of the Core modules the checked modules
+// import by name or name bare (`FieldChecks`, CORE_BARE_SOURCE_MODULES),
+// from the Core sources a compile of `entry` reads: the module's own source,
 // without its private parts. Core read from a toolchain tree also gives each
 // such source's file, where a definition of one of its functions goes.
 jet_cli_lsp_declared: fn(entry: String, modules: [JetDriverDocModule], declared: ^[SemDeclared], files: ^[LSPDeclaredFile]) {
-    if !semindex_imports(modules, "core.") {
+    bare: jet_cli_lsp_bare_modules(modules)
+    if bare.is_empty() && !semindex_imports(modules, "core.") {
         return
     }
     toolchain: jet_cli_named_toolchain(entry)
     if jet_cli_core_sources(entry) == .Loaded(rows) {
         loop row in rows {
-            if row.owner != "" || row.runtime || !semindex_imports(modules, row.module_name) { skip }
+            if row.owner != "" || row.runtime { skip }
+            if !bare.contains(row.module_name) && !semindex_imports(modules, row.module_name) { skip }
             source: row.source()
             declared.extend(semindex_declared(row.module_name, source))
             if toolchain == .Val(root) {
@@ -191,6 +194,43 @@ jet_cli_lsp_declared: fn(entry: String, modules: [JetDriverDocModule], declared:
             }
         }
     }
+}
+
+// The Core modules whose type a checked module names bare (an upper-case
+// CORE_BARE_SOURCE_MODULES name written as a whole word), which the check
+// loads by that name alone.
+jet_cli_lsp_bare_modules: fn(modules: [JetDriverDocModule]) -> [String] {
+    ^found: [String]{}
+    loop bare in CORE_BARE_SOURCE_MODULES {
+        if found.contains(bare.module_name) { skip }
+        head: bare.name.bytes()
+        if head.is_empty() || head[0] < U8{65} || head[0] > U8{90} { skip }
+        loop doc_module in modules {
+            if jet_cli_lsp_names_word(doc_module.source, bare.name) {
+                found.push(bare.module_name.copy())
+                break
+            }
+        }
+    }
+    found
+}
+
+// Whether `source` writes `word` with no identifier byte on either side.
+jet_cli_lsp_names_word: fn(source: String, word: String) -> Bool {
+    if !source.contains(word) { return false }
+    pieces: source.split(word).to_list()
+    loop index in 0..<pieces.len() - 1 {
+        before: pieces[index].bytes()
+        after: pieces[index + 1].bytes()
+        open: before.is_empty() || !jet_cli_lsp_ident_byte(before[before.len() - 1])
+        close: after.is_empty() || !jet_cli_lsp_ident_byte(after[0])
+        if open && close { return true }
+    }
+    false
+}
+
+jet_cli_lsp_ident_byte: fn(byte: U8) -> Bool {
+    (byte >= U8{48} && byte <= U8{57}) || (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
 }
 
 // The toolchain's Prelude/Markers.jet, where `entry` names a toolchain

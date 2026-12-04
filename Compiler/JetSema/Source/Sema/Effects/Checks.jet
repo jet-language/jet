@@ -517,6 +517,20 @@ SemaEffectParamDispatch: struct {
     trait_owner_id: Int{-1},
     trait_key: String{""},
     method_name: String{""},
+    // The nodes whose `-[!E]>` rows the call answers to: the function making
+    // it, and each generic function that forwards it to its own caller
+    // (sema_effect_resolve_type_params), when its row prohibits an effect.
+    deniers: [Int]{[Int]{}},
+}
+
+// An instantiation that picks implementation `target` for a trait call
+// generic function `denier` makes, or forwards, under its `-[!E]>` row:
+// `label` is the instantiation as written and `span` where it is written.
+SemaEffectDeniedInstance: struct {
+    denier: Int,
+    label: String,
+    target: Int,
+    span: Span,
 }
 
 // A call into a generic function or a generic type's method, with the type
@@ -720,6 +734,10 @@ SemaEffectNodeRare: struct {
     // `find`, `net.fetch`), by name and call span: the compiler answers them
     // while compiling only (sema_effect_runtime_input_paths).
     comptime_inputs: [TEffectSpan]{[TEffectSpan]{}},
+    // The first foreign function outside Core this body calls, by name and
+    // call span: compile-time code never reaches it, as the evaluator loads
+    // no foreign library (sema_effect_comptime_foreign_paths).
+    bound_foreign: TEffectSpan?{None},
     // The task context fields this body reads (`context.<field>`) and the
     // context keys it reads (`context.get(key)`) (sema_effect_context_reach).
     context_reads: [String]{[String]{}},
@@ -742,6 +760,9 @@ SemaEffectNodeRare: struct {
     param_dispatches: [SemaEffectParamDispatch]{[SemaEffectParamDispatch]{}},
     // What calls that bind type parameters reach through them.
     instance_reaches: [SemaEffectInstanceReach]{[SemaEffectInstanceReach]{}},
+    // The implementations those calls pick under a generic callee's
+    // `-[!E]>` row (SemaEffectDeniedInstance).
+    denied_instances: [SemaEffectDeniedInstance]{[SemaEffectDeniedInstance]{}},
     // The library effects its declared row names, each with the kernel
     // effects it lists (E0756), and those its row denies (E0749).
     library_rows: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
@@ -3139,6 +3160,68 @@ sema_effect_runtime_input_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], i
     sema_error("E0956", input.span, "`{maker}` calls `{input.name}`, and the running program reaches `{maker}` from `{chain[0]}`", "the call path {chain.join(" → ")} runs in the program, and the compiler answers `{input.name}` only while it compiles", "call `{maker}` only from compile-time code, such as a prepared constant (`NAME: #run {maker}()`), and read that value at run time")
 }
 
+// The paths compile-time code takes to a function that calls a foreign
+// binding outside Core (SemaEffectNodeRare.bound_foreign): from each
+// function the build runs while compiling (`prep_functions`, and the
+// callees of call sites checked as compile-time code) along call and value
+// edges, entry first. The compile-time evaluator loads no foreign library,
+// so each is refused (E0956).
+sema_effect_comptime_foreign_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prep_functions: NameTable, symbols: SymbolTable) -> [[Int]] {
+    ^roots: prep_functions.copy()
+    loop module_row in inputs {
+        loop fact in modules[module_row.module_index].call_facts {
+            if !fact.compile_time { skip }
+            callee: fact.callee ?? skip
+            key: sema_effect_run_key(symbols, callee) ?? skip
+            ^_: name_intern(^roots, key)
+        }
+    }
+    // -2: not reached; -1: a root; else the caller it was reached from.
+    ^parent: ([loop _ in nodes { -2 }])
+    ^queue: [Int]{}
+    loop (index, node) in nodes {
+        if name_find(roots, node.key) == None { skip }
+        parent[index] = -1
+        queue.push(index)
+    }
+    ^head: 0
+    loop head < queue.len() {
+        index: queue[head]
+        head += 1
+        calls: nodes[index].call_targets.len()
+        loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
+            target: if position < calls { nodes[index].call_targets[position] } else { sema_effect_node_value_target(nodes[index], position - calls) }
+            if target < 0 || parent[target] != -2 { skip }
+            parent[target] = index
+            queue.push(target)
+        }
+    }
+    ^paths: [[Int]]{}
+    loop index in queue {
+        rare: nodes[index].rare ?? skip
+        if rare.bound_foreign == None { skip }
+        ^path: [Int]{index}
+        ^step: parent[index]
+        loop step >= 0 {
+            path.push(step)
+            step = parent[step]
+        }
+        path.reverse()
+        paths.push(path)
+    }
+    paths
+}
+
+// A foreign call compile-time code reaches: `path` runs from the function
+// the build runs while compiling to the one that makes the call
+// (sema_effect_comptime_foreign_paths), and the report points at the call.
+sema_effect_comptime_foreign_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], foreign: TEffectSpan) -> Diagnostic {
+    maker: nodes[path[path.len() - 1]].chain_name
+    chain: [loop step in path { nodes[step].chain_name }]
+    runs: if path.len() == 1 { "`{maker}` runs" } else { "the call path {chain.join(" → ")} runs" }
+    sema_error("E0956", foreign.span, "`{maker}` calls the foreign function `{foreign.name}`, and compile-time code runs `{maker}`", "{runs} while compiling, and the compile-time evaluator loads no foreign library to call into", "call `{chain[0]}` from run-time code only, or compute the compile-time value without `{foreign.name}`")
+}
+
 // Code handed the root's `Compiler` value runs while the build runs and acts
 // through the value: a function that takes it (a hook, as `install: fn(meta:
 // Compiler)` is) and a `meta.events` handler, which takes the
@@ -4363,6 +4446,22 @@ sema_effect_record_mem_intrinsic: fn(program: SemaProgramTables, environment: Se
     true
 }
 
+// A call into a foreign binding outside Core, made by a body outside Core
+// and checked as run-time code: the first such call is the one a
+// compile-time reach names (sema_effect_comptime_foreign_paths). A call
+// written in compile-time code is refused where it is checked.
+priv sema_effect_record_bound_foreign: fn(nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, tree: BodyTree, node_index: Int, fact: SemaCallSiteFact) {
+    if fact.compile_time || module_is_core(nodes[node_index].module_identity) { return }
+    callee: fact.callee ?? return
+    key: symbol_key(facts.symbols, tree.symbols, callee)
+    path: key.split_once(":") ?? return
+    if sema_module_is_core_source(path.after) { return }
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) && rare.bound_foreign == None {
+        rare.bound_foreign = Val(TEffectSpan{name: sema_effect_comptime_callee_name(key), span: fact.span})
+    }
+}
+
 sema_effect_record_fact: fn(type_table: Interner, nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, tree: BodyTree, node_index: Int, expression: BodyNode, fact: SemaCallSiteFact, diagnostics: ^[Diagnostic]) {
     // A call through a `:` local bound to a lambda written in this body adds
     // nothing: that lambda's effects are already this function's where it is
@@ -4386,6 +4485,7 @@ sema_effect_record_fact: fn(type_table: Interner, nodes: ^[SemaEffectNode], fact
             nodes[node_index].maximal = true
             nodes[node_index].maximal_span = Val(fact.span)
         }
+        sema_effect_record_bound_foreign(^nodes, facts, tree, node_index, fact)
         return
     }
     callee_key: if fact.callee == .Val(callee) { symbol_key(facts.symbols, tree.symbols, callee) } else { "" }
@@ -5317,11 +5417,51 @@ sema_effect_param_binding: fn(callee: SemaEffectNode, site: SemaEffectInstantiat
     type_none()
 }
 
-sema_effect_has_param_dispatch: fn(rows: [SemaEffectParamDispatch], wanted: SemaEffectParamDispatch) -> Bool {
-    loop row in rows {
-        if row.param == wanted.param && row.method_row == wanted.method_row { return true }
+// Adds `wanted` to `rows`, or its deniers to the row already there for the
+// same parameter and method; whether `rows` grew.
+priv sema_effect_merge_param_dispatch: fn(rows: ^[SemaEffectParamDispatch], wanted: SemaEffectParamDispatch) -> Bool {
+    loop at in 0..<rows.len() {
+        if rows[at].param != wanted.param || rows[at].method_row != wanted.method_row { skip }
+        ^grew: false
+        loop denier in wanted.deniers {
+            if rows[at].deniers.contains(denier) { skip }
+            rows[at].deniers.push(denier)
+            grew = true
+        }
+        return grew
     }
-    false
+    rows.push(wanted.copy())
+    true
+}
+
+// `deniers`, with node `index` added when its row prohibits an effect.
+priv sema_effect_add_denier: fn(nodes: [SemaEffectNode], deniers: [Int], index: Int) -> [Int] {
+    ^out: deniers.copy()
+    if nodes[index].prohibited.len() > 0 && !out.contains(index) { out.push(index) }
+    out
+}
+
+// The deniers of both `first` and `second`, each once.
+priv sema_effect_join_deniers: fn(first: [Int], second: [Int]) -> [Int] {
+    ^out: first.copy()
+    loop denier in second {
+        if !out.contains(denier) { out.push(denier) }
+    }
+    out
+}
+
+// An instantiation in node `index` picked `target_key` for a trait call
+// that answers to the `-[!E]>` rows of `deniers`; each is checked against
+// the implementation's solved row (sema_effect_check_denied_instances).
+priv sema_effect_note_denied_instance: fn(nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, index: Int, deniers: [Int], label: String, target_key: String, span: Span) {
+    if deniers.len() == 0 { return }
+    target: sema_effect_node_index(calls.node_by_key, target_key) ?? return
+    sema_effect_node_rare_open(^nodes[index])
+    if nodes[index].rare.in_place() == .Val(rare) {
+        loop denier in deniers {
+            rare.denied_instances.push(SemaEffectDeniedInstance{denier: denier, label: "{label}", target: target, span: span})
+        }
+    }
 }
 
 // What a type or function parameter does belongs to the caller that binds
@@ -5334,7 +5474,15 @@ sema_effect_has_param_dispatch: fn(rows: [SemaEffectParamDispatch], wanted: Sema
 // or trait-object instantiations route to the trait's `#FX` ceiling or E0743,
 // never a whole-program union of all implementers.
 sema_effect_resolve_type_params: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex) {
-    ^open: [loop node in nodes { if node.rare == .Val(rare) { rare.param_dispatches.copy() } else { [SemaEffectParamDispatch]{} } }]
+    // A function whose row prohibits an effect is the denier of its own
+    // dispatches: its `-[!E]>` row holds for every implementation an
+    // instantiation picks for them, as for any callee it calls.
+    ^open: [loop index in 0..<nodes.len() {
+        rows: if nodes[index].rare == .Val(rare) { rare.param_dispatches.copy() } else { [SemaEffectParamDispatch]{} }
+        [loop row in rows {
+            SemaEffectParamDispatch{param: "{row.param}", method_row: row.method_row, trait_owner_id: row.trait_owner_id, trait_key: "{row.trait_key}", method_name: "{row.method_name}", deniers: sema_effect_add_denier(nodes, row.deniers, index)}
+        }]
+    }]
     ^changed: true
     loop changed {
         changed = false
@@ -5346,13 +5494,11 @@ sema_effect_resolve_type_params: fn(type_table: Interner, type_delta: [InternerD
                     bound: sema_effect_param_binding(nodes[callee], site, dispatch.param)
                     if type_is_none(bound) { skip }
                     if types_view(type_table, type_delta, bound) == .Named(name) && nodes[index].type_params.contains(name) {
-                        forwarded.push(SemaEffectParamDispatch{param: name, method_row: dispatch.method_row, trait_owner_id: dispatch.trait_owner_id, trait_key: "{dispatch.trait_key}", method_name: "{dispatch.method_name}"})
+                        forwarded.push(SemaEffectParamDispatch{param: name, method_row: dispatch.method_row, trait_owner_id: dispatch.trait_owner_id, trait_key: "{dispatch.trait_key}", method_name: "{dispatch.method_name}", deniers: sema_effect_add_denier(nodes, dispatch.deniers, index)})
                     }
                 }
                 loop row in forwarded {
-                    if sema_effect_has_param_dispatch(open[index], row) { skip }
-                    open[index].push(row)
-                    changed = true
+                    if sema_effect_merge_param_dispatch(^open[index], row) { changed = true }
                 }
             }
         }
@@ -5391,6 +5537,7 @@ sema_effect_resolve_type_params: fn(type_table: Interner, type_delta: [InternerD
                         if nodes[index].rare.in_place() == .Val(rare) {
                             rare.instance_reaches.push(SemaEffectInstanceReach{label: "{site.label}", target: "{impl_key}", span: site.span})
                         }
+                        sema_effect_note_denied_instance(^nodes, calls, index, dispatch.deniers, site.label, impl_key, site.span)
                         if used_default {
                             sema_effect_set_add(^bound_callees, impl_key)
                             if sema_effect_node_index(calls.node_by_key, impl_key) == .Val(def_node) {
@@ -5409,6 +5556,7 @@ sema_effect_resolve_type_params: fn(type_table: Interner, type_delta: [InternerD
                                         if nodes[index].rare.in_place() == .Val(rare) {
                                             rare.instance_reaches.push(SemaEffectInstanceReach{label: "{site.label}", target: "{sub_key}", span: site.span})
                                         }
+                                        sema_effect_note_denied_instance(^nodes, calls, index, sema_effect_join_deniers(dispatch.deniers, sub.deniers), site.label, sub_key, site.span)
                                     } else {
                                         sema_effect_add_unbounded_trait_dispatch(^nodes, calls, index, sub.trait_owner_id, "{sub.trait_key}", "{sub.method_name}", site.span)
                                     }
@@ -8925,12 +9073,14 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     ^any_module_reads: false
     ^any_storage_globals: false
     ^any_comptime_inputs: false
+    ^any_bound_foreign: false
     loop node in nodes {
         if node.rare == .Val(rare) {
             if rare.module_writes.len() > 0 { any_module_writes = true }
             if rare.module_reads.len() > 0 { any_module_reads = true }
             if !any_storage_globals && sema_effect_node_storage_touch(node) != None { any_storage_globals = true }
             if rare.comptime_inputs.len() > 0 { any_comptime_inputs = true }
+            if rare.bound_foreign != None { any_bound_foreign = true }
             if any_module_writes && any_module_reads && any_storage_globals && any_comptime_inputs { break }
         }
     }
@@ -9021,6 +9171,17 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
                 input_diagnostics: [loop input in made.comptime_inputs if sema_effect_input_is_of_kind(input, type_members) { sema_effect_runtime_input_diagnostic(nodes, path, input) }]
                 sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, input_diagnostics)
             }
+        }
+    }
+    // No function compile-time code reaches may call a foreign binding
+    // outside Core.
+    if any_bound_foreign {
+        loop path in sema_effect_comptime_foreign_paths(nodes, modules, inputs, prep_functions, calls.symbols) {
+            maker: path[path.len() - 1]
+            made: nodes[maker].rare ?? SEMA_EFFECT_NODE_NO_RARE
+            foreign: made.bound_foreign ?? skip
+            foreign_diagnostics: [Diagnostic]{sema_effect_comptime_foreign_diagnostic(nodes, path, foreign)}
+            sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, foreign_diagnostics)
         }
     }
     sema_effect_check_trait_bounds_parallel(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, threads, ^diagnostics)!
@@ -9250,6 +9411,62 @@ sema_effect_trace_step: fn(trace_sink: CompilerTraceSink?, ended: String, begun:
     if begun != "" { sink.begin(begun, "", -1, -1) }
 }
 
+// `e0749` through a generic call: an instantiation this body writes picks
+// the implementation a generic function's trait call runs, and the `-[!E]>`
+// row of that function (or of one forwarding the call) holds for that
+// implementation as for any callee. Reported at the instantiation, once per
+// prohibiting function, implementation and site.
+priv sema_effect_check_denied_instances: fn(nodes: [SemaEffectNode], solved: [[String]], node: SemaEffectNode, diagnostics: ^[Diagnostic]) {
+    rare: node.rare ?? return
+    ^reported: [String]{}
+    loop entry in rare.denied_instances {
+        reached: sema_effect_covered(solved[entry.target], nodes[entry.denier].prohibited)
+        if reached.len() == 0 { skip }
+        seen: "{entry.denier}:{entry.target}:{entry.span.start}"
+        if reported.contains(seen) { skip }
+        reported.push(seen)
+        diagnostics.push(sema_effect_denied_instance_diagnostic(nodes, node, entry, reached))
+    }
+}
+
+// The report names the instantiation, the prohibiting function and the
+// chain from it into the implementation: to the stop for a denied Panic, to
+// the gate for a denied Unsafe. The prohibition is labeled where it is
+// written when it is in the instantiating module.
+priv sema_effect_denied_instance_diagnostic: fn(nodes: [SemaEffectNode], node: SemaEffectNode, entry: SemaEffectDeniedInstance, reached: [String]) -> Diagnostic {
+    denier: nodes[entry.denier]
+    target: nodes[entry.target]
+    declared: sema_effect_show(denier.prohibited)
+    reaches_panic: loop effect_name in reached {
+        if sema_effect_root(effect_name) == "Panic" {
+            break true
+        }
+    } ?? false
+    if reaches_panic {
+        steps: sema_effect_panic_steps(nodes, entry.target)
+        site: sema_effect_panic_site_name(target, steps)
+        found: sema_error("E0749", entry.span, "`{entry.label}` can stop, but `{denier.name}` denies Panic with `-[!{declared}]>`", "`{site}` can stop; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation doesn't stop, or drop the `-[!{declared}]>` prohibition")
+        return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", sema_effect_panic_chain(denier.name, sema_effect_panic_chain(target.chain_name, steps)), [String]{}, None), denier, node)
+    }
+    if sema_effect_reaches_unsafe(reached) {
+        reach: sema_effect_unsafe_reach(nodes, entry.target)
+        opener: sema_effect_panic_site_name(target, reach.steps)
+        found: sema_error("E0749", entry.span, "`{entry.label}` reaches `#Unsafe` code, but `{denier.name}` denies Unsafe with `-[!{declared}]>`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation stays out of `#Unsafe` code, or drop the `-[!{declared}]>` prohibition")
+        return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", sema_effect_panic_chain(denier.name, sema_effect_panic_chain(target.chain_name, reach.steps)), [String]{}, None), denier, node)
+    }
+    reached_list: sema_effect_show(reached)
+    found: sema_error("E0749", entry.span, "`{entry.label}` reaches the `{reached_list}` effect, which `{denier.name}` prohibits with `-[!{declared}]>`", "the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation doesn't use `{reached_list}`, or drop the `-[!{declared}]>` prohibition")
+    sema_effect_label_denier(diagnostic_with_rights(found, "invocation", [String]{denier.name, target.chain_name}, [String]{}, None), denier, node)
+}
+
+// Labels the prohibition `denier` writes when it is in the module of `node`,
+// the function whose instantiation the report is at.
+priv sema_effect_label_denier: fn(diagnostic: ^^Diagnostic, denier: SemaEffectNode, node: SemaEffectNode) -> Diagnostic {
+    if denier.module_identity != node.module_identity { return diagnostic }
+    span: denier.prohibition_span ?? return diagnostic
+    diagnostic_with_label(diagnostic, span, "`{denier.name}` prohibits `{sema_effect_show(denier.prohibited)}` here")
+}
+
 SemaEffectNodeCheckPart: struct {
     diagnostics: [Diagnostic],
     pure_nodes: [Int],
@@ -9281,6 +9498,7 @@ sema_effect_check_nodes_range: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMo
         }
         notes: sema_effect_instance_notes(nodes, solved, nodes[node_index])
         ^_: sema_effect_check_node(nodes[node_index], solved[node_index], secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^function_diagnostics)
+        sema_effect_check_denied_instances(nodes, solved, nodes[node_index], ^function_diagnostics)
         sema_library_effect_check_denials(nodes[node_index], library_reach.reached[node_index], solved[node_index], ^function_diagnostics)
         sema_library_effect_check_kinds(nodes[node_index], library_reach, library_reach.reached[node_index], ^function_diagnostics)
         sema_library_effect_check_values(nodes[node_index], library_reach.reached[node_index], ^function_diagnostics)

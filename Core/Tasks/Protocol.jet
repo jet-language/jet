@@ -17,11 +17,14 @@
 // step, or is an `Err` when it has not been sent yet.
 //
 // A line whose sender is neither `client` nor `server` is E0154 at the word.
-// Message names are PascalCase and field names snake_case (E0357), and a
-// message may not take the name of a type the binding declares (`Client`,
-// `Server`, `Link`, `Wire`). Field names and types are written into the
-// message structs unchanged, so what the compiler finds in them (a type that
-// names nothing) it reports where they are written in the literal.
+// Message names are PascalCase and field names snake_case (E0357). A message
+// may not take the name of a type the binding declares (`Client`, `Server`,
+// `Link`, `Wire`), nor a field the name of the sending method's receiver,
+// `self`. The generated methods name their own locals with a leading `_`,
+// which no snake_case field name has, so no field name collides with them.
+// Field names and types are written into the message structs unchanged, so
+// what the compiler finds in them (a type that names nothing) it reports
+// where they are written in the literal.
 use {
     core.prelude.[ExpandItems, ExpandItemsResult]
     // The handles' `States{…}` members are read by Core's `States`, so a
@@ -153,14 +156,14 @@ priv protocol_source: fn(out: ^ProtocolOut, steps: [ProtocolStep], name: String)
                 protocol_emit(^out, "\n    {step.name}: fn(self: ^^{from}")
                 protocol_emit_params(^out, step.fields)
                 values: [loop field in step.fields { "{field.name}: {field.name}" }]
-                send: "        ^sent_messages: self.link.sent.guard_edit()\n        sent_messages.value.push({wire}.{step.name}({message}{{{values.join(", ")}}}))\n"
+                send: "        ^_protocol_sent: self.link.sent.guard_edit()\n        _protocol_sent.value.push({wire}.{step.name}({message}{{{values.join(", ")}}}))\n"
                 protocol_emit(^out, if terminal { ") {{\n{send}    }}\n" } else { ") -> {to} Err! {{\n{send}        Ok(self)\n    }}\n" })
             } else {
                 returns: if terminal { "Err!" } else { "-> {to} Err!" }
                 ok: if terminal { "" } else { "        Ok(self)\n" }
                 missing: "no `{step.name}` message has been sent yet"
                 wrong: "the message sent at this step is not `{step.name}`"
-                protocol_emit(^out, "\n    recv_{step.name}: fn(self: ^^{from}, on: fn(message: {message})) {returns} {{\n        sent_messages: self.link.sent.guard_read()\n        if sent_messages.value.len() <= {index} {{ return Err(\"{missing}\") }}\n        if sent_messages.value[{index}] == .{step.name}(message) {{ on(message) }} else {{ return Err(\"{wrong}\") }}\n{ok}    }}\n")
+                protocol_emit(^out, "\n    recv_{step.name}: fn(self: ^^{from}, on: fn(message: {message})) {returns} {{\n        _protocol_sent: self.link.sent.guard_read()\n        if _protocol_sent.value.len() <= {index} {{ return Err(\"{missing}\") }}\n        if _protocol_sent.value[{index}] == .{step.name}(message) {{ on(message) }} else {{ return Err(\"{wrong}\") }}\n{ok}    }}\n")
             }
         }
         protocol_emit(^out, "}}\n")
@@ -302,6 +305,10 @@ priv protocol_fields: fn(state: ^ProtocolParse, group: Int, end: Int) -> [Protoc
                 }
                 if !protocol_is_snake(field_name) {
                     state.errors.push(DSLError{span: name_span, message: "Message field `{field_name}` must be snake_case", why: "A message field becomes a parameter of the method that sends it and a field of the message's struct, so it is named as a value is", fix: protocol_rename_fix(field_name, protocol_snake(field_name)), code: "E0357"})
+                    return None
+                }
+                if field_name == "self" {
+                    state.errors.push(DSLError{span: name_span, message: "message field `self` takes the name of the sending method's receiver", why: "A message field becomes a parameter of the method that sends it, beside the handle it is called on, `self`", fix: "Give the field another name"})
                     return None
                 }
                 fields.push(ProtocolField{name: field_name, ty: DSLSpan.byte_slice(state.bytes, ty_span.start, ty_span.end), name_span: name_span, ty_span: ty_span})

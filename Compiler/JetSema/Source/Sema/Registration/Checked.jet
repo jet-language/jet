@@ -528,13 +528,6 @@ SemaForeignHandleInput: struct {
     thread_safety: String,
 }
 
-SemaForeignCloseAdapterInput: struct {
-    library: String,
-    handle_type: String,
-    raw_function: String,
-    adapter_function: String,
-}
-
 SemaForeignBoundaryObligationInput: struct {
     name: String,
     basis: String,
@@ -573,7 +566,6 @@ SemaForeignProviderInput: struct {
     module_library: String,
     source_span: Span,
     handles: [SemaForeignHandleInput],
-    close_adapters: [SemaForeignCloseAdapterInput],
     overrides: [SemaForeignOverlayOverrideInput],
     boundary: SemaForeignBoundaryInput?,
     direct_links: [String],
@@ -593,13 +585,6 @@ SemaCheckedForeignHandle: struct {
     close_function_key: String?,
     close_foreign_key: String?,
     undo_function_key: String?,
-}
-
-SemaCheckedForeignCloseAdapter: struct {
-    library: String,
-    handle_type: String,
-    raw_function: String,
-    adapter_function: String,
 }
 
 SemaCheckedForeignOverlayOverride: struct {
@@ -639,7 +624,6 @@ SemaCheckedForeignProvider: struct {
     library: String,
     module_library: String,
     handles: [SemaCheckedForeignHandle],
-    close_adapters: [SemaCheckedForeignCloseAdapter],
     overrides: [SemaCheckedForeignOverlayOverride],
     boundary: SemaCheckedForeignBoundary?,
     direct_links: [String],
@@ -780,14 +764,6 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
             },
         )
     }
-    close_adapters: [loop adapter in input.close_adapters {
-        if adapter.library != input.library || adapter.handle_type == "" || adapter.raw_function == "" || adapter.adapter_function == "" {
-            diagnostics.push(sema_checked_foreign_provider_error(input.source_span, "foreign provider has an invalid close adapter", "status-returning native closers need one complete raw/adapter identity", "preserve the approved close adapter metadata"))
-            valid = false
-            skip
-        }
-        SemaCheckedForeignCloseAdapter{library: input.library, handle_type: adapter.handle_type, raw_function: adapter.raw_function, adapter_function: adapter.adapter_function}
-    }]
     overrides: [loop override in input.overrides {
         if override.generated_symbol == "" || override.overlay_symbol == "" {
             diagnostics.push(sema_checked_foreign_provider_error(input.source_span, "foreign provider has an incomplete overlay override", "each accepted generated-symbol replacement must retain both exact Rust symbols", "preserve the generated binding symbol and overlay Rust path"))
@@ -822,7 +798,7 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
         }
     }
     if !valid { return None }
-    SemaCheckedForeignProvider{language: input.language, module_identity: input.module_identity, library: input.library, module_library: input.module_library, handles: handles, close_adapters: close_adapters, overrides: overrides, boundary: boundary, direct_links: input.direct_links, transitive_links: input.transitive_links}
+    SemaCheckedForeignProvider{language: input.language, module_identity: input.module_identity, library: input.library, module_library: input.module_library, handles: handles, overrides: overrides, boundary: boundary, direct_links: input.direct_links, transitive_links: input.transitive_links}
 }
 
 sema_checked_foreign_providers: fn(inputs: [SemaForeignProviderInput], diagnostics: ^[Diagnostic]) -> [SemaCheckedForeignProvider] {
@@ -1660,65 +1636,6 @@ sema_checked_foreign_access_keyword: fn(convention: AccessConvention) -> String 
     }
 }
 
-sema_checked_foreign_close: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationForeignFunction, providers: [SemaCheckedForeignProvider], diagnostics: ^[Diagnostic]) -> Bool {
-    close: registered.declaration.close ?? return true
-    return_type: registered.declaration.return_type ?? {
-        diagnostics.push(sema_error("E0702", close.span, "close function `{sema_graph_name_text(graph, close.name)}` is attached to `{sema_graph_name_text(graph, registered.declaration.name)}`", "a close function belongs to a returned foreign handle", "give the foreign function a handle return type"))
-        return false
-    }
-    ^function_candidate: SemaRegistrationFunction?{None}
-    loop function_index in 0..<module_row.functions.len() {
-        if module_row.functions[function_index].declaration.name == close.name {
-            function_candidate = Val(module_row.functions[function_index])
-            break
-        }
-    }
-    if function_candidate == .Val(candidate_value) {
-        // Registration writes a Jet function's parameter types in canonical
-        // form (QualifiedTypes.jet), and a foreign declaration's as written,
-        // so the handle types compare as the module resolves them.
-        return_type_id: types_intern_syntax(graph.interner, ^type_delta, return_type)
-        handle: sema_checked_qualify_type(^type_delta, graph, return_type_id, module_row.module_identity)
-        qual_param: if candidate_value.parameters.len() == 1 { sema_checked_qualify_type(^type_delta, graph, candidate_value.parameters[0].ty, module_row.module_identity) } else { type_none() }
-        valid: candidate_value.parameters.len() == 1 && !candidate_value.parameters[0].variadic && candidate_value.parameters[0].convention == AccessConvention.Move && type_identity_equal(types_syntax(graph.interner, type_delta, qual_param), types_syntax(graph.interner, type_delta, handle)) && candidate_value.declaration.return_type == None
-        if valid { return true }
-        diagnostics.push(sema_error("E0702", candidate_value.declaration.name_span, "foreign close function `{sema_graph_name_text(graph, close.name)}` has the wrong signature", "`impl Close` runs the close function exactly once by consuming the returned handle", "declare one `^^` parameter with the returned handle type and no return value"))
-        return false
-    }
-    ^candidate: SemaRegistrationForeignFunction?{None}
-    loop function_index in 0..<module_row.foreign_functions.len() {
-        if module_row.foreign_functions[function_index].declaration.name == close.name {
-            candidate = Val(module_row.foreign_functions[function_index])
-            break
-        }
-    }
-    if candidate == None {
-        loop provider in providers {
-            if provider.module_identity != module_row.module_identity { skip }
-            loop adapter in provider.close_adapters {
-                if adapter.adapter_function != sema_graph_name_text(graph, close.name) { skip }
-                loop function_index in 0..<module_row.foreign_functions.len() {
-                    if sema_graph_name_text(graph, module_row.foreign_functions[function_index].declaration.name) == adapter.raw_function && module_row.foreign_functions[function_index].declaration.return_type != None && module_row.foreign_functions[function_index].parameters.len() == 1 {
-                        parameter: module_row.foreign_functions[function_index].parameters[0]
-                        handle_match: return_type == Type.Named{name: adapter.handle_type}
-                        if !parameter.variadic && parameter.convention == AccessConvention.Move && types_syntax(graph.interner, type_delta, parameter.ty) == return_type && handle_match {
-                            return true
-                        }
-                    }
-                }
-            }
-        }
-    }
-    candidate_value: candidate ?? {
-        diagnostics.push(sema_error("E0702", close.span, "foreign close function `{sema_graph_name_text(graph, close.name)}` is not declared", "the close protocol must name a function in the same foreign binding", "declare the close function with one consuming handle parameter"))
-        return false
-    }
-    valid: candidate_value.parameters.len() == 1 && !candidate_value.parameters[0].variadic && candidate_value.parameters[0].convention == AccessConvention.Move && types_syntax(graph.interner, type_delta, candidate_value.parameters[0].ty) == return_type && candidate_value.declaration.return_type == None
-    if valid { return true }
-    diagnostics.push(sema_error("E0702", candidate_value.declaration.name_span, "foreign close function `{sema_graph_name_text(graph, close.name)}` has the wrong signature", "`impl Close` runs the close function exactly once by consuming the returned handle", "declare one `^^` parameter with the returned handle type and no return value"))
-    false
-}
-
 sema_checked_foreign_undo: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationForeignFunction, diagnostics: ^[Diagnostic]) -> Bool {
     inverse: registered.declaration.undo ?? return true
     ^inverse_params: [SemaRegistrationParameter]{}
@@ -1965,40 +1882,6 @@ sema_checked_foreign_handle_key: fn(type_delta: ^[InternerDelta], graph: SemaReg
         loop parameter in registered.parameters {
             key: sema_checked_foreign_handle_key_for_type(^type_delta, graph, module_identity, parameter.ty, provider)
             if key != None { return key }
-        }
-    }
-    None
-}
-
-sema_checked_foreign_close_foreign_key: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationForeignFunction, providers: [SemaCheckedForeignProvider]) -> String? {
-    close: registered.declaration.close ?? return None
-    if sema_checked_foreign_registered_close_key(graph, module_row, Val(close)) != None {
-        return None
-    }
-    loop provider in providers {
-        if provider.module_identity != module_row.module_identity { skip }
-        loop adapter in provider.close_adapters {
-            if adapter.adapter_function != sema_graph_name_text(graph, close.name) { skip }
-            loop function_index in 0..<module_row.foreign_functions.len() {
-                if sema_graph_name_text(graph, module_row.foreign_functions[function_index].declaration.name) == adapter.raw_function {
-                    return Val(symbol_table_key(graph.symbols, module_row.foreign_functions[function_index].symbol.id))
-                }
-            }
-        }
-    }
-    loop function_index in 0..<module_row.foreign_functions.len() {
-        if module_row.foreign_functions[function_index].declaration.name == close.name {
-            return Val(symbol_table_key(graph.symbols, module_row.foreign_functions[function_index].symbol.id))
-        }
-    }
-    None
-}
-
-sema_checked_foreign_registered_close_key: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, close: NamedSpan?) -> String? {
-    named: close ?? return None
-    loop function_index in 0..<module_row.functions.len() {
-        if module_row.functions[function_index].declaration.name == named.name {
-            return Val(symbol_table_key(graph.symbols, module_row.functions[function_index].symbol.id))
         }
     }
     None

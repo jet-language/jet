@@ -101,10 +101,11 @@ lsp_declared_markdown: fn(declared: SemDeclared) -> String {
 // A method call's name at `offset`, which the index resolves to no
 // definition, on a receiver whose type the check knows
 // (lsp_method_receiver_shown): the compiler-owned `copy` and `move` every
-// value has, else the method that type's symbols hold, written in the source,
-// in Core or built in (`text.trim()`, `FieldChecks.over(v).check(...)`). Its
-// hover is its signature and documentation, the receiver's type spelled for
-// `copy` and `move`.
+// value has, else the method that type's symbols hold, written in the source
+// or built in (`text.trim()`), else the method a Core source declares on a
+// type the check loaded by its bare name (`FieldChecks.over(v).check(...)`).
+// Its hover is its signature and documentation, the receiver's type spelled
+// for `copy` and `move`.
 lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
     tokens: view.lexed.tokens
     at: lsp_method_position(tokens, offset)
@@ -132,7 +133,18 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
             if fallback == None { fallback = Val(lsp_hover_markdown(symbol.signature, symbol.summary)) }
         }
     }
-    fallback
+    if fallback != None { return fallback }
+    // A method of a Core type the check loaded by its bare name
+    // (`FieldChecks`) has no checked symbol: its declaration, read from the
+    // Core source (JetSemIndex semindex_declared), is the hover.
+    loop declared in view.checked.declared {
+        if declared.symbol.name != name { skip }
+        declared_owner: declared.symbol.owner ?? skip
+        if lsp_type_owner(declared_owner) == owner {
+            return Val(lsp_hover_markdown(declared.symbol.signature, declared.symbol.summary))
+        }
+    }
+    None
 }
 
 // The type, spelled (type_name), of the receiver a method call's name at

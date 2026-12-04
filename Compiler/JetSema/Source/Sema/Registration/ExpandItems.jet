@@ -533,12 +533,21 @@ priv sema_expand_items_nest: fn(ast_names: ^NameTable, items: ^[Item], binding: 
 
 // Written state types are rewritten before any module registers; generated
 // items name theirs here, against the module's own state types and theirs.
-priv sema_expand_items_state_types: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, written: [Item], expanded: ^[Item]) {
+// A written signature naming a generated owner's state (`h: ^^Payment.Client.S0`)
+// found no owner then, so it is rewritten here against the generated owners
+// alone: a written owner's states were already rewritten.
+priv sema_expand_items_state_types: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, written: ^[Item], expanded: ^[Item]) {
     ^owners: sema_state_types_owners()
     sema_state_types_collect(ast_names, written, ^owners)
     sema_state_types_collect(ast_names, expanded, ^owners)
-    if !sema_state_types_items_name_owner(type_table, ^type_delta, expanded, owners, sema_state_types_owners()) { return }
-    sema_state_types_rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^expanded, owners, sema_state_types_owners())
+    if sema_state_types_items_name_owner(type_table, ^type_delta, expanded, owners, sema_state_types_owners()) {
+        sema_state_types_rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^expanded, owners, sema_state_types_owners())
+    }
+    ^generated_owners: sema_state_types_owners()
+    sema_state_types_collect(ast_names, expanded, ^generated_owners)
+    if sema_state_types_items_name_owner(type_table, ^type_delta, written, generated_owners, sema_state_types_owners()) {
+        sema_state_types_rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^written, generated_owners, sema_state_types_owners())
+    }
 }
 
 // Replaces each `ExpandItems`-declaring binding named in `expanded_items` with
@@ -606,7 +615,7 @@ sema_expand_items_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                     expanded.push(copied)
                 }
                 sema_states_lower_generated(^ast_names, ^expanded, states_values, entry.name, name_span, ^diagnostics)
-                sema_expand_items_state_types(type_table, ^type_delta, ^ast_names, program.items, ^expanded)
+                sema_expand_items_state_types(type_table, ^type_delta, ^ast_names, ^program.items, ^expanded)
             }
             if unpacked.data_type != "" {
                 init: ast_add_expr_absent(^program.tables, span, AST_NODE_GENERATED)

@@ -231,9 +231,18 @@ sema_expr_record_call_fact: fn(type_delta: [InternerDelta], program: SemaProgram
     // pure, so the cheap tests go first and only a `#run` target builds
     // its row (whose declaration copy is the callee's whole body).
     if check.scopes.comptime_execution_depth > 0 {
+        graph: program.registration_graph
+        // Compile-time code never calls a foreign binding outside Core: the
+        // evaluator loads no foreign library. A Jet function the code calls
+        // is held to the same rule where its body calls one
+        // (sema_effect_comptime_foreign_paths).
+        if foreign_effect_root != None && !sema_expr_call_core_binding(graph, symbol) {
+            name: sema_effect_comptime_callee_name(symbol_table_key(graph.symbols, symbol))
+            check.diagnostics.push(sema_error("E0956", span, "compile-time code calls the foreign function `{name}`", "a `#run` block runs while compiling, and the compile-time evaluator loads no foreign library to call into", "call `{name}` in run-time code, outside the `#run` block, or compute the value in Jet"))
+            return false
+        }
         // Compile-time code never runs a `#Runtime(.Only)` function: the
         // mark keeps it to the running program.
-        graph: program.registration_graph
         row: sema_registration_callable_row_of(graph, symbol) ?? return true
         if sema_callable_runtime_only(graph, row) {
             check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code calls `{sema_effect_comptime_callee_name(symbol_table_key(graph.symbols, symbol))}`", span))
