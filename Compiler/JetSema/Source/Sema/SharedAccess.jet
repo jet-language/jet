@@ -14,6 +14,7 @@ use jet_foundation.[
     BinOp,
     CallArg,
     Diagnostic,
+    DiagnosticFixApplicability,
     EffectRowEntry,
     ExprNode,
     Interner,
@@ -27,9 +28,11 @@ use jet_foundation.[
     PlaceAccess,
     Span,
     StmtNode,
+    TextEdit,
     Type,
     TypeID,
     TypeView,
+    UnOp,
     ast_add_expr_field,
     ast_add_expr_ident,
     ast_add_expr_index,
@@ -42,6 +45,7 @@ use jet_foundation.[
     ast_binding,
     ast_empty_lambda_meta,
     ast_over_expr_binary,
+    ast_over_expr_bool,
     ast_over_expr_call,
     ast_over_expr_call_value,
     ast_over_expr_compare_chain,
@@ -111,6 +115,7 @@ use jet_foundation.[
     ast_over_stmt_while,
     ast_visit_body,
     ast_visit_expr,
+    diagnostic_with_edit_grade,
     expr_written_span,
     interner,
     slots_parts,
@@ -918,7 +923,9 @@ sema_shared_access_refuse_locking_edit: fn(type_delta: ^[InternerDelta], tables:
 // that polls a field of a `Shared` handle, with no wait point, sleep, channel
 // receive, or write to the polled field in its body, spins a core. Runs on the
 // parsed condition and body before they are checked.
-sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+// `loop_span`: the whole `loop condition { … }` statement, which the edit
+// below replaces; None for a counted loop, whose start and step stay.
+sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, body: [StmtNode], loop_span: Span?, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
     ^poll: ExprNode?{None}
     ast_visit_expr(tables, own, condition, fn(^type_delta, ^poll, expression: ExprNode) { sema_shared_access_note_field_read(type_table, ^type_delta, ast_names, ^poll, tables, own, scopes, expression) })
     polled: poll ?? return
@@ -937,7 +944,58 @@ sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[Intern
             return
         }
     }
-    diagnostics.push(sema_lint("L0207", sema_shared_access_condition_span(tables, own, condition), "this unbounded loop polls `Shared` state without waiting", "an empty or non-blocking body reads a lock-backed value repeatedly and can consume a core while another task makes progress", "wait on a `Condition` through an edit guard, or receive from a channel; an empty plain-field predicate can use that wait directly"))
+    diagnostic: sema_lint("L0207", sema_shared_access_condition_span(tables, own, condition), "this unbounded loop polls `Shared` state without waiting", "an empty or non-blocking body reads a lock-backed value repeatedly and can consume a core while another task makes progress", "wait on a `Condition` through an edit guard, or receive from a channel; an empty plain-field predicate can use that wait directly")
+    if body.len() == 0 && loop_span == .Val(span) && sema_shared_access_busy_wait_edit(type_table, ^type_delta, ast_names, tables, own, condition, span, scopes) == .Val(edit) {
+        // The wait blocks until another task notifies the `Condition`, which
+        // the spin did not need: a reviewed rewrite, never a silent one.
+        diagnostics.push(diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+        return
+    }
+    diagnostics.push(diagnostic)
+}
+
+// The wait an empty plain-field busy loop becomes, on the nearest visible
+// `Condition` local or parameter: `handle.field == false` or `!handle.field`
+// waits for `value.field`; `handle.field == true` or `handle.field` waits for
+// `!value.field`. None for any other condition or with no `Condition` in scope.
+sema_shared_access_busy_wait_edit: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, span: Span, scopes: SemaScopeTable) -> TextEdit? {
+    ^field: condition
+    ^while_false: false
+    kind: ast_over_expr_kind(tables, own, condition)
+    if kind == .Unary {
+        unary_view: ast_over_expr_unary(tables, own, condition)
+        if unary_view.op != UnOp.Not { return None }
+        field = unary_view.operand
+        while_false = true
+    }
+    if kind == .Binary {
+        binary_view: ast_over_expr_binary(tables, own, condition)
+        if binary_view.op != BinOp.Eq || ast_over_expr_kind(tables, own, binary_view.right) != .Bool { return None }
+        field = binary_view.left
+        while_false = !ast_over_expr_bool(tables, own, binary_view.right).value
+    }
+    if ast_over_expr_kind(tables, own, field) != .Field { return None }
+    field_view: ast_over_expr_field(tables, own, field)
+    handle: sema_shared_access_without_parens_name(ast_names, tables, own, field_view.base) ?? return None
+    if !sema_shared_access_name_is_shared(type_table, ^type_delta, handle, scopes) { return None }
+    signal: sema_shared_access_condition_in_scope(type_table, ^type_delta, scopes) ?? return None
+    member: ast_over_name_text(ast_names, own, field_view.member)
+    predicate: if while_false { "value.{member}" } else { "!value.{member}" }
+    Val(TextEdit{span: span, new_text: "{handle}.guard_edit().wait({signal}, fn(value) {{ {predicate} }}) !! panic(\"wait failed\")"})
+}
+
+// The innermost visible local or parameter of type `Condition`, by name.
+sema_shared_access_condition_in_scope: fn(type_table: Interner, type_delta: ^[InternerDelta], scopes: SemaScopeTable) -> String? {
+    ^index: scopes.bindings.len() - 1
+    loop index >= 0 {
+        name: scopes.bindings[index].symbol.name
+        if scopes.bindings[index].symbol.ty == .Val(syntax) && sema_scope_resolve_index(scopes, name) == (Val(index)) {
+            ty: types_intern_syntax(type_table, ^type_delta, syntax)
+            if types_view(type_table, type_delta, ty) == .Named(type_name) && type_name == "Condition" { return Val(name) }
+        }
+        index -= 1
+    }
+    None
 }
 
 // The condition is reported from its leftmost operand's own span: a field

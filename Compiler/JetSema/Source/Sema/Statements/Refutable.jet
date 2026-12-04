@@ -320,10 +320,12 @@ sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own
     }
 }
 
-// L0514: three or more adjacent else-less guards that each compare one
+// L0514: two or more adjacent else-less guards that each compare one
 // stable local with literals (`if key == "rev" || key == "r" { … }`) are one
 // categorical dispatch; an ordered subject table states it once. A guard body
 // that assigns the subject makes the guards order-dependent, so it ends the run.
+// One subjectless arm table that does the same is checked with the table
+// (sema_stmt_lint_same_subject_table).
 sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNode], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     ^index: 0
     loop index < statements.len() {
@@ -332,7 +334,7 @@ sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNod
             loop run_end < statements.len() && sema_stmt_categorical_guard_subject(program.registration_graph.interner.names, tables, check.tables_own, statements[run_end]) == (Val(subject)) {
                 run_end += 1
             }
-            if run_end - index >= 3 && sema_stmt_categorical_guard_distinct_count(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end, subject) {
+            if run_end - index >= 2 && sema_stmt_categorical_guard_distinct_count(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end, subject) {
                 ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
                 if sema_stmt_same_subject_table_edit(tables, statements, index, run_end, subject, program, environment, check) == .Val(edit) {
                     diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
@@ -342,6 +344,61 @@ sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNod
         }
         index = run_end
     }
+}
+
+// L0514 on one subjectless arm table: `if { key == "a" -> … key == "b" ||
+// key == "c" -> … else -> … }` whose two or more arms each compare one stable
+// local with literals, two or more distinct ones, is the same dispatch spelled
+// without its subject. `&&`, another subject or a call in any arm, or a body
+// that assigns the subject, keeps the table as written. A classic `if … else
+// if …` chain shares this tree but is not written `if {`, so it gets no edit
+// and no report here (L0507 owns it).
+sema_stmt_lint_same_subject_table: fn(tables: ASTTables, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if arms.len() < 2 || check.context.compiler_generated { return }
+    names: program.registration_graph.interner.names
+    subject: sema_stmt_categorical_condition_subject(names, tables, check.tables_own, arms[0].cond) ?? return
+    ^keys: [String]{}
+    loop arm in arms {
+        if sema_stmt_categorical_condition_subject(names, tables, check.tables_own, arm.cond) != (Val(subject)) { return }
+        sema_stmt_collect_category_keys(names, tables, check.tables_own, arm.cond, ^keys)
+        loop body_statement in arm.body {
+            if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
+        }
+    }
+    if keys.len() < 2 { return }
+    if else_body == .Val(else_statements) {
+        loop body_statement in else_statements {
+            if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
+        }
+    }
+    edit: sema_stmt_subjectless_table_edit(tables, arms, span, subject, program, environment, check) ?? return
+    diagnostic: sema_lint("L0514", span, "This guard table compares only `{subject}` and can be one ordered subject table", "Every arm repeats one stable subject; a subject table names it once and keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
+    check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+}
+
+// The subject table for one subjectless arm table whose `if` is `head`: each
+// arm's condition becomes its literal heads, and everything else (arrows,
+// bodies, the `else` arm, comments) stays as written. None unless the source
+// opens the table with `if {`.
+sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], head: Span, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if head.start < 0 || head.end > raw.len() || head.end - head.start != 2 { return None }
+    table: sema_stmt_guard_body_text(raw, head.end, "") ?? return None
+    ^text: "if {subject} =="
+    ^at: head.end
+    loop arm in arms {
+        cond: ast_over_expr_span(tables, check.tables_own, arm.cond)
+        if cond.start < at || cond.end > table.end { return None }
+        ^heads: [String]{}
+        if !sema_stmt_category_heads(tables, check.tables_own, arm.cond, raw, ^heads) { return None }
+        between: String.from_bytes(raw[at..<cond.start]) !! return None
+        text = "{text}{between}{heads.join(" | ")}"
+        at = cond.end
+    }
+    tail: String.from_bytes(raw[at..<table.end]) !! return None
+    Val(TextEdit{span: Span{start: head.start, end: table.end}, new_text: "{text}{tail}"})
 }
 
 // One group a block takes out of a Map by key and grows (L0534): the local's
