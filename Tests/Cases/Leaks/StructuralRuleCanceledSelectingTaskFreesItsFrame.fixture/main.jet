@@ -1,0 +1,36 @@
+// A task parked on a select over two receives that never come, canceled
+// and joined, 300 times. The cancel unwinds the task at its wait, which
+// drops the owned text its frame holds and whatever the select took.
+use core.perf
+use time: core.time
+
+chooser: fn(round: Int, ready: Receiver<String>, idle: Receiver<String>) -> Int {
+    held: "chooser {round} holds a text too long to sit inline"
+    if {
+        job, ready -> { return held.len() + job.len() }
+        other, idle -> { return held.len() + other.len() }
+    }
+    held.len()
+}
+
+cancel_chooser: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    { sender: other_tx, receiver: other_rx }: channel<String>(capacity: 1)
+    parked: task chooser(round, rx, other_rx)
+    time.sleep(1ms)
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    tx.close()
+    other_tx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_chooser(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

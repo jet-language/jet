@@ -1,0 +1,32 @@
+// A task parked on a send to a full channel, canceled and joined, 300
+// times. The cancel unwinds the task at its wait, which drops the owned
+// text its frame holds and the value the channel never took.
+use core.perf
+use time: core.time
+
+blocked_sender: fn(round: Int, tx: Sender<String>) -> Int {
+    held: "sender {round} holds a text too long to sit inline"
+    tx.send("value {round} is a text too long to sit inline too") !! return 0
+    held.len()
+}
+
+cancel_sender: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    tx.send("filler {round} is a text too long to sit inline also") !! return 0
+    parked: task blocked_sender(round, tx)
+    time.sleep(1ms)
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    rx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_sender(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

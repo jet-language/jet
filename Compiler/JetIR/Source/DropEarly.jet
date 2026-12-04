@@ -30,7 +30,7 @@
 //   - a result that is not a plain value (a raw address, String data, a view).
 // So a String whose address `mem.address_of` or a string-data leaf takes
 // lives until its block ends.
-use jet_foundation.[CompilerThreads, Type, compiler_threads_joined, compiler_threads_partition, TYPE_ID_I64, TYPE_ID_STRING]
+use jet_foundation.[CompilerThreads, Type, compiler_threads_joined, compiler_threads_partition, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_STRING]
 
 // One function's moved Drops: per Drop the slot, the instruction it now goes
 // before and its line; and per instruction whether it goes (a moved Drop at
@@ -146,14 +146,16 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
         }
     }
     if !has_string_drop { return plan }
-    // Per instruction: the If of the stop poll holding it, -1 for none.
+    // Per instruction: the If of the stop poll holding it, -1 for none, and
+    // -2 in a stop poll's branch that is no stop edge (ir_drop_poll_branch).
     ^stop: [Int]{}
     loop _ in 0..<n { stop.push(-1) }
     loop at in 0..<n {
-        if f.op[at] != .If || stop[at] >= 0 || !ir_drop_stop_edge(m, f, at, poll, trap, turn) {
+        if f.op[at] != .If || stop[at] >= 0 || !ir_drop_poll_branch(f, at, poll, trap, turn) {
             skip
         }
-        loop inner in at..<(f.c[at] + 1) { stop[inner] = at }
+        edge: if ir_drop_stop_edge(m, f, at, poll, trap, turn) { at } else { -2 }
+        loop inner in at..<(f.c[at] + 1) { stop[inner] = edge }
     }
     ^eligible: [Bool]{}
     ^dropped: [Bool]{}
@@ -215,7 +217,7 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     }
     loop _ in 0..<n { plan.kill.push(false) }
     loop at in 0..<n {
-        if f.op[at] != .Drop || stop[at] >= 0 { skip }
+        if f.op[at] != .Drop || stop[at] != -1 { skip }
         slot: f.a[at]
         if slot < 0 || slot >= count || !eligible[slot] { skip }
         ^previous: -1
@@ -269,19 +271,25 @@ ir_drop_borrows_only: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     }
 }
 
+// Whether the If at `opener` is a stop poll's branch: it follows
+// `call s <- poll` (or the trap or turn poll) on `s`, with no else. O0
+// emission (X64Patch.jet patch_stop_point) lays the branch out cold and
+// emits its code apart from the planned moves, so no Drop in it moves.
+ir_drop_poll_branch: fn(f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool {
+    if opener < 1 || f.op[opener] != .If || f.b[opener] >= 0 { return false }
+    check: opener - 1
+    f.op[check] == .Call && (f.a[check] == poll || f.a[check] == trap || f.a[check] == turn) && f.dst[check] == f.a[opener]
+}
+
 // Whether the If at `opener` is a stop poll's edge:
-//   - it follows `call s <- poll`;
+//   - it is a stop poll's branch (ir_drop_poll_branch);
 //   - it holds only Drops (inside the runtime cleanup scope when it has any)
 //     and Moves of words (a Loop's own slot handed back before a Br out of
 //     it, OptSplit.jet), which touch no String;
 //   - it leaves by a Return of nothing, or by a Br when an inlined call's
 //     poll leaves the inlined body.
 ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool {
-    if opener < 1 || f.b[opener] >= 0 { return false }
-    check: opener - 1
-    if f.op[check] != .Call || (f.a[check] != poll && f.a[check] != trap && f.a[check] != turn) || f.dst[check] != f.a[opener] {
-        return false
-    }
+    if !ir_drop_poll_branch(f, opener, poll, trap, turn) { return false }
     end: f.c[opener]
     if end - 1 <= opener { return false }
     last: end - 1
@@ -484,10 +492,11 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
         s.kill[i] = false
     }
     loop at in 0..<n {
-        if f.op[at] != .If || s.stop[at] >= 0 || !ir_drop_stop_edge(m, f, at, poll, trap, turn) {
+        if f.op[at] != .If || s.stop[at] >= 0 || !ir_drop_poll_branch(f, at, poll, trap, turn) {
             skip
         }
-        loop inner in at..<(f.c[at] + 1) { s.stop[inner] = at }
+        edge: if ir_drop_stop_edge(m, f, at, poll, trap, turn) { at } else { -2 }
+        loop inner in at..<(f.c[at] + 1) { s.stop[inner] = edge }
     }
     loop slot in 0..<count {
         s.eligible[slot] = fast.type_is_str_drop[f.slot_type[slot]]
@@ -534,20 +543,23 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && s.eligible[slot] {
-                previous: s.last_ref[slot]
-                reached: ir_drop_target(f, s.stop, s.blocked, previous, at)
-                ^to: reached
-                if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && s.stop[to + 1] == to + 1 {
-                    to = f.c[to + 1] + 1
-                }
-                if to < at {
-                    s.slots.push(slot)
-                    s.to.push(to)
-                    s.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
-                    s.kill[at] = true
-                    loop inner in to..<at {
-                        if s.stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
-                            s.kill[inner] = true
+                // A Drop in a poll branch that is no stop edge stays there.
+                if s.stop[at] != -2 {
+                    previous: s.last_ref[slot]
+                    reached: ir_drop_target(f, s.stop, s.blocked, previous, at)
+                    ^to: reached
+                    if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && s.stop[to + 1] == to + 1 {
+                        to = f.c[to + 1] + 1
+                    }
+                    if to < at {
+                        s.slots.push(slot)
+                        s.to.push(to)
+                        s.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
+                        s.kill[at] = true
+                        loop inner in to..<at {
+                            if s.stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
+                                s.kill[inner] = true
+                            }
                         }
                     }
                 }
@@ -632,4 +644,37 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
     ir_drop_plan_into(^scratch, m, ir_x64_fast_module_new(m, false), f, -1, -1, -1)
     assert_eq(scratch.slots, expected.slots)
     assert_eq(scratch.to, expected.to)
+}
+
+#Test("a Drop in a stop poll's branch that is no stop edge stays in the branch") {
+    ^m: ir_module_new()
+    str_row: ir_scalar_type_row(^m, TYPE_ID_STRING)
+    m.types[str_row].drop = ir_name_of(^m, "jet_rt_string_drop")
+    i64_row: ir_scalar_type_row(^m, TYPE_ID_I64)
+    bool_row: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    ^f: ir_function_new(^m, "poll_branch", "test:drop.poll_branch", "", "drop.jet", 1)
+    s0: ir_slot(^f, str_row, IRSlotKind.Local, ir_intern_name(^m, "s0"), 1)
+    x: ir_slot(^f, i64_row, IRSlotKind.Temp, -1, 0)
+    stopped: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, 0)
+    poll: 7
+    ^_: ir_emit(^f, IROp.ConstText, s0, 0, -1, -1, 1)
+    start: ir_args(^f, [Int]{})
+    ^_: ir_emit(^f, IROp.Call, stopped, poll, start, 0, 2)
+    _: ir_open_if(^f, stopped, 2)
+    // The edge's Const makes it no stop edge (ir_drop_stop_edge), so O0
+    // emits it apart from any Drop moved into it.
+    ^_: ir_emit(^f, IROp.Const, x, 0, -1, -1, 2)
+    edge_drop: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 2)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
+    ir_end(^f, 2)
+    ^_: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 3)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+    assert(!ir_drop_stop_edge(m, f, edge_drop - 2, poll, -1, -1))
+    expected: ir_drop_plan(m, f, poll, -1, -1)
+    assert_eq(expected.slots, [Int]{})
+    assert(!expected.kill[edge_drop])
+    ^scratch: ir_drop_scratch_new()
+    ir_drop_plan_into(^scratch, m, ir_x64_fast_module_new(m, false), f, poll, -1, -1)
+    assert(!scratch.has_moves)
+    assert(!scratch.kill[edge_drop])
 }
