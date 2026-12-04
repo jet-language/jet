@@ -1,0 +1,69 @@
+consume: fn(v: [Int]) -> Int {
+    v.len()
+}
+
+// The defer reads `x`; only `y` moves, so the defer's read is sound.
+other_moved: fn(c: Bool) -> Int {
+    x: [Int]{1, 2, 3}
+    y: [Int]{4, 5}
+    #Defer { print("defer x {x[0]} {x.len()}") }
+    if c { return consume(y.move()) }
+    x[2]
+}
+
+// A view the defer reads stays live to the block's end; its owner never moves.
+view_kept: fn(c: Bool) -> Int {
+    x: [Int]{7, 8, 9}
+    v: x[1..<3]
+    #Defer { print("defer view {v[0]} {v[1]}") }
+    if c { return x.len() }
+    x[0]
+}
+
+// The defer's block closes before `x` moves.
+inner_block: fn(c: Bool) -> Int {
+    x: [Int]{10, 20}
+    if c {
+        #Defer { print("inner defer {x[1]}") }
+        print("inner body")
+    }
+    consume(x.move())
+}
+
+// A repeatable closure that only reads its capture, on its early-return
+// path too, runs again and again.
+reads_only: fn(c: Bool) -> Int {
+    outer: [Int]{1, 2, 3}
+    f: fn() -> Int {
+        if c { return outer.len() }
+        outer[0]
+    }
+    a: f()
+    b: f()
+    a + b + outer[1]
+}
+
+// Its early-return path passes a copy, so the capture stays.
+passes_copy: fn(c: Bool) -> Int {
+    outer: [Int]{4, 5}
+    f: fn() -> Int {
+        if c { return consume(outer.copy()) }
+        outer[1]
+    }
+    a: f()
+    b: f()
+    a + b
+}
+
+run: fn() {
+    print(other_moved(true))
+    print(other_moved(false))
+    print(view_kept(true))
+    print(view_kept(false))
+    print(inner_block(true))
+    print(inner_block(false))
+    print(reads_only(true))
+    print(reads_only(false))
+    print(passes_copy(true))
+    print(passes_copy(false))
+}

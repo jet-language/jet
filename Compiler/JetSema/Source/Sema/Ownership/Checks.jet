@@ -292,6 +292,16 @@ SemaOwnershipOnceLambda: struct {
     capture: String,
 }
 
+// A binding an open `defer` body reads: `id` its symbol, `span` the body's
+// first read of it, `depth` the scope depth of the block the `defer` sits in.
+// The body runs when that block closes, so the binding stays live, and may not
+// move, until then (sema_ownership_note_defer_reads).
+SemaOwnershipDeferRead: struct {
+    id: SymbolID,
+    span: Span,
+    depth: Int,
+}
+
 // A lambda binding `key` whose body writes the captured `names` (TCaptureFacts
 // `mutable`): calling it changes them, so a call inside a loop reading one of
 // them is E0507.
@@ -441,6 +451,14 @@ SemaOwnershipState: struct {
     promoted_take_spans: [Span]{[Span]{}},
     // Run-once lambdas found in this function, and the bindings holding them.
     once_lambdas: [SemaOwnershipOnceLambda]{[SemaOwnershipOnceLambda]{}},
+    // The bindings declared before each open `defer` that its body reads,
+    // until the block holding that `defer` closes.
+    defer_reads: [SemaOwnershipDeferRead]{[SemaOwnershipDeferRead]{}},
+    // The moves of enclosing bindings a `return` carried out of the body
+    // being checked (sema_ownership_note_exit_moves). A lambda body's are the
+    // captures it takes on a path that leaves early, which the fall-through
+    // state no longer shows (Expressions/Lambdas.jet).
+    exit_moves: [SemaOwnershipMovedPlace]{[SemaOwnershipMovedPlace]{}},
     // Lambda bindings that write a capture, by binding key.
     closure_writes: [SemaOwnershipClosureWrites]{[SemaOwnershipClosureWrites]{}},
     // Lambda bindings that only direct calls reach, by lambda span key.
@@ -882,6 +900,8 @@ sema_ownership_state_snapshot: fn(source: SemaOwnershipState) -> SemaOwnershipSt
         snapshot.context_borrows.push(SemaOwnershipContextBorrow{effect_name: open.effect_name, effect_token: open.effect_token, place_name: open.place_name, place_id: open.place_id, has_write_receiver: open.has_write_receiver, borrowed: open.borrowed, emit_element: open.emit_element})
     }
     snapshot.copy_generics = source.copy_generics
+    loop read in source.defer_reads { snapshot.defer_reads.push(read) }
+    loop moved in source.exit_moves { snapshot.exit_moves.push(sema_ownership_moved_snapshot(moved)) }
     snapshot
 }
 
@@ -917,6 +937,8 @@ sema_ownership_state_restore: fn(state: ^SemaOwnershipState, saved: ^^SemaOwners
     state.close_owners = saved.close_owners.move()
     state.close_receiver_id = saved.close_receiver_id
     state.group_loans = saved.group_loans.move()
+    state.defer_reads = saved.defer_reads.move()
+    state.exit_moves = saved.exit_moves.move()
 }
 
 // The per-path part of a restore: everything except the receiver frames,
@@ -954,6 +976,7 @@ sema_ownership_state_restore_path: fn(state: ^SemaOwnershipState, saved: SemaOwn
     // copy: the restored path takes its own trail, while `saved` is the caller's saved state (a
     // read parameter), restored again on every remaining path.
     state.trail = saved.trail.copy()
+    sema_ownership_drop_defer_reads_from(^state, saved.scope_depth + 1)
 }
 
 sema_ownership_next_sequence: fn(state: ^SemaOwnershipState) -> Int {
@@ -1401,6 +1424,7 @@ sema_ownership_leave_scope: fn(state: ^SemaOwnershipState) {
             ^_: state.lambda_write_borrows.remove(index, .Slot)
         }
     }
+    sema_ownership_drop_defer_reads_from(^state, depth)
     state.scope_depth = depth - 1
 }
 
@@ -3184,6 +3208,120 @@ sema_ownership_record_handover: fn(state: ^SemaOwnershipState, symbol: Symbol, t
     })
 }
 
+// A `#Defer` body at `span` was just checked, its ownership reads from row
+// `references_from` and its resolved names from row `names_from` on. Each
+// binding declared before the `#Defer` that the body reads is read again when
+// its target scope (at scope depth `target_depth`) closes, after every later
+// statement of it: it stays live to that close (sema_ownership_name_live_after),
+// and a move of it before then is a use after move at the body's read
+// (sema_ownership_check_defer_reads). A binding declared deeper than the
+// target scope is handed over to the cleanup when its own block ends
+// (sema_ownership_record_handover), which owns its later moves.
+sema_ownership_note_defer_reads: fn(state: ^SemaOwnershipState, names: [SemaNameReferenceFact], names_from: Int, references_from: Int, span: Span, target_depth: Int) {
+    ^row: references_from
+    loop row < state.references.len() {
+        id: state.references[row].def_id
+        declared: state.references[row].def_span.start
+        used: state.references[row].use_span
+        row += 1
+        if declared >= span.start { skip }
+        sema_ownership_add_defer_read(^state, id, used, target_depth)
+    }
+    loop index in names_from..<names.len() {
+        kind: names[index].symbol.kind
+        if kind != SymbolKind.Local && kind != SymbolKind.Parameter { skip }
+        if names[index].symbol.span.start >= span.start { skip }
+        sema_ownership_add_defer_read(^state, names[index].symbol.id, names[index].span, target_depth)
+    }
+}
+
+sema_ownership_add_defer_read: fn(state: ^SemaOwnershipState, id: SymbolID, span: Span, depth: Int) {
+    if id.id == U32{0} { return }
+    loop declaration in state.declarations {
+        if declaration.active && declaration.id == id && declaration.scope_depth > depth { return }
+    }
+    loop read in state.defer_reads {
+        if read.id == id && read.depth == depth { return }
+    }
+    state.defer_reads.push(SemaOwnershipDeferRead{id: id, span: span, depth: depth})
+}
+
+// The `#Defer` reads of target scopes at depth `depth` or deeper end: those
+// scopes closed (or a fork put the state back above them).
+sema_ownership_drop_defer_reads_from: fn(state: ^SemaOwnershipState, depth: Int) {
+    ^index: state.defer_reads.len()
+    loop index > 0 {
+        index -= 1
+        if state.defer_reads[index].depth >= depth { ^_: state.defer_reads.remove(index, .Slot) }
+    }
+}
+
+// The first read an open `#Defer` body makes of the binding `id`, if any.
+sema_ownership_defer_read_of: fn(state: SemaOwnershipState, id: SymbolID) -> Span? {
+    loop read in state.defer_reads {
+        if read.id == id { return Val(read.span) }
+    }
+    None
+}
+
+// The moves recorded from row `from` on, checked against the open `#Defer`
+// bodies: a body that reads a moved binding runs when its target scope closes, after
+// the move, so its read is the later use. It reports as any use after move
+// (sema_ownership_report_moved), at that read: E0121, E0209 for an unmarked
+// take argument, or a share site for an unmarked move of a whole binding.
+sema_ownership_check_defer_reads: fn(type_table: Interner, type_delta: [InternerDelta], state: ^SemaOwnershipState, from: Int, diagnostics: ^[Diagnostic]) {
+    if state.defer_reads.len() == 0 { return }
+    ^row: from
+    loop row < state.moved.len() {
+        moved: sema_ownership_moved_snapshot(state.moved[row])
+        row += 1
+        read: sema_ownership_defer_read_of(state, moved.place.root_id) ?? skip
+        if sema_ownership_use_reported(diagnostics, read) { skip }
+        before: diagnostics.len()
+        sema_ownership_report_moved(type_table, type_delta, ^state, moved, moved.place, read, ^diagnostics)
+        if diagnostics.len() != before + 1 { skip }
+        reported: diagnostics.pop() ?? skip
+        if reported.code != "E0121" || reported.detail != None {
+            diagnostics.push(reported)
+            skip
+        }
+        name: sema_ownership_place_name(moved.place)
+        diagnostics.push(diagnostic_with_detail(reported, " Note: a `#Defer` body runs when its scope ends, after this move, so it would read `{name}` after it moved"))
+    }
+}
+
+// Whether a use after move is already reported at `span`.
+sema_ownership_use_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool {
+    loop existing in diagnostics {
+        if existing.code == "E0121" && existing.span == .Val(known) {
+            if sema_ownership_span_same(known, span) { return true }
+        }
+    }
+    false
+}
+
+// A `return` leaves the function or lambda whose frame is at scope depth
+// `frame_depth`: each move of a binding declared outside that frame leaves
+// with it. A branch that returns rolls back at its join, so these moves are
+// kept here for the lambda check, which takes a capture moved only on such a
+// path as it takes one moved on the fall-through path.
+sema_ownership_note_exit_moves: fn(state: ^SemaOwnershipState, frame_depth: Int) {
+    ^row: 0
+    loop row < state.moved.len() {
+        moved: sema_ownership_moved_snapshot(state.moved[row])
+        row += 1
+        if sema_ownership_key_declared_from(state, moved.place.root_id, frame_depth) { skip }
+        ^seen: false
+        loop kept in state.exit_moves {
+            if sema_ownership_place_exact(kept.place, moved.place) {
+                seen = true
+                break
+            }
+        }
+        if !seen { state.exit_moves.push(moved) }
+    }
+}
+
 // An unmarked move site that a later use reached checks
 // as the copy `name.copy()`, so the source stays usable.
 sema_ownership_is_share_site: fn(state: SemaOwnershipState, span: Span) -> Bool {
@@ -4549,6 +4687,11 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
                 }
             }
         }
+        // An unmarked take argument checks once the call has named its callee
+        // (sema_ownership_mark_implicit_take).
+        if !sema_ownership_expr_site_listed(tables, own, state.implicit_take_ok, expr) {
+            sema_ownership_check_defer_reads(program.registration_graph.interner, type_delta, ^state, before_count, ^diagnostics)
+        }
     }
     // An exact move out of a part of a `^` parameter empties that part, a
     // write the mark allowed.
@@ -5392,6 +5535,7 @@ sema_ownership_check_unbalanced_gaps: fn(state: ^SemaOwnershipState, scopes: Sem
 // The move of an eligible unmarked take argument: an exact move whose origin
 // names the callee, so a later use reports E0209 at the argument.
 sema_ownership_mark_implicit_take: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, callee: String, diagnostics: ^[Diagnostic]) -> Bool {
+    before: state.moved.len()
     if !sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
         return false
     }
@@ -5401,6 +5545,7 @@ sema_ownership_mark_implicit_take: fn(type_delta: ^[InternerDelta], tables: ASTT
             state.moved[index].origin.implicit_take = Val(callee)
         }
     }
+    sema_ownership_check_defer_reads(program.registration_graph.interner, type_delta, ^state, before, ^diagnostics)
     true
 }
 
@@ -8821,6 +8966,7 @@ sema_ownership_fork_rollback: fn(state: ^SemaOwnershipState, fork: SemaOwnership
     state.uninit = fork.uninit
     state.share_found = fork.share_found
     state.freeze_sites = fork.freeze_sites
+    sema_ownership_drop_defer_reads_from(^state, fork.scope_depth + 1)
     state.receiver_frames = [SemaReceiverMarkFrame]{}
 }
 

@@ -474,7 +474,14 @@ sema_ownership_last_use_statements: fn(type_table: Interner, type_delta: ^[Inter
 // instead of rewalking every remaining statement on each query. A `return`
 // leaves every body of its function or closure (statement_return_floor), so
 // what they read after it never runs; a closure's enclosing bodies still do.
+// An open `defer` body runs when its block closes, on every way out of it,
+// so the binding it reads is live until then (sema_ownership_note_defer_reads).
 sema_ownership_name_live_after: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, name: String, check: ^SemaBodyCheck) -> Bool {
+    if check.state.defer_reads.len() > 0 {
+        if sema_scope_resolve_index(check.scopes, name) == .Val(binding_index) {
+            if sema_ownership_defer_read_of(check.state, check.scopes.bindings[binding_index].symbol.id) != None { return true }
+        }
+    }
     ^frame_index: check.context.lambda_statement_tails.len() - 1
     if frame_index >= 0 && sema_ownership_tail_at_return(tables, check, frame_index) {
         frame_index = check.context.statement_return_floor - 1

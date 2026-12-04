@@ -3553,6 +3553,9 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     }
     lambda_parent_state: sema_ownership_state_snapshot(check.state)
     ^lambda_state: sema_ownership_state_snapshot(check.state)
+    // The body's own `return`s carry out the moves it makes on paths that
+    // leave early; the enclosing body's are not this lambda's.
+    lambda_state.exit_moves = [SemaOwnershipMovedPlace]{}
     // A `^^name` capture moves when the lambda is made, before the body runs,
     // so a move of the name inside the body is the lambda's own last use.
     takes_valid: if inline_loop { true } else { sema_ownership_check_take_captures(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, lambda, check.scopes, ^check.diagnostics) }
@@ -4015,6 +4018,21 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     // moving it on or dropping it frees it (ir_lambda_box).
     ^body_moved_captures: [String]{}
     if !inline_loop {
+        // A move on a path that leaves early by `return` takes the capture as
+        // one on the fall-through path does: the join after that branch
+        // dropped it, so `return` kept it (sema_ownership_note_exit_moves).
+        ^early_moves: [SemaOwnershipMovedPlace]{}
+        loop exit_move in lambda_state.exit_moves {
+            ^listed: false
+            loop moved in lambda_state.moved {
+                if sema_ownership_place_exact(moved.place, exit_move.place) { listed = true }
+            }
+            loop moved in early_moves {
+                if sema_ownership_place_exact(moved.place, exit_move.place) { listed = true }
+            }
+            if !listed { early_moves.push(sema_ownership_moved_snapshot(exit_move)) }
+        }
+        loop early_moves.len() > 0 { lambda_state.moved.push(early_moves.pop() ?? break) }
         loop moved in lambda_state.moved {
             // A `#Defer { close(name) }` of the enclosing body is pending at or
             // above the lambda's own depth: the body's state carried it in,
@@ -4366,8 +4384,9 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     }
     ^ret_slot: Type?{None}
     if types_view(program.registration_graph.interner, type_delta, ret_ty) != TypeView.Named{name: "Unit"} { ret_slot = Val(types_syntax(program.registration_graph.interner, type_delta, ret_ty)) }
-    lambda_return_provenance: lambda_context.return_view_provenance.move()
-    lambda_context.return_view_provenance = None
+    // Replaced, not moved: the open `#Defer` above reads `lambda_context` when
+    // this function ends, so its fields stay filled.
+    lambda_return_provenance: replace(^lambda_context.return_view_provenance, None)
     // A one-expression body whose result carries a view proves its owners as a
     // `return` does, so a view into a local the enclosing function owns is
     // E2305. The enclosing function's receiver and parameters stay stable
@@ -4488,6 +4507,8 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     if inline_loop {
         sema_scope_leave(^check.scopes, ^lambda_state)
         sema_ownership_join_paths(^check.state, lambda_parent_state, lambda_state, lambda_parent_state, true)
+        // An inline loop body's `return` leaves its owner's body.
+        loop exit_move in lambda_state.exit_moves { check.state.exit_moves.push(sema_ownership_moved_snapshot(exit_move)) }
         check.context.loop_value_frames = lambda_context.loop_value_frames
         check.context.loop_break_flows = lambda_context.loop_break_flows
         check.context.pending_loop_value = lambda_context.pending_loop_value
@@ -4534,7 +4555,8 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
         check.context.taskgroups.global_accesses.push(SemaTaskGroupGlobalAccess{symbol_id: item.symbol_id, module_identity: item.module_identity, name: item.name, place: sema_ownership_place_snapshot(item.place), span: item.span, access: item.access})
     }
     // The lambda's flat nodes are rows of its arena, which continues this one.
-    sema_arena_take_back(^check.context, lambda_context.arena.move())
+    // Replaced, as the provenance above is.
+    sema_arena_take_back(^check.context, replace(^lambda_context.arena, BodyFlat{tree: BodyTree{nodes: [BodyNode]{}, stmts: [StmtKind]{}, expr_types: [TExprType]{}}, arena: BodyTree{nodes: [BodyNode]{}, stmts: [StmtKind]{}, expr_types: [TExprType]{}}, into_arena: true}))
     // #3708: the callback's propagated failures stay rows of the enclosing
     // body; a callback that propagates into its own inferred carrier is a
     // failure source. Statement direct sources stay in the lambda body, inline
