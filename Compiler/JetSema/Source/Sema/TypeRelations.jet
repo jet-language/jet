@@ -1549,7 +1549,7 @@ sema_type_qualified_alias_in_scope: fn(graph: SemaRegistrationGraph, caller: Int
 // values of build and comptime code (ir_host_value_name) but the two no
 // program names, the built-in type catalog (TYPE_NAMES), the reflection
 // fact enums (sema_fact_enum_variants), the compiler-owned payload enums
-// (CORE_ENUM_PAYLOAD_ROWS), the data format markers (sema_data_is_json_name),
+// (CORE_ENUM_PAYLOAD_ROWS), the data tree (sema_data_is_dyn_name),
 // then the runtime handles and compiler records a program may write
 // (SEMA_TYPE_NAMEABLE_HANDLES, SEMA_TYPE_NAMEABLE_RECORDS) and the carriers
 // the checker types itself (SEMA_TYPE_COMPILER_CARRIERS).
@@ -1560,7 +1560,7 @@ sema_type_compiler_owned_name: fn(name: String) -> Bool {
     if TYPE_NAMES.contains(name) || sema_fact_enum_variants(name) != None || core_enum_payload_variants(name) != None {
         return true
     }
-    sema_data_is_json_name(name) || SEMA_TYPE_NAMEABLE_HANDLES.contains(name) || SEMA_TYPE_NAMEABLE_RECORDS.contains(name) || SEMA_TYPE_COMPILER_CARRIERS.contains(name)
+    sema_data_is_dyn_name(name) || SEMA_TYPE_NAMEABLE_HANDLES.contains(name) || SEMA_TYPE_NAMEABLE_RECORDS.contains(name) || SEMA_TYPE_COMPILER_CARRIERS.contains(name)
 }
 
 // The runtime handles (IR_RUNTIME_HANDLES) a program may write as a type with
@@ -3114,11 +3114,11 @@ sema_type_graph_impl_matches_nominal: fn(type_delta: ^[InternerDelta], graph: Se
 }
 
 // An impl whose target resolves to no nominal. Core's impls for the data
-// tree the checker owns (`impl Dyn.Encode`, spelled as sema_data_is_json_name
-// reads it) name a type that has no row, so they match no nominal; any other
+// tree the checker owns (`impl Dyn.Encode`, sema_data_is_dyn_name) name a
+// type that has no row, so they match no nominal; any other
 // such target is unresolved.
 sema_type_graph_impl_rowless_target: fn(implementation: SemaRegistrationImpl) -> Bool? {
-    if sema_data_is_json_name(implementation.target_type_name) || ir_runtime_handle_row(implementation.target_type_name) != None { Val(false) } else { None }
+    if sema_data_is_dyn_name(implementation.target_type_name) || ir_runtime_handle_row(implementation.target_type_name) != None { Val(false) } else { None }
 }
 
 // The symbol id of the nominal an impl's target type names from the impl's
@@ -3626,17 +3626,16 @@ sema_type_codec_structural_bound: fn(type_delta: ^[InternerDelta], graph: SemaRe
     None
 }
 
-// `Dyn`, the data tree the checker owns, and the data format names that spell
-// it (sema_data_is_json_name: `JSON`, `TOML`, `YAML`, `CSV`) have no source
-// declaration. Dyn shows as its runtime renders it, so its runtime row
+// `Dyn`, the data tree the checker owns (sema_data_is_dyn_name), has no
+// source declaration. Dyn shows as its runtime renders it, so its runtime row
 // (IR_RUNTIME_HANDLES) answers Display and Debug; any other trait answers from
 // the impls of the tree (sema_data_tree_implements). None for any other type,
-// a program's own type of one of those names, or a bound that is not met
-// through elements.
+// a program's own type of that name, or a bound that is not met through
+// elements.
 sema_type_dyn_bound: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, actual_resolved: TypeID, bound_name: String, caller: Int) -> Bool? {
     if !owned_trait_through_elements(bound_name) { return None }
     ^spelled: false
-    if types_view(graph.interner, type_delta, actual_resolved) == .Named(name) { spelled = sema_data_is_json_name(name) }
+    if types_view(graph.interner, type_delta, actual_resolved) == .Named(name) { spelled = sema_data_is_dyn_name(name) }
     if !spelled || sema_type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) != None {
         return None
     }
@@ -3647,7 +3646,7 @@ sema_type_dyn_bound: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
     None
 }
 
-// Whether the data spelling `name` has trait `trait_name`: an impl of it
+// Whether the data tree `name` has trait `trait_name`: an impl of it
 // written for the type sema_data_trait_owner names, read from the graph's
 // impl rows. None while an incomplete graph has not shown one yet, and in a
 // snapshot, whose empty graph holds no Core impl.

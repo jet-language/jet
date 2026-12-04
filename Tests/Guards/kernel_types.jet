@@ -13,9 +13,11 @@ use {
 // behavior on, in every form a name can take there: a whole string (`"Set"`),
 // a suffix (`".TempDir"`), a qualified or interpolated path
 // (`"<corelib>/core.mem.Arena"`, `"{module}.Set"`), a generic head
-// (`"Set<{t}>"`), and a registry constant whose text is one of those (a
-// `JetFoundation/Data/Syntax` row such as `TYPE_SET`, or an interned name
-// such as `NAME_NEW`). The method name `new` is guarded the same way: a
+// (`"Set<{t}>"`), and a constant whose text is one of those (a
+// `JetFoundation/Data/Syntax` row such as `TYPE_SET`, an interned name such
+// as `NAME_NEW`, or a Foundation or sema constant such as
+// `SEMA_CORE_INSTANT: #run core_type_head("Instant")`), counted at each use.
+// The method name `new` is guarded the same way: a
 // static method named `new` is an ordinary static method.
 //
 // A kernel or literal name is allowed. A guarded name is a violation held to
@@ -32,6 +34,8 @@ KERNEL_TYPES_NOT_TYPES: "Tests/Guards/kernel_types/not_types.tsv"
 KERNEL_TYPES_CONSTANTS: "Compiler/JetFoundation/Data/Syntax"
 
 KERNEL_TYPES_NAMES: "Compiler/JetFoundation/Source/AST/Names.jet"
+
+KERNEL_TYPES_FOUNDATION: "Compiler/JetFoundation/Source"
 
 // The closed kernel: the carriers only the compiler can type.
 KERNEL_TYPES_KERNEL: [String]{
@@ -88,18 +92,21 @@ kernel_types_leaf_guarded: fn(head: String) -> String? {
     if KERNEL_TYPES_GUARDED.contains(leaf) { Val(leaf) } else { None }
 }
 
-// The registry constants whose text spells a guarded name: each
-// `NAME: "text"` row of the syntax data, and each interned name the names
-// table pins with `ast_name_text(table, NAME), "text")`.
+// The constants whose text spells a guarded name: each top-level
+// `NAME: "text"` row and each `NAME: #run core_type_head("text")` or
+// `NAME: #run core_module_type_head("module", "text")` head, read from the
+// syntax data, Foundation's sources and sema's own sources, and each interned
+// name the names table pins with `ast_name_text(table, NAME), "text")`.
 kernel_types_constants: fn(data: [String], names: String) -> [String:String] {
     ^found: [String:String]{}
     loop text in data {
         loop line in text.lines() {
-            row: line.split_once(": \"") ?? skip
-            if !line.ends_with("\"") || row.before == "" || row.before.contains(" ") { skip }
+            row: line.split_once(": ") ?? skip
+            if row.before == "" || row.before.contains(" ") { skip }
             first: kernel_types_byte(row.before.bytes(), 0)
             if first < 65 || first > 90 { skip }
-            spelled: kernel_types_spelled(row.after.slice(0, row.after.len() - 1)) ?? skip
+            written: kernel_types_constant_text(row.after) ?? skip
+            spelled: kernel_types_spelled(written) ?? skip
             found[row.before] = spelled
         }
     }
@@ -111,6 +118,23 @@ kernel_types_constants: fn(data: [String], names: String) -> [String:String] {
         found[row.before] = spelled
     }
     found
+}
+
+// The text a constant's definition writes: a string literal, or the leaf a
+// Core type head names. None for any other definition.
+kernel_types_constant_text: fn(definition: String) -> String? {
+    if definition.starts_with("\"") && definition.ends_with("\"") && definition.len() >= 2 {
+        return Val(definition.slice(1, definition.len() - 1))
+    }
+    call: if definition.starts_with("#run core_type_head(\"") {
+        definition.slice("#run core_type_head(\"".len(), definition.len())
+    } else if definition.starts_with("#run core_module_type_head(\"") {
+        (definition.split_once(", \"") ?? return None).after
+    } else {
+        return None
+    }
+    if !call.ends_with("\")") { return None }
+    Val(call.slice(0, call.len() - 2))
 }
 
 kernel_types_note: fn(hits: ^[String:Int], name: String) {
@@ -224,7 +248,10 @@ kernel_types_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, consta
             ^end: cursor
             loop kernel_types_ident_byte(kernel_types_byte(bytes, end)) { end += 1 }
             word: String.from_bytes((bytes[cursor..<end]).copy()) !! ""
-            if constants.get(word) == .Val(name) { kernel_types_note(^hits, name) }
+            // A top-level `NAME: …` row defines the constant; its text is
+            // counted where it is written, so only its uses count.
+            defines: (cursor == 0 || kernel_types_byte(bytes, cursor - 1) == 10) && kernel_types_byte(bytes, end) == 58
+            if !defines && constants.get(word) == .Val(name) { kernel_types_note(^hits, name) }
             cursor = end
             skip
         }
@@ -335,12 +362,27 @@ kernel_types_problems: fn(counts: [String:Int], ledger: String, not_types: Strin
     problems
 }
 
+// Every `.jet` source under `path`, in `data`.
+kernel_types_sources: fn(path: String, data: ^[String]) {
+    kind: kernel_types_files.stat(path) !! return
+    if kind.is_symlink { return }
+    if kind.is_dir {
+        loop child in (kernel_types_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") { skip }
+            kernel_types_sources("{path}/{child.name}", ^data)
+        }
+        return
+    }
+    if path.ends_with(".jet") { data.push(kernel_types_files.read(path) !! panic("read {path}: {err}")) }
+}
+
+// The constants sema can name: the syntax data, Foundation's sources, and
+// sema's own, so a guarded name moved into a local constant still counts at
+// each use.
 kernel_types_read_constants: fn() -> [String:String] {
     ^data: [String]{}
-    loop child in (kernel_types_files.list_dir(KERNEL_TYPES_CONSTANTS) !! panic("list {KERNEL_TYPES_CONSTANTS}: {err}")) {
-        if !child.name.ends_with(".jet") { skip }
-        path: "{KERNEL_TYPES_CONSTANTS}/{child.name}"
-        data.push(kernel_types_files.read(path) !! panic("read {path}: {err}"))
+    loop root in [String]{KERNEL_TYPES_CONSTANTS, KERNEL_TYPES_FOUNDATION, KERNEL_TYPES_ROOT} {
+        kernel_types_sources(root, ^data)
     }
     names: kernel_types_files.read(KERNEL_TYPES_NAMES) !! panic("read {KERNEL_TYPES_NAMES}: {err}")
     kernel_types_constants(data, names)
@@ -352,6 +394,7 @@ kernel_types_read_constants: fn() -> [String:String] {
     constants: kernel_types_read_constants()
     assert((constants.get("NAME_NEW") ?? "") == "new", "the interned name NAME_NEW must read as `new`")
     assert((constants.get("TYPE_SET") ?? "") == "Set", "the syntax row TYPE_SET must read as `Set`")
+    assert((constants.get("SEMA_CORE_INSTANT") ?? "") == "Instant", "sema's own head SEMA_CORE_INSTANT must read as `Instant`")
     ^counts: [String:Int]{}
     kernel_types_scan(KERNEL_TYPES_ROOT, constants, ^counts)
     ledger: kernel_types_files.read(KERNEL_TYPES_LEDGER) !! panic("read {KERNEL_TYPES_LEDGER}: {err}")
@@ -367,25 +410,38 @@ kernel_types_read_constants: fn() -> [String:String] {
 }
 
 #Test("the kernel type guard reads every spelling of a guarded name") {
-    constants: kernel_types_constants([String]{"TYPE_SET: \"Set\"\nMEM_POOL: \"Pool\"\nTYPE_VIEW: \"View\"\nTEXT: \"a Set\"\n"}, "    assert_eq(ast_name_text(table, NAME_NEW), \"new\")\n")
-    assert_eq(constants.len(), 3)
+    constants: kernel_types_constants(
+        [String]{
+            "TYPE_SET: \"Set\"\nMEM_POOL: \"Pool\"\nTYPE_VIEW: \"View\"\nTEXT: \"a Set\"\n",
+            "SEMA_CORE_FIXED: #run core_type_head(\"Fixed\")\nSEMA_CORE_CLOCK: #run core_type_head(\"Clock\")\nSEMA_CORE_EFFECT: #run core_module_type_head(\"core.reactive\", \"Effect\")\nSEMA_HOLDER: #run core_module_type_head(\"core.time\", \"Instant\")\nSEMA_ARENA: \"<corelib>/core.mem.Arena\"\n    field: \"Set\"\n",
+        },
+        "    assert_eq(ast_name_text(table, NAME_NEW), \"new\")\n",
+    )
+    assert_eq(constants.len(), 6)
     assert_eq(constants.get("NAME_NEW"), .Val("new"))
+    assert_eq(constants.get("SEMA_CORE_FIXED"), .Val("Fixed"))
+    assert_eq(constants.get("SEMA_HOLDER"), .Val("Instant"))
+    assert_eq(constants.get("SEMA_ARENA"), .Val("Arena"))
     source: `a: x == "Set" || y.ends_with(".TempDir")
 b: "<corelib>/core.mem.Arena"
 c: "{m}.Set" + "Set<{t}>"
 // "Pool"
 d: "a Pool" + "View" + "Settings" + 'S'
-e: TYPE_SET + MEM_POOL + TYPE_VIEW + MY_TYPE_SET
+e: TYPE_SET + MEM_POOL + TYPE_VIEW + MY_TYPE_SET + SEMA_CORE_FIXED + SEMA_CORE_CLOCK + SEMA_HOLDER + SEMA_ARENA
 f: "{q("new")}" + "{{Set}}" + """ID"""
+SEMA_ARENA: "<corelib>/core.mem.Arena"
 `
     counts: kernel_types_count(source, constants)
     assert_eq(counts.get("Set"), .Val(4))
     assert_eq(counts.get("TempDir"), .Val(1))
-    assert_eq(counts.get("Arena"), .Val(1))
+    assert_eq(counts.get("Arena"), .Val(3))
     assert_eq(counts.get("Pool"), .Val(1))
     assert_eq(counts.get("new"), .Val(1))
     assert_eq(counts.get("ID"), .Val(1))
-    assert_eq(counts.len(), 6)
+    assert_eq(counts.get("Fixed"), .Val(1))
+    assert_eq(counts.get("Instant"), .Val(1))
+    assert_eq(counts.get("Clock"), None)
+    assert_eq(counts.len(), 8)
 }
 
 #Test("the kernel type guard reports a new check, a missed drop and stale rows") {

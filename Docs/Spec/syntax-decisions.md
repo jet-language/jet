@@ -296,6 +296,66 @@ equivalent.
 its public model stay as they are; no generated sealed `Unit` trait exists, and
 generic code keeps quantity bounds.
 
+### Tighten-only policy and the kernel boundary
+
+**D-OVERFLOW-BLOCK1=A — Each operation marks its own overflow** *(ratified
+2026-11-28, card #7061)*: the `#Overflow` block is removed. An integer
+operation that may overflow says what it wants at the operation itself:
+`wrapping(hi + lo)` wraps, `saturating(hi + lo)` clamps, and `checked(hi + lo)`
+returns an optional the caller handles (`checked(hi + lo) ?? U8{0}`). A written
+`#Overflow(…)` gets the ordinary `Jet.UnknownAppliedRule` any unknown marker
+gets.
+
+**Sentries follow the build profile** *(owner ruling 2026-12-03, card
+#7061)*: `#Policy(sentries:)` and its policy key are removed; the build profile
+alone decides whether sentries run. `#Policy(sentries: .Off)` gets the ordinary
+`Jet.MarkerArgumentMismatch` of any unknown `#Policy` argument.
+
+**`gc` is not a scoped policy** *(owner ruling 2026-11-27, card #7061)*:
+`#Policy(gc)` is removed. Writing it is E0355 (`Jet.InvalidScopedPolicy`),
+which says `gc` is not a scoped policy (UI `policy_gc_is_not_a_scoped_policy`).
+
+**Policy only tightens** *(card #7061)*: every policy rule combines by
+tightening, so an inner rung (package, module, item, block) may make a rule
+stricter than its outer rung and never looser. A source `#Policy(…)` sets only
+`explicit_units` and `copies: .Explicit`, both of which tighten. A rung that
+would widen what its outer rung set is E0355, which names the outer rung and
+the file that set it (UI `PolicyPackageWidening`: a `.Hardened` package's
+`unsafe: .Obligations` refuses an `#Unsafe(…, obligations: .Skip)` block).
+
+**D-ROLE-FACTS1=A — A closed kernel, and no Core constructor magic**
+*(ratified 2026-12-02, card #7061)*: the checker may name only the 22 kernel
+carriers it types itself, plus literal and precise types; every other Core
+type is reached through a trait it implements, a marker it declares, or its
+module identity. `Tests/Guards/kernel_types.jet` counts each remaining name
+use, including one spelled through a constant, against a shrinking ceiling.
+The Core-only `Type(...)` call rewrites are deleted: a Core type is built like
+any user type, with its static method (`Vec3.new(1.0, 2.0, 3.0)`), a literal
+(`Decimal{19.99}`), or its module's function
+(`core.math.decimal("0.08")`).
+
+**D-NEW-RETURN1=A — `new` is an ordinary method** *(ratified 2026-11-28,
+card #7061)*: a static method named `new` may return any type, like any other
+static method. The rule that `new` must return its owner, and its diagnostic,
+are removed.
+
+**D-DOT-STATIC1=A — A leading-dot call takes its owner from the slot**
+*(ratified 2026-11-28, card #7061)*: in a value slot with one known owner,
+`.name(…)` calls that owner's static method whatever its name, and the result
+is checked against the slot like any call: `draw(.origin())` passes
+`Point.origin()` to a `Point` parameter. An optional slot looks on the wrapped
+type (`maybe(.origin())` for a `Point?` parameter).
+
+**D-DYNDATA-ROLE1=A — Dynamic data uses the capability traits** *(ratified
+2026-11-28, card #7061)*: each dynamic-data operation dispatches through the
+trait that owns it: a codec is an `Encode`/`Decode` impl, and reading a tree
+is `Dyn`'s own API, never a blanket role granted by codec membership. `Dyn` is
+the one data tree: a format (JSON, TOML, YAML, CSV) is a Core module whose
+`parse` returns a `Dyn` (`json.parse(text)!`), never a type of its own, so
+`JSON`, `TOML`, `YAML` and `CSV` are not type names. Build a tree with
+`Dyn.Text("ada")`, `Dyn.Null` or `Dyn.from(value)`, and read it into a type
+with `tree.decode<T>()`.
+
 ## Enforcement
 
 `Tests/Guards/decisions.jet` keeps decision IDs out of Compiler, Core and
