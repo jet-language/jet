@@ -1,4 +1,6 @@
 use jet_foundation.[
+    Interner,
+    InternerDelta,
     JetFrameEnv,
     JetFrameTypes,
     Measure,
@@ -14,14 +16,17 @@ use jet_foundation.[
     TTypeDef,
     TTypeDefKind,
     Type,
+    TypeID,
     TypeTupleField,
+    interner,
     jet_frame_storage_bytes,
     jet_frame_types,
     jet_frame_value_bytes,
     module_none,
+    types_intern_syntax,
 ]
 
-frame_test_field: fn(name: String, ty: Type) -> TField {
+frame_test_field: fn(name: String, ty: TypeID) -> TField {
     TField{
         name: name,
         shape_names: TShapeFieldNames{text: name, formats: [TShapeFormatName]{}, args: name, env: name, db: None, layout: None},
@@ -77,40 +82,59 @@ frame_test_triple: fn() -> Type {
 // Point {x: Int, y: Int, tag: (Int, Int, Int)}, Pair<T> {a: T, b: T},
 // Buf<N> {data: [Int#N]} and Node {next: Node, value: Int} with `next`
 // boxed.
-frame_test_types: fn() -> JetFrameTypes {
+frame_test_types: fn(table: Interner, delta: ^[InternerDelta]) -> JetFrameTypes {
+    int: types_intern_syntax(table, ^delta, Type.Int)
+    triple: types_intern_syntax(table, ^delta, frame_test_triple())
+    param: types_intern_syntax(table, ^delta, Type.Named{name: "T"})
+    data: types_intern_syntax(table, ^delta, Type.FixedList{elem: Type.Int, len: Measure.Symbol{kind: "Int", name: "N"}})
+    node: types_intern_syntax(table, ^delta, Type.Named{name: "Node"})
     defs: [TTypeDef]{
-        frame_test_struct("Point", [String]{}, [TField]{frame_test_field("x", Type.Int), frame_test_field("y", Type.Int), frame_test_field("tag", frame_test_triple())}, [String]{}),
-        frame_test_struct("Pair", [String]{"T"}, [TField]{frame_test_field("a", Type.Named{name: "T"}), frame_test_field("b", Type.Named{name: "T"})}, [String]{}),
-        frame_test_struct("Buf", [String]{"N"}, [TField]{frame_test_field("data", Type.FixedList{elem: Type.Int, len: Measure.Symbol{kind: "Int", name: "N"}})}, [String]{}),
-        frame_test_struct("Node", [String]{}, [TField]{frame_test_field("next", Type.Named{name: "Node"}), frame_test_field("value", Type.Int)}, [String]{"next"}),
+        frame_test_struct("Point", [String]{}, [TField]{frame_test_field("x", int), frame_test_field("y", int), frame_test_field("tag", triple)}, [String]{}),
+        frame_test_struct("Pair", [String]{"T"}, [TField]{frame_test_field("a", param), frame_test_field("b", param)}, [String]{}),
+        frame_test_struct("Buf", [String]{"N"}, [TField]{frame_test_field("data", data)}, [String]{}),
+        frame_test_struct("Node", [String]{}, [TField]{frame_test_field("next", node), frame_test_field("value", int)}, [String]{"next"}),
     }
-    jet_frame_types(defs)
+    jet_frame_types(table, delta, defs)
+}
+
+frame_test_storage: fn(table: Interner, delta: ^[InternerDelta], types: JetFrameTypes, ty: Type, env: JetFrameEnv, laying: [String]) -> Int? {
+    id: types_intern_syntax(table, ^delta, ty)
+    jet_frame_storage_bytes(table, delta, types, id, env, laying)
+}
+
+frame_test_value: fn(table: Interner, delta: ^[InternerDelta], types: JetFrameTypes, ty: Type) -> Int? {
+    id: types_intern_syntax(table, ^delta, ty)
+    jet_frame_value_bytes(table, delta, types, id)
 }
 
 #Test("frame_storage_sizes_each_value_as_the_ir_lays_it_out") {
-    types: frame_test_types()
+    table: interner()
+    ^delta: [InternerDelta]{}
+    types: frame_test_types(table, ^delta)
     env: JetFrameEnv{}
     laying: [String]{}
-    assert_eq(jet_frame_storage_bytes(types, Type.Int, env, laying), Val(0))
-    assert_eq(jet_frame_storage_bytes(types, Type.Option{inner: frame_test_triple()}, env, laying), Val(0))
-    assert_eq(jet_frame_storage_bytes(types, Type.List{element: Type.Int}, env, laying), Val(24))
-    assert_eq(jet_frame_storage_bytes(types, frame_test_triple(), env, laying), Val(24))
-    assert_eq(jet_frame_storage_bytes(types, Type.FixedList{elem: Type.Int, len: Measure.Literal{kind: "Int", value: 2}}, env, laying), Val(24))
-    assert_eq(jet_frame_storage_bytes(types, Type.FixedList{elem: Type.Int, len: Measure.Literal{kind: "Int", value: 5}}, env, laying), Val(40))
-    assert_eq(jet_frame_storage_bytes(types, Type.Named{name: "Point"}, env, laying), Val(40))
-    assert_eq(jet_frame_storage_bytes(types, Type.Named{name: "frame.Point"}, env, laying), Val(40))
-    assert_eq(jet_frame_storage_bytes(types, Type.Apply{name: "Pair", args: [Type]{frame_test_triple()}}, env, laying), Val(48))
-    assert_eq(jet_frame_storage_bytes(types, Type.Apply{name: "Pair", args: [Type]{Type.Int}}, env, laying), Val(32))
-    assert_eq(jet_frame_storage_bytes(types, Type.Apply{name: "Buf", args: [Type]{Type.Measure{measure: Measure.Literal{kind: "Int", value: 6}}}}, env, laying), Val(48))
-    assert_eq(jet_frame_storage_bytes(types, Type.Named{name: "Node"}, env, laying), Val(16))
-    assert_eq(jet_frame_storage_bytes(types, Type.Apply{name: "Set", args: [Type]{Type.Int}}, env, laying), Val(32))
-    assert_eq(jet_frame_storage_bytes(types, Type.Named{name: "Unit"}, env, laying), Val(0))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Int, env, laying), Val(0))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Option{inner: frame_test_triple()}, env, laying), Val(0))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.List{element: Type.Int}, env, laying), Val(24))
+    assert_eq(frame_test_storage(table, ^delta, types, frame_test_triple(), env, laying), Val(24))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.FixedList{elem: Type.Int, len: Measure.Literal{kind: "Int", value: 2}}, env, laying), Val(24))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.FixedList{elem: Type.Int, len: Measure.Literal{kind: "Int", value: 5}}, env, laying), Val(40))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Named{name: "Point"}, env, laying), Val(40))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Named{name: "frame.Point"}, env, laying), Val(40))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Apply{name: "Pair", args: [Type]{frame_test_triple()}}, env, laying), Val(48))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Apply{name: "Pair", args: [Type]{Type.Int}}, env, laying), Val(32))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Apply{name: "Buf", args: [Type]{Type.Measure{measure: Measure.Literal{kind: "Int", value: 6}}}}, env, laying), Val(48))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Named{name: "Node"}, env, laying), Val(16))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Apply{name: "Set", args: [Type]{Type.Int}}, env, laying), Val(32))
+    assert_eq(frame_test_storage(table, ^delta, types, Type.Named{name: "Unit"}, env, laying), Val(0))
 }
 
 #Test("frame_value_bytes_count_two_slots_and_no_unknown_size") {
-    types: frame_test_types()
-    assert_eq(jet_frame_value_bytes(types, Type.Int), Val(32))
-    assert_eq(jet_frame_value_bytes(types, Type.List{element: Type.String}), Val(96))
-    assert_eq(jet_frame_value_bytes(types, Type.Named{name: "Point"}), Val(128))
-    assert_eq(jet_frame_value_bytes(types, Type.Named{name: "T"}), None)
+    table: interner()
+    ^delta: [InternerDelta]{}
+    types: frame_test_types(table, ^delta)
+    assert_eq(frame_test_value(table, ^delta, types, Type.Int), Val(32))
+    assert_eq(frame_test_value(table, ^delta, types, Type.List{element: Type.String}), Val(96))
+    assert_eq(frame_test_value(table, ^delta, types, Type.Named{name: "Point"}), Val(128))
+    assert(frame_test_value(table, ^delta, types, Type.Named{name: "T"}) == None, "a type parameter has no known size")
 }

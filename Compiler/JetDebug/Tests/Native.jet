@@ -115,7 +115,7 @@ native_test_bytes: fn(words: [Int], size: Int) -> [U8] {
     bytes: [loop value in section { U8{value} }]
     code: NativeCode{address: 0x2000, bytes: bytes}
     ^fdes: [NativeFde]{}
-    native_frames_index(fdes, code, 0)
+    native_frames_index(^fdes, code, 0)
     assert_eq(fdes.len(), 1)
     assert_eq(fdes[0].start, 0x1000)
     assert_eq(fdes[0].end, 0x1010)
@@ -321,7 +321,7 @@ native_test_line_functions: fn() -> [X64JetlineFunction] {
     bytes: [loop value in section { U8{value} }]
     code: NativeCode{address: 0x2000, bytes: bytes}
     ^fdes: [NativeFde]{}
-    native_frames_index(fdes, code, 0)
+    native_frames_index(^fdes, code, 0)
     frames: NativeFrames{sections: [NativeCode]{code}, fdes: fdes}
     pushed: native_cfi_row(frames, 0x1001) ?? return assert(false, "no row after the push")
     assert_eq(pushed.offset, 16)
@@ -363,7 +363,7 @@ native_test_line_functions: fn() -> [X64JetlineFunction] {
             bytes.push(U8{low | 128})
         }
         ^at: 0
-        assert_eq(x64_jetline_sleb(bytes, at), value)
+        assert_eq(x64_jetline_sleb(bytes, ^at), value)
         assert_eq(at, bytes.len())
     }
 }
@@ -390,7 +390,7 @@ native_test_session: fn(root: String, program: String, flags: ^^[String]) -> Nat
     native_test_files.write(source, program) !! panic("source: {err:Debug}")
     out: native_test_files.join(root, "out")
     ^argv: [String]{jet, "build"}
-    argv.extend(flags.move())
+    argv.extend(^^flags)
     argv.extend([String]{"--output-dir", out.copy()})
     argv.push(source)
     built: native_test_process.cmd(argv).env("JET_TOOLCHAIN_ROOT", native_test_toolchain_root()).stdout(.Capture).stderr(.Capture).run() !! panic("jet build: {err:Debug}")
@@ -407,7 +407,7 @@ NATIVE_TEST_INLINED: "use process: core.process\n\nsum_squares: fn(n: Int) -> In
 // At O2 `early` (line 4) is inlined into `host` (lines 13-17), whose own
 // code lies after line 9; `middle` is recursive, so line 9 keeps its own
 // code there. A break on line 9 belongs to `middle` only.
-NATIVE_TEST_LATER_LINE: "use process: core.process\n\nearly: fn(n: Int) -> Int {{\n    n * 3 + 1\n}}\n\nmiddle: fn(n: Int) -> Int {{\n    if n <= 0 {{ return 1 }}\n    ^total: middle(n - 1) + n\n    total * 2\n}}\n\nhost: fn(n: Int) -> Int {{\n    ^a: early(n)\n    loop k in 0..<n {{ a += early(k) }}\n    a\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"5\") !! 5\n    first: host(n)\n    print(\"{{first}} {{middle(first % 7)}}\")\n}}\n"
+NATIVE_TEST_LATER_LINE: "use process: core.process\n\nearly: fn(n: Int) -> Int {{\n    n * 3 + 1\n}}\n\nmiddle: fn(n: Int) -> Int {{\n    if n <= 0 {{ return 1 }}\n    total: middle(n - 1) + n\n    total * 2\n}}\n\nhost: fn(n: Int) -> Int {{\n    ^a: early(n)\n    loop k in 0..<n {{ a += early(k) }}\n    a\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"5\") !! 5\n    first: host(n)\n    print(\"{{first}} {{middle(first % 7)}}\")\n}}\n"
 
 NATIVE_TEST_SPLIT: "sum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{ total += i * i }}\n    return total\n}}\n\nrun: fn() {{ print(\"{{sum_squares(1000)}}\") }}\n"
 
@@ -670,7 +670,8 @@ NATIVE_TEST_SCATTERED: "early: fn(n: Int) -> [Int] {{\n    ^items: [Int]{{}}\n  
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_INLINED, [String]{"-O2"})
     lines: NATIVE_TEST_INLINED.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    opened: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    first: opened ?? panic("the session opens at run")
     listed: session.command("disas sum_squares", first.stop, "prog.jet", lines) !! panic("disas: {err.detail}")
     assert(listed.text.contains("sum_squares, inlined into run on line 14"), listed.text)
     placed: session.command("break sum_squares", first.stop, "prog.jet", lines) !! panic("break: {err.detail}")
@@ -717,7 +718,8 @@ NATIVE_TEST_INLINED_RUN: "work: fn(n: Int) -> Int {{\n    n * 2\n}}\n\nrun: fn()
     assert(session.program_entry >= 0, "the image's main names its entry")
     assert_eq(session.image.lines.functions[session.program_entry].name, "entry")
     lines: NATIVE_TEST_INLINED_RUN.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) !! panic("the entry wrapper opens the session")
+    opened: session.open("prog.jet", lines, [String]{}) !! panic("the entry wrapper opens the session")
+    first: opened ?? panic("the entry wrapper opens the session")
     rest: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("got 42\nProgram finished\n"), rest.text)
     session.close()
@@ -745,7 +747,8 @@ NATIVE_TEST_FALLIBLE_RUN: "run: fn() Err! {{\n    n: 21\n    print(\"got {{n * 2
     assert_eq(session.image.lines.functions[session.program_entry].name, "run")
     assert_eq(native_test_files.basename(session.entry_source()), "prog.jet")
     lines: NATIVE_TEST_FALLIBLE_RUN.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at the entry")
+    opened: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at the entry")
+    first: opened ?? panic("the session opens at the entry")
     assert(first.text.contains("in run()"), first.text)
     assert(first.text.contains("2 |     n: 21"), first.text)
     rest: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
@@ -768,7 +771,8 @@ NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
     ^session: native_test_session(root, NATIVE_TEST_REVERSE, [String]{"-O0"})
     session.env = Val([String]{"NO_COLOR=1"})
     lines: NATIVE_TEST_REVERSE.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    opened: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    first: opened ?? panic("the session opens at run")
     ^stop: first.stop
     ^shown: ""
     words: [String]{"break 10", "c", "rn", "n", "rs"}
@@ -794,7 +798,8 @@ NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
     ^session: native_test_session(root, NATIVE_TEST_REVERSE, [String]{"-O0"})
     session.env = Val([String]{"NO_COLOR=1"})
     lines: NATIVE_TEST_REVERSE.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    opened: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    first: opened ?? panic("the session opens at run")
     ^stop: first.stop
     words: [String]{"break 10", "c", "c", "c"}
     loop word in words {
@@ -1121,7 +1126,7 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
 
 // Two instances of one generic module: at O1 and O2 each instance's `bump`
 // is inlined into `run`, two copies of one line.
-NATIVE_TEST_GENERIC_MODULE: "use core.process\n\ncounter: module<T, start: Int> {{\n    HITS: start\n\n    bump: fn(by: Int) -> Int {{\n        ^total: HITS + by\n        return total\n    }}\n}}\n\nsmall: counter<Int, 8>\n\nlarge: counter<Int, 64>\n\nrun: fn() {{\n    by: process.args().len() + 1\n    print(\"{{small.bump(by)}}\")\n    print(\"{{large.bump(by)}}\")\n}}\n"
+NATIVE_TEST_GENERIC_MODULE: "use core.process\n\ncounter: module<T, start: Int> {{\n    HITS: start\n\n    bump: fn(by: Int) -> Int {{\n        total: HITS + by\n        return total\n    }}\n}}\n\nsmall: counter<Int, 8>\n\nlarge: counter<Int, 64>\n\nrun: fn() {{\n    by: process.args().len() + 1\n    print(\"{{small.bump(by)}}\")\n    print(\"{{large.bump(by)}}\")\n}}\n"
 
 #Test("a_generic_module_member_line_stops_in_each_inlined_instance") {
     levels: [String]{"-O1", "-O2"}
@@ -1231,7 +1236,7 @@ NATIVE_TEST_SIGNALED: "use sys: core.sys\n\ncrash: fn(n: Int) -> Int {{\n    #Un
 // A copy the runtime makes from an address the program never mapped
 // (mem.list_append from 0x40; a release build, so no checked access stops
 // it first) faults inside the runtime's copy routine.
-NATIVE_TEST_RUNTIME_FAULT: "use mem: core.mem\n\nspill: fn(address: Int, count: Int) -> Int {{\n    ^held: [U8]{{}}\n    #Unsafe(\"the program copies from an address it never mapped, to fault\") {{\n        ^_: mem.list_append(held, mem.from_addr<U8>(address), count)\n    }}\n    held.len()\n}}\n\nrun: fn() {{\n    print(\"before the fault\")\n    print(spill(64, 100000))\n}}\n"
+NATIVE_TEST_RUNTIME_FAULT: "use mem: core.mem\n\nspill: fn(address: Int, count: Int) -> Int {{\n    ^held: [U8]{{}}\n    #Unsafe(\"the program copies from an address it never mapped, to fault\") {{\n        ^_: mem.list_append(^held, mem.from_addr<U8>(address), count)\n    }}\n    held.len()\n}}\n\nrun: fn() {{\n    print(\"before the fault\")\n    print(spill(64, 100000))\n}}\n"
 
 #Test("a_fault_inside_a_runtime_routine_shows_the_routines_the_instruction_and_the_address") {
     scratch: native_test_files.temp_dir("jet-debug-runtime-fault") !! panic("scratch: {err:Debug}")
@@ -1245,7 +1250,7 @@ NATIVE_TEST_RUNTIME_FAULT: "use mem: core.mem\n\nspill: fn(address: Int, count: 
     faulted: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(faulted.text.contains("Program received SIGSEGV  prog.jet:6  in spill()\n  through jet_rt_mem_move\n  fault address 0x40  pc 0x"), faulted.text)
     assert(faulted.text.contains(" <jet_rt_mem_move+"), faulted.text)
-    assert(faulted.text.contains("6 |         ^_: mem.list_append(held, mem.from_addr<U8>(address), count)        <- here\n"), faulted.text)
+    assert(faulted.text.contains("6 |         ^_: mem.list_append(^held, mem.from_addr<U8>(address), count)        <- here\n"), faulted.text)
     // `bt` lists the routine's frame above the user's frames, numbered
     // with them.
     shown: session.command("bt", faulted.stop, "prog.jet", lines) !! panic("bt: {err.detail}")

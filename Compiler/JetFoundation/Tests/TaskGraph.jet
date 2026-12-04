@@ -32,12 +32,12 @@ use {
 // weighs 9 and node 2 weighs 5.
 graph_small: fn() -> CompilerTaskGraph {
     ^graph: compiler_task_graph(5)
-    compiler_task_graph_wait(graph, 3, 0)
-    compiler_task_graph_wait(graph, 3, 1)
-    compiler_task_graph_wait(graph, 4, 3)
-    compiler_task_graph_wait(graph, 4, 3)
-    compiler_task_graph_weigh(graph, 1, 9)
-    compiler_task_graph_weigh(graph, 2, 5)
+    compiler_task_graph_wait(^graph, 3, 0)
+    compiler_task_graph_wait(^graph, 3, 1)
+    compiler_task_graph_wait(^graph, 4, 3)
+    compiler_task_graph_wait(^graph, 4, 3)
+    compiler_task_graph_weigh(^graph, 1, 9)
+    compiler_task_graph_weigh(^graph, 2, 5)
     graph
 }
 
@@ -46,9 +46,9 @@ graph_small: fn() -> CompilerTaskGraph {
 graph_order: fn(graph: ^^CompilerTaskGraph) -> [Int] {
     ^schedule: compiler_task_schedule(graph, compiler_threads_single())
     ^order: [Int]{}
-    loop compiler_task_schedule_next(schedule) == .Val(start) {
+    loop compiler_task_schedule_next(^schedule) == .Val(start) {
         order.push(start.node)
-        compiler_task_schedule_finish(schedule, start)
+        compiler_task_schedule_finish(^schedule, start)
     }
     order
 }
@@ -58,11 +58,11 @@ graph_order: fn(graph: ^^CompilerTaskGraph) -> [Int] {
     assert_eq(counted.waits[4], 1)
     assert_eq(graph_order(graph_small()), [Int]{1, 2, 0, 3, 4})
     ^cycle: graph_small()
-    compiler_task_graph_wait(cycle, 0, 4)
+    compiler_task_graph_wait(^cycle, 0, 4)
     ^schedule: compiler_task_schedule(cycle, compiler_threads_single())
     assert(!compiler_task_schedule_stuck(schedule))
-    loop compiler_task_schedule_next(schedule) == .Val(start) {
-        compiler_task_schedule_finish(schedule, start)
+    loop compiler_task_schedule_next(^schedule) == .Val(start) {
+        compiler_task_schedule_finish(^schedule, start)
     }
     assert(compiler_task_schedule_stuck(schedule))
     assert(!compiler_task_schedule_done(schedule))
@@ -84,14 +84,14 @@ graph_wide: fn() -> GraphTestCase {
         case.base.push(node % 7)
         case.waits_on.push([Int]{})
         if node >= 3 {
-            compiler_task_graph_wait(case.graph, node, node /% 3)
+            compiler_task_graph_wait(^case.graph, node, node /% 3)
             case.waits_on[node].push(node /% 3)
         }
         if node >= 100 {
-            compiler_task_graph_wait(case.graph, node, node - 50)
+            compiler_task_graph_wait(^case.graph, node, node - 50)
             case.waits_on[node].push(node - 50)
         }
-        compiler_task_graph_weigh(case.graph, node, node % 11)
+        compiler_task_graph_weigh(^case.graph, node, node % 11)
     }
     case
 }
@@ -104,7 +104,7 @@ graph_halves: fn() -> GraphTestCase {
         case.base.push(node)
         case.waits_on.push([Int]{})
         if node >= 1 {
-            compiler_task_graph_wait(case.graph, node, node /% 2)
+            compiler_task_graph_wait(^case.graph, node, node /% 2)
             case.waits_on[node].push(node /% 2)
         }
     }
@@ -136,7 +136,7 @@ graph_test_run: fn(case: ^^GraphTestCase, threads: CompilerThreads, trace_sink: 
     { sender: done, receiver: finished }: channel<GraphTestRan>()
     task.group nodes(limit: schedule.workers) {
         loop !compiler_task_schedule_done(schedule) {
-            if compiler_task_schedule_next(schedule) == .Val(start) {
+            if compiler_task_schedule_next(^schedule) == .Val(start) {
                 ^inputs: [Int]{}
                 loop on in case.waits_on[start.node] {
                     inputs.push(values[on] ?? panic("node {start.node} started before node {on} finished"))
@@ -147,7 +147,7 @@ graph_test_run: fn(case: ^^GraphTestCase, threads: CompilerThreads, trace_sink: 
             }
             if compiler_task_schedule_stuck(schedule) { panic("the test graph waits in a cycle") }
             ran: finished.receive() !! panic("the test run lost a finished node")
-            compiler_task_schedule_finish(schedule, ran.start)
+            compiler_task_schedule_finish(^schedule, ran.start)
             values[ran.start.node] = Val(ran.value)
             compiler_task_trace(trace_sink, "test.node", "node {ran.start.node}", ran.start, ran.span)
         }
