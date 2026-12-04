@@ -27,7 +27,7 @@ static void observe_alloc(int64_t pointer, int64_t size, int64_t align) {
     if (size == 168) {
         pthread_mutex_lock(&lock);
         require(align == 8 && pointer != 0 && box == 0 && box_allocs == 0,
-                "unexpected allocation in the eighteen-capture closure class");
+                "unexpected allocation in the seventeen-capture closure class");
         box = pointer;
         box_allocs++;
         pthread_mutex_unlock(&lock);
@@ -48,7 +48,7 @@ static void observe_free(int64_t pointer, int64_t size, int64_t align) {
 }
 
 // Inputs cross an actual C import, so no source-time constant folding can
-// erase the eighteen captures whose generated box the allocator observes.
+// erase the seventeen captures whose generated box the allocator observes.
 int64_t jet_closure_ref_test_input(int64_t index) { return index; }
 
 void jet_closure_ref_test_enter(void) {
@@ -77,7 +77,7 @@ int main(int argc, char **argv, char **envp) {
     require(pthread_barrier_init(&first_pair, NULL, 2) == 0, "barrier init failed");
     jet_rt_alloc_init();
     int64_t checksum = jet_closure_ref_test_run();
-    require(checksum == INT64_C(54720000), "wrong callback checksum");
+    require(checksum == INT64_C(48960000), "wrong callback checksum");
     require(arrivals == 32 && thread_count >= 2, "not an N-thread Shared witness");
     require(box_allocs == 1 && box_frees == 1 && box == 0, "closure allocation is not balanced");
     printf("{\"checksum\":%" PRId64 ",\"workers\":%u,\"threads\":%u,\"closure_allocs\":%u,\"closure_frees\":%u,\"closure_live\":0}\n",

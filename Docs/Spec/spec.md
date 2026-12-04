@@ -2008,19 +2008,27 @@ fail, and a named function of either form fills it. A converted value passes
 each argument on the same way, so a non-failing function argument widens into
 the failing form the value's parameter takes. Nothing narrows a failing
 argument for a parameter that cannot fail: `f: fn(Int) -> Int` writes no
-contract, so only a function that can't fail fills it. The functions a list, map,
-optional or tuple holds, or a function returns, keep the form they were made
-with, so `[fn(Int) -> Int]` and `[fn(Int) -> Int Err!]` are different value
-types, and passing one where the other is required reports **E0638**. A
-function type nested in a parameter's type keeps its written contract, as the
-same type does on a binding or a typed literal. A written place keeps its
-function's contract in both directions, since the callee reads it and may
-replace it: a place lent to `f: ^fn() -> Int Err!` must hold a function that
-can fail, a place lent to `f: ^fn() -> Int` one that can't, and a function
-value fills `fn(^fn() -> Int)` only if its own written parameter promises the
-same. A function value whose read parameter promises no failure
-(`fn(f: fn() -> Int)`) doesn't fill a slot that passes functions that can
-fail (`fn(fn() -> Int Err!)`). Each mismatch is **E0638**.
+contract, so only a function that can't fail fills it. Failing and non-failing
+functions share one box, which records the form it was made with, and a call
+through a failing function type reads that form, so the functions a value
+already holds widen with no copy of the value: `[fn(Int) -> Int]` fills
+`[fn(Int) -> Int Err!]`, `[String: fn() -> Int]` fills
+`[String: fn() -> Int Err!]`, and `[fn() -> Int]` fills `[fn() -> T Err!]`.
+The same holds for an optional's payload, a tuple field and a function type's
+return. The other direction never holds: `[fn(Int) -> Int Err!]` does not fill
+`[fn(Int) -> Int]`, since its callers expect no failure. A function type's
+parameter turns the direction around, so `[fn(fn() -> Int) -> Int]` doesn't
+fill `[fn(fn() -> Int Err!) -> Int]`, whose callers pass functions that can
+fail to functions that expect none. A place both sides may write
+keeps one form: a `Shared` cell, a map's key, a type argument, and a written
+place, which the callee reads and may replace. A place lent to
+`f: ^fn() -> Int Err!` must hold a function that can fail, a place lent to
+`f: ^fn() -> Int` one that can't, a list lent to `^[fn() -> Int Err!]` must
+hold failing functions, and a function value fills `fn(^fn() -> Int)` only if
+its own written parameter promises the same. A function value whose read
+parameter promises no failure (`fn(f: fn() -> Int)`) doesn't fill a slot that
+passes functions that can fail (`fn(fn() -> Int Err!)`). Each mismatch is
+**E0638**.
 
 Every call uses plain parentheses: named functions, methods, fields, indexes,
 lambdas and function-valued expressions alike, so `make_adder(1)(2)` calls the

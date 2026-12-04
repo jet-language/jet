@@ -678,29 +678,43 @@ sema_never_failing_return_fits: fn(type_table: Interner, type_delta: [InternerDe
 // E0638 (#6281 c123): the first function type held inside the slot's type (a
 // list's element, an optional's payload, a tuple field, a parameter or the
 // return of a function type) that differs from the offered value's at the
-// same place in whether it can fail; the answer is whether the slot's can.
-// The fn-value adapter (IR ir_fn_widen) converts a standalone function value
-// between its failing and non-failing forms, and its converting closure
-// passes each read argument on through the same adapter: a non-failing
-// function argument widens into the failing form the value's parameter takes
-// (sema_type_parameter_fn_failure_gap). Nothing converts the functions a
-// collection already holds or a function returns, so such a value can't
-// fill the slot. A written parameter (`fn(^fn() -> Int)`) is a place the
-// value reads and replaces, so its failure contract can't change either way
+// same place in whether it can fail in a way that place does not allow; the
+// answer is whether the slot's can. A failing function and a non-failing
+// one share one box layout, and a caller whose type fails reads which form
+// the box holds (IR ir_closure_code_call), so a place the slot only reads
+// from widens: a non-failing function fills a failing one there (`widens`,
+// a list's element, a map's value, an optional's payload, a tuple field, a
+// function's return). A place the slot hands values to (a function type's
+// parameter) narrows instead (`narrows`): the value's function there may
+// take a failing function where the slot passes a non-failing one. A place
+// both sides may write (a `Shared` cell, a map's key, a written parameter,
+// an applied type's argument) keeps one form either way. The fn-value
+// adapter (IR ir_fn_widen) converts a standalone function value between its
+// failing and non-failing forms, and its converting closure passes each read
+// argument on through the same adapter: a non-failing function argument
+// widens into the failing form the value's parameter takes
+// (sema_type_parameter_fn_failure_gap). A written parameter
+// (`fn(^fn() -> Int)`) is a place the value reads and replaces, so its
+// failure contract can't change either way
 // (sema_type_written_fn_failure_gap). `nested` is false for the slot itself,
 // where the two forms convert.
-sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, nested: Bool) -> Bool? {
+sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, nested: Bool, widens: Bool{true}, narrows: Bool{false}) -> Bool? {
     if types_view(type_table, type_delta, required) == {
         .Fn(required_params, required_ret, _, _, required_metadata, _) -> {
             if types_view(type_table, type_delta, offered) == .Fn(offered_params, offered_ret, _, _, _, _) {
                 required_fails: sema_fn_return_fails(type_table, type_delta, required_ret)
-                if nested && !sema_fn_return_is_never(required_ret) && !sema_fn_return_is_never(offered_ret) && required_fails != sema_fn_return_fails(type_table, type_delta, offered_ret) {
-                    return Val(required_fails)
+                offered_fails: sema_fn_return_fails(type_table, type_delta, offered_ret)
+                if nested && !sema_fn_return_is_never(required_ret) && !sema_fn_return_is_never(offered_ret) {
+                    if required_fails && !offered_fails && !widens { return Val(true) }
+                    if !required_fails && offered_fails && !narrows { return Val(false) }
                 }
                 if required_params.len() == offered_params.len() {
                     loop (index, required_param) in required_params {
                         if nested {
-                            if sema_type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true) == .Val(inner_gap) { return Val(inner_gap) }
+                            // A parameter turns the place around; a written
+                            // one keeps one form.
+                            written: sema_call_fn_param_convention(required_metadata, index) == AccessConvention.Write
+                            if sema_type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true, widens: !written && narrows, narrows: !written && widens) == .Val(inner_gap) { return Val(inner_gap) }
                             skip
                         }
                         if sema_call_fn_param_convention(required_metadata, index) == AccessConvention.Write {
@@ -712,43 +726,43 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
                 if !type_is_none(required_ret) && !type_is_none(offered_ret) {
                     offered_value: offered_ret
                     required_value: required_ret
-                    return sema_type_nested_fn_failure_gap(type_table, type_delta, sema_fn_return_success(type_table, type_delta, required_value), sema_fn_return_success(type_table, type_delta, offered_value), true)
+                    return sema_type_nested_fn_failure_gap(type_table, type_delta, sema_fn_return_success(type_table, type_delta, required_value), sema_fn_return_success(type_table, type_delta, offered_value), true, widens: widens, narrows: narrows)
                 }
             }
         }
         .List(required_inner) -> {
             if types_view(type_table, type_delta, offered) == .List(offered_inner) {
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true, widens: widens, narrows: narrows)
             }
         }
         .Option(required_inner) -> {
             if types_view(type_table, type_delta, offered) == .Option(offered_inner) {
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true, widens: widens, narrows: narrows)
             }
         }
         .Shared(required_inner) -> {
             if types_view(type_table, type_delta, offered) == .Shared(offered_inner) {
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true, widens: false, narrows: false)
             }
         }
         .Map(required_key, _, required_value) -> {
             if types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                if sema_type_nested_fn_failure_gap(type_table, type_delta, required_key, offered_key, true) == .Val(found) {
+                if sema_type_nested_fn_failure_gap(type_table, type_delta, required_key, offered_key, true, widens: false, narrows: false) == .Val(found) {
                     return Val(found)
                 }
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_value, offered_value, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_value, offered_value, true, widens: widens, narrows: narrows)
             }
         }
         .FixedList(required_element, _) -> {
             if types_view(type_table, type_delta, offered) == .FixedList(offered_element, _) {
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_element, offered_element, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_element, offered_element, true, widens: widens, narrows: narrows)
             }
         }
         .Tuple(required_fields) -> {
             if types_view(type_table, type_delta, offered) == .Tuple(offered_fields) {
                 if required_fields.len() != offered_fields.len() { return None }
                 loop (index, required_field) in required_fields {
-                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_field.ty, offered_fields[index].ty, true) == .Val(found) {
+                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_field.ty, offered_fields[index].ty, true, widens: widens, narrows: narrows) == .Val(found) {
                         return Val(found)
                     }
                 }
@@ -758,7 +772,7 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
             if types_view(type_table, type_delta, offered) == .Union(offered_members) {
                 if required_members.len() != offered_members.len() { return None }
                 loop (index, required_member) in required_members {
-                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_member, offered_members[index], true) == .Val(found) {
+                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_member, offered_members[index], true, widens: widens, narrows: narrows) == .Val(found) {
                         return Val(found)
                     }
                 }
@@ -766,19 +780,22 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
         }
         .Result(required_ok, required_err) -> {
             if types_view(type_table, type_delta, offered) == .Result(offered_ok, offered_err) {
-                if sema_type_nested_fn_failure_gap(type_table, type_delta, required_ok, offered_ok, true) == .Val(found) {
+                if sema_type_nested_fn_failure_gap(type_table, type_delta, required_ok, offered_ok, true, widens: widens, narrows: narrows) == .Val(found) {
                     return Val(found)
                 }
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_err, offered_err, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_err, offered_err, true, widens: widens, narrows: narrows)
             }
         }
+        // An applied type's argument may stand anywhere in its definition
+        // (a field, a parameter of a function it holds, a cell), so it keeps
+        // one form.
         .Apply(required_name, required_args) -> {
             if types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) {
                 if required_name != offered_name || required_args.len() != offered_args.len() {
                     return None
                 }
                 loop (index, required_arg) in required_args {
-                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_arg, offered_args[index], true) == .Val(found) {
+                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_arg, offered_args[index], true, widens: false, narrows: false) == .Val(found) {
                         return Val(found)
                     }
                 }
@@ -786,10 +803,10 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
         }
         // A tag keeps its payload's representation; one tag over the slot
         // keeps the slot's own nesting.
-        .Tagged(_, required_inner) -> return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, sema_expr_unwrap_tag(type_table, type_delta, offered), nested)
+        .Tagged(_, required_inner) -> return sema_type_nested_fn_failure_gap(type_table, type_delta, required_inner, sema_expr_unwrap_tag(type_table, type_delta, offered), nested, widens: widens, narrows: narrows)
         .Case(_, required_payload) -> {
             if types_view(type_table, type_delta, offered) == .Case(_, offered_payload) {
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_payload, offered_payload, true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, required_payload, offered_payload, true, widens: widens, narrows: narrows)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
@@ -800,8 +817,11 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
 // A function parameter of a standalone function value the slot converts: a
 // slot parameter that cannot fail, where the value's can, widens (the
 // argument returns Ok of what it returns), but nothing narrows a failing
-// argument for a value that takes a non-failing one, and the functions
-// inside the parameter keep their form. A declared function's
+// argument for a value that takes a non-failing one. Inside the parameter,
+// the value reads what the slot's caller hands it (the parameter's return,
+// a list's element), where a non-failing function of the slot's may fill a
+// failing one of the value's, and the parameter's own parameters turn that
+// around again (sema_type_nested_fn_failure_gap). A declared function's
 // function-typed parameter holds its effective `Never!` return
 // (type_with_effective_parameter_fn_return), the same Result box as a
 // failing one, so the box alone can't tell them apart: a slot parameter
@@ -826,12 +846,12 @@ sema_type_parameter_fn_failure_gap: fn(type_table: Interner, type_delta: [Intern
             if !type_is_none(required_ret) && !type_is_none(offered_ret) {
                 offered_value: offered_ret
                 required_value: required_ret
-                return sema_type_nested_fn_failure_gap(type_table, type_delta, sema_fn_return_success(type_table, type_delta, required_value), sema_fn_return_success(type_table, type_delta, offered_value), true)
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, sema_fn_return_success(type_table, type_delta, required_value), sema_fn_return_success(type_table, type_delta, offered_value), true, widens: false, narrows: true)
             }
             return None
         }
     }
-    sema_type_nested_fn_failure_gap(type_table, type_delta, required, offered, true)
+    sema_type_nested_fn_failure_gap(type_table, type_delta, required, offered, true, widens: false, narrows: true)
 }
 
 // E0638 for a written function place: a written parameter of a function
@@ -840,15 +860,32 @@ sema_type_parameter_fn_failure_gap: fn(type_table: Interner, type_delta: [Intern
 // type promises can't change in either direction. Only the contract counts:
 // a plain return and its effective `Never!` box both promise no error, and
 // the converting closure's store-back (IR ir_fn_store_back) bridges them.
+// The functions the place holds inside it (a list's element, the place's
+// function's parameters and return) keep their form either way: the callee
+// may store a failing one where its caller reads a non-failing one.
 sema_type_written_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID) -> Bool? {
-    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required)) == .Fn(_, required_ret, _, _, _, _) {
-        if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, offered)) == .Fn(_, offered_ret, _, _, _, _) {
-            if sema_fn_return_is_never(required_ret) || sema_fn_return_is_never(offered_ret) { return None }
-            required_errs: sema_fn_return_may_err(type_table, type_delta, required_ret)
-            if required_errs != sema_fn_return_may_err(type_table, type_delta, offered_ret) { return Val(required_errs) }
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required)) == .Fn(required_params, required_ret, _, _, _, _) {
+        if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, offered)) == .Fn(offered_params, offered_ret, _, _, _, _) {
+            if !sema_fn_return_is_never(required_ret) && !sema_fn_return_is_never(offered_ret) {
+                required_errs: sema_fn_return_may_err(type_table, type_delta, required_ret)
+                if required_errs != sema_fn_return_may_err(type_table, type_delta, offered_ret) { return Val(required_errs) }
+            }
+            if required_params.len() == offered_params.len() {
+                loop (index, required_param) in required_params {
+                    if sema_type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true, widens: false, narrows: false) == .Val(found) {
+                        return Val(found)
+                    }
+                }
+            }
+            if !type_is_none(required_ret) && !type_is_none(offered_ret) {
+                offered_value: offered_ret
+                required_value: required_ret
+                return sema_type_nested_fn_failure_gap(type_table, type_delta, sema_fn_return_success(type_table, type_delta, required_value), sema_fn_return_success(type_table, type_delta, offered_value), true, widens: false, narrows: false)
+            }
+            return None
         }
     }
-    None
+    sema_type_nested_fn_failure_gap(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required), sema_expr_unwrap_tag(type_table, type_delta, offered), true, widens: false, narrows: false)
 }
 
 // Whether a function type's return lets an error escape: a Result whose
@@ -938,7 +975,8 @@ sema_type_assignable: fn(type_table: Interner, type_delta: [InternerDelta], requ
     // Value-slot comparison is recursive: callable metadata may differ at any
     // container depth, but required labels, effects and view origins still hold.
     if sema_type_carrier_compatible(type_table, type_delta, required, offered) {
-        // A nested function differs in failure, which no adapter converts (E0638).
+        // A nested function differs in failure in a direction its place
+        // doesn't allow (E0638).
         if sema_type_nested_fn_failure_gap(type_table, type_delta, required, offered, false) != None { return false }
         return sema_type_obligations_satisfy(type_table, type_delta, required, offered)
     }

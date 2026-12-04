@@ -1,7 +1,7 @@
 // The IR builder's closure boxes and Core closure calls: the counted box
 // every function value is and `task` spawns, with the owned runtime Task
 // handle they produce.
-use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, name_empty, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_none, type_is_none]
+use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, name_empty, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_NEVER, TypeID, TypeView, type_none, type_is_none]
 
 // The element of a `Task<T>`.
 ir_task_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
@@ -38,11 +38,11 @@ ir_closure_unref: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, boxed: Int) {
 
 // ---------------------------------------------------------------------------
 // Function values: a heap box with its count word at 0, its code at 8, its
-// release helper at 16 and the captures from 24. Every function value is a
-// counted owner of its box: a copy is one more owner of the same box
-// (jet_rt_native_closure_retain), a drop retires one (jet_ir_closure_drop),
-// and the last owner runs the release helper, which drops the captures the
-// box owns and frees it.
+// release helper at 16, its form word at 24 (IR_FN_FORM) and the captures
+// from 32. Every function value is a counted owner of its box: a copy is one
+// more owner of the same box (jet_rt_native_closure_retain), a drop retires
+// one (jet_ir_closure_drop), and the last owner runs the release helper,
+// which drops the captures the box owns and frees it.
 
 // The clone key of a function value row: a copy retains the box (ir_clone).
 ir_closure_share: fn() -> String { "#closure.share" }
@@ -94,19 +94,49 @@ ir_closure_slot: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool {
     slot >= 0 && ir_name(m, m.types[b.f.slot_type[slot]].clone) == ir_closure_share()
 }
 
+// The word of a function value's box that says how the code at 8 returns:
+// IR_FN_PLAIN, its success value itself; IR_FN_FAILS, a Result box;
+// IR_FN_NEVER_FAILS, the Result box of a `T Never!`. A failing function and
+// a non-failing one share this one box layout, so a value of either form
+// fills a failing slot inside a list, map, optional or tuple with no copy:
+// a caller whose type fails reads the word (ir_closure_code_call).
+IR_FN_FORM: 24
+IR_FN_PLAIN: 0
+IR_FN_FAILS: 1
+IR_FN_NEVER_FAILS: 2
+
+// The byte a function value's captures start at.
+IR_FN_CAPTURES: 32
+
 // The word of a task body's box that the body sets as it starts: a task
 // canceled before its body ran never took the captures its body owns, so
 // the release helper ends them. A task box's captures start after it.
-IR_TASK_STARTED: 24
+IR_TASK_STARTED: 32
+
+// The form word (IR_FN_FORM) of a function value of type `ty`; None for a
+// box of any other type (a scope guard's, a hook's), which has none.
+ir_fn_form: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int? {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(_, ret, _, _, _, _) {
+        if type_is_none(ret) || !ir_is_result(m, p, ret) { return Val(IR_FN_PLAIN) }
+        if !type_is_none(ir_never_carrier_success(m, p, ret)) { return Val(IR_FN_NEVER_FAILS) }
+        return Val(IR_FN_FAILS)
+    }
+    None
+}
 
 // A new box of `bytes` bytes (row `row`) holding one owner and the release
-// helper of its capture shape; the caller stores the code at 8 and the
-// captures (`captures`: by value, or a held place's address). A box whose
-// body owns captures starts unstarted (IR_TASK_STARTED).
+// helper of its capture shape, and a function value's its form word; the
+// caller stores the code at 8 and the captures (`captures`: by value, or a
+// held place's address). A box whose body owns captures starts unstarted
+// (IR_TASK_STARTED).
 ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: Int, captures: [IRCaptureSlot]) -> Int {
     boxed: ir_box_alloc(p, ^m, ^b, bytes, row)
     one: ir_word_const(^m, ^b, 1)
     ir_emit(^b.f, IROp.Store, -1, boxed, 0, one, b.line)
+    if ir_fn_form(m, p, ir_row_ty(m, p, row)) == .Val(form) {
+        word: ir_word_const(^m, ^b, form)
+        ir_emit(^b.f, IROp.Store, -1, boxed, IR_FN_FORM, word, b.line)
+    }
     loop capture in captures {
         if capture.body_owned {
             zero: ir_word_const(^m, ^b, 0)
@@ -120,6 +150,83 @@ ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: I
     ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, boxed, 16, release, b.line)
     boxed
+}
+
+// A call through the function value box `boxed`: its code with `operands`
+// (the box, then each argument), and a fresh result of row `result_row`
+// (-1 or Unit: none). The code at 8 returns as the box's own type does; a
+// caller whose type returns a Result reads the box's form word (IR_FN_FORM)
+// and boxes a non-failing callee's success as Ok, and reboxes a `T Never!`
+// callee's Result of another size, so it always gets a box of its own
+// Result type. `code_row` is the code word's row for a callee of the
+// caller's own form (ir_code_row). A caller that does not fail calls the
+// code as it is.
+ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, code_row: Int, operands: [Int], result_row: Int, span: Span) -> Int {
+    has_result: result_row >= 0 && m.types[result_row].kind != .Unit
+    result_ty: if has_result { ir_row_ty(m, p, result_row) } else { type_none() }
+    ^ok_ty: type_none()
+    if has_result {
+        if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Result(ok, _) { ok_ty = ok }
+    }
+    if type_is_none(ok_ty) {
+        code: ir_temp(m, ^b, code_row)
+        ir_emit(^b.f, IROp.Load, code, boxed, 8, -1, b.line)
+        dst: if has_result { ir_fresh_temp(m, ^b, result_row) } else { -1 }
+        start: ir_args(^b.f, operands)
+        ir_emit(^b.f, IROp.CallIndirect, dst, code, start, operands.len(), b.line)
+        return dst
+    }
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    // A `T Never!` callee's box is of another size when the caller's error
+    // is wider than its success: it is reboxed, never freed as the caller's.
+    never_ty: ir_type_make(^m, p, TypeView.Result{ok: ok_ty, err: TYPE_ID_NEVER})
+    never_row: ir_value_type(^m, p, never_ty) ?? return ir_type_fail(m, p, ^b, span, never_ty)
+    rebox_never: never_row != result_row && ir_box_bytes(^m, p, never_row) != ir_box_bytes(^m, p, result_row)
+    form: ir_load_at(m, ^b, boxed, IR_FN_FORM, word_row)
+    result: ir_fresh_temp(m, ^b, result_row)
+    plain_word: ir_word_const(^m, ^b, IR_FN_PLAIN)
+    plain: ir_bool_op(p, ^m, ^b, IROp.Eq, form, plain_word)
+    ir_open_if(^b.f, plain, b.line)
+    // A non-failing callee: its code returns the success itself, through a
+    // plain code word (IR Lint checks it by its roles only).
+    success_row: if ir_unit_type(m, p, ok_ty) || ir_never_type(m, p, ok_ty) { -1 } else {
+        ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(m, p, ^b, span, ok_ty)
+    }
+    plain_code: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.Load, plain_code, boxed, 8, -1, b.line)
+    success: if success_row >= 0 && m.types[success_row].kind != .Unit { ir_fresh_temp(m, ^b, success_row) } else { -1 }
+    plain_start: ir_args(^b.f, operands)
+    ir_emit(^b.f, IROp.CallIndirect, success, plain_code, plain_start, operands.len(), b.line)
+    wrapped: ir_result_box(^m, p, ^b, result_ty, true, success)
+    ir_emit(^b.f, IROp.Copy, result, wrapped, -1, -1, b.line)
+    b.fresh[wrapped] = false
+    ir_else(^b.f, b.line)
+    if rebox_never {
+        never_word: ir_word_const(^m, ^b, IR_FN_NEVER_FAILS)
+        never_form: ir_bool_op(p, ^m, ^b, IROp.Eq, form, never_word)
+        ir_open_if(^b.f, never_form, b.line)
+        never_code: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.Load, never_code, boxed, 8, -1, b.line)
+        carried: ir_fresh_temp(m, ^b, never_row)
+        never_start: ir_args(^b.f, operands)
+        ir_emit(^b.f, IROp.CallIndirect, carried, never_code, never_start, operands.len(), b.line)
+        reboxed: ir_result_rebox(^m, p, ^b, carried, result_row, span)
+        if ir_failed(b) { return -1 }
+        ir_emit(^b.f, IROp.Copy, result, reboxed, -1, -1, b.line)
+        b.fresh[reboxed] = false
+        ir_else(^b.f, b.line)
+    }
+    code: ir_temp(m, ^b, code_row)
+    ir_emit(^b.f, IROp.Load, code, boxed, 8, -1, b.line)
+    made: ir_fresh_temp(m, ^b, result_row)
+    start: ir_args(^b.f, operands)
+    ir_emit(^b.f, IROp.CallIndirect, made, code, start, operands.len(), b.line)
+    ir_emit(^b.f, IROp.Copy, result, made, -1, -1, b.line)
+    b.fresh[made] = false
+    if rebox_never { ir_end(^b.f, b.line) }
+    ir_end(^b.f, b.line)
+    result
 }
 
 // The release helper of a box of `bytes` bytes with `captures`: closes each

@@ -537,9 +537,9 @@ ir_key_ordered: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, descen
 }
 
 // The `before(left, right)` function value of the key function in `key`:
-// a box owning the key at 24 whose code (key_order.before) calls it on both
-// elements and compares the keys natively, reversed for `descending`. The
-// box is fresh; the header that stores it owns it.
+// a box owning the key as its one capture, whose code (key_order.before)
+// calls it on both elements and compares the keys natively, reversed for
+// `descending`. The box is fresh; the header that stores it owns it.
 ir_key_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: Int, elem_row: Int, descending: Bool, span: Span) -> Int {
     closure_ty: ir_row_ty(m, p, b.f.slot_type[key])
     ret: ir_closure_result(m, p, closure_ty)
@@ -554,9 +554,9 @@ ir_key_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: Int, elem_row: 
     before_ty: ir_type_make(^m, p, TypeView.Fn{params: [TypeID]{elem_ty.copy(), elem_ty.copy()}, ret: TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     row: ir_closure_row(^m, p, before_ty)
     held: ir_own(^m, p, ^b, key)
-    captures: [IRCaptureSlot]{IRCaptureSlot{name: "key", offset: 24, row: b.f.slot_type[held], by_ref: false}}
-    boxed: ir_closure_box(^m, p, ^b, row, 32, captures)
-    ir_store_at(^m, p, ^b, boxed, 24, held)
+    captures: [IRCaptureSlot]{IRCaptureSlot{name: "key", offset: IR_FN_CAPTURES, row: b.f.slot_type[held], by_ref: false}}
+    boxed: ir_closure_box(^m, p, ^b, row, IR_FN_CAPTURES + 8, captures)
+    ir_store_at(^m, p, ^b, boxed, IR_FN_CAPTURES, held)
     b.fresh[held] = false
     pointer_row: ir_pointer_row(^m)
     code: ir_temp(m, ^b, pointer_row)
@@ -567,7 +567,7 @@ ir_key_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: Int, elem_row: 
 }
 
 // key_order.before(boxed, left, right): whether `left`'s key orders before
-// `right`'s (after it when `descending`), the key function at 24 of the box.
+// `right`'s (after it when `descending`), the key function the box captures.
 // One per key function type and direction.
 ir_key_order_helper: fn(m: ^IRModule, p: IRProgram, closure_ty: TypeID, elem_row: Int, key_row: Int, descending: Bool) -> Int {
     key: "key_order.before<{type_carrier_identity(ir_tid_syntax(m, p, closure_ty))}|{if descending { "desc" } else { "asc" }}>"
@@ -582,7 +582,7 @@ ir_key_order_helper: fn(m: ^IRModule, p: IRProgram, closure_ty: TypeID, elem_row
     a.f.result = bool_row
     span: Span{start: 0, end: 0}
     function_row: ir_closure_row(^m, p, closure_ty)
-    function: ir_load_at(m, ^a, boxed, 24, function_row)
+    function: ir_load_at(m, ^a, boxed, IR_FN_CAPTURES, function_row)
     left_key: ir_call_callback(^m, p, ^a, function, closure_ty, [Int]{left}, key_row, span)
     right_key: ir_call_callback(^m, p, ^a, function, closure_ty, [Int]{right}, key_row, span)
     float: m.types[key_row].kind == .Float

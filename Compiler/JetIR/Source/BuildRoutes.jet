@@ -2310,12 +2310,15 @@ ir_fn_widens: fn(m: IRModule, p: IRProgram, have: Int, row: Int) -> Bool {
 
 // The two function types have the same parameter count and differ in
 // fallibility: exactly one returns a Result, or a function parameter, which
-// the closure passes on through the same conversion, does (Sema
-// sema_type_nested_fn_failure_gap). Sema lets an infallible function value
-// fill a fallible function type (a `fn(Int) -> Int` parameter with the
-// inferred failure contract), and a fallible one fill an infallible one
-// (`[fn(String) -> String]{quote}`), but the closures return differently: a
-// fallible one returns its Result box.
+// the closure passes on through the same conversion, does. A function value
+// standing where the other form is expected on its own (a parameter, a
+// binding, a write) converts through its own closure; one a list, map,
+// optional or tuple widens to the failing form keeps its box, and a failing
+// call reads its form word (ir_closure_code_call). Sema lets an infallible
+// function value fill a fallible function type (a `fn(Int) -> Int`
+// parameter with the inferred failure contract), and a fallible one fill an
+// infallible one at the top level only, where the closure stops on a
+// failure as `panic` does.
 ir_fn_type_widens: fn(m: IRModule, p: IRProgram, from_ty: TypeID, to_ty: TypeID) -> Bool {
     if ir_type_view(m, p, ir_untag(m, p, from_ty)) == .Fn(from_params, from_ret, _, _, _, _) {
         if ir_type_view(m, p, ir_untag(m, p, to_ty)) == .Fn(to_params, to_ret, _, _, _, _) {
@@ -2407,10 +2410,10 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
         frozen_captures: [String]{},
         uses_stack_sentry: false,
     }
-    // The box owns the widened function value at 24.
-    captures: [IRCaptureSlot]{IRCaptureSlot{name: inner_name, offset: 24, row: have, by_ref: false}}
-    boxed: ir_closure_box(^m, p, ^b, row, 32, captures)
-    ir_store_at(^m, p, ^b, boxed, 24, slot)
+    // The box owns the widened function value as its one capture.
+    captures: [IRCaptureSlot]{IRCaptureSlot{name: inner_name, offset: IR_FN_CAPTURES, row: have, by_ref: false}}
+    boxed: ir_closure_box(^m, p, ^b, row, IR_FN_CAPTURES + 8, captures)
+    ir_store_at(^m, p, ^b, boxed, IR_FN_CAPTURES, slot)
     id: m.functions.len()
     name: "{ir_name(m, b.f.name)}.fn_widen@{span.start}"
     key: ir_closure_key(m, ^b, "fn_widen")
@@ -2579,17 +2582,14 @@ ir_atomic_try_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, add
 
 // A call through closure box `boxed`: its code with the box as the hidden
 // first argument. The code word's row carries the box's function type
-// (ir_code_row), which IR Lint checks the call against.
+// (ir_code_row), which IR Lint checks the call against; a Result
+// `result_row` reads the box's form word (ir_closure_code_call).
 ir_call_closure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, args: [Int], result_row: Int) -> Int {
     boxed_ty: ir_row_ty(m, p, b.f.slot_type[boxed])
     code_row: ir_code_row(^m, p, boxed_ty)
-    code: ir_temp(m, ^b, code_row)
-    ir_emit(^b.f, IROp.Load, code, boxed, 8, -1, b.line)
     ^operands: [Int]{boxed}
     loop arg in args { operands.push(arg) }
-    dst: if result_row >= 0 && m.types[result_row].kind != .Unit { ir_fresh_temp(m, ^b, result_row) } else { -1 }
-    start: ir_args(^b.f, operands)
-    ir_emit(^b.f, IROp.CallIndirect, dst, code, start, operands.len(), b.line)
+    dst: ir_closure_code_call(^m, p, ^b, boxed, code_row, operands, result_row, Span{start: 0, end: 0})
     ir_stop_check(^m, ^b)
     dst
 }
