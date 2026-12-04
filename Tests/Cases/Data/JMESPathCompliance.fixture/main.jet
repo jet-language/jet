@@ -1,0 +1,249 @@
+// Runs the pinned jmespath.test compliance corpus (see provenance.json)
+// through core.data.jmespath, then the contract checks the corpus does not
+// reach: compile-time function and arity errors, zero-step slices, mixed
+// numbers, repeated names, resource limits and reuse after a failed search.
+use {
+    core.encoding.[Dyn]
+    files: core.files
+    json: core.encoding.json
+    jmespath
+}
+
+// The upstream case count of each corpus file, so a truncated or swapped
+// corpus fails here instead of passing with fewer cases.
+corpus_files: fn() -> [{name: String, cases: Int}] {
+    [
+        {name: "basic", cases: 18}, {name: "benchmarks", cases: 16}, {name: "boolean", cases: 60},
+        {name: "current", cases: 3}, {name: "escape", cases: 8}, {name: "filters", cases: 88},
+        {name: "functions", cases: 175}, {name: "identifiers", cases: 125}, {name: "indices", cases: 59},
+        {name: "literal", cases: 41}, {name: "multiselect", cases: 53}, {name: "pipe", cases: 17},
+        {name: "slice", cases: 41}, {name: "syntax", cases: 135}, {name: "unicode", cases: 4},
+        {name: "wildcard", cases: 65},
+    ]
+}
+
+builtin_names: fn() -> [String] {
+    ["abs", "avg", "ceil", "contains", "ends_with", "floor", "join", "keys", "length", "map", "max", "max_by", "merge", "min", "min_by", "not_null", "reverse", "sort", "sort_by", "starts_with", "sum", "to_array", "to_number", "to_string", "type", "values"]
+}
+
+// The corpus's expected-value equality: numbers by value, objects by name.
+same: fn(a: Dyn, b: Dyn) -> Bool {
+    if a == {
+        .Null -> b == .Null
+        .Bool(x) -> { if b == .Bool(y) { x == y } else { false } }
+        .Text(x) -> { if b == .Text(y) { x == y } else { false } }
+        .Array(xs) -> {
+            if b == .Array(ys) {
+                if xs.len() != ys.len() { return false }
+                loop i in 0..<xs.len() { if !same(xs[i], ys[i]) { return false } }
+                return true
+            }
+            false
+        }
+        .Object(xe) -> {
+            if b == .Object(ye) {
+                if xe.len() != ye.len() { return false }
+                loop pa in xe {
+                    if field(ye, pa.key) == .Val(other) {
+                        if !same(pa.value, other) { return false }
+                    } else {
+                        return false
+                    }
+                }
+                return true
+            }
+            false
+        }
+        .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> {
+            fa: a.decode<Float>() !! return false
+            fb: b.decode<Float>() !! return false
+            fa == fb
+        }
+    }
+}
+
+kind_text: fn(kind: jmespath.JMESPathErrorKind) -> String {
+    if kind == {
+        .Syntax -> "syntax"
+        .InvalidType -> "invalid-type"
+        .InvalidArity -> "invalid-arity"
+        .InvalidValue -> "invalid-value"
+        .UnknownFunction -> "unknown-function"
+        .ResourceLimit -> "resource-limit"
+    }
+}
+
+field: fn(entries: [{key: String, value: Dyn}], name: String) -> Dyn? {
+    loop e in entries { if e.key == name { return Val(e.value.copy()) } }
+    None
+}
+
+render: fn(value: Dyn) -> String {
+    json.to_string(value) !! "<unrenderable>"
+}
+
+// Searching is declared pure: a `-[]>` caller proves compile and search use
+// no I/O, clock, environment or randomness.
+pure_search: fn(expr: jmespath.JMESPathExpr, data: Dyn) -[]> Dyn jmespath.JMESPathError! {
+    expr.search(data)!
+}
+
+// One corpus case: compile once, search twice with the same compiled value,
+// and require both searches to give the expected result or error kind.
+check_case: fn(expression: String, given: Dyn, ce: [{key: String, value: Dyn}]) -> String {
+    want_err: field(ce, "error")
+    want_res: field(ce, "result")
+    want_kind: if want_err == .Val(.Text(s)) { s } else { "" }
+    if jmespath.compile(expression) == {
+        .Err(e) -> {
+            if want_kind != "" {
+                if kind_text(e.kind) != want_kind { return "want error {want_kind}, got {e}" }
+                return ""
+            }
+            return "compile failed: {e}"
+        }
+        .Ok(compiled) -> {
+            ^first: ""
+            loop round in 0..<2 {
+                outcome: if pure_search(compiled, given) == {
+                    .Ok(v) -> {
+                        if want_kind != "" {
+                            "want error {want_kind}, got {render(v)}"
+                        } else if want_res == .Val(want) {
+                            if same(v, want) { "" } else { "want {render(want)}, got {render(v)}" }
+                        } else {
+                            ""
+                        }
+                    }
+                    .Err(e) -> {
+                        if want_kind != "" {
+                            if kind_text(e.kind) == want_kind { "" } else { "want error {want_kind}, got {e}" }
+                        } else {
+                            "search failed: {e}"
+                        }
+                    }
+                }
+                if outcome != "" { return if round == 0 { outcome } else { "reuse: {outcome}" } }
+                first = outcome
+            }
+            first
+        }
+    }
+}
+
+run_corpus: fn() -> [String] {
+    ^expressions: [String]{}
+    ^total: 0
+    ^failed: 0
+    loop file in corpus_files() {
+        text: files.read("corpus/{file.name}.json") !! panic("read {file.name}: {err:Debug}")
+        doc: json.parse(text) !! panic("parse {file.name}: {err:Debug}")
+        groups: if doc == .Array(gs) { gs } else { panic("corpus {file.name} is not an array") }
+        ^file_total: 0
+        ^file_failed: 0
+        loop group in groups {
+            ge: if group == .Object(es) { es } else { panic("{file.name}: a group is not an object") }
+            given: field(ge, "given") ?? Dyn.Null
+            cases: if (field(ge, "cases") ?? Dyn.Null) == .Array(cs) { cs } else { panic("{file.name}: a group has no cases") }
+            loop c in cases {
+                ce: if c == .Object(es) { es } else { panic("{file.name}: a case is not an object") }
+                expression: if (field(ce, "expression") ?? Dyn.Null) == .Text(s) { s } else { panic("{file.name}: a case has no expression") }
+                expressions.push(expression.copy())
+                file_total += 1
+                bad: check_case(expression, given, ce)
+                if bad != "" {
+                    file_failed += 1
+                    print("FAIL {file.name}: {expression} :: {bad}")
+                }
+            }
+        }
+        pinned: if file_total == file.cases { "" } else { " (pinned {file.cases})" }
+        print("{file.name}: {file_total - file_failed}/{file_total} pass{pinned}")
+        total += file_total
+        failed += file_failed
+    }
+    print("corpus: {total - failed}/{total} pass, each searched twice with one compiled expression")
+    expressions
+}
+
+report_builtins: fn(expressions: [String]) {
+    ^called: 0
+    loop name in builtin_names() {
+        ^hit: false
+        loop expression in expressions {
+            if expression.contains("{name}(") {
+                hit = true
+                break
+            }
+        }
+        if hit { called += 1 } else { print("built-in never called by the corpus: {name}") }
+    }
+    print("built-ins called by the passing corpus: {called}/{builtin_names().len()}")
+}
+
+compile_kind: fn(expression: String) -> String {
+    if jmespath.compile(expression) == {
+        .Ok(_) -> "compiles"
+        .Err(e) -> kind_text(e.kind)
+    }
+}
+
+search_text: fn(expression: String, data: Dyn) -> String {
+    if jmespath.search(expression, data) == {
+        .Ok(v) -> render(v)
+        .Err(e) -> "{kind_text(e.kind)}: {e.reason}"
+    }
+}
+
+report_contract: fn() {
+    doc: json.parse("{{\"a\":1,\"b\":2,\"c\":3}}") !! panic("doc")
+    // Invalid function and arity fail at compile, even on an unreached branch.
+    print("compile `missing.nope(@)`: {compile_kind("missing.nope(@)")}")
+    print("compile `missing || length(@, @)`: {compile_kind("missing || length(@, @)")}")
+    print("search `abs('x')`: {search_text("abs('x')", doc)}")
+    print("search `sort(`[1, \"a\"]`)`: {search_text("sort(`[1, \"a\"]`)", doc)}")
+    // A zero step is a value error only in a well-formed slice.
+    print("compile `[::0]`: {compile_kind("[::0]")}")
+    print("compile `[8:2:0:1]`: {compile_kind("[8:2:0:1]")}")
+    // Int and Float compare and sort by value.
+    print("search `sort(`[2, 1.5, 1]`)`: {search_text("sort(`[2, 1.5, 1]`)", doc)}")
+    print("search ``1` == `1.0``: {search_text("`1` == `1.0`", doc)}")
+    print("search `max(`[1, 2.5, 2]`)`: {search_text("max(`[1, 2.5, 2]`)", doc)}")
+    print("search `sum(`[1e308, 1e308]`)`: {search_text("sum(`[1e308, 1e308]`)", doc)}")
+    // A multiselect hash keeps a repeated key's last value; an input object
+    // that repeats a name is refused.
+    print("search `{{k: a, k: c, m: b}}`: {search_text("{{k: a, k: c, m: b}}", doc)}")
+    dup: Dyn.Object([{key: "a", value: Dyn.Int(1)}, {key: "a", value: Dyn.Int(2)}])
+    print("search `a` over a repeated name: {search_text("a", dup)}")
+    print("search `keys(@)` over a repeated name: {search_text("keys(@)", dup)}")
+    // Work is bounded per search, and a compiled expression survives a failure.
+    ^steps: [String]{}
+    loop _ in 0..<60 { steps.push("[@, @]") }
+    doubling: jmespath.compile(steps.join(" | ")) !! panic("doubling compiles")
+    data: json.parse("[1,2,3,4,5,6,7,8]") !! panic("data")
+    loop round in 1..<3 {
+        if pure_search(doubling, data) == {
+            .Ok(_) -> print("doubling search {round}: unbounded")
+            .Err(e) -> print("doubling search {round}: {kind_text(e.kind)}: {e.reason}")
+        }
+    }
+    ^nested: [String]{}
+    loop _ in 0..<200 { nested.push("[") }
+    print("compile 200 nested brackets: {compile_kind("{nested.join("")}a")}")
+    tight: jmespath.JMESPathLimits{max_expression_bytes: 64, max_nesting: 8, max_nodes: 1000, max_bytes: 1000, max_work: 20}
+    sorter: jmespath.compile("sort(@)") !! panic("sort compiles")
+    if sorter.search(data, limits: tight) == {
+        .Ok(_) -> print("tight-limit sort: unbounded")
+        .Err(e) -> print("tight-limit sort: {kind_text(e.kind)}: {e.reason}")
+    }
+    if pure_search(sorter, data) == {
+        .Ok(v) -> print("same compiled sort, default limits: {render(v)}")
+        .Err(e) -> print("same compiled sort, default limits: {e}")
+    }
+}
+
+run: fn() {
+    expressions: run_corpus()
+    report_builtins(expressions)
+    report_contract()
+}

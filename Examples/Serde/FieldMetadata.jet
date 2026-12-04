@@ -1,0 +1,90 @@
+// Field metadata on derived codecs, written with `#Codable` options: a
+// required, a defaulted and an optional field; a `#Codable(.Flatten)` field
+// whose keys count as declared; `#Codable(unknown: .Deny)` rejecting any
+// other key; a field type whose hand-written Decode wins over the derived
+// one; and a `#Codable(published)` record that keeps the keys it does not
+// know, in wire order. A missing, a null and a wrong-typed value each fail
+// with their own reason at their own path.
+use json: core.encoding.json
+
+// A hand-written codec: "rgb:N" text on the wire, never `{"rgb": N}`.
+#Codable
+Color: struct {
+    rgb: Int,
+
+    impl Encode {
+        encode: fn(self) -> Dyn { Dyn.Text("rgb:{self.rgb}") }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> Color [FieldError]! {
+            text: tree.decode<String>() !! return Err(err)
+            if !text.starts_with("rgb:") {
+                return Err([FieldError{path: "", reason: "expected rgb:N, found {text}"}])
+            }
+            rgb: Int.parse(text.removeprefix("rgb:")) !! return Err([FieldError{path: "", reason: "bad number in {text}"}])
+            Ok(Color{rgb: rgb})
+        }
+    }
+}
+
+Address: struct {
+    city: String,
+    zip: String,
+}
+
+#Codable(unknown: .Deny)
+Customer: struct {
+    name: String,
+    #Codable(.Flatten) address: Address,
+    nickname: String?,
+    visits: Int{0},
+    color: Color,
+}
+
+#Codable(published)
+Profile: struct {
+    id: Int,
+    nickname: String?,
+}
+
+customer: fn(label: String, raw: String) {
+    value: json.decode<Customer>(raw) !! {
+        print("{label}:")
+        loop error in err { print("  {error.path}: {error.reason}") }
+        return
+    }
+    print("{label}: {json.to_string(value) !! panic("encode")}")
+}
+
+profile: fn(label: String, raw: String) {
+    value: json.decode<Profile>(raw) !! {
+        print("{label}:")
+        loop error in err { print("  {error.path}: {error.reason}") }
+        return
+    }
+    print("{label}: {json.to_string(value) !! panic("encode")}")
+}
+
+run: fn() {
+    // Required, defaulted and optional fields.
+    customer("complete", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"nickname\":\"A\",\"visits\":3,\"color\":\"rgb:65408\"}}")
+    customer("default and optional missing", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"color\":\"rgb:1\"}}")
+    customer("optional null", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"nickname\":null,\"color\":\"rgb:1\"}}")
+    // Missing, null and wrong-typed values are three different failures.
+    customer("required missing", "{{\"city\":\"Reno\",\"zip\":\"89501\",\"color\":\"rgb:1\"}}")
+    customer("required null", "{{\"name\":null,\"city\":\"Reno\",\"zip\":\"89501\",\"color\":\"rgb:1\"}}")
+    customer("wrong type", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"visits\":\"three\",\"color\":\"rgb:1\"}}")
+    customer("default null", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"visits\":null,\"color\":\"rgb:1\"}}")
+    // The flattened keys are declared keys; the nested object is not.
+    customer("flattened key missing", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"color\":\"rgb:1\"}}")
+    customer("nested instead of flattened", "{{\"name\":\"Ada\",\"address\":{{\"city\":\"Reno\",\"zip\":\"89501\"}},\"color\":\"rgb:1\"}}")
+    // Unknown keys are rejected, each at its own path.
+    customer("unknown keys", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"color\":\"rgb:1\",\"extra\":1,\"more\":2}}")
+    // The hand-written Decode decides the field's wire form and its errors.
+    customer("custom decode refuses", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"color\":{{\"rgb\":1}}}}")
+    customer("custom decode bad text", "{{\"name\":\"Ada\",\"city\":\"Reno\",\"zip\":\"89501\",\"color\":\"red\"}}")
+    // A published record keeps unknown keys, in the order the wire had them.
+    profile("published keeps unknown", "{{\"later\":1,\"id\":7,\"note\":\"x\",\"nickname\":\"A\",\"tail\":[1,2]}}")
+    profile("published missing", "{{\"later\":1}}")
+}
