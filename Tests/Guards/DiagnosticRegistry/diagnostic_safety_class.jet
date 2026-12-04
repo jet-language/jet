@@ -1,0 +1,34 @@
+// Every error row in Compiler/Prelude/Diagnostics.jet states its
+// `safety_class` and its `safety_reason`: a soundness error stops a fault or
+// the loss of a guarantee, and an opinion error refuses a program that would
+// run safely. A lint refuses nothing, so it states no class. The safety table
+// (report_sites.jet) prints every classified row and the sealed floors.
+use {
+    jet_foundation.[DIAGNOSTIC_SOURCE_PATH, DIAGNOSTIC_SOURCE_SAMPLE, DIAGNOSTIC_SOURCE_SAMPLE_CODE, DiagnosticSourceRow]
+    guards.[guards_enter_root]
+}
+
+// The error rows that state no `safety_class`.
+safety_class_problems: fn(rows: [DiagnosticSourceRow]) -> [String] {
+    ^problems: [String]{}
+    loop found in rows {
+        if found.safety_class != "" || found.row.severity != 1 { skip }
+        problems.push("{DIAGNOSTIC_SOURCE_PATH}:{found.line}: `{found.row.code}` is an error row, so it states a `safety_class` and its `safety_reason`")
+    }
+    problems
+}
+
+#Test("every error row states its safety class") {
+    guards_enter_root()
+    assert_eq(safety_class_problems(report_rows()).join("\n"), "")
+}
+
+#Test("an unclassified error row fails, and a classified row or a lint passes") {
+    assert_eq(safety_class_problems(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE)), [String]{"{DIAGNOSTIC_SOURCE_PATH}:1: `E9999` is an error row, so it states a `safety_class` and its `safety_reason`"})
+    opinion: "{DIAGNOSTIC_SOURCE_SAMPLE_CODE}        safety_class: .Opinion,\n        safety_reason: \"it would run safely\",\n"
+    assert_eq(safety_class_problems(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE.replace(DIAGNOSTIC_SOURCE_SAMPLE_CODE, opinion))), [String]{})
+    sound: "{DIAGNOSTIC_SOURCE_SAMPLE_CODE}        safety_class: .Soundness,\n        safety_reason: \"it would fault\",\n        expert_path: \"none: nothing reaches it\",\n"
+    assert_eq(safety_class_problems(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE.replace(DIAGNOSTIC_SOURCE_SAMPLE_CODE, sound))), [String]{})
+    lint: "{DIAGNOSTIC_SOURCE_SAMPLE_CODE.replace("E9999", "L9999")}        severity: .Lint,\n        lint_name: \"bad_path\",\n"
+    assert_eq(safety_class_problems(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE.replace("E9999", "L9999").replace(DIAGNOSTIC_SOURCE_SAMPLE_CODE.replace("E9999", "L9999"), lint))), [String]{})
+}

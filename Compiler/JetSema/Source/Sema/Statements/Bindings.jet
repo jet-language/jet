@@ -75,6 +75,7 @@ use jet_foundation.[
     ast_over_expr_or_fallback,
     ast_over_expr_paren,
     ast_over_expr_place,
+    ast_over_expr_range,
     ast_over_expr_source_span,
     ast_over_expr_span,
     ast_over_expr_try,
@@ -1299,6 +1300,33 @@ sema_stmt_uninit_fixed_over_take: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
     }
     taken
+}
+
+// `root.fill(0..<count, value)` on a fixed `Type{ uninit }` list of `count`
+// slots writes every slot. `uninit` holds plain data only, so no store reads
+// or drops the old slot, and the list is written once the call runs. The
+// fact ends before the receiver is checked, as a fill loop's does after the
+// loop, so a value that names the list itself keeps it (and its E0420).
+sema_stmt_uninit_fill_call_take: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], program: SemaProgramTables, check: ^SemaBodyCheck) {
+    if check.state.uninit.len() == 0 || method != "fill" || args.len() != 2 { return }
+    if ast_over_expr_kind(tables, check.tables_own, receiver) != .Ident || ast_over_expr_kind(tables, check.tables_own, args[0].expr) != .Range { return }
+    root: sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, receiver).name)
+    range_view: ast_over_expr_range(tables, check.tables_own, args[0].expr)
+    if ast_over_expr_kind(tables, check.tables_own, range_view.start) != .Int || ast_over_expr_kind(tables, check.tables_own, range_view.end) != .Int { return }
+    if ast_over_expr_int(tables, check.tables_own, range_view.start).value != 0 { return }
+    last: ast_over_expr_int(tables, check.tables_own, range_view.end).value
+    if sema_stmt_uninit_names_root(program.registration_graph.interner.names, tables, check.tables_own, args[1].expr, root) { return }
+    sema_stmt_uninit_fill_loop(^check.state, check.scopes, root, if range_view.exclusive { last } else { last + 1 })
+}
+
+// True when `expr` names `root` anywhere.
+sema_stmt_uninit_names_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, root: String) -> Bool {
+    ^named: [ExprNode]{}
+    ast_visit_expr(tables, own, expr, fn(^named, expression: ExprNode) { sema_shared_cycle_note_ident(tables, own, ^named, expression) })
+    loop expression in named {
+        if ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expression).name) == root { return true }
+    }
+    false
 }
 
 // A `#Track` binding records its checked source identity and declaration site;

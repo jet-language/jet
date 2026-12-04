@@ -1,10 +1,9 @@
-// The laws over the registry's codes, which the rows read from
-// Compiler/Prelude/Diagnostics.jet must keep:
-// - a code's letter follows its severity: a lint takes an `L` code and no
-//   other row does, except the codes in DIAGNOSTIC_LETTER_LAW_EXCEPTIONS,
-//   which were registered before that law (codes are never renumbered); the
-//   list only shrinks;
-// - an error row in DIAGNOSTIC_SAFETY_RANGES states its `safety_class`.
+// The letter law over the registry's codes, which the rows read from
+// Compiler/Prelude/Diagnostics.jet must keep: a code's letter follows its
+// severity. A lint takes an `L` code and no other row does, except the codes
+// in DIAGNOSTIC_LETTER_LAW_EXCEPTIONS, which were registered before that law
+// (codes are never renumbered); the list only shrinks. That every error row
+// states its safety class is diagnostic_safety_class.jet's law.
 use {
     jet_foundation.[DIAGNOSTIC_SOURCE_PATH, DIAGNOSTIC_SOURCE_SAMPLE, DIAGNOSTIC_SOURCE_SAMPLE_CODE, DiagnosticSourceRow]
     guards.[guards_enter_root]
@@ -14,10 +13,6 @@ use {
 // their severity: lints with a non-`L` code. A code whose letter matches
 // again, or whose row is gone, fails the guard until it is removed here.
 DIAGNOSTIC_LETTER_LAW_EXCEPTIONS: [String]{"E2818", "E2930", "E2931", "E2934", "JT0101"}
-
-// The code ranges, as a code's first three characters, whose error rows
-// must state a `safety_class`. The list grows until it holds every code.
-DIAGNOSTIC_SAFETY_RANGES: [String]{"E00", "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11", "E12", "E13", "E14", "E18", "E20", "E21", "E22", "E23", "E24", "E25", "E26", "E27", "E28", "E29", "E30", "E31", "E32", "E33", "E34", "E35", "E36", "E42", "E-A", "E-C", "E-E", "E-F", "E-M", "E-O", "E-S", "E-T", "E-W", "JT0", "L11", "R08"}
 
 // The rows whose code letter breaks the letter law, and the exceptions that
 // no longer name a breaking row. A lint takes an `L` code and no other row
@@ -43,28 +38,9 @@ letter_law_problems: fn(rows: [DiagnosticSourceRow], exceptions: [String]) -> [S
     problems
 }
 
-in_safety_ranges: fn(code: String) -> Bool {
-    loop range in DIAGNOSTIC_SAFETY_RANGES {
-        if code.starts_with(range) { return true }
-    }
-    false
-}
-
-// The error rows in a classified range that state no `safety_class`.
-safety_range_problems: fn(rows: [DiagnosticSourceRow]) -> [String] {
-    ^problems: [String]{}
-    loop found in rows {
-        if found.safety_class != "" || found.row.severity != 1 || !in_safety_ranges(found.row.code) { skip }
-        problems.push("{DIAGNOSTIC_SOURCE_PATH}:{found.line}: `{found.row.code}` is an error row in a classified range, so it states a `safety_class` and its `safety_reason`")
-    }
-    problems
-}
-
-#Test("every code's letter follows its severity, and every error row in a classified range states its safety class") {
+#Test("every code's letter follows its severity") {
     guards_enter_root()
-    rows: report_rows()
-    assert_eq(letter_law_problems(rows, DIAGNOSTIC_LETTER_LAW_EXCEPTIONS).join("\n"), "")
-    assert_eq(safety_range_problems(rows).join("\n"), "")
+    assert_eq(letter_law_problems(report_rows(), DIAGNOSTIC_LETTER_LAW_EXCEPTIONS).join("\n"), "")
 }
 
 #Test("a code's letter follows its severity, and the frozen exceptions only shrink") {
@@ -81,15 +57,4 @@ safety_range_problems: fn(rows: [DiagnosticSourceRow]) -> [String] {
     assert_eq(letter_law_problems(l_blocking, [String]{}), [String]{"{DIAGNOSTIC_SOURCE_PATH}:1: L9999 is not a lint, so its code can't take the letter `L`"})
     assert_eq(letter_law_problems(blocking, [String]{"E9999"}), [String]{"E9999 is in DIAGNOSTIC_LETTER_LAW_EXCEPTIONS but no row breaks the letter law under it; remove it from the list"})
     assert_eq(letter_law_problems(blocking, [String]{"E8888"}), [String]{"E8888 is in DIAGNOSTIC_LETTER_LAW_EXCEPTIONS but no row breaks the letter law under it; remove it from the list"})
-}
-
-#Test("an error row in a classified range states its safety class") {
-    row: DIAGNOSTIC_SOURCE_SAMPLE.replace("E9999", "E0299")
-    code: "        code: \"E0299\",\n"
-    assert_eq(safety_range_problems(report_sample_rows(row)), [String]{"{DIAGNOSTIC_SOURCE_PATH}:1: `E0299` is an error row in a classified range, so it states a `safety_class` and its `safety_reason`"})
-    opinion: "{code}        safety_class: .Opinion,\n        safety_reason: \"it would run safely\",\n"
-    assert_eq(safety_range_problems(report_sample_rows(row.replace(code, opinion))), [String]{})
-    assert_eq(safety_range_problems(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE)), [String]{})
-    lint: "{DIAGNOSTIC_SOURCE_SAMPLE_CODE}        severity: .Lint,\n        lint_name: \"bad_path\",\n"
-    assert_eq(safety_range_problems(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE.replace("E9999", "L1199").replace(DIAGNOSTIC_SOURCE_SAMPLE_CODE.replace("E9999", "L1199"), lint.replace("E9999", "L1199")))), [String]{})
 }
