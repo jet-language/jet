@@ -6,33 +6,31 @@
 // bound and says which; the runtime's own frames are not counted, and each
 // entry names the runtime symbols it reaches. Beside each entry's stack
 // stands the bound sema proved for it (FnBody.stack), by the frame model
-// `!Mem.Stack(above: N)` checks, which selection holds every frame to. The
-// program's entry also gets its worst-case heap (FnBody.heap): the arena
-// bytes every call path from it may reserve, by the proof
-// `!Mem.Alloc(above: N)` checks, or why no bound holds.
+// `!Mem.Stack(above: N)` checks, which selection holds every frame to, and
+// its worst-case heap (FnBody.heap): the arena bytes every call path from it
+// may reserve, by the proof `!Mem.Alloc(above: N)` checks, or why no bound
+// holds.
 use {
     jet_driver.[JetDriverCompileMode, JetDriverIceRow, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, jet_driver_entry_root_path, jet_driver_ice_record, jet_driver_present_diagnostics]
     jet_foundation.[CompilerThreads, FnBody, build_options_stock]
     jet_ir.[IRX64StackBound, ir_entry_wrapped_key, ir_x64_compile_module, ir_x64_stack_bounds]
 }
 
-// What sema proved of function `key`: its stack bound when no function
-// calls it, its heap bound when it is the program's entry ("": none).
+// What sema proved of function `key` when no function calls it: its stack
+// bound and its heap bound ("": none).
 JetCLIMemorySema: struct {
     key: String,
     stack: String,
     heap: String,
 }
 
-// The bounds sema stamped on the functions no function calls
-// (FnBody.stack), and on the program's entry `entry_key` its heap
-// (FnBody.heap).
-jet_cli_memory_sema: fn(functions: [FnBody], entry_key: String) -> [JetCLIMemorySema] {
+// The bounds sema stamped on the functions no function calls (FnBody.stack,
+// FnBody.heap).
+jet_cli_memory_sema: fn(functions: [FnBody]) -> [JetCLIMemorySema] {
     ^rows: [JetCLIMemorySema]{}
     loop function in functions {
-        heap: if function.key == entry_key { function.heap.copy() } else { "" }
-        if function.stack != "" || heap != "" {
-            rows.push(JetCLIMemorySema{key: function.key.copy(), stack: function.stack.copy(), heap: heap})
+        if function.stack != "" || function.heap != "" {
+            rows.push(JetCLIMemorySema{key: function.key.copy(), stack: function.stack.copy(), heap: function.heap.copy()})
         }
     }
     rows
@@ -134,8 +132,8 @@ jet_cli_inspect_memory_host: fn(job: JetCLIInspectJob, source: String) -> JetDri
                 jet_cli_inspect_finish(job, jet_cli_ice(problem))
             }
             inputs: front.inputs.move() ?? jet_cli_inspect_finish(job, jet_cli_ice("the checked compile of `{job.file}` has no lowering inputs"))
-            entry_key: inputs.entry_key ?? jet_cli_inspect_finish(job, jet_cli_native_report(job.file, "inspect memory", JetCLINativeFailure.NoEntry, job.color))
-            sema: jet_cli_memory_sema(inputs.functions, entry_key)
+            if inputs.entry_key == None { jet_cli_inspect_finish(job, jet_cli_native_report(job.file, "inspect memory", JetCLINativeFailure.NoEntry, job.color)) }
+            sema: jet_cli_memory_sema(inputs.functions)
             ^build: build_options_stock("build")
             if job.build == .Val(given) { build = given.copy() }
             runtime: jet_cli_runtime_exports(jet_cli_runtime_dir())

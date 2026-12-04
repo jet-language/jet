@@ -7850,10 +7850,12 @@ SemaStackTaken: struct {
     name: String,
 }
 
-// A call through a trait value in `node` and the implementations it may run.
+// A call through a trait value in `node`, at `span`, and the implementations
+// it may run.
 SemaStackDispatch: struct {
     node: Int,
     targets: [Int],
+    span: Span,
 }
 
 // Each function's own frame and what its body does with function and trait
@@ -7899,6 +7901,17 @@ sema_effect_stack_frames: fn(nodes: [SemaEffectNode], bodies: SemaStackBodies, c
         if bodies.why[row] != "" { frames.why[node_index] = bodies.why[row] }
     }
     loop call in bodies.values.calls { frames.dynamic_calls[call.node].push(call.span) }
+    // A call through a trait value in an executable build runs one of the
+    // implementations the program holds: those are its call's edges, and the
+    // call is no open dispatch. With no implementation it stays open
+    // (sema_effect_stack_own_why).
+    if closed {
+        loop dispatch in bodies.values.dispatches {
+            if dispatch.targets.len() == 0 { skip }
+            frames.dynamic_calls[dispatch.node].push(dispatch.span)
+            loop target in dispatch.targets { sema_effect_stack_add_edge(^frames.edges[dispatch.node], target) }
+        }
+    }
     if !closed {
         loop call in bodies.values.calls {
             display: nodes[call.node].display_key
@@ -8101,7 +8114,7 @@ sema_effect_stack_dynamic: fn(type_table: Interner, tree: BodyTree, node_index: 
         } else if node.kind == .MethodCall(receiver, method, _, _) {
             if method.trait_owner != None && type_kind(type_table, body_type_id(tree, receiver)) == TypeKind.TraitObject {
                 if closed {
-                    values.dispatches.push(SemaStackDispatch{node: node_index, targets: sema_effect_stack_impls(method, facts)})
+                    values.dispatches.push(SemaStackDispatch{node: node_index, targets: sema_effect_stack_impls(method, facts), span: node.span})
                 } else {
                     values.calls.push(SemaStackDynamicCall{node: node_index, arity: -1, span: node.span})
                 }
@@ -8171,8 +8184,8 @@ sema_effect_stack_value_read: fn(kind: NodeKind) -> Bool {
 // named functions as call edges and, for the lambdas, their calls as edges
 // and the largest lambda frame on its own. A lambda's frame is at most its
 // writer's, whose checked values include the lambda's. A trait-value call
-// already has every implementation as an edge (sema_effect_record_dispatch);
-// its set is only named here. A function value with no checked body that
+// already has every implementation it may run as an edge
+// (sema_effect_stack_frames); its set is only named here. A function value with no checked body that
 // reached code makes leaves every reached call through a function value open.
 sema_effect_stack_seal: fn(frames: ^SemaStackFrames, nodes: [SemaEffectNode], arity: [Int], values: SemaStackValues) {
     ^calls_at: ([loop _ in nodes { [Int]{} }])
@@ -8469,7 +8482,10 @@ sema_effect_stack_own_why: fn(frames: SemaStackFrames, nodes: [SemaEffectNode], 
         if sema_effect_stack_dynamic_call(frames.dynamic_calls[index], open.span) { skip }
         return "{open.reason} at {open.source}"
     }
-    if node.dispatches.len() > 0 { return "a call through a trait value in {node.display_key}" }
+    loop dispatch in node.dispatches {
+        if sema_effect_stack_dynamic_call(frames.dynamic_calls[index], dispatch.span) { skip }
+        return "a call through a trait value in {node.display_key}"
+    }
     if frames.open[index] != "" { return frames.open[index].copy() }
     if frames.carried[index] < 0 {
         carrier: frames.carrier[index]
@@ -8484,8 +8500,8 @@ sema_effect_stack_body_why: fn(frames: SemaStackFrames, node: SemaEffectNode, in
     "{frames.why[index]} in {node.display_key}"
 }
 
-// Whether `span` is one of `calls`, a node's calls through function values,
-// which `sealed` and `open` answer for.
+// Whether `span` is one of `calls`, a node's calls through function values
+// and sealed calls through trait values, which `sealed` and `open` answer for.
 sema_effect_stack_dynamic_call: fn(calls: [Span], span: Span) -> Bool {
     loop call in calls {
         if call.start == span.start && call.end == span.end { return true }

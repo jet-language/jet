@@ -1,0 +1,31 @@
+// `jet inspect memory` prints the worst-case stack and heap of each entry
+// point. The stack adds up each function's frame, as the selected code lays
+// it out, along the deepest call path; beside it stands the bound sema
+// proves by the frame model `!Mem.Stack(above: N)` checks. The heap is the
+// arena bytes every call path may reserve together, by the proof
+// `!Mem.Alloc(above: N)` checks. Both denials hold on every tier:
+//   - `!Mem.Stack(above: N)`: every call path takes at most N bytes of
+//     stack. A call cycle needs a `#MaxDepth(n)` function, and a call
+//     through a function value needs the set of functions it may run sealed.
+//   - `!Mem.Alloc(above: N)`: every call path together reserves at most N
+//     bytes of heap; an arena's literal capacity is the bytes it reserves.
+// `on_tick` reserves one 64-byte arena and `run` calls it twice, so the
+// entry's heap is 128 B.
+use mem: core.mem
+
+scale: fn(sample: Int) -> Int { sample * 3 }
+
+smooth: fn(previous: Int, sample: Int) -> Int { (previous + scale(sample)) /% 2 }
+
+on_tick: fn(previous: Int, sample: Int) -[!Mem.Stack(above: 4096), !Mem.Alloc(above: 64)]> Int {
+    scratch: mem.Arena.new(capacity: 64)
+    close(scratch)
+    smooth(previous, sample)
+}
+
+run: fn() -[!Mem.Stack(above: 65536), !Mem.Alloc(above: 128)]> {
+    ^level: on_tick(0, 40)
+    print(level)
+    level = on_tick(level, 80)
+    print(level)
+}

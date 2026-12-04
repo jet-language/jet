@@ -3606,6 +3606,14 @@ bound for that function, with the bounds of the bodies inlined into it added;
 a frame over it is a compiler fault, an ICE (exit 101). Frames no stack denial
 reaches are not checked.
 
+`jet inspect memory <file>` reports each entry point of a native x86-64
+program: its worst-case stack, the frames the selected code lays out added
+along the deepest call path (a call cycle with no `#MaxDepth(n)` function, or a
+call through a value, leaves this line unbounded); the bound sema proves for
+the entry by the frame model above; and its heap, the arena bytes every call
+path from it may reserve together by the `!Mem.Alloc(above: N)` proof, or why
+no bound holds and the call path to the reason. `--json` carries the same facts.
+
 `#MaxDepth(n)` on a function or method bounds its recursion: at most n calls of
 it are live at once on one thread, the first call included. Call n + 1 stops with the stack overflow report, E3012,
 exit 70, before its body runs. Calls that return or stop count off, so the
@@ -6598,8 +6606,11 @@ bindings are toolchain code whose public functions declare their rows.
 
 A C declaration binds by-value scalars, `String`, `Char`, and C-layout
 aggregates. Lists, maps, tuples, options, results, and other Jet aggregates
-are E3203 at this boundary. Pointer returns are E3202. The status-plus-out
-pattern is the deliberate exception: a pointer parameter is allowed only when
+are E3203 at this boundary. A pointer result, of a C import or an
+`#Export(c)` function, is E3202 at the declaration: its receiver could not
+know the storage's owner, size or lifetime. The caller owns the storage
+instead, through the status-plus-out
+pattern, the deliberate exception: a pointer parameter is allowed only when
 its pointee is C-safe, the wrapper is marked as requiring an audited unsafe
 call, and the caller creates and initializes the slot through `core.mem`,
 checks the returned status, and reads the slot only when the ABI promises it

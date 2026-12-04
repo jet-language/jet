@@ -17,6 +17,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [EntityTree](EntityTree.jet)
 - [EntityWorld](EntityWorld.jet) — Slots: `Slots<T>`/`ID<T>` — a generational value store.
 - [ExpiringSecret](ExpiringSecret.jet)
+- [InspectMemoryReport](InspectMemoryReport.jet) — `jet inspect memory` prints the worst-case stack and heap of each entry point.
 - [IntrusiveList](IntrusiveList.jet) — Intrusive ready-queue links embedded directly in `Job` records inside `Slots<Job>`.
 - [LocalCache](LocalCache.jet)
 - [Memoize](Memoize.jet) — Pure function-result memoization has one bounded default and one explicit unbounded spelling.
