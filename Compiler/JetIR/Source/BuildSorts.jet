@@ -1,0 +1,278 @@
+// The IR builder's native element order and the List sort. A type row's
+// order kind (ir_order_kind) says how two of its values compare: as signed
+// or unsigned words, as strings, or through their ordering helper (a tuple,
+// List or Option, or a declared struct or enum sema checked Comparable). A
+// Float orders by its IEEE 754 totalOrder word (ir_float_total_value).
+// Lists, Maps, Sets, PriorityQueues and the key orders of `by(key)`
+// constructions all compare through ir_order_compare.
+//
+// `xs.sort()` and `xs.sort_desc()` call a helper function built once per
+// List type (list.sort, list.sort_desc): a stable bottom-up merge sort that
+// moves elements as bytes (ir_list_sort_body).
+use jet_foundation.[Span, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_FLOAT, TypeID]
+
+// How values of the type row `row` order: "int", "word" or "uword" (as
+// words), "string", "order" (ir_order_sign), or "" when the builder knows no
+// order for them.
+ir_order_kind: fn(m: IRModule, p: IRProgram, row: Int) -> String {
+    if ir_text_row(m, row) { return "string" }
+    if m.types[row].kind == {
+        .Int -> "int"
+        .Word -> if m.types[row].signed { "word" } else { "uword" }
+        .Char | .Bool -> "word"
+        .Aggregate | .Pointer -> if ir_ordered_type(m, p, ir_row_ty(m, p, row)) { "order" } else { "" }
+        .Unit | .Float | .Float32 -> ""
+    }
+}
+
+// True when ir_order_into orders `ty`: a tuple, List or Option, or a
+// declared struct or enum, which sema checked Comparable, by its helper or
+// its user Comparable impl.
+ir_ordered_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == {
+        .Int | .String | .Bool | .Char -> true
+        .IntN(_, _) -> true
+        .Option(inner) -> ir_ordered_type(m, p, inner)
+        .List(element) -> ir_ordered_type(m, p, element)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if !ir_ordered_type(m, p, field.ty) { return false }
+            }
+            true
+        }
+        .Named(_) | .Never | .Apply(_, _) -> true
+        .Float | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// `left < right` and `left == right` for two values.
+IROrder: struct {
+    less: Int,
+    same: Int,
+}
+
+// The order of the values in `left` and `right`, both of order kind `kind`
+// (ir_order_kind).
+ir_order_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, kind: String, left: Int, right: Int) -> IROrder {
+    if kind == "string" || kind == "order" {
+        word_row: ir_word_row(^m)
+        order: if kind == "string" { ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row) } else { ir_order_sign(^m, p, ^b, left, right, Span{start: 0, end: 0}) }
+        zero: ir_word_const(^m, ^b, 0)
+        return IROrder{less: ir_bool_op(p, ^m, ^b, IROp.Lt, order, zero), same: ir_bool_op(p, ^m, ^b, IROp.Eq, order, zero)}
+    }
+    IROrder{less: ir_bool_op(p, ^m, ^b, IROp.Lt, left, right), same: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)}
+}
+
+// The element order of a sort or a queue: "float" for a Float element,
+// whose order is its totalOrder word; otherwise its order kind, "" when it
+// has no native order and only a key order applies.
+ir_sort_kind: fn(m: IRModule, p: IRProgram, elem_row: Int) -> String {
+    if m.types[elem_row].kind == .Float { return "float" }
+    ir_order_kind(m, p, elem_row)
+}
+
+// The signed word whose order is f64::total_cmp's for the Float at
+// `address` (ir_float_total_bits).
+ir_float_total_key: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, address: Int) -> Int {
+    word_row: ir_word_row(^m)
+    bits: ir_load_at(m, ^a, address, 0, word_row)
+    ir_float_total_bits(p, ^m, ^a, bits)
+}
+
+// The Float or Float32 in slot `value` as its total-order word: IEEE 754
+// totalOrder, -NaN < -inf < ... < -0.0 < +0.0 < ... < +inf < NaN. A Float32
+// widens to Float first, which keeps its order.
+ir_float_total_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, span: Span) -> Int {
+    ^floating: value
+    if m.types[b.f.slot_type[value]].kind == .Float32 {
+        float_row: ir_value_type(^m, p, TYPE_ID_FLOAT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_FLOAT)
+        floating = ir_temp(m, ^b, float_row)
+        ir_emit(^b.f, IROp.Convert, floating, value, -1, -1, b.line)
+    }
+    word_row: ir_word_row(^m)
+    bits: ir_reinterpret(^m, ^b, floating, word_row)
+    ir_float_total_bits(p, ^m, ^b, bits)
+}
+
+// The Float bits `bits` (a signed word) as the word whose order is
+// f64::total_cmp's: every bit but the sign flips when the sign is set
+// (negative values and -NaN reverse their magnitude order).
+ir_float_total_bits: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, bits: Int) -> Int {
+    word_row: ir_word_row(^m)
+    key: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, key, bits, -1, -1, a.line)
+    zero: ir_word_const(^m, ^a, 0)
+    negative: ir_bool_op(p, ^m, ^a, IROp.Lt, bits, zero)
+    ir_open_if(^a.f, negative, a.line)
+    magnitude: ir_word_const(^m, ^a, 9223372036854775807)
+    ir_emit(^a.f, IROp.BitXor, key, bits, magnitude, IR_OVERFLOW_WRAP, a.line)
+    ir_end(^a.f, a.line)
+    key
+}
+
+// `xs.sort()` / `xs.sort_desc()` on the List at `list` in place, or on a
+// write window over a list's range (a View header over the owner's storage):
+// the element needs a native order.
+ir_list_sort: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, elem_row: Int, descending: Bool, span: Span) -> Int {
+    list_row: b.f.slot_type[list]
+    list_ty: ir_row_ty(m, p, list_row)
+    is_list: if ir_type_view(m, p, ir_untag(m, p, list_ty)) == {
+        .List(_) -> true
+        .Apply(name, args) -> (name == "View" || name == "ViewMut") && args.len() == 1
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !is_list { return ir_fail_slot(^b, span, "sort of {ir_type_name(m, p, list_ty)}") }
+    float: m.types[elem_row].kind == .Float
+    if !float && ir_order_kind(m, p, elem_row) == "" {
+        return ir_fail_slot(^b, span, "List sort of {ir_type_name(m, p, ir_row_ty(m, p, elem_row))} is not lowered at O0 yet")
+    }
+    helper: if descending { "list.sort_desc" } else { "list.sort" }
+    ir_list_sort_call(^m, p, ^b, list_row, elem_row, helper, list)
+    return -1
+}
+
+// A call of List sort helper `name` (list.sort, list.sort_desc) on the List
+// header at `list` of type row `row` with element row `elem_row`.
+ir_list_sort_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, elem_row: Int, name: String, list: Int) {
+    callee: ir_list_sort_helper(^m, p, row, elem_row, name)
+    operands: ir_args(^b.f, [Int]{list})
+    ir_emit(^b.f, IROp.Call, -1, callee, operands, 1, b.line)
+    ir_stop_check(^m, ^b)
+}
+
+// The id of List sort helper `name` over the header type row `row` with
+// element row `elem_row`, built on first use. Its deferred calls (a user
+// Comparable implementation) resolve before it is stored.
+ir_list_sort_helper: fn(m: ^IRModule, p: IRProgram, row: Int, elem_row: Int, name: String) -> Int {
+    key: "{name}<{type_carrier_identity(ir_tid_syntax(m, p, ir_row_ty(m, p, row)))}>"
+    if ir_keyed_function(m, key) == .Val(known) { return known }
+    kind: ir_sort_kind(m, p, elem_row)
+    id: ir_reserve_slot(^m, key)
+    symbol: name.split(".").to_list().join("_")
+    ^a: ir_builder_new(ir_hashed_function(^m, name, key, "jet_ir_{symbol}_", "", 0))
+    list: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "list"))
+    ir_list_sort_body(^m, p, ^a, kind, list, elem_row, name == "list.sort_desc", -1)
+    ir_resolve_deferred(^m, p, ^a)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// list.sort / list.sort_desc: a bottom-up merge sort. Runs of `width`
+// elements merge pairwise from one buffer into the other (the list's data and
+// a scratch buffer of the same length, swapping roles each pass); a merge
+// takes the right run's element only when it orders strictly before the left
+// run's (strictly after it for sort_desc), so equal elements keep their input
+// order. Elements move as bytes, each by one CopyBytes of the stride (inline
+// moves, no runtime call); nothing is cloned or dropped. A Float list
+// (kind "float") orders by ir_float_total_key, f64::total_cmp's order.
+// With a `before(left, right)` function value in `order_box` (-1: none), as
+// a key-ordered PriorityQueue's key sort passes, the right run's element
+// goes first only when `before` says so.
+ir_list_sort_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, kind: String, list: Int, elem_row: Int, descending: Bool, order_box: Int) {
+    stride: ir_list_stride(m, elem_row)
+    stride_word: ir_word_const(^m, ^a, stride)
+    length: ir_load_word(p, ^m, ^a, list, 0)
+    data: ir_load_word(p, ^m, ^a, list, 16)
+    one: ir_word_const(^m, ^a, 1)
+    several: ir_bool_op(p, ^m, ^a, IROp.Gt, length, one)
+    ir_open_if(^a.f, several, a.line)
+    word_row: ir_word_row(^m)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    bytes: ir_word_op(p, ^m, ^a, IROp.Mul, length, stride_word)
+    align: ir_word_const(^m, ^a, 8)
+    scratch: ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    width: ir_word_const(^m, ^a, 1)
+    source: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, source, data, -1, -1, a.line)
+    target: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, target, scratch, -1, -1, a.line)
+    passes: ir_open(^a.f, IROp.Block, a.line)
+    _: ir_open(^a.f, IROp.Loop, a.line)
+    unsorted: ir_bool_op(p, ^m, ^a, IROp.Lt, width, length)
+    ir_exit_unless(m, ^a, unsorted, passes)
+    lo: ir_word_const(^m, ^a, 0)
+    runs: ir_open(^a.f, IROp.Block, a.line)
+    _: ir_open(^a.f, IROp.Loop, a.line)
+    remaining: ir_bool_op(p, ^m, ^a, IROp.Lt, lo, length)
+    ir_exit_unless(m, ^a, remaining, runs)
+    mid: ir_word_op(p, ^m, ^a, IROp.Add, lo, width)
+    mid_over: ir_bool_op(p, ^m, ^a, IROp.Gt, mid, length)
+    ir_open_if(^a.f, mid_over, a.line)
+    ir_emit(^a.f, IROp.Copy, mid, length, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    hi: ir_word_op(p, ^m, ^a, IROp.Add, mid, width)
+    hi_over: ir_bool_op(p, ^m, ^a, IROp.Gt, hi, length)
+    ir_open_if(^a.f, hi_over, a.line)
+    ir_emit(^a.f, IROp.Copy, hi, length, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    left_index: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, left_index, lo, -1, -1, a.line)
+    right_index: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, right_index, mid, -1, -1, a.line)
+    k: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, k, lo, -1, -1, a.line)
+    merging: ir_open(^a.f, IROp.Block, a.line)
+    _: ir_open(^a.f, IROp.Loop, a.line)
+    filling: ir_bool_op(p, ^m, ^a, IROp.Lt, k, hi)
+    ir_exit_unless(m, ^a, filling, merging)
+    take_right: ir_temp(m, ^a, bool_row)
+    ir_emit(^a.f, IROp.Const, take_right, 0, -1, -1, a.line)
+    left_open: ir_bool_op(p, ^m, ^a, IROp.Lt, left_index, mid)
+    ir_open_if(^a.f, left_open, a.line)
+    right_open: ir_bool_op(p, ^m, ^a, IROp.Lt, right_index, hi)
+    ir_open_if(^a.f, right_open, a.line)
+    left_at: ir_element_address(p, ^m, ^a, source, left_index, stride)
+    right_at: ir_element_address(p, ^m, ^a, source, right_index, stride)
+    if order_box >= 0 {
+        left_item: ir_load_at(m, ^a, left_at, 0, elem_row)
+        right_item: ir_load_at(m, ^a, right_at, 0, elem_row)
+        earlier: ir_call_closure(^m, p, ^a, order_box, [Int]{right_item, left_item}, bool_row)
+        ir_emit(^a.f, IROp.Copy, take_right, earlier, -1, -1, a.line)
+    } else {
+        float: kind == "float"
+        left: if float { ir_float_total_key(p, ^m, ^a, left_at) } else { ir_load_at(m, ^a, left_at, 0, elem_row) }
+        right: if float { ir_float_total_key(p, ^m, ^a, right_at) } else { ir_load_at(m, ^a, right_at, 0, elem_row) }
+        order_kind: if float { "word" } else { kind }
+        order: if descending { ir_order_compare(^m, p, ^a, order_kind, left, right) } else { ir_order_compare(^m, p, ^a, order_kind, left: right, right: left) }
+        ir_emit(^a.f, IROp.Copy, take_right, order.less, -1, -1, a.line)
+    }
+    ir_end(^a.f, a.line)
+    ir_else(^a.f, a.line)
+    ir_emit(^a.f, IROp.Const, take_right, 1, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    slot_at: ir_element_address(p, ^m, ^a, target, k, stride)
+    ir_open_if(^a.f, take_right, a.line)
+    right_from: ir_element_address(p, ^m, ^a, source, right_index, stride)
+    ir_emit(^a.f, IROp.CopyBytes, -1, slot_at, right_from, stride, a.line)
+    ir_emit(^a.f, IROp.Add, right_index, right_index, one, IR_OVERFLOW_WRAP, a.line)
+    ir_else(^a.f, a.line)
+    left_from: ir_element_address(p, ^m, ^a, source, left_index, stride)
+    ir_emit(^a.f, IROp.CopyBytes, -1, slot_at, left_from, stride, a.line)
+    ir_emit(^a.f, IROp.Add, left_index, left_index, one, IR_OVERFLOW_WRAP, a.line)
+    ir_end(^a.f, a.line)
+    ir_emit(^a.f, IROp.Add, k, k, one, IR_OVERFLOW_WRAP, a.line)
+    ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    ir_end(^a.f, a.line)
+    ir_emit(^a.f, IROp.Copy, lo, hi, -1, -1, a.line)
+    ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    ir_end(^a.f, a.line)
+    ir_emit(^a.f, IROp.Add, width, width, width, IR_OVERFLOW_WRAP, a.line)
+    swapped: ir_temp(m, ^a, word_row)
+    ir_emit(^a.f, IROp.Copy, swapped, source, -1, -1, a.line)
+    ir_emit(^a.f, IROp.Copy, source, target, -1, -1, a.line)
+    ir_emit(^a.f, IROp.Copy, target, swapped, -1, -1, a.line)
+    ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    ir_end(^a.f, a.line)
+    // The sorted elements are in `source`; they move home when that is the
+    // scratch buffer, which is then released.
+    away: ir_bool_op(p, ^m, ^a, IROp.Ne, source, data)
+    ir_open_if(^a.f, away, a.line)
+    _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{data, source, bytes}, -1)
+    ir_end(^a.f, a.line)
+    _: ir_runtime(^m, ^a, "jet_rt_free", [Int]{scratch, bytes, align}, -1)
+    ir_end(^a.f, a.line)
+    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+}

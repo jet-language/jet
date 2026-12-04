@@ -42,7 +42,7 @@ ir_map_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID, laying: [String]) -> Int?
         }
         if ir_unit_type(m, p, ir_untag(m, p, value)) { return None }
         key_row: ir_value_type_in(^m, p, key, laying) ?? return None
-        if ir_map_key_kind(m, p, key_row) == "" { return None }
+        if ir_order_kind(m, p, key_row) == "" { return None }
         tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
         interned: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
         // The entry tuple's row, for the Map's DWARF type, as a List keeps
@@ -76,54 +76,7 @@ ir_map_shape: fn(m: ^IRModule, p: IRProgram, map_row: Int) -> IRMapShape? {
     entry: ir_value_type(^m, p, entry_ty) ?? return None
     members: ir_tuple_members(^m, p, fields) ?? return None
     if members.len() != 2 { return None }
-    Val(IRMapShape{entry: entry, entry_ty: entry_ty, key: members[0], value: members[1], value_ty: fields[1].ty, stride: ir_list_stride(m, entry), kind: ir_map_key_kind(m, p, members[0].ty)})
-}
-
-ir_map_key_kind: fn(m: IRModule, p: IRProgram, row: Int) -> String {
-    if ir_text_row(m, row) { return "string" }
-    if m.types[row].kind == {
-        .Int -> "int"
-        .Word -> if m.types[row].signed { "word" } else { "uword" }
-        .Char | .Bool -> "word"
-        .Aggregate | .Pointer -> if ir_ordered_type(m, p, ir_row_ty(m, p, row)) { "order" } else { "" }
-        .Unit | .Float | .Float32 -> ""
-    }
-}
-
-// True when ir_order_into orders `ty`: a tuple, List or Option, or a
-// declared struct or enum, which sema checked Comparable, by its helper or
-// its user Comparable impl.
-ir_ordered_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == {
-        .Int | .String | .Bool | .Char -> true
-        .IntN(_, _) -> true
-        .Option(inner) -> ir_ordered_type(m, p, inner)
-        .List(element) -> ir_ordered_type(m, p, element)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if !ir_ordered_type(m, p, field.ty) { return false }
-            }
-            true
-        }
-        .Named(_) | .Never | .Apply(_, _) -> true
-        .Float | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// `left < right` and `left == right` for two keys.
-IRMapOrder: struct {
-    less: Int,
-    same: Int,
-}
-
-ir_map_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, kind: String, left: Int, right: Int) -> IRMapOrder {
-    if kind == "string" || kind == "order" {
-        word_row: ir_word_row(^m)
-        order: if kind == "string" { ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row) } else { ir_order_sign(^m, p, ^b, left, right, Span{start: 0, end: 0}) }
-        zero: ir_word_const(^m, ^b, 0)
-        return IRMapOrder{less: ir_bool_op(p, ^m, ^b, IROp.Lt, order, zero), same: ir_bool_op(p, ^m, ^b, IROp.Eq, order, zero)}
-    }
-    IRMapOrder{less: ir_bool_op(p, ^m, ^b, IROp.Lt, left, right), same: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)}
+    Val(IRMapShape{entry: entry, entry_ty: entry_ty, key: members[0], value: members[1], value_ty: fields[1].ty, stride: ir_list_stride(m, entry), kind: ir_order_kind(m, p, members[0].ty)})
 }
 
 // Whether a Map of `shape` keeps a hash index in its buffer's trailer: its
@@ -236,7 +189,7 @@ ir_map_search: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapShape, 
     middle: ir_word_op(p, ^m, ^a, IROp.Shr, span_sum, one)
     entry: ir_element_address(p, ^m, ^a, data, middle, shape.stride)
     probe: ir_load_at(m, ^a, entry, shape.key.offset, shape.key.ty)
-    order: ir_map_order(^m, p, ^a, shape.kind, probe, key)
+    order: ir_order_compare(^m, p, ^a, shape.kind, probe, key)
     ir_open_if(^a.f, order.same, a.line)
     ir_emit(^a.f, IROp.Return, -1, middle, -1, -1, a.line)
     ir_end(^a.f, a.line)
@@ -742,7 +695,7 @@ ir_map_takes_left: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapSha
     ir_open_if(^a.f, left_open, a.line)
     left_key: ir_map_run_key(p, ^m, ^a, shape, data, left_array, left)
     right_key: ir_map_run_key(p, ^m, ^a, shape, data, right_array, right)
-    order: ir_map_order(^m, p, ^a, shape.kind, left_key, right_key)
+    order: ir_order_compare(^m, p, ^a, shape.kind, left_key, right_key)
     ir_emit(^a.f, IROp.Copy, takes, order.less, -1, -1, a.line)
     ir_end(^a.f, a.line)
     ir_end(^a.f, a.line)
@@ -1070,35 +1023,6 @@ ir_map_added_index: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shape: IRMapSh
     ir_word_op(p, ^m, ^b, IROp.Sub, minus_one, found)
 }
 
-// Room for one more element of the list at `list`: grows its buffer to twice
-// its capacity (at least 4) when full; returns the length.
-ir_list_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int) -> Int {
-    stride: ir_list_stride(m, row)
-    width: ir_word_const(^m, ^b, stride)
-    length: ir_load_word(p, ^m, ^b, list, 0)
-    capacity: ir_load_word(p, ^m, ^b, list, 8)
-    full: ir_bool_op(p, ^m, ^b, IROp.Ge, length, capacity)
-    ir_open_if(^b.f, full, b.line)
-    grown: ir_word_op(p, ^m, ^b, IROp.Add, capacity, capacity)
-    four: ir_word_const(^m, ^b, 4)
-    small: ir_bool_op(p, ^m, ^b, IROp.Lt, grown, four)
-    ir_open_if(^b.f, small, b.line)
-    ir_emit(^b.f, IROp.Copy, grown, four, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    align: ir_word_const(^m, ^b, 8)
-    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, grown, width)
-    buffer_row: ir_list_alloc_row(^m, p, row)
-    data: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, buffer_row)
-    old_data: ir_load_word(p, ^m, ^b, list, 16)
-    used: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
-    _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{data, old_data, used}, -1)
-    ir_release_moved_buffer(p, ^m, ^b, old_data, data, capacity, stride)
-    ir_emit(^b.f, IROp.Store, -1, list, 16, data, b.line)
-    ir_emit(^b.f, IROp.Store, -1, list, 8, grown, b.line)
-    ir_end(^b.f, b.line)
-    length
-}
-
 // `[k: v, ...]` (BuildMap): an empty header, then each entry added in order.
 // Adding an entry looks up its key's slot (map.add), and that same lookup
 // finds a key an earlier entry holds: the literal then stops at that entry's
@@ -1193,7 +1117,7 @@ ir_map_literal_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapS
             ir_emit(^b.f, IROp.Copy, first, position, -1, -1, b.line)
             earlier: ir_bool_op(p, ^m, ^b, IROp.Lt, position, second)
             ir_exit_unless(m, ^b, earlier, search)
-            same: ir_map_order(^m, p, ^b, shape.kind, keys[index], key).same
+            same: ir_order_compare(^m, p, ^b, shape.kind, keys[index], key).same
             match_depth: ir_depth(b.f, search)
             ir_emit(^b.f, IROp.BrIf, -1, same, match_depth, -1, b.line)
         }
@@ -1241,12 +1165,6 @@ ir_map_set: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, map: Int, ke
     _: ir_map_call(^m, p, ^b, row, "map.set", [Int]{map, owned_key, owned_value}, -1)
     b.fresh[owned_key] = false
     b.fresh[owned_value] = false
-}
-
-// A runtime index stop at the builder's current line (jet_index_map_ref): the
-// line's source quoted, its caret at the line start.
-ir_line_report: fn(m: IRModule, p: IRProgram, b: IRBuilder) -> TPanicLoc {
-    ir_report_location(p, TPanicLoc{file: ir_name(m, b.f.source_file), source_line: "", line: b.line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}})
 }
 
 // The address of the value stored under `key` in the map at `map`; a missing
@@ -2533,7 +2451,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, symbol
             entry: ir_element_address(p, ^m, ^b, data, walk.index, shape.stride)
             candidate: ir_load_at(m, ^b, entry, shape.key.offset, shape.key.ty)
             incumbent: ir_load_at(m, ^b, chosen, shape.key.offset, shape.key.ty)
-            order: ir_map_order(^m, p, ^b, shape.kind, candidate, incumbent)
+            order: ir_order_compare(^m, p, ^b, shape.kind, candidate, incumbent)
             ir_open_if(^b.f, order.less, b.line)
             ir_emit(^b.f, IROp.Copy, chosen, entry, -1, -1, b.line)
             ir_end(^b.f, b.line)
@@ -2739,7 +2657,7 @@ ir_map_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IR
 ir_map_pick: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IRMapShape, map: Int, symbol: String, span: Span) -> Int {
     keyed: symbol == "jet_map_first_key"
     member: if keyed { shape.key } else { shape.value }
-    kind: ir_map_key_kind(m, p, member.ty)
+    kind: ir_order_kind(m, p, member.ty)
     if !keyed && kind == "" {
         return ir_fail_slot(^b, span, "Map {symbol} of {ir_type_name(m, p, shape.value_ty)} values")
     }
@@ -2763,7 +2681,7 @@ ir_map_pick: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IR
         entry: ir_element_address(p, ^m, ^b, data, walk.index, shape.stride)
         candidate: ir_load_at(m, ^b, entry, member.offset, member.ty)
         incumbent: ir_load_at(m, ^b, chosen, member.offset, member.ty)
-        order: ir_map_order(^m, p, ^b, kind, candidate, incumbent)
+        order: ir_order_compare(^m, p, ^b, kind, candidate, incumbent)
         // first_key and min replace on candidate < incumbent; max unless
         // candidate < incumbent.
         ^replace: order.less
@@ -2826,7 +2744,7 @@ ir_map_merge_with: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapSha
 // root; heapsort then orders it best first: O(len log keep) comparisons and
 // O(keep) extra words.
 ir_map_top_n: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IRMapShape, map: Int, count: Int, span: Span) -> Int {
-    value_kind: ir_map_key_kind(m, p, shape.value.ty)
+    value_kind: ir_order_kind(m, p, shape.value.ty)
     if value_kind == "" || shape.stride %% 8 != 0 {
         return ir_fail_slot(^b, span, "Map top_n over {ir_type_name(m, p, shape.value_ty)} values is not lowered at O0 yet")
     }
@@ -2953,13 +2871,13 @@ ir_map_top_above: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapShap
     lower: ir_element_address(p, ^m, ^b, data, second, shape.stride)
     upper_value: ir_load_at(m, ^b, upper, shape.value.offset, shape.value.ty)
     lower_value: ir_load_at(m, ^b, lower, shape.value.offset, shape.value.ty)
-    values: ir_map_order(^m, p, ^b, value_kind, lower_value, upper_value)
+    values: ir_order_compare(^m, p, ^b, value_kind, lower_value, upper_value)
     above: ir_temp_like(m, ^b, values.less)
     ir_emit(^b.f, IROp.Copy, above, values.less, -1, -1, b.line)
     ir_open_if(^b.f, values.same, b.line)
     upper_key: ir_load_at(m, ^b, upper, shape.key.offset, shape.key.ty)
     lower_key: ir_load_at(m, ^b, lower, shape.key.offset, shape.key.ty)
-    keys: ir_map_order(^m, p, ^b, shape.kind, upper_key, lower_key)
+    keys: ir_order_compare(^m, p, ^b, shape.kind, upper_key, lower_key)
     ir_emit(^b.f, IROp.Copy, above, keys.less, -1, -1, b.line)
     ir_end(^b.f, b.line)
     above
