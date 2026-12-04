@@ -1,0 +1,84 @@
+// core.files.toolchain - the held-directory seams the Jet toolchain's own
+// packages use.
+//
+// The module is `priv(toolchain)`: Core and the packages of the Jet
+// distribution that supplied Core reach it, and any other package's `use` or
+// path into it is E0605. Both calls work through held descriptors, never
+// through a path that could be swapped between the check and the use.
+use {
+    files: core.files
+    core.files.[Directory, FileReader, link_held, process_directory]
+    sys: core.sys
+    process: core.process
+}
+
+// The child descriptor `run_in` passes the folder at, as its working directory.
+priv RUN_IN_SLOT: 198
+
+/// `spec` with `folder` as the working directory of the child it starts: the
+/// child inherits a duplicate of the held folder at descriptor 198 and starts
+/// inside it, so renaming or closing `folder` here afterwards never changes
+/// where it runs. A spec that already passes descriptor 198 is
+/// `IOError.InvalidInput`.
+run_in: fn(spec: ProcessSpec, folder: Directory) -[FS, Exec, Env]> ProcessSpec IOError! {
+    process_directory(spec, folder, RUN_IN_SLOT, true)
+}
+
+/// Link the file `source` reads into `folder` as `name`, through both held
+/// descriptors: `Ok(true)` when the link is made, `Ok(false)` when `folder`
+/// already holds `name`. `name` is a relative name of plain parts inside
+/// `folder`, as for `Directory.create`; hosts without the descriptor link are
+/// `IOError.Unsupported`.
+link_into: fn(source: FileReader, folder: Directory, name: String) -[FS.Write]> Bool IOError! {
+    link_held(source, folder, name)
+}
+
+#Test("run_in starts the child inside the held folder after its path moves") {
+    if sys.name() == "linux" {
+        root: files.mktemp("toolchain-run-in-test")
+        destination_path: files.join(root, "destination")
+        source_path: files.join(root, "source")
+        files.create_dir_all(destination_path) !! panic("destination")
+        files.create_dir_all(source_path) !! panic("source")
+        files.write(files.join(destination_path, "marker.txt"), "held destination\n") !! panic("marker")
+        files.write(files.join(source_path, "source.txt"), "held source\n") !! panic("source marker")
+        destination: files.open_directory(destination_path) !! panic("hold destination")
+        source: files.open_directory(source_path) !! panic("hold source")
+        initial: process.cmd(["sh", "-c", "cat marker.txt; cat /proc/self/fd/199/source.txt"])
+            .cwd("/missing-lexical-process-directory")
+        in_destination: run_in(initial, destination) !! panic("run in destination")
+        with_source: source.pass_to(in_destination, 199) !! panic("pass source")
+        assert(run_in(run_in(process.cmd(["sh", "-c", "exit 0"]), destination) !! panic("first run_in"), source) == .Err(.InvalidInput(_)))
+        close(destination)
+        close(source)
+        files.rename(destination_path, files.join(root, "moved-destination")) !! panic("rename destination")
+        files.rename(source_path, files.join(root, "moved-source")) !! panic("rename source")
+        files.create_dir_all(destination_path) !! panic("replacement destination")
+        files.create_dir_all(source_path) !! panic("replacement source")
+        files.write(files.join(destination_path, "marker.txt"), "wrong destination\n") !! panic("replacement marker")
+        files.write(files.join(source_path, "source.txt"), "wrong source\n") !! panic("replacement source marker")
+        receipt: with_source.run() !! panic("run held directories")
+        assert(receipt.success)
+        assert(receipt.output == "held destination\nheld source\n")
+        files.remove_all(root) !! panic("cleanup")
+    }
+}
+
+#Test("link_into links the read file into the held folder once") {
+    if sys.name() == "linux" {
+        root: files.mktemp("toolchain-link-into-test")
+        folder_path: files.join(root, "folder")
+        files.create_dir_all(folder_path) !! panic("folder")
+        source_path: files.join(root, "source.txt")
+        files.write(source_path, "linked\n") !! panic("source")
+        source: files.open(source_path) !! panic("open source")
+        folder: files.open_directory(folder_path) !! panic("hold folder")
+        assert(link_into(source, folder, "linked.txt") == .Ok(true))
+        assert(link_into(source, folder, "linked.txt") == .Ok(false))
+        assert(link_into(source, folder, "../escape.txt") == .Err(.InvalidInput(_)))
+        assert(files.read(files.join(folder_path, "linked.txt")) == .Ok("linked\n"))
+        close(source)
+        close(folder)
+        files.remove_all(root) !! panic("cleanup")
+    }
+}

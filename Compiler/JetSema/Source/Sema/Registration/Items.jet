@@ -202,6 +202,8 @@ use {
         types_view,
         unit_family_distinct_defs,
         ast_view_owned,
+        TextEdit,
+        diagnostic_with_edit,
     ]
     jet_codec.[BodyCodecIn]
     jet_lexer.[
@@ -828,6 +830,9 @@ SemaRegistrationModule: struct {
     // (`policy.memory`): its types' `priv` fields are then private to the
     // kernel files, not the whole package (sema_expression_field_visible).
     memory_kernel: Bool{false},
+    // Whether its package is one of the Jet toolchain's own: it may declare
+    // and reach a `priv(toolchain)` module (sema_toolchain_admits).
+    toolchain: Bool{false},
     source_file: String,
     source_segments: [SemaSourceSegment],
     source_origin: SemaSourceOrigin,
@@ -4319,6 +4324,7 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
         declared_module: owned.declared_module,
         package: owned.meta.package.copy(),
         memory_kernel: owned.meta.memory_kernel,
+        toolchain: owned.meta.toolchain,
         source_file: owned.source_file,
         source_segments: owned.source_segments,
         source_origin: owned.source_origin,
@@ -4375,6 +4381,9 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     if module_is_core(module_row.module_identity) {
         sema_registration_dunder_visibility(ast_names, module_row.program.items, ^diagnostics)
     }
+    // E0414: only Core and the toolchain's own packages declare a
+    // `priv(toolchain)` module, and only as a top-level file module.
+    sema_registration_toolchain_qualifier(module_row.program.items, module_is_core(module_row.module_identity) || module_row.toolchain, true, ^diagnostics)
     loop facts in owned.foreign_handles {
         if sema_registration_module_has_name(module_row, facts.jet_name) {
             diagnostics.push(sema_defined_twice(facts.jet_name, "module declarations share one namespace", facts.source_span))
@@ -5531,6 +5540,69 @@ sema_registration_private_member_error: fn(member: String, owner: String, span: 
     sema_error("E0605", span, "`{member}` is private to module `{owner}`", "a `priv` declaration is usable only inside the module that declares it and that module's children", "use `{member}` from inside `{owner}`, or remove `priv` from it")
 }
 
+// Whether the module at `module_index` may reach a `priv(toolchain)` module:
+// a Core module, or a module of a package whose source root lies inside the
+// Jet distribution that supplied Core (SemaModuleMetaSource.toolchain).
+sema_toolchain_admits: fn(graph: SemaRegistrationGraph, module_index: Int) -> Bool {
+    module_is_core(graph.modules[module_index].module_identity) || graph.modules[module_index].toolchain
+}
+
+// Whether the module at `target_index` is a `priv(toolchain)` file module:
+// its enclosing module (its name before the last `.`, in its package; each
+// Core module is its own package identity, so a Core parent is any Core
+// module of that name) declares it `priv(toolchain) name: module`.
+sema_toolchain_private_module: fn(graph: SemaRegistrationGraph, target_index: Int) -> Bool {
+    parts: graph.modules[target_index].module_name.cut_last(".") ?? return false
+    core_target: module_is_core(graph.modules[target_index].module_identity)
+    loop index in 0..<graph.modules.len() {
+        if graph.modules[index].module_name != parts.before { skip }
+        same_package: if core_target { module_is_core(graph.modules[index].module_identity) } else { graph.modules[index].package_identity == graph.modules[target_index].package_identity }
+        if !same_package { skip }
+        if sema_toolchain_declares(graph, index, parts.after) { return true }
+    }
+    false
+}
+
+// Whether the module at `module_index` declares its file module `leaf`
+// `priv(toolchain)`.
+sema_toolchain_declares: fn(graph: SemaRegistrationGraph, module_index: Int, leaf: String) -> Bool {
+    loop declaration in graph.modules[module_index].declarations {
+        if declaration == .CodeModule(definition) {
+            if definition.toolchain_span != None && definition.body == None && sema_graph_name_text(graph, definition.name) == leaf { return true }
+        }
+    }
+    false
+}
+
+// E0605 for a use of `path`, a `priv(toolchain)` module, outside the Jet
+// toolchain.
+sema_toolchain_private_error: fn(path: String, span: Span) -> Diagnostic {
+    owner: if path.cut_last(".") == .Val(parts) { parts.before } else { path }
+    sema_error("E0605", span, "`{path}` is private to the Jet toolchain", "a `priv(toolchain)` module is reachable only from Core and the packages of the Jet distribution that supplied Core", "use what `{owner}` exports instead")
+}
+
+// E0414 for each `priv(toolchain)` module `items` declare that the rule
+// refuses, inline module bodies walked as their own item lists. Only Core and
+// the Jet toolchain's own packages (`toolchain`) declare one, and only as a
+// file module at a file's top level (`top`): the module that encloses it is
+// then the file whose declaration sema_toolchain_private_module reads.
+sema_registration_toolchain_qualifier: fn(items: [Item], toolchain: Bool, top: Bool, diagnostics: ^[Diagnostic]) {
+    loop item in items {
+        if item == .CodeModule(code_module) {
+            if code_module.toolchain_span == .Val(span) {
+                if {
+                    !toolchain -> diagnostics.push(diagnostic_with_edit(sema_error("E0414", span, "`priv(toolchain)` is the Jet toolchain's own: only `priv(package)` exists outside the toolchain", "a `priv(toolchain)` module belongs to Core and the packages of the Jet distribution that supplied Core; any other package keeps a module to itself with `priv(package)`", "write `priv(package)`, or delete the qualifier"), TextEdit{span: span, new_text: "(package)"}))
+                    code_module.body != None || !top -> diagnostics.push(sema_error("E0414", span, "`priv(toolchain)` marks a file module at a file's top level, not a module with a body or one inside another module", "the toolchain's private modules are file modules its top-level declaration names, so the declaring file decides who reaches them", "move the module into its own file and declare it `priv(toolchain) name: module` at the top level"))
+                    else -> {}
+                }
+            }
+            if code_module.body == .Val(body) {
+                sema_registration_toolchain_qualifier(body, toolchain, false, ^diagnostics)
+            }
+        }
+    }
+}
+
 sema_registration_resolve_export: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index_value: Int, name: String, requester_module: ModuleID, requester_package: String) -> SemaRegistrationExport? {
     sema_registration_resolve_export_from(^type_delta, graph, module_index_value, name, requester_module, requester_package, [SemaRegistrationExportStep]{})
 }
@@ -5765,6 +5837,11 @@ sema_registration_populate_imports: fn(type_delta: ^[InternerDelta], graph: ^Sem
         // Only the target's name is kept: a whole-module copy per import made
         // registration imports × module size (the AST rides in the row).
         target_name: graph.modules[target_index].module_name
+        // E0605: a `priv(toolchain)` module is the Jet toolchain's own. The
+        // import still binds, so its uses report nothing further.
+        if !sema_toolchain_admits(graph, module_index_value) && sema_toolchain_private_module(graph, target_index) {
+            sema_registration_push_graph_diagnostic(^graph, module_index_value, sema_toolchain_private_error(target_name, declaration.span))
+        }
         if declaration.kind == {
             .Unqualified(_, _, items, _, _) -> {
                 loop item in items {
@@ -5778,6 +5855,9 @@ sema_registration_populate_imports: fn(type_delta: ^[InternerDelta], graph: ^Sem
                             twice: sema_registration_import_twice(graph.modules[module_index_value], declaration, local, declaration.span)
                             sema_registration_push_graph_diagnostic(^graph, module_index_value, twice)
                             skip
+                        }
+                        if !sema_toolchain_admits(graph, module_index_value) && sema_toolchain_declares(graph, target_index, sema_graph_name_text(graph, item.original)) {
+                            sema_registration_push_graph_diagnostic(^graph, module_index_value, sema_toolchain_private_error(submodule, declaration.span))
                         }
                         import_visibility: graph.modules[module_index_value].imports[import_index].visibility
                         // A Core submodule binding names its module (`core.mem`), interned

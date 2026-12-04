@@ -469,6 +469,10 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
                 }
             }
             .CodeModule(code_module) -> {
+                // A `priv(toolchain)` module is the toolchain's own: the
+                // reference never lists it (jet_cli_doc_toolchain_modules
+                // drops its file).
+                if code_module.toolchain_span != None { skip }
                 public: code_module.is_pub || inherited_public
                 mod_name: ast_name_text(unit.ast_names, code_module.name)
                 jet_cli_doc_add_item(^output, unit, "module", ast_name_text(unit.ast_names, code_module.name), parent, public, code_module.is_package_pub, code_module.span, code_module.name_span, no_markers)
@@ -799,6 +803,22 @@ jet_cli_doc_sort_tests: fn(values: ^[JetCLIDocTest]) {
     }
 }
 
+// The names of the modules a checked module declares `priv(toolchain) name:
+// module`: the reference lists neither the declaration nor the file module.
+jet_cli_doc_toolchain_modules: fn(modules: [JetDriverDocModule]) -> [String] {
+    ^names: [String]{}
+    loop doc_module in modules {
+        loop item in doc_module.items {
+            if item == .CodeModule(code_module) {
+                if code_module.toolchain_span != None {
+                    names.push("{doc_module.module_name}.{ast_name_text(doc_module.ast_names, code_module.name)}")
+                }
+            }
+        }
+    }
+    names
+}
+
 // `build_doc_graph`: the projection of the checked modules, enriched from the
 // semantic index of the same checked program (whose effect projection is the
 // application authority).
@@ -812,7 +832,9 @@ jet_cli_build_doc_graph: fn(modules: [JetDriverDocModule], index: SemIndex) -> J
         impls: [JetCLIDocImpl]{},
         doctests: [JetCLIDocTest]{},
     }
+    toolchain_modules: jet_cli_doc_toolchain_modules(modules)
     loop doc_module in modules {
+        if toolchain_modules.contains(doc_module.module_name) { skip }
         unit: JetCLIDocUnit{path: jet_cli_doc_stable_path(doc_module.path), source: doc_module.source, ast_names: doc_module.ast_names}
         graph.modules.push(
             JetCLIDocModule{

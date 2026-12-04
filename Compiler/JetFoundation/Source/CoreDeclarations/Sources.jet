@@ -508,6 +508,16 @@ core_decl_error_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDeclarat
     leaves
 }
 
+// The module a column-0 `priv(toolchain) name: module` line declares, or "".
+core_decl_toolchain_module: fn(line: String) -> String {
+    prefix: "priv(toolchain) "
+    if !line.starts_with(prefix) { return "" }
+    rest: line.removeprefix(prefix).trim_start()
+    parts: rest.partition(":")
+    if parts.tail.trim().partition("//").head.trim() != "module" { return "" }
+    parts.head.trim().copy()
+}
+
 // Every problem with the sources `declared` names, in check order.
 core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [CoreDeclarationFile]) -> [String] {
     ^problems: [String]{}
@@ -534,6 +544,28 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
     loop name in declared.error_types {
         if !marked.contains(name) {
             problems.push("{CORE_DECLARATIONS_CORE_PATH}: error_types lists {name}, which is no Core type leaf a source of its module declares #Error; drop it or mark its declaration #Error")
+        }
+    }
+    // toolchain_only lists exactly the modules a Core source declares
+    // `priv(toolchain) name: module`, each named under its declaring module.
+    ^toolchain: [String]{}
+    loop listing in declared.modules {
+        loop path in core_decl_module_paths(declared, listing) {
+            text: core_decl_source_text(sources, path) ?? skip
+            loop line in core_decl_source_lines(text) {
+                name: core_decl_toolchain_module(line)
+                if name == "" { skip }
+                child: "{listing.name}.{name}"
+                toolchain.push(child.copy())
+                if !declared.toolchain_only.contains(child) {
+                    problems.push("{CORE_DECLARATIONS_CORE_PATH}:{listing.line}: {path} declares `priv(toolchain) {name}: module` but toolchain_only does not list {child}; add it to toolchain_only")
+                }
+            }
+        }
+    }
+    loop name in declared.toolchain_only {
+        if !toolchain.contains(name) {
+            problems.push("{CORE_DECLARATIONS_CORE_PATH}: toolchain_only lists {name}, which no Core source declares `priv(toolchain)`; drop it or declare the module `priv(toolchain)`")
         }
     }
     loop row in declared.source_rows {

@@ -36,6 +36,7 @@ use {
         ServiceEntry,
         SourceDecl,
         Span,
+        TextEdit,
         TraitImplBlock,
         Type,
         UnOp,
@@ -128,11 +129,17 @@ parser_module_ahead: fn(state: ^JetParserState) -> Bool {
 parser_parse_module: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
     start: parser_bump(^state)
     name_head: parser_module_dashed_name(^state, "for the module name")
+    code_module: parser_current_kind(^state) != TOKEN_DOT && parser_current_kind(^state) != TOKEN_COLON && parser_current_kind(^state) != TOKEN_LT && parser_current_kind(^state) != TOKEN_LPAREN && !parser_module_is_dashed(parser_name_text(state, name_head.name)) && !parser_module_config_body_ahead(^state)
+    // `priv(toolchain)` marks a code module; sema holds it to a file module
+    // of a toolchain package (sema_registration_toolchain_qualifier).
+    if modifiers.toolchain_span == .Val(written) && !code_module {
+        parser_add_error_code_edit(^state, "E0414", written, "`priv(toolchain)` marks a file module, not this module form", "only a file module declaration (`priv(toolchain) name: module`) is private to the Jet toolchain", "delete the qualifier", TextEdit{span: written, new_text: ""})
+    }
     if {
         parser_current_kind(^state) == TOKEN_DOT -> parser_parse_role_module(^state, modifiers, start.span, name_head)
         parser_current_kind(^state) == TOKEN_COLON -> parser_parse_module_alias_after_name(^state, modifiers, start.span, name_head)
         parser_current_kind(^state) == TOKEN_LT || parser_current_kind(^state) == TOKEN_LPAREN -> parser_parse_generic_module_after_name(^state, modifiers, start.span, name_head)
-        parser_module_is_dashed(parser_name_text(state, name_head.name)) || parser_module_config_body_ahead(^state) -> parser_parse_module_decl_after_name(^state, modifiers, start.span, name_head)
+        !code_module -> parser_parse_module_decl_after_name(^state, modifiers, start.span, name_head)
         else -> {
             module_item: parser_parse_code_module_after_name(^state, modifiers, start.span, name_head)
             parser_module_apply_cap(^state, module_item)
@@ -250,7 +257,7 @@ parser_parse_module_image_lit: fn(state: ^JetParserState) -> ImageLit {
 parser_parse_code_module_after_name: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, name_head: NamedSpan) -> CodeModule {
     if parser_current_kind(^state) == TOKEN_SEMI {
         close: parser_bump(^state)
-        return CodeModule{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: None, imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: modifiers.markers}
+        return CodeModule{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: None, imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: modifiers.markers, toolchain_span: modifiers.toolchain_span}
     }
     if parser_current_kind(^state) != TOKEN_LBRACE {
         parser_add_error_here(^state, "expected `{{` or `;` after a module name", "a code module is either a file declaration or an inline item body", "write `name: module;` or `name: module {{ ... }}`")
@@ -285,7 +292,7 @@ parser_parse_code_module_after_name: fn(state: ^JetParserState, modifiers: Parse
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after module declarations")
     markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{parser_name_text(state, name_head.name)}`")
     members: parser_reexport_declarations(^state.tables[0], state.ast[0], body, ^imports)
-    CodeModule{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: Val(parser_module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), imports: imports, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: markers}
+    CodeModule{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: Val(parser_module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), imports: imports, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: markers, toolchain_span: modifiers.toolchain_span}
 }
 
 // `#FX(Net, !FS) pricing: module …` caps every function in the module (see

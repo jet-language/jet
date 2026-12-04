@@ -1,6 +1,7 @@
 // What Compiler/Prelude/Core.rows declares, read while the compiler builds
 // (CORE_DECLARATIONS): its closed line grammar of `bootstrap`, `root_types`,
-// `namespace_only`, `error_types`, `format_row`, `source_module` and `module`
+// `namespace_only`, `toolchain_only`, `error_types`, `format_row`,
+// `source_module` and `module`
 // lines, the private parts of Compiler/Prelude/CoreSourceParts.tsv and the
 // runtime units (`Core/<area>/Runtime/**/<Unit>.jet`). The Core tables
 // (CORE_SOURCE_OWNED_ROWS, CORE_MODULE_EXPORTS, CORE_ENUM_CASE_ROWS,
@@ -91,6 +92,7 @@ CoreDeclarations: struct {
     bootstraps: [CoreBootstrapStep],
     root_types: [String],
     namespace_only: [String],
+    toolchain_only: [String],
     error_types: [String],
     formats: [CoreDeclarationFormat],
 }
@@ -594,6 +596,15 @@ core_decl_problem: fn(declared: CoreDeclarations) -> String {
             return "{CORE_DECLARATIONS_CORE_PATH}: Core namespace_only module is not declared: {namespace}"
         }
     }
+    loop at in 0..<declared.toolchain_only.len() {
+        module_name: declared.toolchain_only[at]
+        if declared.toolchain_only.slice(0, at).contains(module_name) {
+            return "{CORE_DECLARATIONS_CORE_PATH}: Core toolchain_only declarations contain a duplicate"
+        }
+        if !module_names.contains(module_name) {
+            return "{CORE_DECLARATIONS_CORE_PATH}: Core toolchain_only module is not declared: {module_name}"
+        }
+    }
     loop at in 0..<declared.error_types.len() {
         if declared.error_types.slice(0, at).contains(declared.error_types[at]) {
             return "{CORE_DECLARATIONS_CORE_PATH}: Core error_types declarations contain a duplicate: {declared.error_types[at]}"
@@ -920,6 +931,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
     ^bootstraps: [CoreBootstrapStep]{}
     ^root_types: [String]{}
     ^namespace_only: [String]{}
+    ^toolchain_only: [String]{}
     ^error_types: [String]{}
     ^formats: [CoreDeclarationFormat]{}
     lines: core.split("\n").to_list()
@@ -950,6 +962,10 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
             "namespace_only" -> {
                 body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
                 namespace_only = core_decl_core_paths(body, context) !! return Err(core_decl_at(number, err))
+            }
+            "toolchain_only" -> {
+                body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
+                toolchain_only = core_decl_core_paths(body, context) !! return Err(core_decl_at(number, err))
             }
             "error_types" -> {
                 body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
@@ -1028,7 +1044,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
         at -= 1
         modules[at].types = resolved_types.pop() ?? [CoreDeclarationType]{}
     }
-    declared: CoreDeclarations{source_rows: rows, parts: core_decl_parts(parts) !! return Err(err), runtime: core_decl_runtime_units(runtime) !! return Err(err), modules: modules, bootstraps: bootstraps, root_types: root_types, namespace_only: namespace_only, error_types: error_types, formats: formats}
+    declared: CoreDeclarations{source_rows: rows, parts: core_decl_parts(parts) !! return Err(err), runtime: core_decl_runtime_units(runtime) !! return Err(err), modules: modules, bootstraps: bootstraps, root_types: root_types, namespace_only: namespace_only, toolchain_only: toolchain_only, error_types: error_types, formats: formats}
     roots: effect_vocabulary_names(effects, false)
     problems: [String]{
         core_decl_problem(declared),

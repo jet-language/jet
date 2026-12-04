@@ -28,6 +28,8 @@ use {
 // inside Core.
 priv(package) runtime: module
 
+priv(toolchain) toolchain: module
+
 // core.files — one filesystem surface.
 //
 // Whole-file helpers (`read`, `write`, `write_bytes`, `append_all`) and
@@ -941,8 +943,9 @@ Directory: struct {
         Ok(Directory{stored_path: self.stored_path.copy(), handle: key})
     }
 
-    // Kept only for CacheLease, which passes one lease directory into many
-    // specs; every other caller uses ProcessSpec.keep_open (#6677).
+    // Kept for CacheLease, which passes one lease directory into many specs,
+    // and Jetpack's held authorities, which keep their directory handle;
+    // every other caller uses ProcessSpec.keep_open.
     /// Pass this directory to the process `spec` starts, open at descriptor
     /// `at` (3 or more): the child inherits a duplicate, so renaming or
     /// closing the directory here afterwards does not change what it sees.
@@ -956,16 +959,10 @@ Directory: struct {
     }
 }
 
-// Compiler-private process bridge. The borrowed Directory stays live through
-// the raw fd duplication; only the duplicate enters the ProcessSpec carrier.
-#Unsafe("compiler store owns the explicit child descriptor slot and retains the held Directory until the process leaf duplicates its descriptor")
-compiler_with_process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: Int, as_cwd: Bool) -[FS, Exec, Env]> ProcessSpec IOError! {
-    process_directory(spec, directory, child_fd, as_cwd)!
-}
-
 // Duplicate the held directory into `spec` at `child_fd`, optionally as the
 // child's working directory. The Directory is borrowed through the
 // duplication, so a later rename or close here never changes the child's view.
+// `Directory.pass_to` and `toolchain.run_in` are its callers.
 priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: Int, as_cwd: Bool) -[FS, Exec, Env]> ProcessSpec IOError! {
     context: IOContext{operation: .Resolve, resource: Val(directory.stored_path), os_code: None, cause: None}
     if child_fd < 3 || child_fd > 2147483646 {
@@ -1014,6 +1011,33 @@ priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: In
     Ok(row.spec)
 }
 
+// `toolchain.link_into`'s body: link the file `source` reads into `folder` as
+// `name` through both held descriptors, never by a path. A name `folder`
+// already holds is Ok(false); hosts without the descriptor link are
+// IOError.Unsupported.
+priv link_held: fn(source: FileReader, folder: Directory, name: String) -[FS.Write]> Bool IOError! {
+    held_name(folder.path, name, true)!
+    context: IOContext{operation: .Write, resource: Val(join(folder.path, name)), os_code: None, cause: None}
+    if sys.name() != "linux" { return Err(IOError.Unsupported(context)) }
+    fd: rt.reader_fd(source)!
+    held: rt.directory_fd(folder.handle)
+    if !held.available { return Err(IOError.Unsupported(context)) }
+    if !held.held { return Err(IOError.Closed(context)) }
+    result: rt.jetc_link(fd, held.fd, name)
+    if result.value >= 0 { return Ok(true) }
+    if result.errno == 17 { return Ok(false) }
+    Err(
+        IOError.Other(
+            IOContext{
+                operation: .Write,
+                resource: Val(join(folder.path, name)),
+                os_code: Val(result.errno),
+                cause: Val(sys_rt.errno_text(result.errno)),
+            },
+        ),
+    )
+}
+
 // `spec.keep_open(handle, at:)`, the Core body every tier runs. The child
 // `spec` starts gets a duplicate of `handle` at descriptor `at`, or at the
 // handle's own number when `at` is None. The spec takes the handle, so the
@@ -1042,39 +1066,6 @@ priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: In
 /// descriptor without exposing `Directory`'s private handle.
 keep_open_spec: fn(spec: ^^ProcessSpec, handle: ^^Directory | FileLock | FileReader | FileWriter, at: Int?{None}) -[FS]> ProcessSpec {
     __spec_keep_open(spec, handle, at)
-}
-
-#Test("compiler process directories retain authority after rename and close") {
-    if sys.name() == "linux" {
-        root: mktemp("process-held-directory-test")
-        destination_path: join(root, "destination")
-        source_path: join(root, "source")
-        create_dir_all(destination_path) !! panic("destination")
-        create_dir_all(source_path) !! panic("source")
-        write(join(destination_path, "marker.txt"), "held destination\n") !! panic("marker")
-        write(join(source_path, "source.txt"), "held source\n") !! panic("source marker")
-        destination: open_directory(destination_path) !! panic("hold destination")
-        source: open_directory(source_path) !! panic("hold source")
-        initial: process.cmd(["sh", "-c", "cat marker.txt; cat /proc/self/fd/199/source.txt"])
-            .cwd("/missing-lexical-process-directory")
-        #Unsafe("this test owns both held directories and child descriptor slots 198 and 199 until the child runs") {
-            in_destination: compiler_with_process_directory(initial, destination, 198, true) !! panic("attach destination")
-            with_source: compiler_with_process_directory(in_destination, source, 199, false) !! panic("attach source")
-            assert(compiler_with_process_directory(compiler_with_process_directory(process.cmd(["sh", "-c", "exit 0"]), destination, 198, true) !! panic("first slot"), source, 198, false) == .Err(.InvalidInput(_)))
-            close(destination)
-            close(source)
-            rename(destination_path, join(root, "moved-destination")) !! panic("rename destination")
-            rename(source_path, join(root, "moved-source")) !! panic("rename source")
-            create_dir_all(destination_path) !! panic("replacement destination")
-            create_dir_all(source_path) !! panic("replacement source")
-            write(join(destination_path, "marker.txt"), "wrong destination\n") !! panic("replacement marker")
-            write(join(source_path, "source.txt"), "wrong source\n") !! panic("replacement source marker")
-            receipt: with_source.run() !! panic("run held directories")
-            assert(receipt.success)
-            assert(receipt.output == "held destination\nheld source\n")
-        }
-        remove_all(root) !! panic("cleanup")
-    }
 }
 
 #Test("the reader and writer descriptor rows name the open descriptor and flush the writer first") {

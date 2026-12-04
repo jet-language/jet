@@ -8,6 +8,7 @@
 use {
     crypto: core.crypto
     files: core.files
+    toolchain: core.files.toolchain
     time: core.time
     sys: core.sys
 }
@@ -594,13 +595,17 @@ FoundationDirectoryAuthority: struct {
         self.revalidate()!
     }
 
-    // The process owns a duplicate of this held directory through exec. Git
+    // `spec` started inside this held directory (descriptor 198, as its
+    // cwd). The process owns a duplicate of the directory through exec. Git
     // consumes only the child fd/cwd, never a re-opened authority pathname, so
     // the held descriptor stays the authority even if its path was swapped.
-    process_directory: fn(self, spec: ProcessSpec, child_fd: Int, as_cwd: Bool) -[FS, Exec, Env]> ProcessSpec IOError! {
-        #Unsafe("the authority retains the held directory until the process provider duplicates its descriptor; the child descriptor slot is supplied by the compiler") {
-            files.compiler_with_process_directory(spec, self.directories[self.directories.len() - 1].handle, child_fd, as_cwd)!
-        }
+    run_in: fn(self, spec: ProcessSpec) -[FS, Exec, Env]> ProcessSpec IOError! {
+        toolchain.run_in(spec, self.directories[self.directories.len() - 1].handle)!
+    }
+
+    // `spec` with this held directory open at child descriptor `at`.
+    pass_to: fn(self, spec: ProcessSpec, at: Int) -[FS, Exec, Env]> ProcessSpec IOError! {
+        self.directories[self.directories.len() - 1].handle.pass_to(spec, at)!
     }
 
     child: fn(self, name: String, create: Bool{false}) -[FS]> FoundationDirectoryAuthority IOError! {

@@ -198,6 +198,8 @@ ParsedItemModifiers: struct {
     start_span: Span,
     // The markers came from at least one `#[…]` list.
     grouped_markers: Bool{false},
+    // The written `(toolchain)` of `priv(toolchain)`, on a module only.
+    toolchain_span: Span?{None},
 }
 
 ParsedFunction: struct {
@@ -544,11 +546,15 @@ parser_report_misplaced_generics_decl: fn(state: ^JetParserState) {
 // Declarations are public by default. `priv` and `priv(package)` mark a
 // module (`item_visibility`) or a field (members); `priv` on any other
 // declaration is reported with a fix that deletes it, and the declaration
-// parses as if it were absent.
+// parses as if it were absent. `priv(toolchain)` marks a module only the
+// Jet toolchain reaches: the module stays public to it, and sema refuses the
+// qualifier in any other package (E0414) and any path into the module from
+// one (E0605).
 parser_parse_item_modifiers: fn(state: ^JetParserState, item_visibility: Bool) -> ParsedItemModifiers {
     start: parser_current(^state).span
     ^is_pub: true
     ^is_package_pub: false
+    ^toolchain_span: Span?{None}
     is_comptime: false
     ^markers: [Marker]{}
     ^marker_chunks: 0
@@ -560,10 +566,13 @@ parser_parse_item_modifiers: fn(state: ^JetParserState, item_visibility: Bool) -
             word: parser_bump(^state)
             ^marker_span: word.span
             ^package: false
+            ^toolchain: false
             if parser_current_kind(^state) == TOKEN_LPAREN {
                 open: parser_bump(^state).span
                 qualifier: parser_current(^state)
-                package = qualifier.kind == TOKEN_IDENT && parser_value(state, qualifier) == "package" && parser_kind_at(^state, 1) == TOKEN_RPAREN
+                named: if qualifier.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_RPAREN { parser_value(state, qualifier) } else { "" }
+                package = named == "package"
+                toolchain = named == "toolchain"
                 loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF {
                     parser_bump(^state)
                 }
@@ -571,9 +580,14 @@ parser_parse_item_modifiers: fn(state: ^JetParserState, item_visibility: Bool) -
                     marker_span = parser_cover(word.span, parser_bump(^state).span)
                 }
                 written: Span{start: open.start, end: marker_span.end}
-                if !package {
-                    parser_add_error_code_edit(^state, "E0414", written, "unknown `priv(…)` qualifier: only `priv(package)` exists", "`priv(package) module` is the only qualified module privacy", "delete the qualifier, or write `priv(package)`", TextEdit{span: written, new_text: ""})
+                if !package && !toolchain {
+                    parser_add_error_code_edit(^state, "E0414", written, "unknown `priv(…)` qualifier: only `priv(package)` exists outside the toolchain", "`priv(package) module` is the only qualified module privacy a package declares; `priv(toolchain)` belongs to the Jet toolchain's own packages", "delete the qualifier, or write `priv(package)`", TextEdit{span: written, new_text: ""})
                 }
+                if toolchain && (!item_visibility || parser_current_kind(^state) != TOKEN_KW_MODULE) {
+                    parser_add_error_code_edit(^state, "E0414", written, "`priv(toolchain)` marks a module, not this declaration", "only a file module declaration (`priv(toolchain) name: module`) is private to the Jet toolchain", "delete the qualifier", TextEdit{span: written, new_text: ""})
+                    toolchain = false
+                }
+                if toolchain { toolchain_span = Val(written) }
             }
             // `priv` hides any declaration. At a file's top
             // level it already keeps the declaration inside the package, so
@@ -586,7 +600,9 @@ parser_parse_item_modifiers: fn(state: ^JetParserState, item_visibility: Bool) -
                 parser_add_error_code_edit(^state, "E0417", marker_span, "a field takes plain `priv`, not `priv(package)`", "a `priv` field is usable only by its type's module; package privacy belongs to modules", "write `priv`", TextEdit{span: Span{start: marker_span.start + 4, end: marker_span.end}, new_text: ""})
                 package = false
             }
-            is_pub = false
+            // A toolchain module is public to the toolchain; sema keeps every
+            // other package out of it.
+            is_pub = toolchain
             is_package_pub = package
             skip
         }
@@ -616,7 +632,7 @@ parser_parse_item_modifiers: fn(state: ^JetParserState, item_visibility: Bool) -
     if noun != "" {
         parser_report_adjacent_markers(^state, markers, marker_chunks, bracket_chunks, sequence, noun)
     }
-    ParsedItemModifiers{is_pub: is_pub, is_package_pub: is_package_pub, is_comptime: is_comptime, markers: markers, start_span: start, grouped_markers: bracket_chunks > 0}
+    ParsedItemModifiers{is_pub: is_pub, is_package_pub: is_package_pub, is_comptime: is_comptime, markers: markers, start_span: start, grouped_markers: bracket_chunks > 0, toolchain_span: toolchain_span}
 }
 
 // The target a declaration marker sequence attaches to, named as the

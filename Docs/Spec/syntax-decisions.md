@@ -136,6 +136,20 @@ foreign handle closes through `impl Close` on its type (D-CLOSE-MARKER1=A),
 and `#Transact` restores what it writes from automatic snapshots only
 (D-ROLLBACK-KEEP1=B).
 
+### Toolchain-private modules
+
+**D-CORE-PRIVATE-SEAM1=A — `priv(toolchain) name: module`** *(ratified
+2026-11-01, card #4896)*: a top-level file module marked `priv(toolchain)` is
+the Jet toolchain's own. Core and the packages of the Jet distribution that
+supplied Core declare and reach it; a package is one of them when its source
+root is one of that tree's own packages, the test a `toolchain:` comptime
+input passes, and package names play no part. Anywhere else the qualifier is
+E0414, where only `priv(package)` exists, and a `use` or path into the module
+is E0605 (`core.files.toolchain` is private to the Jet toolchain). Completion
+and the generated reference never list it. `core.files.toolchain` holds
+`run_in(spec, folder)` and `link_into(source, folder, name)`, typed calls with
+no `#Unsafe` region.
+
 ### Guard-pinned rulings
 
 `Tests/Guards/syntax_reconciliation.jet` pins these rulings as they were

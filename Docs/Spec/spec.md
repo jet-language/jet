@@ -4761,18 +4761,27 @@ usable by every file of that package, and inside a module by that module and
 its children (`priv(package)` there widens it to the package). `priv name:
 module` keeps a module's contents to its enclosing module, and `priv(package)
 module name` keeps them inside the package; a `priv` struct field is usable
-only by its type's module. Reaching a private declaration, module or field from
-outside reports **E0605**, importing a member of a private module **E0609**.
+only by its type's module. `priv(toolchain) name: module` is the Jet
+toolchain's own: Core and the packages of the Jet distribution that supplied
+Core declare it on a top-level file module, which only Core and those packages
+reach. A package is one of them when its source root is one of that
+distribution tree's own packages, the same test a `toolchain:` comptime input
+passes; package names play no part. Reaching a private
+declaration, module or field from outside reports **E0605** (for a
+`priv(toolchain)` module, "`core.files.toolchain` is private to the Jet
+toolchain"), importing a member of a private module **E0609**. Completion and
+the generated reference never list a `priv(toolchain)` module.
 A Core item named `__…` belongs to Core and the code the compiler generates,
 and is `priv`; a public one is **E0645**. Core keeps each area's runtime
 units (`Core/<Area>/Runtime/`) with the same rule: the area's source declares
 `priv(package) runtime: module`, so a program outside Core that imports
 `core.<area>.runtime.…` gets **E0609**.
 These markers are errors whose fix deletes them: an unknown `priv(...)`
-qualifier or `priv(package)` on a top-level declaration other than a module
-(**E0414**), section labels (**E0415**) and `priv(package)` on a field
-(**E0417**). Inline-module bodies are type-checked in their defining scope, so
-siblings call each other freely.
+qualifier, `priv(package)` on a top-level declaration other than a module, and
+`priv(toolchain)` outside the toolchain, where only `priv(package)` exists, or
+on anything but a top-level file module (**E0414**), section labels
+(**E0415**) and `priv(package)` on a field (**E0417**). Inline-module bodies
+are type-checked in their defining scope, so siblings call each other freely.
 
 A member import names any top-level declaration: a function, type, enum,
 trait, tag, or constant. A constant is declared like any other item,

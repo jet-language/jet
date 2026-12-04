@@ -521,6 +521,19 @@ lsp_completion_write_item_json: fn(symbol: SemSymbol, uri: String) -> String {
     "{{\"label\":{foundation_json_quote(marked)},\"filterText\":{foundation_json_quote(symbol.name)},\"insertText\":{foundation_json_quote(marked)},\"kind\":{lsp_completion_item_kind(symbol.kind)},\"detail\":{foundation_json_quote(symbol.signature)}{doc}{data}}}"
 }
 
+// Whether `symbol` names a `priv(toolchain)` module: completion never offers
+// one, whichever package the document belongs to.
+lsp_completion_toolchain_module: fn(view: LSPView, symbol: SemSymbol) -> Bool {
+    if symbol.kind != SemSymbolKind.Module { return false }
+    module_index: lsp_module_index(view.checked, symbol.module_path) ?? return false
+    loop item in view.checked.modules[module_index].items {
+        if item == .CodeModule(code_module) {
+            if code_module.toolchain_span != None && ast_name_text(view.checked.modules[module_index].ast_names, code_module.name) == symbol.name { return true }
+        }
+    }
+    false
+}
+
 lsp_completion_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     view: lsp_view(server, params) ?? return lsp_response(id, "null")
     position: lsp_params_position(params) ?? return lsp_response(id, "null")
@@ -566,7 +579,7 @@ lsp_completion_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String 
     loop symbol in view.checked.symbols {
         if !symbol.name.starts_with(prefix) { skip }
         candidate: if member == .Val(scope) { lsp_member_candidate(symbol, scope) } else { lsp_scope_candidate(symbol, view.module_path, offset) }
-        if !candidate { skip }
+        if !candidate || lsp_completion_toolchain_module(view, symbol) { skip }
         key: "{symbol.name}:{lsp_completion_item_kind(symbol.kind)}"
         if seen.has_key(key) { skip }
         seen[key] = true

@@ -111,7 +111,7 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
 pkg_fetch_git_command: fn(transport: PackageFetchGitTransport) -[FS, Env, Exec]> ProcessSpec PackageFetchError! {
     ^spec: if transport.network == .Val(network) { network.command() } else { foundation_hardened_git_command() }
     if transport.local == .Val(source) {
-        spec = source.process_directory(spec, 199, false) !! return Err(pkg_fetch_git_bad("could not retain local Git descriptor: {err:Debug}"))
+        spec = source.pass_to(spec, 199) !! return Err(pkg_fetch_git_bad("could not retain local Git descriptor: {err:Debug}"))
     }
     Ok(spec)
 }
@@ -172,12 +172,12 @@ pkg_fetch_git_snapshot: fn(transport: PackageFetchGitTransport, url: String, rev
 }
 
 pkg_fetch_git_populate: fn(transport: PackageFetchGitTransport, stage: FoundationDirectoryAuthority, revision: String) -[FS, Env, Exec, Time.Wait]> PackageFetchError! {
-    clone: stage.process_directory(pkg_fetch_git_command(transport)!, 198, true) !! return Err(pkg_fetch_git_bad("couldn't retain Git cache authority: {err:Debug}"))
+    clone: stage.run_in(pkg_fetch_git_command(transport)!) !! return Err(pkg_fetch_git_bad("couldn't retain Git cache authority: {err:Debug}"))
     // A local clone would hardlink the source's objects, and Jet refuses a
     // local Git source whose files are multiply linked.
     receipt: clone.args_extend([String]{"clone", "--quiet", "--no-hardlinks", "--", transport.remote, "."}).run() !! return Err(pkg_fetch_git_bad("failed to clone: {err:Debug}"))
     if !receipt.success { return Err(pkg_fetch_git_bad("failed to clone `{transport.remote}`")) }
-    checkout: stage.process_directory(foundation_hardened_git_command(), 198, true) !! return Err(pkg_fetch_git_bad("couldn't retain Git checkout authority: {err:Debug}"))
+    checkout: stage.run_in(foundation_hardened_git_command()) !! return Err(pkg_fetch_git_bad("couldn't retain Git checkout authority: {err:Debug}"))
     checked: checkout.args_extend([String]{"checkout", "--quiet", revision}).run() !! return Err(pkg_fetch_git_bad("couldn't check out revision: {err:Debug}"))
     if !checked.success { return Err(pkg_fetch_git_bad("couldn't check out revision `{revision}`")) }
     stage.revalidate() !! return Err(pkg_fetch_git_bad("Git cache authority changed: {err:Debug}"))
