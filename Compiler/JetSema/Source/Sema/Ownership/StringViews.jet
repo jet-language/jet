@@ -21,12 +21,15 @@ use jet_foundation.[
     PolicyDeclaration,
     PolicyKey,
     Span,
+    SymbolID,
     SymbolKind,
+    symbol_is_local,
     TBuiltinOp,
     TextEdit,
     Type,
     builtin_method_row,
     diagnostic_with_edit_grade,
+    diagnostic_with_source_derived_suggestion,
     type_identity_equal,
     type_name,
     type_string_view,
@@ -249,6 +252,37 @@ sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck)
     owner: sema_string_view_owner(check, name)
     diagnostic: sema_error("E0120", span, "`{name}` shares `{owner}`'s bytes, so filling this owning destination would copy it", "`copies: .Explicit` is active, so a copy into an owning destination must be written", "copy it explicitly with `{name}.copy()`")
     check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: span.end, end: span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+}
+
+// A string view handed back (a `return`, a value tail, or an arm handed back
+// whole) is a slice borrowing its owner. One whose owner is a local this
+// function makes would outlive that owner, which goes when the function
+// returns: E2305, with its suggested `.copy()` edit. A view of a parameter or
+// the receiver borrows the caller's owner and is handed back as the owning
+// read it is. Answers whether it reported.
+sema_string_view_report_escape: fn(name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
+    index: sema_scope_resolve_index(check.scopes, name) ?? return false
+    if !check.scopes.bindings[index].string_view { return false }
+    id: check.scopes.bindings[index].symbol.id
+    loop fact_index in 0..<check.state.views.len() {
+        if !check.state.views[fact_index].active || check.state.views[fact_index].carrier_id != id { skip }
+        if !sema_string_view_local_owner(check.state.views[fact_index].source.root_id, check.scopes) { skip }
+        owner: check.state.views[fact_index].source.root
+        diagnostic: sema_error("E2305", span, "`{name}` is a slice of `{owner}`, which this function owns", "`{owner}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with `{name}.copy()`, or take the text as a parameter so the caller keeps owning it")
+        check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
+        return true
+    }
+    false
+}
+
+// Whether the owner bound as `root` is a local this function makes: not a
+// parameter, the receiver, or a module value.
+sema_string_view_local_owner: fn(root: SymbolID, scopes: SemaScopeTable) -> Bool {
+    loop binding_index in 0..<scopes.bindings.len() {
+        if scopes.bindings[binding_index].symbol.id != root { skip }
+        return scopes.bindings[binding_index].symbol.kind == SymbolKind.Local && symbol_is_local(root)
+    }
+    false
 }
 
 // A string view, or a read view local, read at an owning destination is

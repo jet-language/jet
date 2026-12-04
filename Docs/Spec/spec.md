@@ -2985,6 +2985,17 @@ scalars. `byte_slice(a..<b)` cuts at byte offsets, and a scalar the cut
 splits at either end becomes one U+FFFD: `"hé".byte_slice(0..<2)` is `h`
 followed by U+FFFD. These rules hold for every form above and on every tier.
 
+A changeable String, or a `^String` parameter, is the one owner of its text
+and builds it in place. `String.with_capacity(n)` starts empty with room for
+`n` bytes; `s.push_str(text)` appends text as `s += text` does;
+`s.push_byte(b)` appends one `U8`, an ASCII byte (below 128) as itself and any
+other byte as U+FFFD, so the text stays valid UTF-8; and `s.clear()` empties
+the text as `s = ""` does, so a sole owner keeps the room it asked for.
+`insert`, `remove`, `truncate` and `reserve` edit the same place, and a `:`
+String refuses every one of them. The edits run through one runtime path on
+every tier, on the web and at compile time. See
+[`StringBuilder.jet`](../../Examples/Text/StringBuilder.jet).
+
 Copies of one String may live in different tasks. A copy's bytes never
 change while any copy holds them, the buffer's count is atomic, and the
 last copy to go frees the buffer. Of copies in different tasks that grow at
@@ -3008,7 +3019,12 @@ print("padded still readable: {padded}")
 
 A local view may chain another string-view operation, be interpolated, or be
 copied with `.copy()`. An owning destination holds it as any slice is held (see
-String storage); returning it does not move the original owner. Text crosses a
+String storage). Handing back a view of a parameter or the receiver hands back
+an owned `String` and does not move the original owner. A view of a local the
+function owns would outlive that owner, which is freed when the function
+returns, so handing it back (a `return`, a value tail, or an arm handed back
+whole) is refused with E2305: hand back `view.copy()`, or take the source as a
+parameter. Text crosses a
 function boundary as a plain `String`, whose slices already share their
 source's bytes, so a `from` clause has nothing to lend there (E2309). See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and

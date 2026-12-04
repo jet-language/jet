@@ -951,14 +951,15 @@ ir_string_try_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, re
     result
 }
 
-// `s.push(text)`, `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)`
-// and `s.reserve(n)` on the String write place `s`: the place's owner goes to
-// the runtime symbol the method's row declares, with the native positions
-// and the call's location (for a position stop), and the edited text it
-// returns is stored back. A sole owner is edited in its own buffer. The
-// arguments come first, then the place (as ir_string_try_push). A push of a
-// program's own text grows it as `s += text` does (ir_append): a fresh
-// owner comes from the allocator a `#Context(allocator:)` block serves.
+// `s.push_str(text)`, `s.push_byte(b)`, `s.insert(at, text)`, `s.remove(from,
+// to)`, `s.truncate(n)`, `s.reserve(n)` and `s.clear()` on the String write
+// place `s`: the place's owner goes to the runtime symbol the method's row
+// declares, with the native positions (a `U8` byte as its word) and the
+// call's location (for a position stop), and the edited text it returns is
+// stored back. A sole owner is edited in its own buffer. The arguments come
+// first, then the place (as ir_string_try_push). A push of a program's own
+// text grows it as `s += text` does (ir_append): a fresh owner comes from
+// the allocator a `#Context(allocator:)` block serves.
 ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, symbol: String, args: [Int], span: Span) -> Int {
     ^operands: [Int]{}
     ^texts: [Int]{}
@@ -970,7 +971,11 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
             operands.push(value)
             skip
         }
-        position: ir_native_index(^m, p, ^b, value, span)
+        position: if ir_kind_of(m, b, value) == .Word && m.types[b.f.slot_type[value]].size < 8 {
+            ir_copy_word(m, ^b, value, ir_word_row(^m))
+        } else {
+            ir_native_index(^m, p, ^b, value, span)
+        }
         if ir_failed(b) { return -1 }
         ir_release(m, ^b, value)
         operands.push(position)
@@ -985,7 +990,8 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
     loop operand in operands { call.push(operand) }
     loop value in ir_location(p, ^m, ^b, b.line) { call.push(value) }
     value_push: symbol == "jet_rt_string_push_into" && m.user_values
-    _: ir_runtime(^m, ^b, if value_push { "jet_rt_string_push_value_into" } else { symbol }, call, -1)
+    value_byte: symbol == "jet_rt_string_push_byte_into" && m.user_values
+    _: ir_runtime(^m, ^b, if value_push { "jet_rt_string_push_value_into" } else if value_byte { "jet_rt_string_push_byte_value_into" } else { symbol }, call, -1)
     if ir_failed(b) { return -1 }
     ir_write_backs(^m, p, ^b, backs, span)
     loop text in texts { ir_release(m, ^b, text) }

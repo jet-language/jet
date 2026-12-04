@@ -1399,9 +1399,9 @@ rt_string_clear: fn(value: I64) -> I64 {
     rt_static_text("")
 }
 
-// The in-place edits of a String write place: `s.push(text)`,
-// `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)` and
-// `s.reserve(n)` (JetIR
+// The in-place edits of a String write place: `s.push_str(text)`,
+// `s.push_byte(b)`, `s.insert(at, text)`, `s.remove(from, to)`,
+// `s.truncate(n)`, `s.reserve(n)` and `s.clear()` (JetIR
 // ir_string_edit). Each consumes the place's owner and returns the edited
 // text, which the caller stores back. A sole heap owner is edited in its own
 // buffer (what is known of its bytes dropped by rt_text_writable); a shared,
@@ -3028,6 +3028,56 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
 // serves values from.
 #Export(c) jet_rt_string_push_value_into: fn(out: I64, value: I64, text: I64, file: I64, file_len: I64, line: I64) -> Bool {
     rt_text_append_into(out, value, text, true)
+}
+
+// `s.push_byte(b)`: the byte appended as the scalar it spells, so the text
+// stays UTF-8: an ASCII byte (below 0x80) as itself, any other byte as
+// U+FFFD (EF BF BD), as String.from_bytes_lossy reads it. An inline value
+// with room takes the bytes in its own words; any other text is written in
+// the builder `s += "…{x}…"` reopens (rt_text_reopen_into), so a sole
+// owner grows in its own buffer. It has no position, so it never stops for
+// one; false on an allocation stop, the place kept.
+rt_text_push_byte_into: fn(out: I64, value: I64, byte: I64, served: Bool) -> Bool {
+    low: byte & I64{255}
+    width: if (low < I64{128}) { I64{1} } else { I64{3} }
+    tag: rt_text_tag(value)
+    len: rt_text_len(value)
+    if (rt_text_tag_inline(tag) && len + width <= RT_TEXT_VALUE_INLINE_MAX) {
+        rt_text_move_words(out, value)
+        if (width == I64{1}) {
+            rt_text_put(wrapping(out + len), low)
+        } else {
+            rt_text_put(wrapping(out + len), I64{239})
+            rt_text_put(wrapping(out + len + I64{1}), I64{191})
+            rt_text_put(wrapping(out + len + I64{2}), I64{189})
+        }
+        // The tag byte is 0xC0|len: the new length stays below 24.
+        rt_text_store(wrapping(out + I64{16}), rt_text_word(wrapping(out + I64{16})) + (width << I64{56}))
+        return true
+    }
+    sink: rt_text_reopen_into(value, served)
+    if (sink == I64{0}) { return false }
+    rt_text_push_scalar(sink, if (low < I64{128}) { low } else { I64{65533} })
+    rt_text_reopen_done_into(out, sink, served)
+    true
+}
+
+#Export(c) jet_rt_string_push_byte_into: fn(out: I64, value: I64, byte: I64, file: I64, file_len: I64, line: I64) -> Bool {
+    rt_text_push_byte_into(out, value, byte, false)
+}
+
+// jet_rt_string_push_byte_into for a program's own text (JetIR
+// ir_string_edit), as jet_rt_string_push_value_into.
+#Export(c) jet_rt_string_push_byte_value_into: fn(out: I64, value: I64, byte: I64, file: I64, file_len: I64, line: I64) -> Bool {
+    rt_text_push_byte_into(out, value, byte, true)
+}
+
+// `s.clear()`: the place empties as `s = ""` does (jet_rt_string_clear_into),
+// so a sole owner keeps its buffer and refilling it reuses the capacity. It
+// has no position, so it never stops.
+#Export(c) jet_rt_string_clear_edit_into: fn(out: I64, value: I64, file: I64, file_len: I64, line: I64) -> Bool {
+    jet_rt_string_clear_into(out, value)
+    true
 }
 
 // The reserved room stays with the result (rt_text_settle_kept).
