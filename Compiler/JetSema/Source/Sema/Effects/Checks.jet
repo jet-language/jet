@@ -9009,7 +9009,9 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     type_reflections: sema_effect_type_reflections(type_table, ^type_delta, nodes)
     sema_effect_trace_step(trace_sink, "sema.effects.resolve", "sema.effects.solve")
     callers: sema_effect_callers(nodes, table)
-    solved: sema_effect_solve(nodes, callers)
+    reaches: sema_effect_solve_reaches(nodes, callers, inputs, threads)!
+    ^solved: sema_effect_solve(nodes, callers)
+    sema_library_effect_fold_providers(^solved, reaches.library)
     loop module_index in 0..<inputs.len() {
         ^facts: sema_effect_shared_facts(modules[inputs[module_index].module_index].call_facts)
         if facts.len() == 0 { skip }
@@ -9048,7 +9050,6 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         }
         sema_effect_publish_diagnostics(^diagnostics, inputs[module_index].source_segments, site_diagnostics)
     }
-    reaches: sema_effect_solve_reaches(nodes, callers, threads)!
     secret_reach: reaches.secret
     library_reach: reaches.library
     dispatch_reach: reaches.dispatch
@@ -9546,10 +9547,10 @@ SemaEffectReaches: struct {
     dispatch: [Bool],
 }
 
-sema_effect_solve_reaches: fn(nodes: [SemaEffectNode], callers: [[Int]], threads: CompilerThreads) -> SemaEffectReaches {
+sema_effect_solve_reaches: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs: [SemaEffectModuleInput], threads: CompilerThreads) -> SemaEffectReaches {
     reach_workers: compiler_threads_admit(threads, 3, nodes.len(), 256, 0, 0)
     if reach_workers <= 1 {
-        return SemaEffectReaches{secret: sema_effect_secret_reach(nodes, callers), library: sema_library_effect_reach(nodes, callers), dispatch: sema_effect_dispatch_reach(nodes, callers)}
+        return SemaEffectReaches{secret: sema_effect_secret_reach(nodes, callers), library: sema_library_effect_reach(nodes, callers, inputs), dispatch: sema_effect_dispatch_reach(nodes, callers)}
     }
     ^secret: [Bool]{}
     ^dispatch: [Bool]{}
@@ -9557,7 +9558,7 @@ sema_effect_solve_reaches: fn(nodes: [SemaEffectNode], callers: [[Int]], threads
     task.group sema_effect_reaches {
         secret_task: task sema_effect_secret_reach(nodes, callers)
         dispatch_task: task sema_effect_dispatch_reach(nodes, callers)
-        library_box.push(sema_library_effect_reach(nodes, callers))
+        library_box.push(sema_library_effect_reach(nodes, callers, inputs))
         secret = compiler_threads_joined(secret_task)
         dispatch = compiler_threads_joined(dispatch_task)
     }

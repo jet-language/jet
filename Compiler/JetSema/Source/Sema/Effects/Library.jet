@@ -506,7 +506,10 @@ sema_library_effect_parent_problem: fn(problem: Diagnostic) -> SemaLibraryEffect
 // Resolve the parent of effect `index`, its parents first: its ancestors,
 // and its kernel (the parent's limit, or the narrower `#FX(…)` list above
 // it). `states` holds 0 (not yet), 1 (on the walk) or 2 (done) per effect;
-// meeting an effect on the walk is a cycle.
+// meeting an effect on the walk is a cycle. An `#Effect` trait whose parent
+// is a Prelude root is that service's provider: its `#FX(…)` list bounds its
+// providers' bodies (a network provider may wait, a clock may step its own
+// state), so it is no narrowing of the root's limit.
 sema_library_effect_resolve: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, states: ^[Int], index: Int) {
     if states[index] != 0 {
         return
@@ -518,14 +521,16 @@ sema_library_effect_resolve: fn(effects: ^[SemaLibraryEffect], graph: SemaRegist
         return
     }
     name: effects[index].name  // copy: as above.
-    parent: sema_library_effect_parent(^effects, graph, ^states, name, written, effects[index].module_index)
+    is_trait: effects[index].is_trait
+    parent: sema_library_effect_parent(^effects, graph, ^states, name, written, effects[index].module_index, is_trait)
     states[index] = 2
     if parent.problem != None || parent.blocked {
         effects[index].problem = parent.problem
         return
     }
     own: effects[index].kernel
-    over: sema_effect_uncovered(own, parent.limit)
+    provides_root: is_trait && EFFECT_VOCABULARY_ROOTS.contains(written.name)
+    over: if provides_root { [String]{} } else { sema_effect_uncovered(own, parent.limit) }
     if over.len() > 0 {
         effects[index].problem = Val(sema_error("E0758", written.span, "the `#FX(…)` above `{name}` lists `{sema_effect_show(over)}`, which its parent `{written.name}` doesn't allow", "a kind of an effect may do at most what its parent may, so the `#FX(…)` above it may narrow that, never widen it", "remove `{sema_effect_show(over)}` from the `#FX(…)` above `{name}`, or name a parent that allows it"))
     }
@@ -536,10 +541,14 @@ sema_library_effect_resolve: fn(effects: ^[SemaLibraryEffect], graph: SemaRegist
 
 // The parent `written` of the effect `name` declared in module
 // `module_index`: an open Prelude effect, or a package effect that module
-// can name, resolved first.
-sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, states: ^[Int], name: String, written: SemaEffectNamedSpan, module_index: Int) -> SemaLibraryEffectParent {
+// can name, resolved first. An `#Effect` trait (`is_trait`) may also name a
+// Prelude enum family (`parent: Time`, `parent: FS`): the trait is the
+// provider of that whole service, so a row naming the root covers it and
+// denying the root denies it.
+sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, states: ^[Int], name: String, written: SemaEffectNamedSpan, module_index: Int, is_trait: Bool) -> SemaLibraryEffectParent {
     if EFFECT_VOCABULARY_ROOTS.contains(sema_effect_root(written.name)) {
-        if !sema_library_effect_open_parent(written.name) {
+        provider_root: is_trait && EFFECT_VOCABULARY_ROOTS.contains(written.name) && !authority_is_deny_only(written.name)
+        if !provider_root && !sema_library_effect_open_parent(written.name) {
             return sema_library_effect_parent_problem(sema_library_effect_parent_family(name, written))
         }
         return SemaLibraryEffectParent{limit: [String]{written.name}, ancestors: [String]{written.name}, access: effect_vocabulary_access(written.name), problem: None, blocked: false}
@@ -583,20 +592,36 @@ sema_library_effect_push_name: fn(names: ^[SemaLibraryEffectName], written: Stri
 }
 
 sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: String, declared: SemaLibraryEffect) {
+    sema_library_effect_add_names_as(^names, prefix, declared.name, declared)
+}
+
+// The names of `declared` written `{prefix}{local}`: an alias import's
+// `alias.Name`, or a member import's local name (`use pkg.[Name]`,
+// `use pkg.[Name as Other]`).
+sema_library_effect_add_names_as: fn(names: ^[SemaLibraryEffectName], prefix: String, local: String, declared: SemaLibraryEffect) {
     token: if declared.canonical_token != "" { declared.canonical_token } else { "{declared.package_identity}/{declared.name}" }
-    sema_library_effect_push_name(^names, "{prefix}{declared.name}", token, declared)
+    sema_library_effect_push_name(^names, "{prefix}{local}", token, declared)
     if declared.leaf != "" && declared.parent == .Val(parent_span) {
         sema_library_effect_push_name(^names, "{prefix}{parent_span.name}.{declared.leaf}", token, declared)
     }
     loop (index, case_name) in declared.cases {
         case_access: if index < declared.case_accesses.len() { declared.case_accesses[index] } else { declared.access }
         case_irreversible: if index < declared.case_irreversible.len() { declared.case_irreversible[index] } else { declared.irreversible }
-        names.push(SemaLibraryEffectName{written: "{prefix}{declared.name}.{case_name}", kernel: declared.kernel.copy(), token: "{token}.{case_name}", ancestors: [String]{}, access: case_access, irreversible: case_irreversible})  // copy: as above.
+        names.push(SemaLibraryEffectName{written: "{prefix}{local}.{case_name}", kernel: declared.kernel.copy(), token: "{token}.{case_name}", ancestors: [String]{}, access: case_access, irreversible: case_irreversible})  // copy: as above.
     }
 }
 
+// Whether `names` already holds the written name `written`.
+sema_library_effect_view_has: fn(names: [SemaLibraryEffectName], written: String) -> Bool {
+    loop existing in names {
+        if existing.written == written { return true }
+    }
+    false
+}
+
 // The library effect names `source` may write: its own package's bare,
-// Prelude `Emit<T>` bare, and each imported package's under its alias.
+// Prelude `Emit<T>` bare, each imported package's under its alias, and each
+// member import's (`use core.effects.[Clock]`) bare under its local name.
 sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect], source: SemaRegistrationModule) -> [SemaLibraryEffectName] {
     ^names: [SemaLibraryEffectName]{}
     if effects.len() == 0 { return names }
@@ -612,22 +637,27 @@ sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect],
     loop declared in effects {
         if declared.package_identity != "core.prelude" { skip }
         if declared.package_identity == source.package_identity { skip }
-        ^seen: false
-        loop existing in names {
-            if existing.written == declared.name {
-                seen = true
-                break
-            }
-        }
-        if !seen { sema_library_effect_add_names(^names, "", declared) }
+        if !sema_library_effect_view_has(names, declared.name) { sema_library_effect_add_names(^names, "", declared) }
     }
     loop import_row in source.imports {
         if import_row.target_package_identity == source.package_identity { skip }
         alias: import_row.declaration.alias
-        if alias == name_empty() { skip }
-        loop declared in effects {
-            if declared.package_identity == import_row.target_package_identity {
-                sema_library_effect_add_names(^names, "{ast_name_text(ast_names, alias)}.", declared)
+        if alias != name_empty() {
+            loop declared in effects {
+                if declared.package_identity == import_row.target_package_identity {
+                    sema_library_effect_add_names(^names, "{ast_name_text(ast_names, alias)}.", declared)
+                }
+            }
+        }
+        // A member import binds each item it names to the module that
+        // declares it (re-exports followed); a library effect among them is
+        // written bare under the import's local name.
+        loop binding in import_row.bindings {
+            owner: binding.target_module_index ?? skip
+            loop declared in effects {
+                if declared.module_index != owner || declared.name != binding.original { skip }
+                if sema_library_effect_names_its_root(declared.parent, binding.local) { skip }
+                if !sema_library_effect_view_has(names, binding.local) { sema_library_effect_add_names_as(^names, "", binding.local, declared) }
             }
         }
     }
@@ -843,31 +873,48 @@ sema_effect_edge_discharges: fn(caller: SemaEffectNode, callee_key: String, call
     matched_any
 }
 
-sema_library_effect_seed_one: fn(reached: ^[String], pending: ^[SemaEffectPending], index: Int, token: String, ancestors: [String]) {
+// Seed `token` and the effects it is a kind of. An `#Effect` trait's Prelude
+// root ancestor (`Time` above `Clock`) is no reach entry of its own: an
+// install discharges the trait token, and the root is charged to the solved
+// row only where the token is still reached (sema_library_effect_fold_providers).
+sema_library_effect_seed_one: fn(reached: ^[String], pending: ^[SemaEffectPending], index: Int, token: String, ancestors: [String], is_trait: Bool) {
     if sema_effect_set_add(^reached, token) {
         pending.push(SemaEffectPending{node: index, name: token.copy()})  // copy: the queue keeps its own name.
     }
     loop ancestor in ancestors {
+        if is_trait && !ancestor.contains("/") { skip }
         if sema_effect_set_add(^reached, ancestor) {
             pending.push(SemaEffectPending{node: index, name: ancestor.copy()})  // copy: as above.
         }
     }
 }
 
+// Bind `token` to its ancestors in `ancestry`, once.
+priv sema_library_effect_ancestry_add: fn(ancestry: ^SemaEffectAncestry, token: String, ancestors: [String]) {
+    if ancestors.len() == 0 || name_column_get(ancestry.keys, ancestry.rows, token) != None { return }
+    name_column_set(^ancestry.keys, ^ancestry.rows, token, ancestry.lists.len())
+    ancestry.lists.push(ancestors.copy())  // copy: the ancestry keeps its own list.
+}
+
 // The library effects each node reaches: those its own row or direct `#Effect`
 // trait calls name with the effects they are kinds of, and every one a
 // function it can call reaches (minus effects discharged by `#Context`).
-sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> SemaLibraryEffectReach {
+// `inputs` carry the library effect names each checked module may write: a
+// direct trait call (`Clock.now_ms()`) names no row, so its ancestors come
+// from the declaration the calling module sees.
+sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs: [SemaEffectModuleInput]) -> SemaLibraryEffectReach {
     ^ancestry: SemaEffectAncestry{}
     ^trait_tokens: name_column_table()
     ^any_trait: false
+    loop input in inputs {
+        loop name in input.library_effects {
+            if name.is_trait { sema_library_effect_ancestry_add(^ancestry, name.token, name.ancestors) }
+        }
+    }
     loop node in nodes {
         rare: node.rare ?? skip
         loop row in rare.library_rows {
-            if row.ancestors.len() > 0 && name_column_get(ancestry.keys, ancestry.rows, row.token) == None {
-                name_column_set(^ancestry.keys, ^ancestry.rows, row.token, ancestry.lists.len())
-                ancestry.lists.push(row.ancestors.copy())  // copy: the ancestry keeps its own list.
-            }
+            sema_library_effect_ancestry_add(^ancestry, row.token, row.ancestors)
             if row.is_trait {
                 ^_: name_intern(^trait_tokens, row.token)
                 any_trait = true
@@ -897,13 +944,13 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
     loop (index, node) in nodes {
         rare: node.rare ?? skip
         loop row in rare.library_rows {
-            sema_library_effect_seed_one(^reached[index], ^pending, index, row.token, row.ancestors)
+            sema_library_effect_seed_one(^reached[index], ^pending, index, row.token, row.ancestors, row.is_trait)
         }
         loop direct in rare.direct_library {
             if name_column_get(ancestry.keys, ancestry.rows, direct.name) == .Val(row) {
-                sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, ancestry.lists[row])
+                sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, ancestry.lists[row], true)
             } else {
-                sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, [String]{})
+                sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, [String]{}, true)
             }
         }
     }
@@ -923,15 +970,48 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
     SemaLibraryEffectReach{reached: reached, ancestry: ancestry, trait_tokens: trait_tokens}
 }
 
+// The Prelude roots an `#Effect` provider trait `token` provides (`Time` for
+// `Clock`, through `#Effect(parent: Time)`); empty for a trait that provides
+// none.
+sema_library_effect_provided_roots: fn(reach: SemaLibraryEffectReach, token: String) -> [String] {
+    ^roots: [String]{}
+    if name_find(reach.trait_tokens, token) == None { return roots }
+    row: name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) ?? return roots
+    loop ancestor in reach.ancestry.lists[row] {
+        if !ancestor.contains("/") { roots.push(ancestor.copy()) }  // copy: the ancestry keeps its own list.
+    }
+    roots
+}
+
+// Charge each provider trait a node still reaches, after `#Context`
+// discharge, as the Prelude service root it provides: an uninstalled
+// `Clock.now_ms()` (the default provider reads the host clock) uses `Time`
+// for rows, denials, notices and authority, and a `#Context(Clock: …)`
+// install, which discharges the token, discharges the root with it.
+sema_library_effect_fold_providers: fn(solved: ^[[String]], reach: SemaLibraryEffectReach) {
+    if reach.trait_tokens.texts.len() == 0 { return }
+    loop (index, tokens) in reach.reached {
+        if index >= solved.len() { break }
+        loop token in tokens {
+            loop root in sema_library_effect_provided_roots(reach, token) {
+                sema_effect_set_add(^solved[index], root)
+            }
+        }
+    }
+}
+
 // `e0740`: a function with a declared row (including `-[]>`) reaches an
 // `#Effect` trait effect that neither its signature nor an enclosing `#Context`
-// block discharges.
+// block discharges. A provider trait of a Prelude root is charged as that
+// root in the solved row (sema_library_effect_fold_providers), so the row
+// check reports it under the root's name.
 sema_library_effect_check_traits: fn(node: SemaEffectNode, reach: SemaLibraryEffectReach, reached: [String], diagnostics: ^[Diagnostic]) {
     if !node.has_declared_row && !node.is_pure { return }
     if reached.len() == 0 { return }
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
     loop token in reached {
         if name_find(reach.trait_tokens, token) == None { skip }
+        if sema_library_effect_provided_roots(reach, token).len() > 0 { skip }
         ^covered: sema_library_effect_row_names(rare.library_rows, token)
         if !covered && name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) == .Val(row) {
             ancestors: reach.ancestry.lists[row]

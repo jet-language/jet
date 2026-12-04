@@ -123,12 +123,34 @@ authority_ascii_lower: fn(value: String) -> String {
 }
 
 // Resolve one root, without regard to ASCII case, against the roots
-// Prelude/Effects.jet declares. Dotted input is accepted only for its root;
-// leaf declaration remains sema's job.
+// Prelude/Effects.jet declares, or a Core provider trait's name to the root it
+// provides (`Clock` -> `Time`, EFFECT_PROVIDER_ROWS). Dotted input is
+// accepted only for its root; leaf declaration remains sema's job. A provider
+// trait has no leaves, so a dotted provider name is no right.
 authority_parse_root: fn(right: String) -> String? {
     folded: authority_ascii_lower(authority_root(right))
     loop known in EFFECT_VOCABULARY_ROOTS {
         if authority_ascii_lower(known) == folded { return Val(known) }
+    }
+    if effect_scope_base(right).contains(".") { return None }
+    loop row in EFFECT_PROVIDER_ROWS {
+        if authority_ascii_lower(row.name) == folded { return Val(row.root) }
+    }
+    None
+}
+
+// The right a Core provider trait's name stands for in an authority list:
+// the root it provides, its scope argument kept (`FileSystem("data/")` ->
+// `FS("data/")`), or None when `right` names no provider trait. A manifest
+// writes names as declared (`fold_case` false); a command line folds ASCII
+// case like authority_parse_root.
+authority_provider_right: fn(right: String, fold_case: Bool) -> String? {
+    split: effect_scope_split(right.trim())
+    loop row in EFFECT_PROVIDER_ROWS {
+        matched: if fold_case { authority_ascii_lower(row.name) == authority_ascii_lower(split.base) } else { row.name == split.base }
+        if !matched { skip }
+        if split.scope == .Val(scope) { return Val(effect_scope_name(row.root, scope)) }
+        return Val(row.root.copy())
     }
     None
 }

@@ -25,7 +25,7 @@ use {
         PROVIDER_FIELD_REGISTRY,
         syntax_is_ui_capability,
     ]
-    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_is_deny_only, authority_package_effect, authority_root, effect_scope_argument_valid, effect_scope_split]
+    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_is_deny_only, authority_package_effect, authority_provider_right, authority_root, effect_scope_argument_valid, effect_scope_split]
 }
 
 TrustDecision: enum {
@@ -339,9 +339,11 @@ pkg_parse_grants: fn(body: String) -> [PackageGrant] PackageParseError! {
 // `Net("api.example.com")` that one host. `FFI("c")` names one C library,
 // and `Mem.Alloc(above: 65536)`, a memory bound, belongs in a deny list only.
 // `ledger.Ledger` names the effect root `Ledger` the dependency `ledger`
-// declares (authority_package_effect).
+// declares (authority_package_effect). A Core provider trait's name stands
+// for the root it provides (`FileSystem` is `FS`, authority_provider_right).
 pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParseError! {
-    names: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`{field}:` must be a list like `[DB, Net]`"))
+    written: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`{field}:` must be a list like `[DB, Net]`"))
+    names: pkg_provider_roots(written)
     loop name in names {
         if !pkg_effect_root_known(authority_root(name)) && !authority_package_effect(name) {
             return Err(PackageParseError.BadEffectsBlock("`{name}` isn't a known effect (see the closed vocabulary in Prelude/Effects.jet)"))
@@ -410,7 +412,8 @@ pkg_authority_needs_argument: fn(name: String) -> String {
 }
 
 pkg_parse_authority_needs: fn(value: String) -> [String] PackageParseError! {
-    needs: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
+    written: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
+    needs: pkg_provider_roots(written)
     loop name in needs {
         if syntax_is_ui_capability(name) { skip }
         if !pkg_effect_root_known(authority_root(name)) {
@@ -427,4 +430,10 @@ pkg_parse_authority_needs: fn(value: String) -> [String] PackageParseError! {
         }
     }
     Ok(needs)
+}
+
+// `names` with each Core provider trait's name written as the root it
+// provides (authority_provider_right).
+pkg_provider_roots: fn(names: [String]) -> [String] {
+    [loop name in names { authority_provider_right(name, false) ?? name.copy() }]
 }
