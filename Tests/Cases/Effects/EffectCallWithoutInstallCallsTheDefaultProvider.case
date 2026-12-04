@@ -1,0 +1,34 @@
+# An `#Effect` call in a program where no `#Context` block installs a handler
+# for that effect calls the trait's `default:` provider directly: the slot IR
+# has no `jet_ctx_value_find` chain lookup, and every tier prints the default
+# provider's text. A program that installs a handler keeps the lookup, and the
+# installed handler answers inside its block while the default answers
+# outside it, on every tier.
+write: plain.jet = "#Effect(access: .Reads, action: \"greets\", default: PlainGreeter)\nGreeter: trait {\n    greet: fn(self, name: String) -> String,\n}\n\nPlainGreeter: struct {\n    impl Greeter {\n        greet: fn(self, name: String) -> String { \"hello {name}\" }\n    }\n}\n\nhello: fn(name: String) -[Greeter]> String { Greeter.greet(name) }\n\nrun: fn() -[IO, Greeter]> {\n    print(hello(\"ada\"))\n}\n"
+write: installed.jet = "#Effect(access: .Reads, action: \"greets\", default: PlainGreeter)\nGreeter: trait {\n    greet: fn(self, name: String) -> String,\n}\n\nPlainGreeter: struct {\n    impl Greeter {\n        greet: fn(self, name: String) -> String { \"hello {name}\" }\n    }\n}\n\nLoudGreeter: struct {\n    impl Greeter {\n        greet: fn(self, name: String) -> String { \"HELLO {name}\" }\n    }\n}\n\nhello: fn(name: String) -[Greeter]> String { Greeter.greet(name) }\n\nrun: fn() -[IO, Greeter]> {\n    print(hello(\"ada\"))\n    #Context(Greeter: LoudGreeter{}) {\n        print(hello(\"ada\"))\n    }\n}\n"
+env: NO_COLOR=1
+step: jet emit --ir plain.jet --fn hello
+exit: 0
+stdout: ~ "fn hello [" # the slot IR of the effect call's function
+stdout: !~ "jet_ctx_value_find" # no block installs Greeter, so there is no chain lookup
+step: jet emit --ir installed.jet --fn hello
+exit: 0
+stdout: ~ "jet_ctx_value_find" # a block installs Greeter, so the call looks it up
+step: jet run -O0 plain.jet
+exit: 0
+stdout: = "hello ada\n"
+step: jet run -O1 plain.jet
+exit: 0
+stdout: = "hello ada\n"
+step: jet run -O2 plain.jet
+exit: 0
+stdout: = "hello ada\n"
+step: jet run -O0 installed.jet
+exit: 0
+stdout: = "hello ada\nHELLO ada\n"
+step: jet run -O1 installed.jet
+exit: 0
+stdout: = "hello ada\nHELLO ada\n"
+step: jet run -O2 installed.jet
+exit: 0
+stdout: = "hello ada\nHELLO ada\n"

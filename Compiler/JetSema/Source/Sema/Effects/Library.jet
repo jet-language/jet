@@ -59,6 +59,7 @@ use jet_foundation.[
     name_find,
     name_intern,
     sema_effect_covers,
+    sema_effect_denies,
     type_carrier_identity,
     type_name,
     ExprNode,
@@ -106,6 +107,8 @@ SemaLibraryEffect: struct {
     access: EffectAccess{EffectAccess.Reads},
     // Declared EffectAccess per enum case (in `cases` order).
     case_accesses: [EffectAccess]{[EffectAccess]{}},
+    // Declared irreversibility per enum case (in `cases` order).
+    case_irreversible: [Bool]{[Bool]{}},
     // Whether `impl Effect` explicitly stated `access: fn(self) -> EffectAccess`.
     has_explicit_access: Bool{false},
     // E0758 for its parent, reported once by the declaring module.
@@ -138,6 +141,8 @@ SemaLibraryEffectName: struct {
     ancestors: [String],
     fields: [SemaLibraryEffectField]{[SemaLibraryEffectField]{}},
     access: EffectAccess{EffectAccess.Reads},
+    // Whether the effect declares itself irreversible (`irreversible: true`).
+    irreversible: Bool{false},
     is_trait: Bool{false},
     swappable: Bool{false},
     has_write_receiver: Bool{false},
@@ -343,6 +348,17 @@ sema_library_effect_declared_access: fn(items: [Item], name: String) -> EffectAc
     EffectAccess.Reads
 }
 
+// Whether the effect declaration `name` (`Journal`, `Journal.Append`) in
+// `items` declares itself irreversible (`irreversible: fn(self) -> Bool { true }`).
+sema_library_effect_declared_irreversible: fn(items: [Item], name: String) -> Bool {
+    loop item in items {
+        if item == .EffectDecl(declaration) && declaration.name == name {
+            return declaration.irreversible
+        }
+    }
+    false
+}
+
 sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables, effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, package_identity: String, module_index: Int, items: [Item]) {
     loop item in items {
         if item == {
@@ -355,7 +371,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                         explicit_access = declared.access != None
                     }
                     fields: [loop field in definition.fields { SemaLibraryEffectField{name: sema_graph_name_text(graph, field.name), ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)} }]
-                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), has_explicit_access: explicit_access})
+                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), has_explicit_access: explicit_access, irreversible: sema_library_effect_declared_irreversible(items, sema_graph_name_text(graph, definition.name))})
                 }
             }
             .Enum(definition) -> {
@@ -364,12 +380,18 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                     if definition.effect_impl == .Val(declared) { explicit_access = declared.access != None }
                     cases: [loop variant in definition.variants { variant.name }]
                     case_accesses: [loop variant in definition.variants { sema_library_effect_declared_access(items, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, variant.name)}") }]
-                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [loop _n in cases { sema_graph_name_text(graph, _n) }], kernel: sema_library_effect_kernel_list(definition.cap), access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), case_accesses: case_accesses, has_explicit_access: explicit_access})
+                    case_irreversible: [loop variant in definition.variants { sema_library_effect_declared_irreversible(items, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, variant.name)}") }]
+                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [loop _n in cases { sema_graph_name_text(graph, _n) }], kernel: sema_library_effect_kernel_list(definition.cap), access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), case_accesses: case_accesses, case_irreversible: case_irreversible, has_explicit_access: explicit_access, irreversible: sema_library_effect_declared_irreversible(items, sema_graph_name_text(graph, definition.name))})
                 }
             }
             .Trait(definition) -> {
-                if !EFFECT_VOCABULARY_ROOTS.contains(sema_graph_name_text(graph, definition.name)) && definition.type_params.len() == 0 {
+                trait_name: sema_graph_name_text(graph, definition.name)
+                if definition.type_params.len() == 0 {
                     if sema_effect_trait_meta(graph.interner.names, tables, definition) == .Val(meta) {
+                        // A package's kind of a Prelude root may share the root's
+                        // name (`python.FFI`, `parent: FFI`); any other trait
+                        // named like a Prelude effect is no package effect.
+                        if EFFECT_VOCABULARY_ROOTS.contains(trait_name) && !sema_library_effect_names_its_root(meta.parent, trait_name) { skip }
                         ^pkg_id: package_identity
                         ^canon_token: ""
                         if sema_is_prelude_emit_trait(graph.interner.names, definition) {
@@ -424,6 +446,14 @@ sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> Ef
         }
     }
     None
+}
+
+// Whether `parent` is the Prelude root `name` itself: a package's own kind of
+// that root, which other packages name through the package's alias
+// (`python.FFI`).
+sema_library_effect_names_its_root: fn(parent: SemaEffectNamedSpan?, name: String) -> Bool {
+    written: parent ?? return false
+    written.name == name && EFFECT_VOCABULARY_ROOTS.contains(name)
 }
 
 // Every library effect the graph's source modules declare, each package
@@ -549,7 +579,7 @@ sema_library_effect_check_parents: fn(effects: [SemaLibraryEffect], module_index
 
 sema_library_effect_push_name: fn(names: ^[SemaLibraryEffectName], written: String, token: String, declared: SemaLibraryEffect) {
     // copy: each name keeps its own kernel and ancestors.
-    names.push(SemaLibraryEffectName{written: written, kernel: declared.kernel.copy(), token: token, ancestors: declared.ancestors.copy(), fields: declared.fields.copy(), access: declared.access, is_trait: declared.is_trait, swappable: declared.swappable, has_write_receiver: declared.has_write_receiver})
+    names.push(SemaLibraryEffectName{written: written, kernel: declared.kernel.copy(), token: token, ancestors: declared.ancestors.copy(), fields: declared.fields.copy(), access: declared.access, irreversible: declared.irreversible, is_trait: declared.is_trait, swappable: declared.swappable, has_write_receiver: declared.has_write_receiver})
 }
 
 sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: String, declared: SemaLibraryEffect) {
@@ -560,7 +590,8 @@ sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: Strin
     }
     loop (index, case_name) in declared.cases {
         case_access: if index < declared.case_accesses.len() { declared.case_accesses[index] } else { declared.access }
-        names.push(SemaLibraryEffectName{written: "{prefix}{declared.name}.{case_name}", kernel: declared.kernel.copy(), token: "{token}.{case_name}", ancestors: [String]{}, access: case_access})  // copy: as above.
+        case_irreversible: if index < declared.case_irreversible.len() { declared.case_irreversible[index] } else { declared.irreversible }
+        names.push(SemaLibraryEffectName{written: "{prefix}{declared.name}.{case_name}", kernel: declared.kernel.copy(), token: "{token}.{case_name}", ancestors: [String]{}, access: case_access, irreversible: case_irreversible})  // copy: as above.
     }
 }
 
@@ -571,6 +602,10 @@ sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect],
     if effects.len() == 0 { return names }
     loop declared in effects {
         if declared.package_identity == source.package_identity {
+            // The package's own kind of a Prelude root keeps the bare name
+            // for the root: the package names its kind only through rows
+            // other packages write with its alias.
+            if sema_library_effect_names_its_root(declared.parent, declared.name) { skip }
             sema_library_effect_add_names(^names, "", declared)
         }
     }
@@ -958,11 +993,11 @@ sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], s
     }
     loop denied in node.prohibited {
         already_reached: loop effect_name in solved {
-            if sema_effect_covers(denied, effect_name) { break true }
+            if sema_effect_denies(denied, effect_name) { break true }
         } ?? false
         if already_reached { skip }
         loop entry in reached {
-            if entry.contains("/") || !sema_effect_covers(denied, entry) { skip }
+            if entry.contains("/") || !sema_effect_denies(denied, entry) { skip }
             span: node.prohibition_span ?? node.name_span
             diagnostic: sema_error("E0749", span, "`{node.name}` reaches a function whose row names a kind of `{entry}`, which it prohibits with `-[!{denied}]>`", "a package effect with `parent: {entry}` is a kind of `{entry}`, so denying `{entry}` denies every kind of it, through every callee the function can reach", "remove the call that introduces the kind of `{entry}`, or drop the `-[!{denied}]>` prohibition")
             diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None))

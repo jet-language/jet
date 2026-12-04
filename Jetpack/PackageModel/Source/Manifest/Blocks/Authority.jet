@@ -25,7 +25,7 @@ use {
         PROVIDER_FIELD_REGISTRY,
         syntax_is_ui_capability,
     ]
-    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_package_effect, authority_root, effect_scope_argument_valid, effect_scope_split]
+    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_is_deny_only, authority_package_effect, authority_root, effect_scope_argument_valid, effect_scope_split]
 }
 
 TrustDecision: enum {
@@ -336,7 +336,7 @@ pkg_parse_grants: fn(body: String) -> [PackageGrant] PackageParseError! {
 // An effect list of `authority.allow`, `authority.deny` or a grant. A right
 // may name a scope as a quoted argument, the same right `jet run --allow`
 // takes: `FS.Read("data/")` grants reads of that folder alone, and
-// `Net("api.example.com")` that one host. `FFI.C("c")` names one C library,
+// `Net("api.example.com")` that one host. `FFI("c")` names one C library,
 // and `Mem.Alloc(above: 65536)`, a memory bound, belongs in a deny list only.
 // `ledger.Ledger` names the effect root `Ledger` the dependency `ledger`
 // declares (authority_package_effect).
@@ -370,28 +370,31 @@ pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParse
                 return Err(PackageParseError.BadEffectsBlock("`{name}` has an invalid parameterized rights entry — use `Mem.Alloc(above: 65536)`"))
             }
         }
+        if !field.ends_with("deny") && authority_is_deny_only(name) {
+            return Err(PackageParseError.BadEffectsBlock("`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+        }
     }
     Ok(names)
 }
 
 // Why an `FFI` right written with an argument is no library grant, or None
-// when it is one (#6281 c181): `FFI.C("c")` grants calls into the one C
-// library the package's key `c` names. The bare root names no language, so
-// it can't name a library of one, and the library is one quoted name.
+// when it is one (#6281 c181): `FFI("c")` grants calls into the one C
+// library the package's key `c` names. The library is one quoted name on the
+// `FFI` root itself.
 pkg_authority_ffi_library: fn(name: String) -> String? {
     split: effect_scope_split(name)
-    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI.C(\"c\")`")
-    if split.base == "FFI" {
-        return Val("`{name}` names the library `{library}` without its language; a library belongs to one language, so write `FFI.C(\"{library}\")` for a C library")
+    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI(\"c\")`")
+    if split.base != "FFI" {
+        return Val("`{name}` names the library `{library}` under `{split.base}`; a library grant sits on the `FFI` root, so write `FFI(\"{library}\")`")
     }
     if !effect_scope_argument_valid(library) {
-        return Val("`{name}` has an invalid library argument; name one library key, like `FFI.C(\"c\")`")
+        return Val("`{name}` has an invalid library argument; name one library key, like `FFI(\"c\")`")
     }
     None
 }
 
 // Why a right written with an argument can't be declared in
-// `authority.needs`: needs name a right alone (#6281 c144). `FFI.C("c")` is
+// `authority.needs`: needs name a right alone (#6281 c144). `FFI("c")` is
 // the foreign-call effect naming a library, `FS.Read("data/")` a right with a
 // scope, and only a `Mem` argument is a memory denial.
 pkg_authority_needs_argument: fn(name: String) -> String {

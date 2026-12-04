@@ -648,8 +648,9 @@ E1101; detaching a child that borrows a global reports E1106); `task.all`,
 reading and refuse writes (E1101). Outliving tasks outside a lexical
 `task.group` (or spawned through a `Group` parameter) cannot touch a mutable
 module global (E1102), `#Export(c)` functions (E3219) and foreign C callbacks
-(E3203) cannot touch an ordinary mutable global, and pure (`-[]>`) or `#Memo`
-functions cannot read or write changeable module state (E3401 / E0938). Use `Shared{…}` for
+(E3203) cannot touch an ordinary mutable global, and pure (`-[]>`) functions
+cannot read or write changeable module state (it reaches `State.Read` or
+`State.Replace`, E0740), nor can `#Memo` functions (E0938). Use `Shared{…}` for
 shared concurrent mutation, or a raw word whose every write sits inside
 `#Unsafe` for low-level synchronization. Under `jet test`, every mutable module
 global, `Shared{…}` holder, event point, and `#Memo` cache resets between tests
@@ -3527,14 +3528,17 @@ denial anywhere above always wins, and a row written inside a ceiling may
 only narrow it. Only the package and the run grant; every other rung only
 restricts.
 
-The spellings are one list syntax in two places. A function and a function
+There are three spellings, all one list syntax. A function and a function
 type carry the row in the arrow: `-[FS.Read]> String`, `-[]>` for pure, and
-`fn(T) -[Net]> U`. Every other rung writes `#FX(...)`: above a module, a
-struct, an enum, a trait or a file's `use` lines, as an `#FX: (...)` line in a
-body, or around a block as `#FX(...) { ... }`. Inside the list, `!E` denies and
-`Mem.Alloc(above: N)` bounds a denial; a bare `#FX` or `#FX()` is pure. The
-package writes `authority: { allow, deny, grants }`, and the run takes
-`--allow`, `--deny` and `-A`.
+`fn(T) -[Net]> U`. Every other rung inside a package writes `#FX(...)`: above
+a module, a struct, an enum, a trait or a file's `use` lines, or around a
+block as `#FX(...) { ... }`. Inside the list, `!E` denies and
+`Mem.Alloc(above: N)` bounds a denial. `#FX()` is the empty cap, so the code
+under it is pure; a bare `#FX` with no list is refused (E0785), with a fix that
+adds the empty parentheses, and so is an `#FX:` line in a declaration's body,
+with a fix that moves the cap above it. The package writes
+`authority: { allow, deny, grants }`,
+and the run takes the same rights through `--allow`, `--deny` and `-A`.
 
 A row nobody writes is inferred: a function's from everything its body
 reaches, a type's from its methods, function fields and held types, and a
@@ -3549,25 +3553,42 @@ show every rung, each with golden output: `Effects.jet` (no rows),
 `Pure.jet` (functions), `EffectHigherOrder.jet` (function types),
 `TraitCap.jet`, `TypeCap.jet`, `ModuleCap.jet`, `FileScope.jet`,
 `LibraryEffect.jet` and `EffectAuthority.jet` (the package).
+`EffectSpellings.jet` shows the three spellings side by side with the
+`State`, `Context.Read` and ambient rows, `EffectLeaves.jet` the
+`Read`/`Add`/`Replace` leaves and `#Repeatable` as `jet inspect rights`
+reports them, and `FFIBridge.jet` the `FFI` root under `!Unsafe`.
 
 ### Effect names and declarations
 
 The thirteen grantable roots are `Net`, `FS`, `IO`, `DB`, `Time`, `Rand`,
-`Env`, `Exec`, `Log`, `GPU`, `FFI`, `Browser`, and `Secret`. A path may add
-user-chosen dotted leaves, for example `FS.Read` or `Net.HTTP.Get`. The root
-must be one of those names; descendants are checked by tree ancestry, so a
-bound on `FS` covers `FS.Read`. Foreign-language names such as `FFI.Go` and
-`FFI.Py` are leaves beneath `FFI`; the parent covers the whole foreign-call
-tree. The Prelude declares its leaves, such as `FS.Read`, `FS.Write`, and
-`Time.Wait`, in [Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet).
+`Env`, `Exec`, `Log`, `GPU`, `FFI`, `Browser`, and `Secret`. `State` and
+`Context` are roots too, and need no grant (see below). A root with declared
+leaves is closed; a root without them may take user-chosen dotted leaves.
+Descendants are checked by tree ancestry, so a bound on `FS` covers
+`FS.Read`. The Prelude declares its leaves in
+[Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet):
+`Net.Read`, `Net.Add` and `Net.Replace`; `FS.Read`, `FS.Add` and
+`FS.Replace`; `Env.Read` and `Env.Replace`; `State.Read` and `State.Replace`;
+`Context.Read`; and `Time.Wait`. A `Read` leaf only reads kept data, an `Add`
+leaf adds new data without touching what is there (creating a file that
+must not exist, appending, making a folder), and a `Replace` leaf may
+overwrite or remove it (writing or truncating a file, removing, renaming).
+Sibling leaves never cover each other: `FS.Add` does not cover `FS.Replace`.
+
+`FFI` is the one root for calls into foreign code, and it is a kind of
+`Unsafe`. A binding package declares its language as its own kind of `FFI`
+(`impl Effect { parent: FFI }`), named through the package like any package
+effect: `c.FFI`, `python.FFI`. A grant of `FFI` covers every language; a
+grant of `c.FFI` covers C calls only.
 
 The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
-`Rand`, `Env`, `Exec`, `GPU`, `FFI`, `Browser`, `Panic`, and `Mem`
+`Rand`, `Env`, `State`, `Context`, `Exec`, `GPU`, `FFI`, `Browser`, `Panic`,
+`Mem`, and `Unsafe`
 ([Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet)). `DB`,
 `Log`, and `Secret` are Core's **service effects**, declared in
 [Core/Effects/Effects.jet](../../Core/Effects/Effects.jet) with `#FX(…)` above
 each one naming the machine effects it relies on: `DB` (with its cases
-`DB.Read`, `DB.Write`, and `DB.Schema`) on `Net` and `FS`, `Log` on `IO`, `FS`, and `Net`,
+`DB.Read`, `DB.Add`, `DB.Replace`, and `DB.Schema`) on `Net` and `FS`, `Log` on `IO`, `FS`, and `Net`,
 and `Secret` on `Env`, `FS`, and `Net`. A row that names
 a service effect may also do what its list names, so a `-[DB]>` function may
 read a file; a body that reaches anything else is E0740. A service effect is
@@ -3583,15 +3604,17 @@ Bool` says which effects a `#Transact` rollback can't take back, per case:
 ```jet
 FS: enum {
     Read,
-    Write,
+    Add,
+    Replace,
 
     impl Effect {
-        irreversible: fn(self) -> Bool { self == .Write }
+        irreversible: fn(self) -> Bool { self == .Add || self == .Replace }
     }
 }
 ```
 
-An `FS.Read` call inside `#Transact` is allowed; an `FS.Write` call is E0746.
+An `FS.Read` call inside `#Transact` is allowed; an `FS.Add` or `FS.Replace`
+call is E0746.
 An effect also declares its access class with `access: fn(self) -> EffectAccess`,
 returning `.Reads`, `.Adds`, or `.Replaces` (or an ordered `if { ... }` arm
 table over its cases; omitted `access` defaults to `.Reads` or inherits from
@@ -3712,44 +3735,57 @@ and not the bare effect, may reach only those values, so `upload` calling
 field order doesn't matter. Each field is a `String`, `Int` or `Bool` and
 gets one plain text, integer, `true` or `false` literal; a field left out,
 one the effect doesn't declare, a literal of another type, or a value of a
-Prelude effect is E0119. Denying a value denies the bare effect, which names
-every value, and denying the bare effect denies every value (E0749).
+Prelude effect is E0119. Denying a value denies the bare effect, which names every value,
+and denying the bare effect denies every value (E0749).
 
-`Panic` and `Mem` are deny-only rows. `Panic` can be named in a prohibition but
-cannot be granted by an authority, positive effect ceiling, or package budget.
-Memory events such as `Mem.Alloc` and `Mem.Rc` remain visible to diagnostics
-and denial facts; they do not have to be listed in a positive effect ceiling.
-The same exclusion applies to inferred purity: an explicit empty effect row
-`-[]>` admits allocation, heap copies, and panic facts without requesting a
-positive right. Ambient effects such as `IO` still violate that empty ceiling.
-Reading the task context is not an effect: pure code (`-[]>`, a bare `#FX`)
-may read `context.<field>`. Its input is the task's current context record,
-which the code reads where it runs, not a parameter its caller passes.
-Reading or writing changeable module state is not an effect, but a `-[]>`
-function may do neither, itself or through any function it calls (E3401): a
-module `Shared` holder's value, a module `Cell`, and a `^name` or `#Persist`
-mutable module binding can vary between calls with the same arguments when
-read and outlive the call when written. A cell reached through a read
-parameter, `self`, an alias or a lambda capture may be such a cell, so writing
-it, taking its `guard_edit()` lease included, is E3401 too. Pass the needed
-global value in as a parameter instead; the function's own locals, a cell it
-builds (`Shared{…}`, `Cell.new(…)`), and a `^` parameter its caller lends for
-writing stay free to change. Interactive debugger and `--pure` evaluation
-probes remain writes-only so inspecting live module globals stays possible.
+The ambient effects are `Mem.Alloc` and `Panic`: every function may allocate
+and may stop with a panic, so an empty row `-[]>` admits allocation, heap
+copies and panic facts, and no row or grant lists them. They stay visible to
+diagnostics and denial facts, and a denial still refuses them. `Panic`,
+`Mem` (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`), `Time.Wait` and `Unsafe` are
+deny-only: a policy may refuse them but never grants them. A deny-only entry
+written in a package's `allow` list is refused, with a fix that deletes it;
+it is never turned into a denial or silently dropped. Effects such as `IO`
+still violate an empty ceiling.
+
+Reading the task context in source is `Context.Read`: a function that reads
+`context.<field>` (including `context.get(key)`) reaches it on every tier,
+so a `-[]>` function that reads `context.deadline` is E0740. Its input is the
+task's current context record, which the code reads where it runs, not a
+parameter its caller passes. A `#Memo` function may still read the context,
+and its cache is keyed on the values it reads.
+
+Module state is the `State` root. Reading a module `Shared` holder's value, a
+module `Cell`, or a `^name` or `#Persist` mutable module binding, itself or
+through any function it calls, reaches `State.Read`: the value can vary
+between calls with the same arguments. Changing one reaches `State.Replace`:
+the change outlives the call. A cell reached through a read parameter,
+`self`, an alias or a lambda capture may be such a cell, so writing it,
+taking its `guard_edit()` lease included, reaches `State.Replace` too. The
+function's own locals, a cell it builds (`Shared{…}`, `Cell.new(…)`), and a
+`^` parameter its caller lends for writing stay free to change. A `-[]>`
+function that reaches either leaf is E0740 naming the leaf; declare
+`-[State.Read]>` or `-[State]>`, or pass the needed global value in as a
+parameter instead. `State` and `Context.Read` need no grant: they appear in
+rows, ceilings and denials, and never in the run notice. Interactive
+debugger and `--pure` evaluation probes run under `State.Read, Context.Read`,
+so inspecting live module globals stays possible.
 `Mem.Alloc(above: N)` and `Mem.Stack(above: N)` are the parameterized
 memory-denial spellings. An explicit memory, waiting, or panic denial still
 rejects a reachable operation.
 
 `Unsafe` is a deny-only row too: it is the fact that a function reaches
 `#Unsafe` code. A function that opens an `#Unsafe` gate itself (an
-`#Unsafe` block, an `#Unsafe` function, or a foreign function's gate) records
-it, and every function that can call it inherits it; an open-world call
-outside Core reaches it as well, so an opaque callee fails closed. Core's own
-gates are vetted and sealed, so calling Core never reaches `Unsafe`.
-`-[!Unsafe]>`, a cap's `!Unsafe`, `authority: { deny: [Unsafe] }` and
-`--deny Unsafe` each refuse every such path with E0749, which prints the call
-path to the function that opens the gate and the gate's `file:line`. `Unsafe`
-never has to be granted, and naming it in a positive row grants nothing.
+`#Unsafe` block or an `#Unsafe` function) records it, and every function that
+can call it inherits it; a foreign call reaches `FFI`, which is a kind of
+`Unsafe`, and an open-world call outside Core reaches `FFI` as well, so an
+opaque callee fails closed. Core's own gates are vetted and sealed, so
+calling Core never reaches `Unsafe`. `-[!Unsafe]>`, a cap's `!Unsafe`,
+`authority: { deny: [Unsafe] }` and `--deny Unsafe` each refuse every such
+path, foreign calls included, with E0749, which prints the call path to the
+function that opens the gate and the gate's `file:line`. `Unsafe` never has
+to be granted. `FFI` is grantable, so a package that allows `FFI` and denies
+nothing may call foreign code, while one that denies `Unsafe` may not.
 
 The effect list below is the one list of effect roots: one row per root that
 the three effect sources declare (the machine effects, Core's service effects
@@ -3761,26 +3797,28 @@ these roots, and keep a more precise leaf when the operation supplies one.
 
 | Root | What it covers |
 | --- | --- |
-| `Net` | `core.net`, `core.http`, and port watchers |
-| `FS` | `core.files` and file watchers, as `FS.Read` and `FS.Write` |
+| `Net` | `core.net`, `core.http`, and port watchers, as `Net.Read`, `Net.Add` and `Net.Replace` |
+| `FS` | `core.files` and file watchers, as `FS.Read`, `FS.Add` and `FS.Replace` |
 | `IO` | `print`, `eprint`, input, and terminal operations |
 | `Time` | ambient clock, zone, sleep, and timer operations; `Time.Wait` is the deny-only wait |
 | `Rand` | ambient random operations |
-| `Env` | `core.sys` environment operations |
+| `Env` | `core.sys` environment operations: `Env.Read` reads, `Env.Replace` sets and unsets |
+| `State` | reading (`State.Read`) or changing (`State.Replace`) module state; needs no grant |
+| `Context` | reading the task context in source (`Context.Read`); needs no grant |
 | `Exec` | argv, process, command, pipeline, and process watchers; `Exec.Args` and `Exec.Exit` |
 | `GPU` | graphics and game operations |
-| `FFI` | calls through a foreign-language boundary, one leaf per language |
+| `FFI` | calls through a foreign-language boundary; a kind of `Unsafe`, with one package kind per language (`c.FFI`) |
 | `Browser` | browser or DOM provider operations |
 | `Panic` | deny-only: code that can stop with a panic |
 | `Mem` | deny-only: allocation, reference counting, and stack use (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`) |
-| `Unsafe` | deny-only: reaching `#Unsafe` code outside Core |
-| `DB` | database operations; queries refine to `DB.Read`, mutations to `DB.Write`, and migrations/schema changes (`execute_schema`, `db.migrate`) to `DB.Schema` |
+| `Unsafe` | deny-only: reaching `#Unsafe` code or foreign code outside Core |
+| `DB` | database operations; queries refine to `DB.Read`, inserts to `DB.Add`, updates and deletes to `DB.Replace`, and migrations/schema changes (`execute_schema`, `db.migrate`) to `DB.Schema` |
 | `Log` | `core.log` operations |
 | `Secret` | decrypted repository-secret reads |
 | `Meta` | compiler operations of library code running inside the compiler: `Meta.Generate`, `Meta.Include`, and the expert `Meta.Code` family |
 
-Database operations carry three safety layers on top of `DB.Read`, `DB.Write`,
-and `DB.Schema`. Every `SQL{…}` literal infers a `SQLClass` (`Query`,
+Database operations carry three safety layers on top of `DB.Read`, `DB.Add`,
+`DB.Replace`, and `DB.Schema`. Every `SQL{…}` literal infers a `SQLClass` (`Query`,
 `Mutation`, `Schema`, or `Dynamic`) that is sealed with its bound values and
 verified across function return, storage, and web decode; every receiving
 database method (`query`/`query_one`/`live` for `Query`, `execute` for
@@ -3828,7 +3866,7 @@ actually reads either capability.
 A read that only makes a collision-avoiding name, finds the program an `Exec`
 call starts, or inspects the running process belongs to the calling
 operation's effect. The temporary-name and atomic-write
-reads are part of `FS.Write`, the `PATH` lookup is part of `Exec`, and
+reads are part of the writing call's `FS` effect (`FS.Replace` for an atomic write), the `PATH` lookup is part of `Exec`, and
 `/proc/self` reads are part of whatever call makes them. A name such a read
 makes is unspecified, so it differs from run to run. Reading the `/proc` entry
 of a child that an `Exec` call started, to enforce that call's memory or
@@ -3841,15 +3879,16 @@ For example, interpolated `print` in
 `Mem.Alloc` needed for its fresh `String`; `core.process.args()` records the
 `Exec.Args` leaf, while starting a process records the `Exec` root. A Core
 call with a precise leaf under its own root records only that leaf, so
-`files.read` requires `FS.Read` and `files.write` requires `FS.Write`; the root
-still covers both. Application authority reads these sema facts and never
+`files.read` requires `FS.Read`, `files.append` requires `FS.Add` and
+`files.write` requires `FS.Replace`; the root still covers all three.
+Application authority reads these sema facts and never
 alters them.
 
 ### Effect scopes
 
 An effect argument names a scope from Core's scope kinds: a folder
 (`FS.Read("templates/")`), a host (`Net("api.example.com")`), a device
-(`GPU("npu")`) or a C library (`FFI.C("z")`, see "C ABI"). The argument
+(`GPU("npu")`) or a C library (`FFI("z")`, see "C ABI"). The argument
 is one plain string, with no interpolation,
 quote or backslash; `Mem` and `Panic` take none. One covers rule
 (`Compiler/JetFoundation/Source/Policy/EffectScope.jet`) decides coverage for
@@ -3889,8 +3928,8 @@ exit 70.
 
 A call names its scope through a constant argument. The `core.files`
 functions that read or write the one path their first argument names, such
-as `read`, `read_bytes`, `open`, `write` and `create`, need `FS.Read` or
-`FS.Write` scoped to that path when it is a string literal. The compiler
+as `read`, `read_bytes`, `open`, `append`, `write` and `create`, need the
+`FS` leaf their row declares (`FS.Read`, `FS.Add` or `FS.Replace`) scoped to that path when it is a string literal. The compiler
 reads this off each declaration: a top-level `core.files` function whose
 first parameter is `path` and whose row declares one `FS` leaf publishes it.
 `files.read("assets/logo.txt")` needs `FS.Read("assets/logo.txt")`. An
@@ -3952,8 +3991,8 @@ owns, an unannotated foreign call) lists `FFI`, whose words say the program
 "calls native code, which can do anything". `Exec` reads "starts other
 programs, which this list does not limit". The floor, `IO`, `Mem.Alloc` and
 `Exec.Args`, is never listed, and neither are the deny-only rights (`Panic`,
-`Mem`, `Time.Wait`, `Unsafe`). Reading the task context is no effect and
-needs no grant. The floor covers output, ordinary allocation and argument
+`Mem`, `Time.Wait`, `Unsafe`), nor `State` and `Context.Read`, which need
+no grant. The floor covers output, ordinary allocation and argument
 reads, and carries no power the shell has not already given the process. It
 never covers the `Exec` root, which also starts processes. Two more basics
 need no grant beyond the `FS` effect their call already names: reading a
@@ -3977,10 +4016,10 @@ the notice. `--allow R` acknowledges `R`, leaving it out of the notice; a
 scoped right still confines the run through the host sandbox, and so does
 the same right in the package's `authority.allow` row. `--allow
 'FS.Read("data/")'` confines the run's reads to `data/`, and `--allow
-'FS.Write("data/")'` its writes: a write anywhere else, a file the command
+'FS.Replace("data/")'` its writes: a write anywhere else, a file the command
 line designates included, is refused. A run confined this way writes no
 other path, its own temporary folder included.
-An unscoped `FS`, `FS.Write` or `-A` leaves writes unconfined.
+An unscoped `FS`, `FS.Add`, `FS.Replace` or `-A` leaves writes unconfined.
 `--deny R` wins over every grant: a run that reaches a denied effect stops
 with E1803 before host state changes. A host read that runs under another
 effect's row is denied only as [host-reads.md](Reference/host-reads.md)
@@ -4059,7 +4098,7 @@ resolves to, or everything beneath a directory. A run whose reads are
 confined (a scoped `FS.Read("<path>")` in `--allow` or in the package's
 `authority.allow` row) may also read each designated path and nothing else
 new; the host sandbox still refuses a sibling. A designation never grants
-writing: a run whose writes are confined (`FS.Write("<path>")`) is refused
+writing: a run whose writes are confined (`FS.Replace("<path>")`) is refused
 a write of a designated path outside them. A value an environment variable or a default filled designates
 nothing, a `String` input that holds a path designates nothing, a typed path
 that names nothing designates nothing, and a `deny` still wins: `--deny
@@ -4141,7 +4180,7 @@ the module, including the methods of the types declared in it and the default
 bodies of its traits, which keep the cap in every impl that inherits them; a
 generic module's cap binds the functions of every instance. Written above a
 file's `use` lines, `#FX(...)` caps every function in the file. A plain entry
-is a ceiling and a `!` entry is a denial; a bare `#FX` is the empty ceiling,
+is a ceiling and a `!` entry is a denial; `#FX()` is the empty ceiling,
 so every function under it is pure. Reaching outside a ceiling or a denial is
 E0749 at the offending function, with the cap as the secondary label. A row
 written inside a cap may only narrow it: a declared effect outside the ceiling,
@@ -4149,9 +4188,9 @@ or one the cap denies, is E0749 even when the body never uses it. A type's
 cap also binds the lambdas written in its methods, the trait default bodies it
 inherits, its `Close` impl, its function-typed fields and calls through its
 trait-value fields. A function-typed field whose row reaches outside the cap
-is E0755 at the field, and each method that calls it is E0749. An
-`#FX: (...)` line in the body is the same cap. A declaration takes one cap:
-a second `#FX` marker on it, above it or in its body, is E0999. A type without
+is E0755 at the field, and each method that calls it is E0749.
+A declaration takes one cap: a second `#FX` marker on it or above it is
+E0999. A type without
 `#FX` keeps its inferred rows unchanged. A public type's, trait's or module's
 cap is part of its package's published API: widening or removing it under a
 non-major release is E1218, and narrowing or adding one is a minor change,
@@ -4261,7 +4300,7 @@ trait's `#FX(…)` cap; with neither under an enclosing ceiling, E0743 reports
 the missing bound (with a Safe auto-fix only when the trait and all
 implementations are local and private).
 
-Written above a trait, `#FX(...)` (or bare `#FX` / `#FX()` for pure) caps every
+Written above a trait, `#FX(...)` (or `#FX()` for pure) caps every
 implementation of the trait's methods, in any package, with the same list,
 including what each reaches through a call. An `impl Trait` block written in a
 struct's body and one written apart from the type are both bound. Reaching
@@ -5466,15 +5505,16 @@ running thread's index as an `Int`: 0 on the main thread, 1 up on the task
 pool's carrier threads, numbered densely in the order they start (a carrier
 that starts after one retired takes the index it left), and -1 on any other
 thread, such as a host thread that calls in. A fiber reads its carrier
-thread's index. A read is an implicit input of every function,
-not an effect: it adds nothing to the function's row and needs no grant, so a
-`-[]>` function reads the context too, and no policy denies it. The input is
-the task's current context record. A module value that reads it is E0643, a
-block value that reads it computes at run time, and a `#Memo` key holds each
-field the function can read. Compile-time code is pure in the same sense, so
-a `#run` may read the context too: it reads the build's root context, where
-`context.thread` is 0, `context.deadline` is `None` and every key holds its
-default. A field this section doesn't describe is
+thread's index. A read in source reaches `Context.Read` on every tier. It
+needs no grant, and a row or ceiling names it like any effect, so a `-[]>`
+function that reads the context is E0740, while one written
+`-[Context.Read]>` reads it freely. The input is the task's current context
+record. A module value that reads it is E0643, a block value that reads it
+computes at run time, and a `#Memo` key holds each field the function can
+read. Compile-time code runs under `Context.Read`, so a `#run` may read the
+context too: it reads the build's root context, where `context.thread` is 0,
+`context.deadline` is `None` and every key holds its default. A field this
+section doesn't describe is
 **E0302**. `context` is the short name of the Core module `core.context`:
 the bare name reads the task context only where nothing in scope is named
 `context`, and an import of the module reaches it under any local name.
@@ -5497,7 +5537,7 @@ block, which must be given a value of the key's type. Nested blocks shadow
 the outer value and restore it on exit, including an early exit or a stop.
 `context.get(request_id)` returns a copy of the innermost value set for the
 key in the current task, or the default when no block set it. Like a field
-read, it is an implicit input and adds nothing to the function's row; a module
+read, it reaches `Context.Read`; a module
 value that reads a key is E0643 and a `#Memo` key holds its value. A task
 spawned inside the block keeps the values its parent had set, even after the
 block ends. A key's identity is its constant, so an
@@ -5708,7 +5748,7 @@ Clock: trait {
     substitutes `-[IO]>`).
   - An opaque trait-object handler preserves the trait's effect ceiling so a
     denied effect can never be laundered.
-  - Non-swappable structural/deny-only effects (`Unsafe`, `Panic`, `FFI.*`,
+  - Non-swappable structural/deny-only effects (`Unsafe`, `Panic`, `FFI`,
     `Meta.*`, `Mem.Rc`/`Stack`, or any `#Effect(swappable: false)` trait)
     cannot be installed in `#Context` (**E0782**).
 - **Owned vs borrowed handlers and concurrency safety**:
@@ -6218,7 +6258,7 @@ The reserved `__bindgen__` path is E3206. A second C `use` form for the same
 library is E3204; an incompatible overlay is E3205, and handwritten
 `#Bindgen` is E3207.
 
-A C call records `FFI.C("<lib>")`, the C leaf scoped to the library key the
+A C call records `FFI("<lib>")`, the `FFI` root scoped to the library key the
 call enters: `#Import c.z: module` and the bindings a `z: c@…` dependency
 generates both name `z`. When no binding descriptor owns the declaration's
 effect row (a written `#Import c.<lib>: module` with no `c@` dependency
@@ -6226,20 +6266,20 @@ descriptor), the checker cannot see what the C body does, so the call also
 reaches every effect: written ceilings (E0740) and `deny` rows (E0749) apply
 to it, and C `system` under `deny: [Exec]` is refused at check time. A package
 `authority: { allow: […] }` row holds such a call by a library grant,
-`FFI.C("<lib>")`, the explicit opt-in to that library's code doing anything,
-or by the whole-family `FFI.C` or `FFI`: a row without one is E0749 naming
-`FFI.C("<lib>")`. A library grant covers its own library only, so
-`allow: [IO, FFI.C("c")]` refuses a call into `m`; `deny: [FFI.C("c")]`
+`FFI("<lib>")`, the explicit opt-in to that library's code doing anything,
+or by the bare `FFI` root: a row without one is E0749 naming
+`FFI("<lib>")`. A library grant covers its own library only, so
+`allow: [IO, FFI("c")]` refuses a call into `m`; `deny: [FFI("c")]`
 refuses calls into `c` under a broad grant. The key belongs to the package
-that writes it: a root's `FFI.C("c")` lends a dependency nothing, and a
+that writes it: a root's `FFI("c")` lends a dependency nothing, and a
 dependency's library calls are granted by its `authority.grants` line, such as
-`grants: { "helper": [FFI.C("c")] }`, or by a whole-family grant (E1220
-otherwise). A grant names a language leaf: `FFI("c")` is E1221. An inline
-`#FFI(c)` body enters no library and records the bare `FFI.C`, which only a
-whole-family grant covers. A call whose descriptor declares its row is held
-to that row, and `FFI.C` covers neither another `FFI` leaf nor a Jet-side
-effect. Core's own C bindings are toolchain code whose public functions
-declare their rows.
+`grants: { "helper": [FFI("c")] }`, or by a bare `FFI` grant (E1220
+otherwise). An inline `#FFI(c)` body enters no library and records the bare
+`FFI`, which only a bare `FFI` grant covers. Because `FFI` is a kind of
+`Unsafe`, `deny: [Unsafe]` or a `!Unsafe` cap refuses every C call as well.
+A call whose descriptor declares its row is held to that row, and a library
+grant covers neither another library nor a Jet-side effect. Core's own C
+bindings are toolchain code whose public functions declare their rows.
 
 A C declaration binds by-value scalars, `String`, `Char`, and C-layout
 aggregates. Lists, maps, tuples, options, results, and other Jet aggregates
@@ -6292,7 +6332,7 @@ binder error E3208.
 
 **Boundary.** The generated `.jet/bindings/py/<lib>.jet` wrapper, supervised
 worker, C archive, and provenance record form one checked scalar surface. Calls
-carry `-[FFI.Py]>`; worker stdout/stderr, exception text, tracebacks, command
+carry `-[FFI]>`; worker stdout/stderr, exception text, tracebacks, command
 strings, and raw symbols do not cross into Jet. Non-finite values and malformed
 worker results fail closed. Python package installation remains the PyPI
 provider's responsibility; the binder consumes the provisioned `python3` and
@@ -6336,7 +6376,7 @@ selects cgo `//export Name` functions whose parameters and optional result are
 part of the native program, not a sidecar. `uintptr` is a private, move-only
 `go.<lib>.Handle`; passing it to a foreign function consumes the handle so a
 released `runtime/cgo.Handle` cannot be reused. Handles require a 64-bit host
-ABI. Generated calls carry `FFI.Go`; unsupported signatures and tool failures
+ABI. Generated calls carry `FFI`; unsupported signatures and tool failures
 are rejected or laundered through E3208. Compilation has a 60-second deadline
 and bounded diagnostics.
 
@@ -6353,7 +6393,7 @@ input arrays use `intent(in)` and map to flat `[Int]` or `[Float]` values.
 **Boundary.** The generated wrapper records every array extent and rejects a
 list whose length differs from the declared shape before passing its pointer
 through the private C ABI. The order is Fortran column-major order. Unsupported
-shapes and gfortran failures use E3208, and calls carry `FFI.Fortran`.
+shapes and gfortran failures use E3208, and calls carry `FFI`.
 
 **Evidence.** The checked matrix fixture is
 [`Examples/Interop/Polyglot/PolyglotFortran`](../../Examples/Interop/Polyglot/PolyglotFortran).
@@ -6370,7 +6410,7 @@ decimals. The binder records offsets and widths and emits an editable
 packed decimal values as scaled minor-unit `Int` values. It initializes libcob
 once and calls the exported `int PROGRAM(cob_u8_t*)` entry in-process. Range
 and foreign-program failures become `CobolError`, and calls carry
-`-[FFI.Cobol]>`. Undefined-link checks, the descriptor, source/copybook
+`-[FFI]>`. Undefined-link checks, the descriptor, source/copybook
 hashes, runtime, and archive hash are recorded in `.provenance`. Unknown
 layouts and ABI-proof failures use E3208; bridge tools have 60-second and
 64-KiB bounds.
@@ -6392,7 +6432,7 @@ bounded 1,024-slot global-reference table. Calls borrow a handle;
 `close(handle)` consumes it and releases the global reference. Constructors
 and value-returning methods return `JavaError.Exception` on a Java exception;
 Java stack text and foreign frames remain inside the bridge. Calls carry
-`FFI.Java`, and javac/javap/cc/ar are bounded to 60 seconds with 64-KiB
+`FFI`, and javac/javap/cc/ar are bounded to 60 seconds with 64-KiB
 capture.
 
 **Evidence.** Provenance joins the source, reflected bytecode surface, class
@@ -6413,7 +6453,7 @@ Instances are opaque move-only handles in a 1,024-slot generation-checked
 `GCHandle` table. `close(handle)` releases the managed root. Exhaustion,
 managed exceptions, and invalid/stale handles become `DotNetError.ResourceLimit`,
 `DotNetError.Exception`, and `DotNetError.InvalidHandle`; foreign exception
-text does not cross. Calls carry `FFI.DotNet`, with 60-second tool deadlines
+text does not cross. Calls carry `FFI`, with 60-second tool deadlines
 and 64-KiB diagnostics.
 
 **Evidence.** Provenance binds the source, reflected surface, hostfxr identity,
@@ -6434,7 +6474,7 @@ cleans remaining interpreters before Tcl finalization. String results are
 copied through a 64-KiB boundary and reject embedded NUL and oversized values.
 Typed Tcl parsing supplies integer and float entrypoints. Tcl failures become
 `TclError.Eval`; raw Tcl result text and frames stay inside the bridge. Calls
-carry `FFI.Tcl`. Evaluation is synchronous: this surface makes no
+carry `FFI`. Evaluation is synchronous: this surface makes no
 cancellation claim for a long-running command.
 
 **Evidence.** Binding tools use a 60-second deadline and 64-KiB capture; source,
@@ -6478,7 +6518,7 @@ sibling body with GNAT. Supported Ada exports use `Export`, `Convention => C`, a
 **Boundary.** A scalar subtype with `range LOW .. HIGH` becomes a pre-call check;
 an out-of-range value returns `AdaError.Constraint` before the export runs.
 GNAT elaboration runs once and finalization runs at process exit. Calls carry
-`FFI.Ada`; GNAT, binder, C compiler, and archiver tools have 60-second and
+`FFI`; GNAT, binder, C compiler, and archiver tools have 60-second and
 64-KiB bounds, and missing or non-absolute runtime identity is rejected.
 
 **Evidence.** Provenance hashes the specification, body, GNAT identity, and
@@ -6500,7 +6540,7 @@ ownership semantics.
 bounded 64-slot table and returns opaque move-only identities;
 `<class>_close(handle)` consumes one identity. Stale or double close fails
 before the Pascal destructor runs, and process teardown destroys remaining
-objects before runtime finalization. Calls carry `FFI.Pascal`; compiler and
+objects before runtime finalization. Calls carry `FFI`; compiler and
 archiver tools have 60-second and 64-KiB bounds, and native links pin the
 Pascal runtime search path.
 
@@ -6522,7 +6562,7 @@ closing pinned `NativeCallable` values. Callback functions are top-level
 an `int`/`double` result. Optional, named, generic, object, string, async, and
 overloaded shapes are rejected. Generated wrappers return
 `DartError.NotInitialized` before API-DL initialization and
-`DartError.CallbackUnavailable` before registration. Calls carry `FFI.Dart`
+`DartError.CallbackUnavailable` before registration. Calls carry `FFI`
 and are synchronous and isolate-thread-affine.
 
 **Evidence.** Flutter deploys the generated host and platform library through
@@ -6545,7 +6585,7 @@ length-framed structured JSON protocol. Objects, lists, integers, floats,
 booleans, text, and null retain their data meaning. Requests and responses are
 capped at 1 MiB and depth 64. Exceptions become
 `PowerShellError.CommandFailed`; error records, paths, stderr, and stack traces
-remain in the worker. Calls carry `FFI.PowerShell`.
+remain in the worker. Calls carry `FFI`.
 
 **Evidence.** A call has a 1–300000 ms deadline. Expiry or cancellation kills
 and reaps the complete process group and invalidates its generation-tagged
@@ -6567,7 +6607,7 @@ entries carry a fixed allowlist.
 `JSON::PP`. Requests and responses are length-framed and capped at 1 MiB;
 stdout is not a result channel. Exceptions become
 `PerlError.CommandFailed`; stderr, paths, stack traces, and exception text stay
-inside the worker. Calls carry `FFI.Perl` and do not accept runtime source.
+inside the worker. Calls carry `FFI` and do not accept runtime source.
 
 **Evidence.** Calls use a 1–300000 ms deadline. Timeout or cancellation kills
 the process group; generation-tagged handles reject stale identities and
@@ -6589,7 +6629,7 @@ retaining its state. Methods accept and return `Dyn` through Ruby's
 standard JSON library. Length-framed messages are capped at 1 MiB and stdout
 is not the result channel. Ruby exceptions become
 `RubyError.CommandFailed`; exception text, traces, stderr, and paths stay
-inside the worker. Calls carry `FFI.Ruby`.
+inside the worker. Calls carry `FFI`.
 
 **Evidence.** Timeout and cancellation use a 1–300000 ms deadline and kill the
 process group; `close(session)` consumes a generation-tagged session, with at
@@ -6610,7 +6650,7 @@ pool bridge.
 JSON protocol. The pool has four workers per pool and eight generation-tagged
 pool slots. A worker allowlist fixes the function identity; stdout is not the
 result channel. `PhpError` distinguishes not-running, timeout, cancellation,
-protocol, command, and resource-limit failures. Calls carry `FFI.Php` and do
+protocol, command, and resource-limit failures. Calls carry `FFI` and do
 not expose PHP exception text or source paths.
 
 **Evidence.** Worker frames and responses are capped at 1 MiB. A call deadline
@@ -6633,7 +6673,7 @@ through the same framed channel.
 canonical XML. It rejects scripts, event handlers, `foreignObject`, external
 references, active CSS, declarations, entities, malformed XML, and input or
 output above 512 KiB. R failures and rejected SVG content become
-`RError.CommandFailed`; calls carry `FFI.R`. Each worker receives a private
+`RError.CommandFailed`; calls carry `FFI`. Each worker receives a private
 temporary directory, which is removed on success, failure, cancellation, and
 close.
 
@@ -6651,7 +6691,7 @@ and one matrix output. Multiple outputs, `varargin`, duplicate names, and
 non-identifiers are rejected before a bridge is emitted.
 
 **Boundary.** The generated `octave.<lib>` surface accepts a rank-two `Tensor`
-and returns a rank-two `-[FFI.Octave, GPU]> Tensor OctaveError!`. The wire value
+and returns a rank-two `-[FFI, GPU]> Tensor OctaveError!`. The wire value
 carries exact shape and column-major flat data. Jet checks rank, dimensions,
 width, finiteness, and real numeric output; frames and responses are capped at
 1 MiB. A generation-tagged 32-session supervisor enforces deadlines and
@@ -6681,7 +6721,7 @@ single-threaded apartment and a generation-tagged handle tied to its creating
 thread. `close(object)` releases it and balances `CoUninitialize`; stale,
 cross-thread, and double-close uses fail before invocation. HRESULT and
 EXCEPINFO become `ComError` variants without vendor text. Calls carry
-`FFI.Com`; frames and Dyn depth are capped at 1 MiB and 64.
+`FFI`; frames and Dyn depth are capped at 1 MiB and 64.
 
 **Evidence.** Provenance hashes the extracted type-library schema and generated
 surface. A released file-backed binding may omit the original `.tlb`, but when

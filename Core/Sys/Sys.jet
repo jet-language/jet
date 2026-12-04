@@ -75,9 +75,9 @@ usize_max: fn() -> U64 { SYS_TARGET_USIZE_MAX }
 
 // Source owns validation, Unicode policy and child overlays. The existing
 // process cell remains the sole writer until the pinned Shared root lands.
-get: fn(name: String) -[Env]> String? { decode_host_env(sys_rt.env_value(name)) }
+get: fn(name: String) -[Env.Read]> String? { decode_host_env(sys_rt.env_value(name)) }
 
-set: fn(name: String, value: String) -[Env]> {
+set: fn(name: String, value: String) -[Env.Replace]> {
     if validate_env_name(name) == {
         .Err(error) -> { panic("core.sys.set: {error:Debug}") }
         .Ok(_) -> {}
@@ -89,12 +89,12 @@ set: fn(name: String, value: String) -[Env]> {
     }
 }
 
-unset: fn(name: String) -[Env]> Bool EnvError! {
+unset: fn(name: String) -[Env.Replace, Env]> Bool EnvError! {
     validate_env_name(name)!
     sys_rt.env_remove(name)!
 }
 
-vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())! }
+vars: fn() -[Env.Read, Env]> [String] EnvError! { entry_names(__env_snapshot())! }
 
 /// The process environment as a map: every variable whose name and value are
 /// UTF-8 text (one that is not is left out, as `get` reads it as unset).
@@ -103,7 +103,7 @@ vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())! }
 /// set("JET_DOCTEST_ENVIRONMENT", "on")
 /// environment().get("JET_DOCTEST_ENVIRONMENT") == Val("on") // => true
 /// ```
-environment: fn() -[Env]> [String:String] {
+environment: fn() -[Env.Read, Env]> [String:String] {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
         name: String.from_bytes(entry.name) !! skip
@@ -140,7 +140,7 @@ priv context_env_current: fn() -> [String:String] {
     found
 }
 
-priv __env_present: fn(name: String) -[Env]> Bool { sys_rt.env_value(name) != None }
+priv __env_present: fn(name: String) -[Env.Read]> Bool { sys_rt.env_value(name) != None }
 
 priv env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] {
     ^entries: [{name: [U8], value: [U8]}]{}
@@ -2303,7 +2303,7 @@ priv posix_identity: fn(value: Int?) -> Int { value ?? 0 }
     assert(environment().get("JET_ENVIRONMENT_PROBE") == None)
 }
 
-priv host_env: fn(name: String) -[Env]> String? { decode_host_env(sys_rt.host_env(name)) }
+priv host_env: fn(name: String) -[Env.Read, Env]> String? { decode_host_env(sys_rt.host_env(name)) }
 
 priv decode_host_env: fn(raw: [U8]?) -> String? {
     bytes: raw ?? return None
@@ -2911,7 +2911,7 @@ priv config_tree: fn(tree: ^^ConfigTree) -> Dyn {
 }
 
 // Put the variable `name` back as `saved` had it: set, or unset.
-priv restore_env: fn(name: String, saved: String?) -[Env]> {
+priv restore_env: fn(name: String, saved: String?) -[Env.Replace, Env]> {
     if saved == .Val(value) {
         set(name, value)
         return

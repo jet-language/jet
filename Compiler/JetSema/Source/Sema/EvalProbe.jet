@@ -435,15 +435,16 @@ sema_eval_probe_lends: fn(type_table: Interner, type_delta: ^[InternerDelta], as
 
 // The effect pass's verdict on each answer of `modules`: what the expression
 // does itself, and the solved row of each function it calls, against the
-// empty ceiling `-[]>` and the deny-only `Unsafe`. The other deny-only rights
-// pass: `Panic` and `Mem` are within `-[]>`, and a `Shared` read carries
+// ceiling `-[State.Read, Context.Read]>` and the deny-only `Unsafe`: it may
+// read module state and its task context, and change neither. The other
+// deny-only rights pass: `Panic` and `Mem` are within `-[]>`, and a `Shared` read carries
 // `Time.Wait`, so a wait is refused where the debugger links the expression
 // instead. A call the solved graph holds no node for is left out, as for a
 // callback's bound (sema_effect_check_callback_bounds).
-sema_eval_probe_judge_effects: fn(modules: ^[SemaGraphModuleResult], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], solved_writes: [String?]) {
+sema_eval_probe_judge_effects: fn(modules: ^[SemaGraphModuleResult], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]]) {
     loop module_index in 0..<modules.len() {
         loop index in 0..<modules[module_index].eval_answers.len() {
-            refusals: sema_eval_probe_effect_refusals(modules[module_index].eval_answers[index], nodes, calls, solved, solved_writes)
+            refusals: sema_eval_probe_effect_refusals(modules[module_index].eval_answers[index], nodes, calls, solved)
             loop refusal in refusals {
                 modules[module_index].eval_answers[index].refusals.push(refusal)
             }
@@ -451,7 +452,7 @@ sema_eval_probe_judge_effects: fn(modules: ^[SemaGraphModuleResult], nodes: [Sem
     }
 }
 
-sema_eval_probe_effect_refusals: fn(answer: SemaEvalProbeAnswer, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], solved_writes: [String?]) -> [Diagnostic] {
+sema_eval_probe_effect_refusals: fn(answer: SemaEvalProbeAnswer, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]]) -> [Diagnostic] {
     ^refusals: [Diagnostic]{}
     if !answer.complete { return refusals }
     ^own: [String]{}
@@ -463,17 +464,8 @@ sema_eval_probe_effect_refusals: fn(answer: SemaEvalProbeAnswer, nodes: [SemaEff
         target: sema_effect_node_index(calls.node_by_key, edge) ?? skip
         callee: "`{nodes[target].display_key}`"
         sema_eval_probe_row_refusals(solved[target], callee, answer.span, ^refusals)
-        if target < solved_writes.len() {
-            if solved_writes[target] == .Val(written) {
-                refusals.push(sema_eval_probe_writer_refusal(callee, written, answer.span))
-            }
-        }
     }
     refusals
-}
-
-sema_eval_probe_writer_refusal: fn(callee: String, written: String, span: Span) -> Diagnostic {
-    sema_error("E3401", span, "the debugger can't evaluate this: {callee} writes module state `{written}`", "an expression the debugger evaluates is checked as `fn() -[]>`, and a write to module state outlives the evaluation", "evaluate the values the expression reads without the call to {callee}")
 }
 
 // The row of each of a held program's checked functions `functions` by its
@@ -532,12 +524,12 @@ sema_eval_held_failure_settle: fn(type_table: Interner, type_delta: ^[InternerDe
 // The effect pass's verdict (sema_eval_probe_effect_refusals) on a function
 // no program holds, checked against a held program
 // (sema_script_probe_check_func). `functions` are the program's checked
-// functions, with the solved rows and solved module-write touch facts the
-// effect pass stamped, at rows `by_key` (sema_eval_held_rows). What the
-// function does itself, and the solved row of each function it calls, are
-// judged against the empty ceiling and the deny-only `Unsafe`. A call whose
-// stamped touch fact reaches a write to module state is refused; reads of
-// module globals remain allowed in the debugger and `--pure`. A call that no
+// functions, with the solved rows the effect pass stamped, at rows `by_key`
+// (sema_eval_held_rows). What the function does itself, and the solved row
+// of each function it calls, are judged against the probe's ceiling
+// `-[State.Read, Context.Read]>` and the deny-only `Unsafe`: a call whose
+// row reaches `State.Replace` is refused, and reads of module globals remain
+// allowed in the debugger and `--pure`. A call that no
 // function of `functions` has is left out, as the effect pass leaves out a
 // call with no node.
 sema_eval_held_effect_refusals: fn(function: FnBody, functions: [FnBody], by_key: SemaEvalHeldRows, span: Span) -> [Diagnostic] {
@@ -551,17 +543,18 @@ sema_eval_held_effect_refusals: fn(function: FnBody, functions: [FnBody], by_key
         target: sema_eval_held_row(by_key, edge) ?? skip
         callee: "`{functions[target].name}`"
         sema_eval_probe_row_refusals(functions[target].effects.solved, callee, span, ^refusals)
-        written: functions[target].effects.solved_module_write ?? skip
-        refusals.push(sema_eval_probe_writer_refusal(callee, written, span))
     }
     refusals
 }
 
+// The ceiling a debugger probe runs under.
+SEMA_EVAL_PROBE_CEILING: #run { [String]{"State.Read", "Context.Read"} }
+
 sema_eval_probe_row_refusals: fn(row: [String], subject: String, span: Span, refusals: ^[Diagnostic]) {
-    over: sema_effect_uncovered(row, [String]{})
+    over: sema_effect_uncovered(row, SEMA_EVAL_PROBE_CEILING)
     if over.len() > 0 {
         shown: sema_effect_show(over)
-        refusals.push(sema_error("E0747", span, "the debugger can't evaluate this: {subject} uses the effect `{shown}`", "an expression the debugger evaluates is checked as `fn() -[]>`, so it may not use an effect", "evaluate the values the expression reads without what uses `{shown}`"))
+        refusals.push(sema_error("E0747", span, "the debugger can't evaluate this: {subject} uses the effect `{shown}`", "an expression the debugger evaluates is checked as `fn() -[State.Read, Context.Read]>`, so it may read module state and its task context but use no other effect", "evaluate the values the expression reads without what uses `{shown}`"))
     }
     if sema_effect_covered(row, [String]{"Unsafe"}).len() > 0 {
         refusals.push(sema_error("E0747", span, "the debugger can't evaluate this: {subject} reaches `#Unsafe` code", "an expression the debugger evaluates denies `Unsafe`; Core's own `#Unsafe` code does not count, a package's does", "evaluate the values the expression reads without what reaches `#Unsafe` code"))

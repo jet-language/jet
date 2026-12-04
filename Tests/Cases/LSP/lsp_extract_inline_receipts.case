@@ -14,11 +14,11 @@ stdout: ~ "\"jet.refactorReceipt\"" # initialize advertises jet.refactorReceipt
 send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
 
 # Open clean document covering safe and unsafe extract/inline scenarios.
-send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/refactors.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"use core.files\\n\\nadd_one: fn(n: Int) -> Int {\\n    n + 1\\n}\\n\\nrev_sub: fn(a: Int, b: Int) -> Int {\\n    b - a\\n}\\n\\nfact: fn(n: Int) -> Int {\\n    if n <= 1 { return 1 }\\n    n * fact(n - 1)\\n}\\n\\nmay_fail: fn(path: String) -[FS.Write]> IOError! {\\n    files.write(path, \\\"x\\\")!\\n}\\n\\nbump_val: fn(v: ^Int) -> Int {\\n    v += 1\\n    v\\n}\\n\\nextract_ok: fn(acc: ^Int, path: String) -[FS.Write]> IOError! {\\n    acc += 1\\n    files.write(path, \\\"ok\\\")!\\n}\\n\\nextract_bad: fn(limit: Int) -> Int {\\n    ^i: 0\\n    loop i < limit {\\n        if i == 2 { break }\\n        i += 1\\n    }\\n    temp: i + 1\\n    temp + 2\\n}\\n\\ninline_cases: fn(x: Int) -> Int {\\n    step: x + 1\\n    ^count: 10\\n    snap: count + 1\\n    count += 1\\n    a: add_one(step)\\n    c: rev_sub(bump_val(^count), bump_val(^count))\\n    d: fact(3)\\n    a + c + d + snap\\n}\\n\\neffect_local_bad: fn(path: String) -[FS.Write]> IOError! {\\n    may_fail(path)!\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/refactors.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"use core.files\\n\\nadd_one: fn(n: Int) -> Int {\\n    n + 1\\n}\\n\\nrev_sub: fn(a: Int, b: Int) -> Int {\\n    b - a\\n}\\n\\nfact: fn(n: Int) -> Int {\\n    if n <= 1 { return 1 }\\n    n * fact(n - 1)\\n}\\n\\nmay_fail: fn(path: String) -[FS.Replace]> IOError! {\\n    files.write(path, \\\"x\\\")!\\n}\\n\\nbump_val: fn(v: ^Int) -> Int {\\n    v += 1\\n    v\\n}\\n\\nextract_ok: fn(acc: ^Int, path: String) -[FS.Replace]> IOError! {\\n    acc += 1\\n    files.write(path, \\\"ok\\\")!\\n}\\n\\nextract_bad: fn(limit: Int) -> Int {\\n    ^i: 0\\n    loop i < limit {\\n        if i == 2 { break }\\n        i += 1\\n    }\\n    temp: i + 1\\n    temp + 2\\n}\\n\\ninline_cases: fn(x: Int) -> Int {\\n    step: x + 1\\n    ^count: 10\\n    snap: count + 1\\n    count += 1\\n    a: add_one(step)\\n    c: rev_sub(bump_val(^count), bump_val(^count))\\n    d: fact(3)\\n    a + c + d + snap\\n}\\n\\neffect_local_bad: fn(path: String) -[FS.Replace]> IOError! {\\n    may_fail(path)!\\n}\\n\"}}}"
 recv lsp until $.params.uri = "file://{work}/refactors.jet"
 json: stdout doc $.params.diagnostics[?severity=1] #= 0
 
-# 1. Extract function (ready receipt): preserves ^acc ownership, -[FS.Write]> effect, and IOError! failure propagation.
+# 1. Extract function (ready receipt): preserves ^acc ownership, -[FS.Replace]> effect, and IOError! failure propagation.
 send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"extract_function\",{\"start\":{\"line\":25,\"character\":4},\"end\":{\"line\":26,\"character\":28}}]}}"
 recv lsp until $.id = 2
 json: stdout doc $.result.kind = "jet.refactor-receipt/v1"
@@ -31,7 +31,7 @@ json: stdout doc $.result.invariants.ownership = "preserved"
 json: stdout doc $.result.invariants.effects = "preserved"
 json: stdout doc $.result.staged_check.ok = true
 json: stdout doc $.result.staged_check.error_count = 0
-stdout: ~ "-[FS.Write]> IOError!" # extracted helper preserves effect row and failure contract
+stdout: ~ "-[FS.Replace]> IOError!" # extracted helper preserves effect row and failure contract
 stdout: ~ "_extracted(^acc, path)!" # replacement call carries ^ ownership mark and ! failure propagation
 
 # 2. Extract function (refusal receipt: control_flow — escaping break).

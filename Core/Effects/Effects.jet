@@ -6,22 +6,34 @@
 // The Prelude exports these with the machine effects, so rows name them bare
 // (`-[DB.Read]>`, `!Log`). The form is that of Effects.jet, and
 // Tools/Agent/CoreSourceRows.jet reads both into the compiler.
+//
+// `DB` sorts database work by what it does to kept rows: `Read` only looks,
+// `Add` inserts new rows and leaves existing ones alone, `Replace` updates,
+// upserts or deletes existing rows, and `Schema` changes tables themselves.
+// None is irreversible: a database change rolls back with its transaction.
 
 #FX(Net, FS)
 DB: enum {
     Read,
-    Write,
+    Add,
+    Replace,
     Schema,
 
-    action: fn(self) -> String { if self == .Read { "reads a database" } else { "writes a database" } }
+    action: fn(self) -> String { if self == .Read { "reads a database" } else if self == .Add { "adds database rows" } else if self == .Replace { "replaces database rows" } else { "changes a database schema" } }
     root_action: fn() -> String { "uses a database" }
 
     impl Effect {
-        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else { .Replaces } }
+        access: fn(self) -> EffectAccess {
+            if {
+                self == .Read -> .Reads
+                self == .Add -> .Adds
+                else -> .Replaces
+            }
+        }
     }
 }
 
-#FX(IO, FS, Net)
+#FX(IO, FS, Net, State.Replace)
 Log: struct {
     action: fn(self) -> String { "writes logs" }
 

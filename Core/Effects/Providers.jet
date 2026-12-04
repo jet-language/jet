@@ -1,5 +1,5 @@
 // Core `#Effect` provider traits, host default providers, and deterministic
-// in-memory test fakes for Jet's core services (`#7030`).
+// in-memory test fakes for Jet's core services.
 //
 // Each service is declared once as an `#Effect` trait with `self` receivers
 // (safe to inherit across spawned tasks), a `#FX(...)` machine ceiling, a
@@ -23,7 +23,7 @@ use {
 // Clock (`Time`)
 // ---------------------------------------------------------------------------
 
-#FX(Time)
+#FX(Time, State.Replace)
 #Effect(access: .Reads, action: "reads the clock", default: SystemClock)
 Clock: trait {
     now_ms: fn(self) -> Int,
@@ -152,7 +152,7 @@ WorldClock: struct {
 // FileSystem (`FS`)
 // ---------------------------------------------------------------------------
 
-#FX(FS)
+#FX(FS, State.Replace)
 #Effect(access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
 FileSystem: trait {
     read_text: fn(self, path: String) -> String IOError!,
@@ -167,11 +167,11 @@ HostFS: struct {
             ef_files.read(path)!
         }
 
-        write_text: fn(self, path: String, content: String) -[FS.Write]> IOError! {
+        write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
             ef_files.write(path, content)!
         }
 
-        exists: fn(self, path: String) -[FS]> Bool {
+        exists: fn(self, path: String) -[FS.Read]> Bool {
             ef_files.exists(path)
         }
     }
@@ -220,7 +220,7 @@ MemoryFS: struct {
 // Random (`Rand`)
 // ---------------------------------------------------------------------------
 
-#FX(Rand)
+#FX(Rand, State.Replace)
 #Effect(access: .Reads, action: "draws random numbers", default: SystemRandom)
 Random: trait {
     next_int: fn(self, bound: Int) -> Int
@@ -261,8 +261,8 @@ SeededRandom: struct {
 // Environment (`Env`)
 // ---------------------------------------------------------------------------
 
-#FX(Env)
-#Effect(access: .Replaces, action: "reads environment variables", default: HostEnvironment)
+#FX(Env.Read)
+#Effect(access: .Reads, action: "reads environment variables", default: HostEnvironment)
 Environment: trait {
     get: fn(self, name: String) -> String?
 }
@@ -270,7 +270,7 @@ Environment: trait {
 // Host environment provider backed by `core.sys`.
 HostEnvironment: struct {
     impl Environment {
-        get: fn(self, name: String) -[Env]> String? {
+        get: fn(self, name: String) -[Env.Read]> String? {
             ef_sys.get(name)
         }
     }
@@ -291,7 +291,7 @@ MemoryEnvironment: struct {
 // Console (`IO`)
 // ---------------------------------------------------------------------------
 
-#FX(IO)
+#FX(IO, State.Replace)
 #Effect(access: .Reads, action: "prints text or reads input", default: HostConsole)
 Console: trait {
     write_line: fn(self, line: String)
@@ -331,7 +331,7 @@ BufferConsole: struct {
 // Logger (`Log`)
 // ---------------------------------------------------------------------------
 
-#FX(Log)
+#FX(Log, State.Replace)
 #Effect(parent: Log, access: .Reads, action: "writes logs", default: HostLogger)
 Logger: trait {
     log: fn(self, level: String, message: String)
@@ -410,7 +410,7 @@ StubNetwork: struct {
 // Database (`DB`)
 // ---------------------------------------------------------------------------
 
-#FX(DB)
+#FX(DB, State)
 #Effect(access: .Replaces, action: "uses a database", default: HostDatabase)
 Database: trait {
     get_row: fn(self, key: String) -> String?,
@@ -420,13 +420,13 @@ Database: trait {
 // Host database provider opening an on-disk or memory store via `core.db`.
 HostDatabase: struct {
     impl Database {
-        get_row: fn(self, key: String) -[DB]> String? {
+        get_row: fn(self, key: String) -[DB.Read, State]> String? {
             if key == "" { return None }
             _: ef_db.open_memory()
             None
         }
 
-        put_row: fn(self, key: String, value: String) -[DB]> Bool {
+        put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool {
             if key == "" && value == "" { return false }
             _: ef_db.open_memory()
             true
@@ -465,7 +465,7 @@ MemoryDatabase: struct {
 // ProcessRunner (`Exec`)
 // ---------------------------------------------------------------------------
 
-#FX(Exec, Time.Wait)
+#FX(Exec, Time.Wait, State.Replace)
 #Effect(access: .Replaces, irreversible: true, action: "starts other programs", default: HostProcessRunner)
 ProcessRunner: trait {
     run_status: fn(self, argv: [String]) -> Int IOError!

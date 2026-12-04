@@ -1,5 +1,5 @@
 // jet-ffi-nullable
-// jet-ffi-effects: FFI.C
+// jet-ffi-effects: FFI
 // jet-ffi-ownership: borrowed-return-or-null
 // jet-ffi-failure: null-is-absent
 // jet-ffi-copies: none

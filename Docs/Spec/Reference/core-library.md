@@ -90,8 +90,9 @@ Terms such as stream, reader and event are used as
   outliving tasks (`E1102`), detached group children (`E1106`), foreign C
   callbacks (`E3203`) and `#Export(c)` functions (`E3219`) are refused unless
   coordinated through `Shared{...}` (or raw word cells inside `#Unsafe`
-  runtime code). Pure `-[]>` functions and `#Memo` functions
-  cannot read or write changeable module state (`E3401`, `E0938`). A browser
+  runtime code). Reading changeable module state reaches `State.Read` and
+  changing it `State.Replace`, so a pure `-[]>` function that does either is
+  `E0740`; `#Memo` functions cannot do either (`E0938`). A browser
   refuses task groups, so on the web only the main task touches a global; a
   `#run` value's group workers, `task.all` branches and `para_*` workers read
   globals while building as they do at run time. `jet test` resets mutable
@@ -580,9 +581,9 @@ See [`Examples/ErrorsAndEffects/Errors/TwoAudienceErrors.jet`](../../../Examples
 
 Every Prelude and library effect declares its access class through `impl Effect { access: fn(self) -> EffectAccess { ... } }` alongside `irreversible: fn(self) -> Bool`:
 
-- `EffectAccess.Reads` — inspects kept state or records observational telemetry (`FS.Read`, `DB.Read`, `IO`, `Log`, `Time`, `Rand`, `Exec.Args`, `GPU`).
-- `EffectAccess.Adds` — creates new kept data without overwriting existing records.
-- `EffectAccess.Replaces` — overwrites, removes, or mutates existing kept state (`FS.Write`, `DB.Write`, `Net`, `Env`, `Exec.Exit`, `FFI.*`, `Browser`).
+- `EffectAccess.Reads` — inspects kept state or records observational telemetry (`FS.Read`, `DB.Read`, `Net.Read`, `Env.Read`, `State.Read`, `Context.Read`, `IO`, `Log`, `Time`, `Rand`, `Exec.Args`, `GPU`).
+- `EffectAccess.Adds` — creates new kept data without overwriting existing records (`FS.Add`, `DB.Add`, `Net.Add`).
+- `EffectAccess.Replaces` — overwrites, removes, or mutates existing kept state (`FS.Replace`, `DB.Replace`, `DB.Schema`, `Net.Replace`, `Env.Replace`, `State.Replace`, `Exec.Exit`, `FFI`, `Browser`). A bare family such as `FS` is as strong as its strongest leaf, so it `Replaces`.
 
 Repeatability is checked separately through the `#Repeatable` marker (`Compiler/Prelude/Markers.jet`):
 
@@ -648,7 +649,7 @@ that no external writer modifies or truncates the file while the mapping or
 any view into it is live.
 
 A writable mapping is `#Unsafe`
-`map_write(path: Path | String) -[FS.Read, FS.Write]> MappedWrite IOError!`, a
+`map_write(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError!`, a
 shared writable mapping (`MAP_SHARED`) of an existing file at the length it has
 when mapped. `write_at(offset, bytes)` and `map[i] = byte` store into the
 file's pages at once; `sync()` makes the stores durable (`msync`). A store

@@ -356,6 +356,43 @@ the one data tree: a format (JSON, TOML, YAML, CSV) is a Core module whose
 `Dyn.Text("ada")`, `Dyn.Null` or `Dyn.from(value)`, and read it into a type
 with `tree.decode<T>()`.
 
+**D-FX-EMPTY1=A — Visible empty cap `#FX()`** *(ratified 2026-11-29, card
+#7064)*: a zero-argument invocation of a marker with a variadic tail is written
+with empty parentheses, so the pure cap is `#FX()`. A bare `#FX` is refused
+(E0785) with a Safe fix that adds the parentheses, and an `#FX:` line in a body
+gets the same code with a fix that moves the cap above its declaration; a cap is
+written above its declaration or around a block. With the arrow row and the
+package `authority:` row, these are the three effect spellings.
+
+**D-EFFECT-PARAM1=A — Effect values in call form** *(ratified 2026-11-28, card
+#7064)*: a row names one value of a library effect the way a call passes it:
+`-[Bucket("photos")]>` for an effect with one field and
+`-[Bucket(name: "photos", size: 2)]>` for several. Scopes use the same form
+(`FS.Read("assets/")`).
+
+**D-FFI-EFFECT-NAME1=B — One `FFI` root with package language kinds**
+*(ratified 2026-11-28, card #7064)*: the Prelude declares one `FFI` root, a kind
+of `Unsafe`; a binding package declares its language as its own kind of `FFI`
+(`c.FFI`, `python.FFI`). `!Unsafe` refuses foreign calls; `FFI` stays
+grantable, and `FFI("<lib>")` scopes a grant to one library.
+
+**D-AMBIENT-SET1=B — Ambient effects are `Mem.Alloc` and `Panic`** *(ratified
+2026-11-28, card #7064)*: every function may allocate and panic without a
+row entry or grant. A deny-only entry written in a package's `allow` list is
+refused with a checked deletion fix; it is never turned into a denial or
+silently dropped.
+
+**D-STATE-EFFECT1=A — `State.Read` and `State.Replace`** *(ratified
+2026-11-28, card #7064)*: reading a module global reaches `State.Read`;
+changing one, or a cell that may be one, reaches `State.Replace`; `State`
+covers both. They need no grant and appear in rows, ceilings and denials, so
+a `-[]>` function that reads a global is E0740 naming `State.Read`.
+
+**D-CONTEXT-READ2=A — `Context.Read`** *(ratified 2026-11-28, card #7064)*:
+an explicit source read of the task context (`context.<field>`,
+`context.get(key)`) reaches `Context.Read` on every tier. It needs no grant;
+context-aware `#Memo` keying stays.
+
 ## Awaiting a ballot
 
 **One module declaration and one comptime parameter list** *(card #7065; the

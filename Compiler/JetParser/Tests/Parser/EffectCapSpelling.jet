@@ -1,0 +1,51 @@
+// An effect cap has one spelling: `#FX(…)` above its declaration or block,
+// and `#FX()` for the pure, empty cap. A bare `#FX` and an `#FX:` body line
+// are E0785, each with the edit that writes the one spelling.
+use {
+    jet_foundation.[Diagnostic]
+    jet_parser.[parse_source]
+}
+
+effect_cap_errors: fn(source: String) -> [Diagnostic] {
+    parsed: parse_source(source.bytes())
+    [loop diagnostic in parsed.diagnostics if diagnostic.severity == 1 { diagnostic }]
+}
+
+// `source` with the one E0785 report's edit applied.
+effect_cap_fixed: fn(source: String) -> String {
+    errors: effect_cap_errors(source)
+    assert_eq(errors.len(), 1)
+    assert_eq(errors[0].code, "E0785")
+    edit: errors[0].edit ?? panic("E0785 carries its edit")
+    bytes: source.bytes()
+    before: String.from_bytes(bytes.slice(0, edit.span.start)) !! ""
+    after: String.from_bytes(bytes.slice(edit.span.end, bytes.len())) !! ""
+    "{before}{edit.new_text}{after}"
+}
+
+#Test("the empty cap #FX() parses on a function, a type and a block") {
+    assert_eq(effect_cap_errors("#FX()\nrun: fn() {{}}\n").len(), 0)
+    assert_eq(effect_cap_errors("#FX()\nPoint: struct {{\n    x: Int,\n}}\n").len(), 0)
+    assert_eq(effect_cap_errors("run: fn() {{\n    #FX() {{\n        x: 1\n    }}\n}}\n").len(), 0)
+}
+
+#Test("a bare #FX is E0785 and its edit writes #FX()") {
+    fixed: effect_cap_fixed("#FX\nrun: fn() {{}}\n")
+    assert_eq(fixed, "#FX()\nrun: fn() {{}}\n")
+    assert_eq(effect_cap_errors(fixed).len(), 0)
+    block: effect_cap_fixed("run: fn() {{\n    #FX {{\n        x: 1\n    }}\n}}\n")
+    assert_eq(block, "run: fn() {{\n    #FX() {{\n        x: 1\n    }}\n}}\n")
+}
+
+#Test("an #FX: body line is E0785 and its edit writes the cap above") {
+    source: "Client: struct {{\n    #FX: (IO, !Net)\n    x: Int,\n}}\n"
+    fixed: effect_cap_fixed(source)
+    assert(fixed.starts_with("#FX(IO, !Net)\n"), "the cap moves above: {fixed}")
+    assert_eq(effect_cap_errors(fixed).len(), 0)
+}
+
+#Test("a bare #!FX opt-out is not an effect cap") {
+    loop diagnostic in effect_cap_errors("#!FX\nrun: fn() {{}}\n") {
+        assert(diagnostic.code != "E0785", "an opt-out is not a bare cap")
+    }
+}

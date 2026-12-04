@@ -202,7 +202,7 @@ task_wrote: fn(result: Task db.DBError!) -> String {
     }
 }
 
-member_deleted: fn(key: MemberKey) -[DB.Read, DB.Write]> String {
+member_deleted: fn(key: MemberKey) -[DB.Read, DB.Replace, State]> String {
     if tables().members.delete(key) == {
         .Ok(_) -> "ok"
         .Err(failure) -> failure.message()
@@ -213,7 +213,7 @@ member_deleted: fn(key: MemberKey) -[DB.Read, DB.Write]> String {
 // lets the caller insert a project that names it as created_by, and the
 // members policy lets it insert itself as that project's first owner. Either
 // refusal undoes both.
-create_project: fn(id: Int, name: String) -[DB]> String {
+create_project: fn(id: Int, name: String) -[DB, State]> String {
     me: app.maybe_caller() ?? return "no one is signed in"
     crew: tables()
     transaction: crew.store.begin() !! return "the transaction did not begin"
@@ -228,7 +228,7 @@ create_project: fn(id: Int, name: String) -[DB]> String {
 }
 
 // The caller's projects, each with its number of tasks.
-my_projects: fn() -[DB.Read]> String {
+my_projects: fn() -[DB.Read, State]> String {
     crew: tables()
     projects: (crew.projects.query() !! return "unreadable").collect() !! return "uncollected"
     tasks: (crew.tasks.query() !! return "unreadable").collect() !! return "uncollected"
@@ -244,7 +244,7 @@ my_projects: fn() -[DB.Read]> String {
 }
 
 // The caller's tasks whose title holds `words`.
-search: fn(words: String) -[DB.Read]> String {
+search: fn(words: String) -[DB.Read, State]> String {
     tasks: (tables().tasks.query() !! return "unreadable").collect() !! return "uncollected"
     ^found: [String]{}
     loop task in tasks {
@@ -253,7 +253,7 @@ search: fn(words: String) -[DB.Read]> String {
     "[{found.join(", ")}]"
 }
 
-members_read: fn(project: Int) -[DB.Read]> String {
+members_read: fn(project: Int) -[DB.Read, State]> String {
     rows: (tables().members.query() !! return "unreadable").collect() !! return "uncollected"
     ^names: [String]{}
     loop row in rows {
@@ -269,7 +269,7 @@ members_read: fn(project: Int) -[DB.Read]> String {
 // project. One read of the members table (`Table.get_many`) loads the member
 // rows of every assignee, so the board runs as many statements whatever the
 // number of members, the policies' included.
-board: fn(project: Int) -[DB.Read]> String {
+board: fn(project: Int) -[DB.Read, State]> String {
     crew: tables()
     query: crew.tasks.query() !! return "unreadable"
     tasks: query.filter(fn(row: Task) { row.project == project }).collect() !! return "uncollected"

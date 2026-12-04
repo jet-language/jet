@@ -95,7 +95,7 @@ priv __AppCall: struct {
         self.request.__route_input<Target>(name)
     }
 
-    __body: fn<Target: Decode>(self) -[Net]> Target? {
+    __body: fn<Target: Decode>(self) -[Net, State.Replace]> Target? {
         if self.request.json<Target>() == .Ok(value) { return Val(value) }
         None
     }
@@ -567,42 +567,42 @@ App: struct {
     // path, handler)` and each marked method of `app.mount(value)` land on
     // `__http_route*_checked` with the handler's checked contract computed by
     // its `#run` default; the unsuffixed methods stay for seed bootstrap.
-    __http_route: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -> App {
+    __http_route: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -> App {
         http_server.route_add(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
         self.copy()
     }
 
-    __http_route_dynamic: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -> App {
+    __http_route_dynamic: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -> App {
         http_server.route_add_dynamic(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
         self.copy()
     }
 
-    __http_route_custom: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -> App {
+    __http_route_custom: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -> App {
         http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
         self.copy()
     }
 
-    __http_route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
+    __http_route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
         http_server.route_add(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
         self.copy()
     }
 
     // A route whose pattern is a run-time value: it is checked, and listed,
     // when it registers.
-    __http_route_dynamic_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
+    __http_route_dynamic_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
         http_server.route_add_dynamic(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
         self.copy()
     }
 
     // `app.custom(method, path, handler)` whose method is a run-time value.
-    __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
+    __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
         http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
         self.copy()
     }
 
     // `app.middleware(layer)`: the first registered layer is the outermost,
     // and every row, pages included, answers through it.
-    __http_middleware: fn(self, middleware: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) -> App {
+    __http_middleware: fn(self, middleware: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) -> App {
         http_server.layer_add(app_table(self), middleware)
         self.copy()
     }
@@ -742,7 +742,7 @@ App: struct {
     // row's pending boundary shows until the navigation settles, and a row
     // whose loader preloads (`loader(handler, loader, true)`) loads its data
     // now. A navigation still in flight is dropped.
-    navigate: fn(self, path: String) -[Net, FS.Read]> {
+    navigate: fn(self, path: String) -[Net, FS.Read, State]> {
         app_screen_routes(self)
         pick: http_server.mux_pick(app_table(self), web_http.__request("GET", path))
         pattern: if pick.answer == None { pick.routes[pick.index].pattern.copy() } else { "" }
@@ -768,7 +768,7 @@ App: struct {
     // not-found boundary when nothing a client navigates to matches. Gives
     // the status of the page that shows now, or 0 when no navigation is in
     // flight.
-    settle: fn(self) -[Net, FS.Read]> Int {
+    settle: fn(self) -[Net, FS.Read, State]> Int {
         moving: app_navigation(self)
         request: moving.request ?? return 0
         answered: app_navigation_answer(self, moving, request)
@@ -802,11 +802,11 @@ App: struct {
     // chooses: `JET_APP_PORT`, else `port`, else 8080. One ready line names
     // the address once the socket listens. A port it can't listen on stops
     // the program at `at`, the call that served (app_stop).
-    serve: fn(self, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time]> {
+    serve: fn(self, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, State]> {
         app_serve(self, __app_port(port, at), at)
     }
 
-    serve_on: fn(self, port: Int, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time]> {
+    serve_on: fn(self, port: Int, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, State]> {
         app_serve(self, __app_port(Val(port), at), at)
     }
 
@@ -816,7 +816,7 @@ App: struct {
     // it adds the rows of the app's endpoints, webhooks and mounts and of the
     // app graph's screens, whose handlers may read files when they answer.
     // It sets up the push services the graph names (`app_push_route`).
-    bind: fn(self, address: String, *, tls: HTTPServerTLS?{None}, deadline: Duration?{None}) -[Net, FS.Read]> HTTPServer HTTPError! {
+    bind: fn(self, address: String, *, tls: HTTPServerTLS?{None}, deadline: Duration?{None}) -[Net, FS.Read, State]> HTTPServer HTTPError! {
         app_request_route(self)
         app_image_route(self)
         app_push_route(self)
@@ -830,7 +830,7 @@ App: struct {
 
     // Answer the one connection `listener` accepts next. The first call
     // sets up the push services the graph names, as `bind` does.
-    serve_once: fn(self, listener: TCPListener) -[Net, FS.Read, Time]> HTTPError! {
+    serve_once: fn(self, listener: TCPListener) -[Net, FS.Read, Time, State]> HTTPError! {
         app_request_route(self)
         app_image_route(self)
         app_push_route(self)
@@ -910,7 +910,7 @@ priv app_path_under: fn(path: String, root: String) -[]> Bool {
 // the app's table, before the app's own layers, unless the app did this
 // before. Serving the app does this, so an app that is only built runs no
 // layer and reaches no effect of one.
-priv app_request_route: fn(app: App) -[Net, FS.Read]> {
+priv app_request_route: fn(app: App) -[Net, FS.Read, State]> {
     if app_request_layer_claimed(app) {
         http_server.layer_add_outermost(app_table(app), fn(next: HTTPHandler) { app_request_layer(next) })
     }
@@ -927,11 +927,11 @@ priv app_request_layer_claimed: fn(app: App) -> Bool {
 // The layer that runs `web.requests` on each request, then answers it as the
 // handlers decided: the next layer or route gets the request they hand on, a
 // `.Cancel` is 403 and a `.Fail` is its own response.
-priv app_request_layer: fn(next: HTTPHandler) -[Net, FS.Read]> HTTPHandler {
+priv app_request_layer: fn(next: HTTPHandler) -[Net, FS.Read, State]> HTTPHandler {
     http_server.__handler(fn(asked: HTTPRequest) { app_request_answer(next, asked.copy())! })
 }
 
-priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
+priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
     if requests.run(asked) == {
         .Continue(kept) -> next.handle(kept)!
         .Cancel -> Ok(http_server.response(403, "Forbidden"))
@@ -945,7 +945,7 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
 // `build` makes from it as `App.serve(port)` does. Settings that do not decode,
 // or a `build` that fails, stop the program before any socket binds
 // (app_settings, app_build_failure); a stop names `at`, the serving call.
-serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time]> {
+serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, State]> {
     settings: app_settings<Settings>(prefix, at)
     app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_serve(app, __app_port(port, at), at)
@@ -954,7 +954,7 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, 
 // `web.bind<Settings>(address, prefix:, build:)`: `serve`'s settings step,
 // then `App.bind` of the app `build` makes on `address`, with the trace
 // export `serve` starts (`app_trace_start`).
-bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time]> HTTPServer HTTPError! {
+bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, State]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
     app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_request_route(app)
@@ -1126,7 +1126,7 @@ priv C_APP_DEFAULT_PORT: 8080
 // program's own answers it. Stderr names the port and what chose it
 // (__app_port) before the ready line. The spans still queued for export when
 // serving stops are sent before it returns.
-priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time]> {
+priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time, State]> {
     dev: __app_dev()
     if dev {
         ^guard: app.__state.guard_edit()
@@ -1227,7 +1227,7 @@ priv app_dev_layer: fn(next: HTTPHandler) -> HTTPHandler {
 }
 
 // An HTML page gets the live-reload script before its closing body tag.
-priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
+priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
     ^answered: next.handle(request) !! return Err(err)
     kind: answered.header("content-type") ?? return Ok(answered)
     if !kind.starts_with("text/html") { return Ok(answered) }
@@ -1251,7 +1251,7 @@ priv app_route: fn(app: App, path: String) -> AppRoute? {
 
 // A route request: run the route's loader, then its handler with the
 // loader's data; a failure renders the route's error boundary.
-priv app_page_response: fn(app: App, path: String, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_page_response: fn(app: App, path: String, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     route: app_route(app, path) ?? return app_html(500, WebPage{title: "Route error", body: "route `{path}` is not registered on the app graph"}, "")
     loaded: if route.loader == .Val(loader) { Val(loader.run(__AppCall{request: request.copy(), data: ""})) } else { __AppReply?{None} }
     app_page_answer(app, route, request, loaded)
@@ -1260,7 +1260,7 @@ priv app_page_response: fn(app: App, path: String, request: HTTPRequest) -[Net, 
 // A page row's answer once its loader replied `loaded` (None: the row has
 // no loader): its handler with the loader's data, or its error boundary
 // when either fails.
-priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded: __AppReply?) -[Net, FS.Read]> HTTPResponse {
+priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded: __AppReply?) -[Net, FS.Read, State]> HTTPResponse {
     path: route.path
     ^call: __AppCall{request: request, data: ""}
     table: app_table(app)
@@ -1322,7 +1322,7 @@ priv app_asset_links: fn(app: App, body: String) -[FS.Read]> String {
     out.join("\"/assets/")
 }
 
-priv app_not_found_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_not_found_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     state: app_state(app)
     app_boundary(app_table(app), 404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request, data: ""})
 }
@@ -1333,12 +1333,12 @@ priv app_navigation: fn(app: App) -> AppNavigation {
 }
 
 // The document a page answer holds.
-priv app_response_text: fn(answered: HTTPResponse) -[Net]> String {
+priv app_response_text: fn(answered: HTTPResponse) -[Net, State]> String {
     answered.body.text(1073741824) !! panic("core.web.app_response_text: a page answer's body is not readable text: {err:Debug}")
 }
 
 // The page answer a settling navigation gets (`App.settle`).
-priv app_navigation_answer: fn(app: App, moving: AppNavigation, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_navigation_answer: fn(app: App, moving: AppNavigation, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     if moving.screen == .Val(screen) { return app_screen_response(app, screen, request) }
     row: moving.route ?? return app_not_found_response(app, request)
     ^loaded: moving.loaded
@@ -1380,7 +1380,7 @@ priv C_APP_PUSH_DEVICES: "/__jet/push/devices"
 // app did this before. Push services that can't start stop the program
 // before it listens (E2416, exit 78), naming the variable and the `.push`
 // call.
-priv app_push_route: fn(app: App) -[Net]> {
+priv app_push_route: fn(app: App) -[Net, State]> {
     table: app_table(app)
     loop route in http_server.mux_routes(table) {
         if route.method == "POST" && route.pattern == C_APP_PUSH_DEVICES {
@@ -1429,7 +1429,7 @@ priv AppSessionRefresh: struct {
 // (`auth.tokens_login`): 200 with the tokens (`app_session_tokens`), 401
 // when core.auth refuses the account, its credential or the device's name,
 // 400 for a body that is no sign-in, and 404 without `.sessions`.
-priv app_session_sign_in: fn(request: HTTPRequest) -[Net]> HTTPResponse {
+priv app_session_sign_in: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     if calls.sessions.access_ms() == None {
         return app_json(404, app_error_json("this app signs no native app in"))
     }
@@ -1443,7 +1443,7 @@ priv app_session_sign_in: fn(request: HTTPRequest) -[Net]> HTTPResponse {
 // (`auth.tokens_refresh`): 200 with them, 401 when the token is unknown,
 // spent, expired or revoked, 400 for a body that is no refresh, and 404
 // without `.sessions`.
-priv app_session_refresh: fn(request: HTTPRequest) -[Net]> HTTPResponse {
+priv app_session_refresh: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     if calls.sessions.access_ms() == None {
         return app_json(404, app_error_json("this app signs no native app in"))
     }
@@ -1510,7 +1510,7 @@ priv app_screen_routes: fn(app: App) {
 // whose texts make no state of the screen is the app's not-found page. The
 // page's `<head>` holds the metadata the graph's head of the state gives
 // there (`app_screen_head`).
-priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     ^fields: [String:String]{}
     loop segment in screen.path.split("/") {
         if !segment.starts_with(":") { skip }
@@ -1542,7 +1542,7 @@ priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPReq
 // own fields, so unrelated query parameters drop) and its share image as
 // absolute URLs at the origin the request reached; noindex unless the
 // screen is public and its head lets search engines index it.
-priv app_screen_head: fn(app: App, screen: calls.AppScreen, fields: [String:String], request: HTTPRequest) -[FS.Read]> String {
+priv app_screen_head: fn(app: App, screen: calls.AppScreen, fields: [String:String], request: HTTPRequest) -[FS.Read, State.Read]> String {
     graph: calls.App.__graph()
     head: calls.heads.of(graph, screen.state, fields)
     origin: app_crawl_origin(request)
@@ -1560,7 +1560,7 @@ priv app_screen_head: fn(app: App, screen: calls.AppScreen, fields: [String:Stri
 
 // The page `screen` shows at the address whose field texts are `fields`,
 // with its resume state; None when the texts make no state of the screen.
-priv app_screen_page: fn(screen: calls.AppScreen, fields: [String:String]) -[Net, FS.Read]> String? {
+priv app_screen_page: fn(screen: calls.AppScreen, fields: [String:String]) -[Net, FS.Read, State]> String? {
     opened: Shared{false}
     marked: opened.copy()
     page: calls.resume.render(fn() {
@@ -1575,7 +1575,7 @@ priv app_screen_page: fn(screen: calls.AppScreen, fields: [String:String]) -[Net
 }
 
 // `app_screen_page`, acting for `account`.
-priv app_screen_page_as: fn(account: auth.AccountID, screen: calls.AppScreen, fields: [String:String]) -[Net, FS.Read]> String? {
+priv app_screen_page_as: fn(account: auth.AccountID, screen: calls.AppScreen, fields: [String:String]) -[Net, FS.Read, State]> String? {
     calls.callers.begin_account(account)
     #Defer { calls.callers.end() }
     app_screen_page(screen, fields)
@@ -1654,7 +1654,7 @@ priv InstallIcon: struct {
 // (app_worker_response) when the app graph is installable, each unless the
 // app routes that path itself or did this before. An icon file that can't
 // be read, or is no PNG or JPEG, stops the app before it serves.
-priv app_install_routes: fn(app: App) -[Net, FS.Read]> {
+priv app_install_routes: fn(app: App) -[Net, FS.Read, State]> {
     install: calls.App.__graph().__install() ?? return
     data: core.files.read_bytes(install.icon) !! panic("the app's icon `{install.icon}` can't be read: {err:Debug}")
     if codec.inspect(data, C_IMAGE_LIMITS) == .Err(problem) {
@@ -1766,7 +1766,7 @@ priv install_icon_side: fn(side: Int, box: Int, longest: Int) -> Int {
 // The web app manifest: the app's name, its color as theme and background,
 // standalone from the site's root, and its icons; the not-found page when
 // the icon file can't be read any more.
-priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read]> HTTPResponse {
+priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read, State.Read]> HTTPResponse {
     install: calls.App.__graph().__install() ?? return http_server.response_body(404, core.http.body_text(""), core.http.headers())
     data: core.files.read_bytes(install.icon) !! return http_server.response_body(404, core.http.body_text(""), core.http.headers())
     color: app_json_string(install_color(install.color).to_hex())
@@ -1782,7 +1782,7 @@ priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read]> HTTPResponse {
     http_server.response_body(200, core.http.body_text(document), fields)
 }
 
-priv app_worker_response: fn(app: App) -[FS.Read]> HTTPResponse {
+priv app_worker_response: fn(app: App) -[FS.Read, State.Read]> HTTPResponse {
     typed: core.http.headers_set(core.http.headers(), "content-type", "text/javascript; charset=utf-8")
     fields: core.http.headers_set(typed, "cache-control", "no-cache")
     http_server.response_body(200, core.http.body_text(app_worker_script(app)), fields)
@@ -1801,7 +1801,7 @@ priv app_worker_response: fn(app: App) -[FS.Read]> HTTPResponse {
 // writes again, oldest first and each under its `idempotency-key`, before
 // the next write, on each navigation, and on GET `/__jet/queue`, which
 // answers the number still waiting.
-priv app_worker_script: fn(app: App) -[FS.Read]> String {
+priv app_worker_script: fn(app: App) -[FS.Read, State.Read]> String {
     ^shell: [String]{"/", C_APP_MANIFEST}
     if calls.App.__graph().__install() == .Val(install) {
         if core.files.read_bytes(install.icon) == .Ok(data) {
@@ -1923,7 +1923,7 @@ self.addEventListener("fetch", (event) => {{
 
 // The icon at `request`'s address, made from the icon file as it is now
 // and kept once made; else the app's not-found page.
-priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     path: "{C_APP_ICONS}{request.param("icon") ?? ""}"
     if app_image_cached(app, path) == .Val(answer) { return answer }
     install: calls.App.__graph().__install() ?? return app_not_found_response(app, request)
@@ -2144,7 +2144,7 @@ priv C_APP_PUSH_TOKEN_MAX: 4096
 // account whose session the request carries (`app_session_account`), so
 // `app.notify` reaches it: 204 once a store keeps it, 401 with no caller,
 // 400 for a body that names no device and 503 when no store takes it.
-priv app_push_register: fn(request: HTTPRequest) -[Net]> HTTPResponse {
+priv app_push_register: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     account: app_session_account(request) ?? return app_json(401, app_error_json("`{C_APP_PUSH_DEVICES}` needs a signed-in caller"))
     body: request.json<AppPushDevice>() !! return app_json(400, app_error_json("the device's registration is no JSON object of service, token, key and auth"))
     if body.service != "apns" && body.service != "fcm" && body.service != "web" {
@@ -2174,7 +2174,7 @@ priv app_image_handler: fn(app: App) -> HTTPHandler {
 }
 
 // The image at `request`'s address, else the app's not-found page.
-priv app_image_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_image_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     if app_image_answer(app, request.path) == .Val(answer) { return answer }
     app_not_found_response(app, request)
 }
@@ -2385,7 +2385,7 @@ priv image_unescape: fn(value: String) -> String {
 }
 
 // `body` with each `web.image` placeholder replaced by its markup.
-priv app_images: fn(app: App, body: String) -[FS.Read]> ImagePage {
+priv app_images: fn(app: App, body: String) -[FS.Read, State.Replace]> ImagePage {
     pieces: body.split(C_IMAGE_MARK).to_list()
     ^out: [String]{}
     loop (index, piece) in pieces {
@@ -2414,7 +2414,7 @@ priv app_images: fn(app: App, body: String) -[FS.Read]> ImagePage {
 // The markup of the image at `source`. A served app plans each source once;
 // under `jet dev` it reads the source on every page, so an edited image gets
 // new URLs.
-priv app_image: fn(app: App, source: String, alt: String) -[FS.Read]> ImagePage {
+priv app_image: fn(app: App, source: String, alt: String) -[FS.Read, State.Replace]> ImagePage {
     if !app_served_dev(app) {
         guard: app.__state.guard_read()
         loop node in guard.value.images {
@@ -2448,7 +2448,7 @@ priv app_served_dev: fn(app: App) -> Bool {
 // variant of the source its name comes from, planned afresh so an address
 // is valid exactly while its source and settings still make it. None when
 // no source makes it.
-priv app_image_answer: fn(app: App, path: String) -[FS.Read]> HTTPResponse? {
+priv app_image_answer: fn(app: App, path: String) -[FS.Read, State.Replace]> HTTPResponse? {
     if app_image_cached(app, path) == .Val(answer) { return Val(answer) }
     name: path.slice(C_IMAGE_PREFIX.len(), path.len())
     if image_url_stem(name) == None { return None }
@@ -2470,7 +2470,7 @@ priv app_image_answer: fn(app: App, path: String) -[FS.Read]> HTTPResponse? {
 }
 
 // The answer to GET `path` when the source at `source` makes it.
-priv app_image_from: fn(app: App, source: String, path: String) -[FS.Read]> HTTPResponse? {
+priv app_image_from: fn(app: App, source: String, path: String) -[FS.Read, State.Replace]> HTTPResponse? {
     data: core.files.read_bytes(source) !! return None
     ^guard: app.__state.guard_edit()
     node: image_node(source, data, guard.value.image_settings) !! return None
@@ -2501,7 +2501,7 @@ priv image_response: fn(bytes: [U8], format: ImageFormat) -> HTTPResponse {
 
 // The boundary's page, or a page of `title` and `message` without one; a
 // boundary that fails itself shows both messages.
-priv app_boundary: fn(table: HTTPMux, status: Int, boundary: AppHandler?, title: String, message: String, call: __AppCall) -[Net, FS.Read]> HTTPResponse {
+priv app_boundary: fn(table: HTTPMux, status: Int, boundary: AppHandler?, title: String, message: String, call: __AppCall) -[Net, FS.Read, State]> HTTPResponse {
     handler: boundary ?? return app_html(status, WebPage{title: title, body: message}, "")
     if handler.run(call) == {
         .Page(rendered) -> app_html(status, rendered, "")
@@ -2598,7 +2598,7 @@ priv app_route_data: fn(route: String, url: String, data: String) -> String {
 
 // A server function call: same-origin POST only; the JSON result answers
 // with a content security policy.
-priv app_action_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_action_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRequest) -[Net, FS.Read, State.Replace]> HTTPResponse {
     if !app_same_origin(request) {
         return app_json(403, app_error_json("cross-origin server function call"))
     }
@@ -2614,7 +2614,7 @@ priv app_action_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPR
     }
 }
 
-priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     if handler.run(__AppCall{request: request.copy(), data: ""}) == {
         .JSON(text) -> app_json(200, text)
         .Page(rendered) -> app_html(200, rendered, "")
@@ -2795,7 +2795,7 @@ priv app_limited: fn(wait_ns: Int) -> HTTPResponse {
 // `Idempotency-Key` header carries it as its request key, with the account
 // it acts for: the call's reply is kept under the key for 24 hours, and the
 // call sent again under the key is answered with the kept reply.
-priv app_remote_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_remote_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     app_remote_call(endpoint, request, None)
 }
 
@@ -2805,7 +2805,7 @@ priv app_remote_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, F
 // cached `.Public` answers GET, as a read any cache may keep; any other is
 // refused 405 with `Allow: POST`, so a GET, which a link or an image sends
 // from any site, never runs a method that may write.
-priv app_remote_get_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_remote_get_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     if calls.reply_cache.policy(endpoint.reply) == .Val(.Public(_)) {
         at: web_http.index_byte(request.path.bytes(), 63)
         if at < 0 { return app_remote_call(endpoint, request, Val("[]")) }
@@ -2825,7 +2825,7 @@ priv app_remote_get_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Ne
 // that succeeds keeps its reply for `max_age` in that file, so a write any
 // server commits to it drops the reply for all; only when no file keeps it
 // does this server keep it, until a write this process commits.
-priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: String?) -[Net, FS.Read]> HTTPResponse {
+priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: String?) -[Net, FS.Read, State]> HTTPResponse {
     if app_remote_limited(endpoint.limit, app_remote_who(request)) == .Val(wait_ns) {
         return app_limited(wait_ns)
     }
@@ -2908,7 +2908,7 @@ priv app_remote_reply: fn(policy: calls.CachePolicy?, request: HTTPRequest, repl
 // A call of an `#App.SignedIn` endpoint method (`app_signed_in_call`). No
 // one keeps its answer, whatever its reply type's policy:
 // `Cache-Control: private, no-store`.
-priv app_signed_in_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_signed_in_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     answered: app_signed_in_call(endpoint, request)
     answered.__with_header("cache-control", "private, no-store")
 }
@@ -2919,7 +2919,7 @@ priv app_signed_in_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Net
 // session counts against its network address and is refused with 401,
 // which a Remote reads as `CallError.SignedOut`; the refusal is the same
 // whatever the session lacked.
-priv app_signed_in_call: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_signed_in_call: fn(endpoint: AppRemote, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     if app_session_account(request) == .Val(account) {
         calls.callers.begin_account(account)
         #Defer { calls.callers.end() }
@@ -2980,7 +2980,7 @@ priv app_upload_refused: fn(response: HTTPResponse) -> HTTPAdmit {
 // signed-in endpoint's caller needs a live session, or is refused 401, as
 // `app_signed_in_call` refuses it; then the checks of `app_upload_checked`
 // run, acting for the session's account.
-priv app_upload_admit: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read]> HTTPAdmit {
+priv app_upload_admit: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit {
     entry: held.guard_read()
     if !entry.value.upload.signed_in { return app_upload_checked(entry.value, request) }
     if app_session_account(request) == .Val(account) {
@@ -3000,7 +3000,7 @@ priv app_upload_admit: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest)
 // it, or the request is refused 403 with the check's error. The check runs
 // in a transaction that is rolled back whatever it does, so it can read but
 // never write. An admitted body may hold `app_upload_max` bytes.
-priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read]> HTTPAdmit {
+priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit {
     if app_remote_limited(endpoint.remote.limit, app_remote_who(request)) == .Val(wait_ns) {
         return app_upload_refused(app_limited(wait_ns))
     }
@@ -3033,7 +3033,7 @@ priv app_upload_query: fn(request: HTTPRequest, name: String, otherwise: String)
 // A call of an upload endpoint whose head it admitted (`app_upload_admit`),
 // acting for the session's account when the endpoint is signed-in. No one
 // keeps its answer: `Cache-Control: private, no-store`.
-priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     entry: held.guard_read()
     if !entry.value.upload.signed_in {
         return app_upload_call(table, entry.value, request).__with_header("cache-control", "private, no-store")
@@ -3056,7 +3056,7 @@ priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, re
 // ends (jet_builtins.FileStep.Finish), the staged file is removed, and so is
 // each blob that a run kept and then rolled back. A call that failed once
 // `keep` refused the file's media is answered 415 with its error.
-priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     staged: request.__spooled ?? {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload was not staged"})
         return app_json(500, app_error_json("An internal error occurred."))
@@ -3080,7 +3080,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
 // Runs the method of an upload endpoint on the query's `args` and the
 // claimed upload of `bytes` bytes, in a transaction; `last` keeps the reply
 // of its last run.
-priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest, bytes: Int, last: Shared<String>) -[Net, FS.Read]> HTTPResponse {
+priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest, bytes: Int, last: Shared<String>) -[Net, FS.Read, State]> HTTPResponse {
     args: app_upload_query(request, "args", "[]") !! return app_json(422, app_invalid_json(err))
     name: app_upload_query(request, "name", "upload") !! return app_json(422, app_invalid_json(err))
     given: live_json.parse(args) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
@@ -3146,7 +3146,7 @@ priv app_upload_step: fn(held: Shared<AppUploadEndpoint>, job: calls.FileJob) -[
 // has, get the same 404. The caller is the account of a bearer session, or
 // of the session cookie on a request whose `Origin`, if it has one, is this
 // server's: a link the browser follows sends none.
-priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     id: request.param("id") ?? ""
     entry: held.guard_read()
     cookie: if app_same_origin(request) { app_cookie_session(request) } else { "" }
@@ -3187,7 +3187,7 @@ priv app_reply_failed: fn(reply: String) -> Bool { reply.starts_with("{{\"err\":
 // call carries `request` (None for a call that carries no request key): a
 // store that keeps a reply under its key makes the call roll back, and the
 // call is answered 200 with that reply, marked `Idempotent-Replayed: true`.
-priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallRequest?, run: fn() -[Net, FS.Read]> {response: HTTPResponse, commit: Bool}) -[Net, FS.Read]> HTTPResponse {
+priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallRequest?, run: fn() -[Net, FS.Read, State]> {response: HTTPResponse, commit: Bool}) -[Net, FS.Read, State]> HTTPResponse {
     loop _ in 0..<calls.transactions.attempts() {
         call: calls.transactions.begin() ?? return run().response
         if delivery == .Val(given) { calls.transactions.deliver(call, given) }
@@ -3299,7 +3299,7 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
 // second `at`, on the server `app.example` that carries the `Origin`
 // `origin`, the `Authorization` `authorization` and the `Cookie` `cookie`
 // ("" sends none of each).
-priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorization: String, cookie: String) -[Net, FS.Read]> String {
+priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorization: String, cookie: String) -[Net, FS.Read, State]> String {
     ^fields: web_http.headers_set(web_http.headers(), "host", "app.example")
     if origin != "" { fields = web_http.headers_set(fields, "origin", origin) }
     if authorization != "" { fields = web_http.headers_set(fields, "authorization", authorization) }
@@ -3410,7 +3410,7 @@ priv AppWebhook: struct {
 // rolls it back, 422 with the field errors when the body is no JSON the
 // method takes, or 200 `{"repeated":<ID>}` when it has run already. Both
 // methods run as the system (`calls.callers`), as no account calls them.
-priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     calls.callers.begin_system()
     #Defer { calls.callers.end() }
     unsigned: app_json(401, app_error_json("`{request.path}` takes only deliveries signed with its key"))
@@ -3642,7 +3642,7 @@ priv AppTraceQueue: struct {
 
 // Reads the export variables and, when they name a collector, puts the
 // tracing layer on the app's table and starts the export task.
-priv app_trace_start: fn(app: App) -[Env, Net, FS.Read, Time]> AppTraceExport? {
+priv app_trace_start: fn(app: App) -[Env, Net, FS.Read, Time, State]> AppTraceExport? {
     settings: app_trace_settings(__app_trace_env()) ?? return None
     export: app_trace_install(app, settings, core.time.unix_ns() - rt.clock_mono_ns())
     held: export.copy()
@@ -3677,7 +3677,7 @@ priv app_trace_handler: fn(export: AppTraceExport, next: HTTPHandler) -> HTTPHan
 
 // One request through the layer: a traced row's answer is timed and queued
 // as a server span; any other request passes straight through.
-priv app_trace_apply: fn(export: AppTraceExport, next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
+priv app_trace_apply: fn(export: AppTraceExport, next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
     row: app_trace_row(export.rows, request) ?? return next.handle(request)!
     start: rt.clock_mono_ns()
     answered: next.handle(request) !! return app_trace_failed(export, export.rows[row], request, start, err)!
@@ -3804,7 +3804,7 @@ priv app_trace_take: fn(export: AppTraceExport) -> [TraceSpan] {
 }
 
 // The export task: every schedule delay, the queue goes out.
-priv app_trace_export_loop: fn(export: AppTraceExport) -[Net, Time.Wait]> {
+priv app_trace_export_loop: fn(export: AppTraceExport) -[Net, Time.Wait, State]> {
     loop {
         core.time.sleep(core.time.duration_ms(export.settings.delay_ms))
         app_trace_flush(export)
@@ -3814,7 +3814,7 @@ priv app_trace_export_loop: fn(export: AppTraceExport) -[Net, Time.Wait]> {
 // Sends the queued spans, one batch a request. A batch the collector does
 // not take with a 2xx is dropped and counted, so a collector that is down
 // never holds more than the queue's bound.
-priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time.Wait]> {
+priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time.Wait, State]> {
     loop {
         batch: app_trace_take(export)
         size: batch.len()
@@ -3832,7 +3832,7 @@ priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time.Wait]> {
     }
 }
 
-priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time.Wait]> Bool {
+priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time.Wait, State]> Bool {
     body: log.otlp_traces_json(settings.service, batch)
     sent: web_http.__request("POST", settings.url).__with_header("content-type", "application/json").__with_body(body)
     answer: sent.send() !! return false
@@ -4730,7 +4730,7 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
 
 // The status `hook` answers a delivery of `body` to `/hooks/{project}`
 // signed `sent` ("" sends no signature).
-priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String, body: String) -[Net, FS.Read]> Int {
+priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String, body: String) -[Net, FS.Read, State]> Int {
     ^fields: web_http.headers()
     if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", sent) }
     ^request: web_http.server_request("POST", "/hooks/{project}", web_http.body_text(body), fields)
@@ -4864,7 +4864,7 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
 
 // One run of a job whose delivery is `key`: a push of each task of `order`
 // to its assignee, opening the task. The run rolls back, as one that failed.
-priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net]> {
+priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net, State]> {
     call: calls.transactions.begin() ?? panic("the test runs in no call")
     calls.transactions.deliver(call, calls.CallDelivery{id: key, at: 0})
     loop id in order {
@@ -4884,7 +4884,7 @@ priv app_push_test_between: fn(seen: String, start: String, end: String) -> Stri
 // The status a registration of `body` at `/__jet/push/devices` answers,
 // read at the second `at`, with the `Authorization` `authorization` ("" for
 // none).
-priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Net]> Int {
+priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Net, State]> Int {
     ^fields: web_http.headers()
     if authorization != "" { fields = web_http.headers_set(fields, "authorization", authorization) }
     ^request: web_http.server_request("POST", C_APP_PUSH_DEVICES, web_http.body_text(body), fields)
@@ -4927,7 +4927,7 @@ priv AppSessionTokens: struct {
 
 // What `table` answers a POST of `body` to the session route `step`,
 // received at the Unix second `at`.
-priv app_session_test: fn(table: HTTPMux, step: String, at: Int, body: String) -[Net, FS.Read]> HTTPResponse {
+priv app_session_test: fn(table: HTTPMux, step: String, at: Int, body: String) -[Net, FS.Read, State]> HTTPResponse {
     ^request: web_http.server_request("POST", "/__jet/session/{step}", web_http.body_text(body), web_http.headers())
     request.__received = at
     http_server.__dispatch(table, request)

@@ -82,12 +82,12 @@ TransitionPlan: struct {
     }
 
     // The summary for a `--check` preview, or the applied result.
-    finish: fn(self, check_only: Bool) -[FS, Env, Time]> TransitionResult EnvironmentError! {
+    finish: fn(self, check_only: Bool) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
         if check_only { return Ok(TransitionResult{summary: self.summary()}) }
         self.apply()!
     }
 
-    apply: fn(self) -[FS, Env, Time]> TransitionResult EnvironmentError! {
+    apply: fn(self) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
         _held: env_runtime_lock(self.root, "package-transition") !! return Err(env_transition_error("couldn't lock package transition: {err:Debug}"))
         if self.apply_locked() == {
             .Ok(result) -> Ok(result)
@@ -95,7 +95,7 @@ TransitionPlan: struct {
         }
     }
 
-    apply_locked: fn(self) -[FS, Env]> TransitionResult EnvironmentError! {
+    apply_locked: fn(self) -[FS, Env, State]> TransitionResult EnvironmentError! {
         forward: !self.reverse
         loop change in self.changes {
             path: env_transition_safe_path(self.root, change.relative)!
@@ -132,7 +132,7 @@ TransitionPlan: struct {
         Ok(TransitionResult{summary: self.summary()})
     }
 
-    apply_changes: fn(self) -[FS, Env]> EnvironmentError! {
+    apply_changes: fn(self) -[FS, Env, State]> EnvironmentError! {
         loop change in self.changes {
             path: env_transition_safe_path(self.root, change.relative)!
             desired: if self.reverse { change.before } else { change.after }
@@ -145,7 +145,7 @@ TransitionPlan: struct {
 
     // Restore each path this attempt wrote, newest first. A path that holds
     // bytes neither recorded nor written is preserved and reported.
-    rollback: fn(self, snapshots: [TransitionSnapshot], error: EnvironmentError) -[FS, Env]> EnvironmentError {
+    rollback: fn(self, snapshots: [TransitionSnapshot], error: EnvironmentError) -[FS, Env, State]> EnvironmentError {
         ^failures: [String]{}
         count: self.changes.len()
         loop offset in 0..<count {
@@ -184,7 +184,7 @@ TransitionSnapshot: struct {
 }
 
 // Plan and apply one of the ratified `jet split` transitions.
-env_transition_split: fn(root: String, target: SplitTarget, check_only: Bool) -[FS, Env, Time]> TransitionResult EnvironmentError! {
+env_transition_split: fn(root: String, target: SplitTarget, check_only: Bool) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
     plan: env_transition_split_plan(root, target)!
     plan.finish(check_only)!
 }
@@ -192,7 +192,7 @@ env_transition_split: fn(root: String, target: SplitTarget, check_only: Bool) -[
 // Plan and apply the reverse of a recorded transition. `path` is the
 // generated file named by `jet fold`, relative to the Package root or an
 // absolute path inside it.
-env_transition_fold: fn(root: String, path: String, check_only: Bool) -[FS, Env, Time]> TransitionResult EnvironmentError! {
+env_transition_fold: fn(root: String, path: String, check_only: Bool) -[FS, Env, Time, State]> TransitionResult EnvironmentError! {
     plan: env_transition_fold_plan(root, path)!
     plan.finish(check_only)!
 }

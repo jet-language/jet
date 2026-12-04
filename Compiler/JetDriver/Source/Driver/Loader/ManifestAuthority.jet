@@ -3,6 +3,7 @@
 use {
     textparse: core.text.parse
     jet_foundation.[
+        authority_is_deny_only,
         authority_package_effect,
         core_module_enum_cases,
         Diagnostic,
@@ -11,10 +12,6 @@ use {
         effect_scope_is_scoped,
         effect_scope_name,
         effect_scope_split,
-        TextEdit,
-        diagnostic_with_migration_edit,
-        effect_list_entry_removal,
-        effect_root_removed,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -79,7 +76,7 @@ jet_driver_authority_diagnostic: fn(span: Span, detail: String) -> Diagnostic {
 }
 
 // E1221's reason for a right written with an argument in `authority.needs`:
-// needs name a right alone (#6281 c144). `FFI.C("c")` is the foreign-call
+// needs name a right alone (#6281 c144). `FFI("c")` is the foreign-call
 // effect naming a library, `FS.Read("data/")` a right with a scope, and only
 // a `Mem` argument is a memory denial.
 jet_driver_authority_needs_argument: fn(name: String) -> String {
@@ -96,18 +93,17 @@ jet_driver_authority_needs_argument: fn(name: String) -> String {
 
 // E1221's reason for an `FFI` right written with an argument that is no
 // library grant (#6281 c181); None for every other right and for a grant
-// like `FFI.C("c")`, the calls into the one C library the package's key `c`
-// names. The bare root names no language, so it can't name a library of
-// one, and the library is one quoted name.
+// like `FFI("c")`, the calls into the one C library the package's key `c`
+// names. The library is one quoted name on the `FFI` root itself.
 jet_driver_authority_ffi_library: fn(name: String) -> String? {
     if sema_effect_root(name) != "FFI" || !name.contains("(") { return None }
     split: effect_scope_split(name)
-    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI.C(\"c\")`")
-    if split.base == "FFI" {
-        return Val("`{name}` names the library `{library}` without its language; a library belongs to one language, so write `FFI.C(\"{library}\")` for a C library")
+    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI(\"c\")`")
+    if split.base != "FFI" {
+        return Val("`{name}` names the library `{library}` under `{split.base}`; a library grant sits on the `FFI` root, so write `FFI(\"{library}\")`")
     }
     if !effect_scope_argument_valid(library) {
-        return Val("`{name}` has an invalid library argument; name one library key, like `FFI.C(\"c\")`")
+        return Val("`{name}` has an invalid library argument; name one library key, like `FFI(\"c\")`")
     }
     None
 }
@@ -237,13 +233,20 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
                 diagnostics.push(jet_driver_authority_diagnostic(span, "`{field}:` must be a list like `[DB, Net]`"))
             }
             sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) -> {
-                diagnostics.push(jet_driver_authority_unknown_effect(name, span, ([loop entry in items { jet_driver_manifest_item_span(tokens, entry, jet_driver_manifest_field_value(source, tokens, entry).next_index) }]), position))
+                diagnostics.push(jet_driver_authority_unknown_effect(name, span))
             }
             sema_effect_builtin_leaf_diagnostic(name, jet_driver_manifest_item_span(tokens, item_index, item.next_index)) == .Val(leaf_diagnostic) -> {
                 diagnostics.push(leaf_diagnostic)
             }
             !field.ends_with("deny") && sema_effect_root(name) == "Panic" -> {
                 diagnostics.push(jet_driver_manifest_panic_grant(field, jet_driver_manifest_item_span(tokens, item_index, item.next_index)))
+            }
+            // A deny-only right (`Mem.Alloc`, `Time.Wait`, `Unsafe`) holds
+            // already and can only be refused: listed as a grant it is
+            // refused with its deletion, never turned into a denial or
+            // dropped.
+            !field.ends_with("deny") && !name.contains("(") && authority_is_deny_only(name) -> {
+                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
             }
             jet_driver_authority_ffi_library(name) == .Val(ffi_library) -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, ffi_library))
@@ -289,14 +292,9 @@ jet_driver_manifest_list_items: fn(source: String, tokens: [Token], first_index:
     items
 }
 
-// E1221 for an authority list entry that names no effect, the entry at
-// `position` of a list whose entries were written at `sources`. An entry
-// naming a root a language change removed carries the edit that drops it
-// from the list, which `jet fix` applies.
-jet_driver_authority_unknown_effect: fn(name: String, span: Span, sources: [Span], position: Int) -> Diagnostic {
-    diagnostic: jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect (see the closed vocabulary in Prelude/Effects.jet)")
-    if !effect_root_removed(name) { return diagnostic }
-    diagnostic_with_migration_edit(diagnostic, TextEdit{span: effect_list_entry_removal(sources, position), new_text: ""})
+// E1221 for an authority list entry that names no effect.
+jet_driver_authority_unknown_effect: fn(name: String, span: Span) -> Diagnostic {
+    jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect (see the closed vocabulary in Prelude/Effects.jet)")
 }
 
 // `allow:`, `deny:` and `grants:` sit directly in the `authority:` record.

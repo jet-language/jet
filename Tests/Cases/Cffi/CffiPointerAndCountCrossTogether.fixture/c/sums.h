@@ -2,7 +2,7 @@
 // jet-ffi-count-meaning: full-extent
 // jet-ffi-count-width: 64
 // jet-ffi-retention: borrowed-for-call
-// jet-ffi-effects: FFI.C
+// jet-ffi-effects: FFI
 // jet-ffi-ownership: borrowed-for-call
 // jet-ffi-failure: preserve
 // jet-ffi-copies: none

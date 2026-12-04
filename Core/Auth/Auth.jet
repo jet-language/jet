@@ -483,12 +483,12 @@ priv AuthStoreCell: struct {
 
 priv AUTH_STORE: Shared{AuthStoreCell{bytes: [U8]{}}}
 
-priv store_load: fn() -[DB]> [U8] {
+priv store_load: fn() -[DB, State.Read]> [U8] {
     if rt.world_store_load("core.auth") == .Val(bytes) { return bytes }
     AUTH_STORE.bytes
 }
 
-priv store_replace: fn(expected: [U8], replacement: ^^[U8]) -[DB]> Bool {
+priv store_replace: fn(expected: [U8], replacement: ^^[U8]) -[DB, State]> Bool {
     if rt.world_store_replace("core.auth", expected, replacement) == .Val(replaced) {
         return replaced
     }
@@ -499,7 +499,7 @@ priv store_replace: fn(expected: [U8], replacement: ^^[U8]) -[DB]> Bool {
 }
 
 /// Register an identity with an already-computed password hash.
-register_user: fn(user_id: String, password_hash: String) -[DB]> Err! {
+register_user: fn(user_id: String, password_hash: String) -[DB, State]> Err! {
     if !valid_identifier(user_id, 512) { return Err("user id is invalid") }
     if password_hash.trim().len() == 0 || password_hash.len() > 4096 {
         return Err("password hash is invalid")
@@ -519,7 +519,7 @@ register_user: fn(user_id: String, password_hash: String) -[DB]> Err! {
 }
 
 /// Check the credentials and issue a session valid until `now_ms + ttl_ms`.
-password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Session Err! {
+password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> Session Err! {
     session: new_session(user_id, now_ms, ttl_ms)!
     loop {
         seen: store_load()
@@ -540,7 +540,7 @@ password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: 
 /// its shape, is compared with every session the store keeps, so how long
 /// the check takes doesn't tell a malformed or forged id from an unknown or
 /// expired one.
-session_validate: fn(session_id: String, now_ms: Int) -[DB]> Session Err! {
+session_validate: fn(session_id: String, now_ms: Int) -[DB, State.Read]> Session Err! {
     shaped: valid_session_id(session_id)
     records: decode_store(store_load()) ?? return Err("auth store is unavailable")
     ^found: -1
@@ -556,7 +556,7 @@ session_validate: fn(session_id: String, now_ms: Int) -[DB]> Session Err! {
 }
 
 /// Issue a single-use magic-link token for a registered delivery identity.
-magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Err! {
+magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> String Err! {
     expires_at: expiry(now_ms, ttl_ms)!
     if !valid_identifier(user_id, 512) { return Err("user id is invalid") }
     delivery: delivery_capability(user_id) ?? return Err("magic link requires a delivery-capable identity")
@@ -577,7 +577,7 @@ magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Str
 }
 
 /// Consume a live magic-link token once and issue its session.
-magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Session Err! {
+magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> Session Err! {
     _: expiry(now_ms, ttl_ms)!
     if !valid_identifier(token, 256) { return Err("token expired") }
     loop {
@@ -604,7 +604,7 @@ magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Ses
 
 /// Start a provider-backed OAuth flow. The returned opaque state is also the
 /// OIDC nonce the provider assertion must carry.
-oauth_begin: fn(provider: String) -[DB, Env, Time, Rand]> String Err! {
+oauth_begin: fn(provider: String) -[DB, Env, Time, Rand, State]> String Err! {
     _: oauth_config(provider)!
     now_ms: time.unix_ns() /% 1000000
     expires_at: checked_i64(now_ms + 600000) ?? return Err("OAuth state lifetime is out of range")
@@ -630,7 +630,7 @@ oauth_begin: fn(provider: String) -[DB, Env, Time, Rand]> String Err! {
 }
 
 /// Finish an OAuth flow with the provider's HS256 assertion.
-oauth_finish: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[DB, Env, Rand]> Session Err! {
+oauth_finish: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[DB, Env, Rand, State]> Session Err! {
     if !valid_identifier(state, 256) || assertion.len() == 0 {
         return Err("OAuth completion is invalid")
     }
@@ -691,7 +691,7 @@ Tokens: struct {
 /// valid until `now_ms + access_ms` and a refresh token valid until
 /// `now_ms + refresh_ms`. The new refresh token replaces any the device
 /// held.
-tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand]> Tokens Err! {
+tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand, State]> Tokens Err! {
     if !valid_identifier(device, 256) { return Err("device name is invalid") }
     session: new_session(user_id, now_ms, access_ms)!
     refresh: opaque_token("refresh")!
@@ -718,7 +718,7 @@ tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms:
 /// Spend the live refresh token `refresh` for its device's next pair of
 /// tokens, as `tokens_login` makes them. A refresh token works once; an
 /// unknown, spent, expired or revoked one fails.
-tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand]> Tokens Err! {
+tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand, State]> Tokens Err! {
     refresh_until: expiry(now_ms, refresh_ms)!
     if !valid_identifier(refresh, 256) { return Err("refresh token expired or revoked") }
     next_refresh: opaque_token("refresh")!
@@ -740,7 +740,7 @@ tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int
 
 /// The devices `user_id` signed in with a refresh token live at `now_ms`,
 /// in the order of their latest sign-in or refresh.
-devices: fn(user_id: String, now_ms: Int) -[DB]> [String] Err! {
+devices: fn(user_id: String, now_ms: Int) -[DB, State.Read]> [String] Err! {
     records: decode_store(store_load()) ?? return Err("auth store is unavailable")
     ^out: [String]{}
     loop record in records {
@@ -752,7 +752,7 @@ devices: fn(user_id: String, now_ms: Int) -[DB]> [String] Err! {
 /// Revoke `user_id`'s device `device`: its refresh token is dropped, so its
 /// next refresh fails and the device is signed out once its access token
 /// ends. Whether the device was signed in.
-revoke_device: fn(user_id: String, device: String) -[DB]> Bool Err! {
+revoke_device: fn(user_id: String, device: String) -[DB, State]> Bool Err! {
     loop {
         seen: store_load()
         records: decode_store(seen) ?? return Err("auth store is unavailable")
@@ -1445,49 +1445,49 @@ priv oauth_verify_outcome: fn(nonce: String, assertion: String, now_ms: Int, con
     }
 }
 
-priv register_outcome: fn(user_id: String, password_hash: String) -[DB]> String {
+priv register_outcome: fn(user_id: String, password_hash: String) -[DB, State]> String {
     if register_user(user_id, password_hash) == {
         .Ok(_) -> "ok"
         .Err(error) -> "{error:Debug}"
     }
 }
 
-priv login_outcome: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String {
+priv login_outcome: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> String {
     if password_login(user_id, password_hash, now_ms, ttl_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error:Debug}"
     }
 }
 
-priv validate_outcome: fn(session_id: String, now_ms: Int) -[DB]> String {
+priv validate_outcome: fn(session_id: String, now_ms: Int) -[DB, State.Read]> String {
     if session_validate(session_id, now_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error:Debug}"
     }
 }
 
-priv issue_outcome: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String {
+priv issue_outcome: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> String {
     if magic_link_issue(user_id, now_ms, ttl_ms) == {
         .Ok(_) -> "ok"
         .Err(error) -> "{error:Debug}"
     }
 }
 
-priv consume_outcome: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String {
+priv consume_outcome: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> String {
     if magic_link_consume(token, now_ms, ttl_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error:Debug}"
     }
 }
 
-priv oauth_begin_outcome: fn(provider: String) -[DB, Env, Time, Rand]> String {
+priv oauth_begin_outcome: fn(provider: String) -[DB, Env, Time, Rand, State]> String {
     if oauth_begin(provider) == {
         .Ok(_) -> "ok"
         .Err(error) -> "{error:Debug}"
     }
 }
 
-priv oauth_finish_outcome: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[DB, Env, Rand]> String {
+priv oauth_finish_outcome: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[DB, Env, Rand, State]> String {
     if oauth_finish(state, assertion, now_ms, ttl_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error:Debug}"

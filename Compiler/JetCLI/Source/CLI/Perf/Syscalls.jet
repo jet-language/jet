@@ -124,7 +124,7 @@ JetCLIPerfSyscallShape: struct {
 // Trace `command` (its program's name or path, then its arguments), and
 // count it too when `counts`, and write the trace to `out`, or where any
 // attach writes it.
-jet_cli_perf_attach_syscalls: fn(command: ^^[String], counts: Bool, out: String?, allowlist: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, Time, FFI.Asm]> JetDriverVerbOutput {
+jet_cli_perf_attach_syscalls: fn(command: ^^[String], counts: Bool, out: String?, allowlist: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, Time, FFI]> JetDriverVerbOutput {
     name: command[0]
     path: perf_process.which(name) ?? return jet_cli_perf_failed("Jet can't run `{name}`: no such program file{if name.contains("/") { "" } else { " on PATH" }}", color)
     started: perf_time.instant()
@@ -191,7 +191,7 @@ jet_cli_perf_attach_syscalls: fn(command: ^^[String], counts: Bool, out: String?
 // starts is traced from its first stop, a SIGSTOP the trace swallows. A
 // signal for the command is delivered as it comes. Once the command ends,
 // each process it left running is stopped and let go, untraced.
-jet_cli_perf_syscalls_follow: fn(trace: X64Trace, run: ^JetCLIPerfTracedRun) -[FS.Read, FFI.Asm]> {
+jet_cli_perf_syscalls_follow: fn(trace: X64Trace, run: ^JetCLIPerfTracedRun) -[FS.Read, FFI]> {
     ^tracees: [JetCLIPerfTracee]{jet_cli_perf_tracee(trace.pid, trace.pid, true, false)}
     // Each thread's latest place in `tracees`.
     ^places: [Int:Int]{}
@@ -319,7 +319,7 @@ jet_cli_perf_ptrace_scope: fn() -[FS]> Int? {
 // at its entry the call's number and arguments open it in `open_calls`,
 // those read before the kernel runs it decoded; at its exit the call, its
 // result and the arguments the kernel filled join `calls`.
-jet_cli_perf_syscall_stop: fn(trace: X64Trace, tracees: [JetCLIPerfTracee], at: Int, registers: [Int], open_calls: ^[Int:JetCLIPerfCallEntry], calls: ^[JetCLIPerfTracedCall]) -[FFI.Asm]> {
+jet_cli_perf_syscall_stop: fn(trace: X64Trace, tracees: [JetCLIPerfTracee], at: Int, registers: [Int], open_calls: ^[Int:JetCLIPerfCallEntry], calls: ^[JetCLIPerfTracedCall]) -[FFI]> {
     if registers.len() != X64_TRACE_REGISTERS {
         return
     }
@@ -335,7 +335,7 @@ jet_cli_perf_syscall_stop: fn(trace: X64Trace, tracees: [JetCLIPerfTracee], at: 
 
 // The arguments of call `number` that read at its entry, decoded; "" for
 // each the kernel fills (jet_cli_perf_call_exit_kind).
-jet_cli_perf_call_entry: fn(view: X64Trace, number: Int, args: [Int]) -[FFI.Asm]> [String] {
+jet_cli_perf_call_entry: fn(view: X64Trace, number: Int, args: [Int]) -[FFI]> [String] {
     kinds: jet_cli_perf_call_kinds(jet_cli_perf_syscall_shape(number).args)
     ^shown: [String]{}
     loop (index, kind) in kinds {
@@ -365,7 +365,7 @@ jet_cli_perf_call_exit_kind: fn(kind: String) -> Bool {
 // returned with `result` (None for one that never returned): the arguments
 // decoded at its entry move into it, those the kernel filled are decoded
 // now, when it succeeded. Its entry decoded one text per argument kind.
-jet_cli_perf_call_finish: fn(trace: X64Trace, tracee: JetCLIPerfTracee, entry: ^^JetCLIPerfCallEntry, result: Int?) -[FFI.Asm]> JetCLIPerfTracedCall {
+jet_cli_perf_call_finish: fn(trace: X64Trace, tracee: JetCLIPerfTracee, entry: ^^JetCLIPerfCallEntry, result: Int?) -[FFI]> JetCLIPerfTracedCall {
     number: entry.number
     args: entry.args
     shape: jet_cli_perf_syscall_shape(number)
@@ -410,7 +410,7 @@ jet_cli_perf_call_result: fn(number: Int, value: Int) -> String {
 // Argument `value` of kind `kind`, read from the stopped thread `view`
 // where it points into it; `next` is the argument after it, or the call's
 // result for the kinds the kernel fills: a buffer's length.
-jet_cli_perf_call_arg: fn(view: X64Trace, kind: String, value: Int, next: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_arg: fn(view: X64Trace, kind: String, value: Int, next: Int) -[FFI]> String {
     if kind == {
         "int" -> "{value}"
         "uint" -> if value < 0 { jet_cli_perf_call_hex(value) } else { "{value}" }
@@ -547,7 +547,7 @@ jet_cli_perf_clone_flags: fn(value: Int) -> String {
 
 // clone3's argument block (struct clone_args): its flags, exit signal,
 // stack and stack size.
-jet_cli_perf_clone_args: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
+jet_cli_perf_clone_args: fn(view: X64Trace, address: Int) -[FFI]> String {
     if address == 0 { return "NULL" }
     bytes: x64_trace_read(view, address, 56) ?? return jet_cli_perf_call_hex(address)
     if bytes.len() < 56 { return jet_cli_perf_call_hex(address) }
@@ -568,21 +568,21 @@ jet_cli_perf_word: fn(bytes: [U8], at: Int, width: Int{8}) -> Int {
 }
 
 // The struct stat a call filled: its mode and size.
-jet_cli_perf_call_stat: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_stat: fn(view: X64Trace, address: Int) -[FFI]> String {
     bytes: x64_trace_read(view, address, 56) ?? return jet_cli_perf_call_hex(address)
     if bytes.len() < 56 { return jet_cli_perf_call_hex(address) }
     "{{st_mode={jet_cli_perf_file_mode(jet_cli_perf_word(bytes, 24, width: 4))}, st_size={jet_cli_perf_word(bytes, 48)}, ...}}"
 }
 
 // The struct statx a call filled: its mode and size.
-jet_cli_perf_call_statx: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_statx: fn(view: X64Trace, address: Int) -[FFI]> String {
     bytes: x64_trace_read(view, address, 48) ?? return jet_cli_perf_call_hex(address)
     if bytes.len() < 48 { return jet_cli_perf_call_hex(address) }
     "{{stx_mode={jet_cli_perf_file_mode(jet_cli_perf_word(bytes, 28, width: 2))}, stx_size={jet_cli_perf_word(bytes, 40)}, ...}}"
 }
 
 // The two descriptors a pipe or socketpair filled: `[3, 4]`.
-jet_cli_perf_call_pair: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_pair: fn(view: X64Trace, address: Int) -[FFI]> String {
     bytes: x64_trace_read(view, address, 8) ?? return jet_cli_perf_call_hex(address)
     if bytes.len() < 8 { return jet_cli_perf_call_hex(address) }
     "[{jet_cli_perf_int32(jet_cli_perf_word(bytes, 0, width: 4))}, {jet_cli_perf_int32(jet_cli_perf_word(bytes, 4, width: 4))}]"
@@ -591,7 +591,7 @@ jet_cli_perf_call_pair: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
 // The NUL-ended string at `address`, quoted, up to
 // JET_CLI_PERF_PATH_MAX bytes; NULL for none, its address where none of
 // it can be read.
-jet_cli_perf_call_string: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_string: fn(view: X64Trace, address: Int) -[FFI]> String {
     if address == 0 { return "NULL" }
     ^held: [U8]{}
     loop held.len() < JET_CLI_PERF_PATH_MAX {
@@ -608,7 +608,7 @@ jet_cli_perf_call_string: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
 
 // The `length` bytes of a buffer at `address`, quoted, at most
 // JET_CLI_PERF_BYTES_SHOWN of them.
-jet_cli_perf_call_bytes: fn(view: X64Trace, address: Int, length: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_bytes: fn(view: X64Trace, address: Int, length: Int) -[FFI]> String {
     if length <= 0 { return "\"\"" }
     if address == 0 { return "NULL" }
     want: if length < JET_CLI_PERF_BYTES_SHOWN { length } else { JET_CLI_PERF_BYTES_SHOWN }
@@ -618,7 +618,7 @@ jet_cli_perf_call_bytes: fn(view: X64Trace, address: Int, length: Int) -[FFI.Asm
 
 // The NULL-ended list of strings at `address` (an execve's argv), at most
 // 32 of them.
-jet_cli_perf_call_strings: fn(view: X64Trace, address: Int) -[FFI.Asm]> String {
+jet_cli_perf_call_strings: fn(view: X64Trace, address: Int) -[FFI]> String {
     if address == 0 { return "NULL" }
     words: x64_trace_read(view, address, 8 * 33) ?? return jet_cli_perf_call_hex(address)
     ^parts: [String]{}

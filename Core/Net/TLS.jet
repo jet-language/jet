@@ -123,7 +123,7 @@ TLSVersion: enum {
 TLSStream: struct {
     state: Shared<TLSState>?{None},
 
-    read_bytes: fn(self, max_bytes: Int, /, *, deadline: Duration) -[Net, Time.Wait]> [U8] IOError! {
+    read_bytes: fn(self, max_bytes: Int, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
         if max_bytes <= 0 {
             return Err(IOError.InvalidInput(io_context(.Read, "tls read limit must be positive")))
         }
@@ -137,7 +137,7 @@ TLSStream: struct {
     // count, 0 at the end of the stream. The bytes move from the engine's
     // record buffer into `buffer`, so a caller that clears and reuses one
     // List reads without allocating (#5976).
-    read_into: fn(self, buffer: ^[U8], limit: Int, /, *, deadline: Duration) -[Net, Time.Wait]> Int IOError! {
+    read_into: fn(self, buffer: ^[U8], limit: Int, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> Int IOError! {
         if limit <= 0 {
             return Err(IOError.InvalidInput(io_context(.Read, "tls read_into limit must be positive")))
         }
@@ -147,14 +147,14 @@ TLSStream: struct {
         read_into_locked(^guard.value, ^buffer, limit, end_ns)!
     }
 
-    write_bytes: fn(self, bytes: [U8], /, *, deadline: Duration) -[Net, Time.Wait]> IOError! {
+    write_bytes: fn(self, bytes: [U8], /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
         end_ns: deadline_end(deadline, "tls write all") !! return Err(net_to_io(err))
         state: __state(self) ?? return Err(io_error(.Write, "TLS stream is closed"))
         ^guard: state.guard_edit()
         write_all(^guard.value, bytes, end_ns)!
     }
 
-    ready: fn(self, interest: NetReadyInterest, /, *, deadline: Duration) -[Net, Time.Wait]> NetReady IOError! {
+    ready: fn(self, interest: NetReadyInterest, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> NetReady IOError! {
         operation: if wants_write_only(interest) { IOOperation.Write } else { IOOperation.Read }
         end_ns: deadline_end(deadline, "tls ready") !! return Err(net_to_io(err))
         if end_ns <= rt.clock_mono_ns() { return Err(net_to_io(deadline_error("tls ready"))) }
@@ -181,7 +181,7 @@ TLSStream: struct {
     // Sends close_notify, shuts down the socket's write side and closes the
     // stream, freeing the engine and wiping its buffers. Finishing an already
     // finished stream succeeds.
-    finish: fn(self) -[Net, Time.Wait]> IOError! {
+    finish: fn(self) -[Net, Time.Wait, State.Replace]> IOError! {
         state: __state(self) ?? return Err(io_error(.Close, "TLS stream is closed"))
         ^guard: state.guard_edit()
         if guard.value.closed { return Ok() }
@@ -192,7 +192,7 @@ TLSStream: struct {
     }
 
     // Sends close_notify and shuts down the write side; reads stay open.
-    close_write: fn(self, /, *, deadline: Duration) -[Net, Time.Wait]> IOError! {
+    close_write: fn(self, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
         end_ns: deadline_end(deadline, "tls close write") !! return Err(net_to_io(err))
         state: __state(self) ?? return Err(io_error(.Close, "TLS stream is closed"))
         ^guard: state.guard_edit()
@@ -327,7 +327,7 @@ priv C_TRUNCATION: "TLS protocol truncation: peer closed connection without send
 
 // Dials a TCP connection to `host:port` and runs a TLS client handshake
 // verifying `host` with default client settings.
-connect: fn(host: String, port: Int) -[Net, Time.Wait]> TLSStream IOError! {
+connect: fn(host: String, port: Int) -[Net, Time.Wait, State.Replace]> TLSStream IOError! {
     if !valid_host(host) {
         return Err(tls_error("connect", host, "host is empty or contains invalid endpoint syntax"))
     }
@@ -346,11 +346,11 @@ connect: fn(host: String, port: Int) -[Net, Time.Wait]> TLSStream IOError! {
 
 // Consumes a connected TCP stream and runs a TLS client handshake verifying
 // `server_name` against `config` within `deadline`.
-client: fn(stream: ^^TCPStream, /, *, server_name: String, config: ClientConfig{ClientConfig{}}, deadline: Duration{Duration{ns: C_NO_DEADLINE}}) -[Net, Time.Wait]> TLSStream NetError! {
+client: fn(stream: ^^TCPStream, /, *, server_name: String, config: ClientConfig{ClientConfig{}}, deadline: Duration{Duration{ns: C_NO_DEADLINE}}) -[Net, Time.Wait, State.Replace]> TLSStream NetError! {
     client_connect(stream, server_name, config, deadline)!
 }
 
-priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: ClientConfig, deadline: Duration) -[Net, Time.Wait]> TLSStream NetError! {
+priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: ClientConfig, deadline: Duration) -[Net, Time.Wait, State.Replace]> TLSStream NetError! {
     tcp: stream.move()
     end_ns: deadline_end(deadline, "tls handshake") !! return Err(err)
     context: client_tls_context(server_name, config) !! return Err(net_error("tls handshake", err.message))
@@ -363,7 +363,7 @@ priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: Client
 
 // Internal server handshake for Core's own TLS servers and loopback proofs.
 // The client certificate is not requested, so the stream has no peer identity.
-priv __server: fn(stream: ^^TCPStream, cert_pem: String, key_pem: String, alpn: [String], deadline: Duration) -[Net, Time.Wait]> TLSStream NetError! {
+priv __server: fn(stream: ^^TCPStream, cert_pem: String, key_pem: String, alpn: [String], deadline: Duration) -[Net, Time.Wait, State.Replace]> TLSStream NetError! {
     tcp: stream.move()
     end_ns: deadline_end(deadline, "tls accept") !! return Err(err)
     ^context: server_tls_context(cert_pem, key_pem) !! return Err(net_error("tls accept", err.message))
@@ -398,7 +398,7 @@ priv server_tls_context: fn(cert_pem: String, key_pem: String) -> TLSContext TLS
     Ok(context)
 }
 
-read_bytes: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> [U8] IOError! {
+read_bytes: fn(stream: TLSStream, n: Int) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
     if n <= 0 { return Err(tls_error("read_bytes", "", "read limit must be positive")) }
     stream.read_bytes(n, deadline: forever())!
 }
@@ -408,7 +408,7 @@ read_bytes: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> [U8] IOError! {
 // read whole, up to 3 bytes past `n`. Bytes that are not UTF-8, and a
 // character the end of the stream cuts, fail the read and stay for
 // `read_bytes`.
-read: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> String IOError! {
+read: fn(stream: TLSStream, n: Int) -[Net, Time.Wait, State.Replace]> String IOError! {
     if n <= 0 { return Err(tls_error("read", "", "read limit must be positive")) }
     end_ns: deadline_end(forever(), "tls read") !! return Err(net_to_io(err))
     state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
@@ -416,29 +416,29 @@ read: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> String IOError! {
     read_text_locked(^guard.value, n, end_ns)!
 }
 
-write_some: fn(stream: TLSStream, bytes: [U8]) -[Net, Time.Wait]> Int IOError! {
+write_some: fn(stream: TLSStream, bytes: [U8]) -[Net, Time.Wait, State.Replace]> Int IOError! {
     _: stream.write_bytes(bytes, deadline: forever()) !! return Err(err)
     Ok(bytes.len())
 }
 
-write_bytes: fn(stream: TLSStream, bytes: [U8]) -[Net, Time.Wait]> IOError! {
+write_bytes: fn(stream: TLSStream, bytes: [U8]) -[Net, Time.Wait, State.Replace]> IOError! {
     stream.write_bytes(bytes, deadline: forever())!
 }
 
-write: fn(stream: TLSStream, text: String) -[Net, Time.Wait]> IOError! {
+write: fn(stream: TLSStream, text: String) -[Net, Time.Wait, State.Replace]> IOError! {
     write_bytes(stream, text.bytes())!
 }
 
-close: fn(stream: TLSStream) -[Net, Time.Wait]> IOError! { stream.finish()! }
+close: fn(stream: TLSStream) -[Net, Time.Wait, State.Replace]> IOError! { stream.finish()! }
 
-sni: fn(stream: TLSStream) -[Net]> String {
+sni: fn(stream: TLSStream) -[Net, State.Replace]> String {
     peer: stream.peer_identity()
     peer.verified_server_name
 }
 
 // The remote TCP port of a live TLS stream, parsed from its underlying
 // transport peer address (`host:port` or `[ipv6]:port`).
-peer_port: fn(stream: TLSStream) -[Net]> Int IOError! {
+peer_port: fn(stream: TLSStream) -[Net, State.Replace]> Int IOError! {
     state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
     guard: state.guard_edit()
     if guard.value.closed { return Err(io_error(.Read, "TLS stream is closed")) }
@@ -541,7 +541,7 @@ identity: fn(cert: String, key: String) -> ClientIdentity {
 roots: fn(path: String) -> RootCertificates { RootCertificates{path: path} }
 
 // The legacy host carrier connects with its ALPN list and default trust.
-connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time.Wait]> TLSStream IOError! {
+connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time.Wait, State.Replace]> TLSStream IOError! {
     if !valid_host(cfg.host) {
         return Err(tls_error("connect_host", cfg.host, "host is empty or contains invalid endpoint syntax"))
     }
@@ -1252,7 +1252,7 @@ priv await: fn(tls: ^TLSState, status: Int, end_ns: Int, operation: String) -[Ne
 }
 
 // One engine read of at most `limit` bytes (mbedtls_ssl_read).
-priv engine_read: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: String) -[Net, Time.Wait]> Got NetError! {
+priv engine_read: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: String) -[Net, Time.Wait, State.Replace]> Got NetError! {
     status: engine_read_status(^tls, limit, end_ns, operation) !! return Err(err)
     if status > 0 { return Ok(Got{status: status, bytes: byte_range(tls.buffer, 0, status)}) }
     Ok(Got{status: status, bytes: [U8]{}})
@@ -1260,7 +1260,7 @@ priv engine_read: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: String)
 
 // One engine read of at most `limit` bytes into `tls.buffer`: the count, or
 // the settled status when no byte came.
-priv engine_read_status: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: String) -[Net, Time.Wait]> Int NetError! {
+priv engine_read_status: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: String) -[Net, Time.Wait, State.Replace]> Int NetError! {
     size: if limit < C_RECORD_BYTES { limit } else { C_RECORD_BYTES }
     ^status: 0
     if sslmsg.ssl_read(^tls.ssl, ^tls.buffer, size, ^tls.rng) == {
@@ -1276,7 +1276,7 @@ priv engine_read_status: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: 
 
 // A failed handshake frees the engine and wipes the buffers before its error
 // goes back, as close does.
-priv run_handshake: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time.Wait]> NetError! {
+priv run_handshake: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
     if handshake_steps(^tls, server_name, end_ns) == .Err(error) {
         release(^tls)
         return Err(error)
@@ -1284,7 +1284,7 @@ priv run_handshake: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, 
     Ok()
 }
 
-priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time.Wait]> NetError! {
+priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net, Time.Wait, State.Replace]> NetError! {
     loop {
         ^status: 0
         if ssltls.ssl_handshake(^tls.ssl, ^tls.rng) == .Err(e) { status = engine_status(e) }
@@ -1348,7 +1348,7 @@ priv wants_write: fn(interest: NetReadyInterest) -> Bool {
     }
 }
 
-priv read_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wait]> [U8] IOError! {
+priv read_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
     if tls.closed { return Err(io_error(.Read, "TLS stream is closed")) }
     if tls.pending.len() > 0 {
         count: if max_bytes < tls.pending.len() { max_bytes } else { tls.pending.len() }
@@ -1378,7 +1378,7 @@ priv read_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wa
 
 // read_into under the stream's lock: read_locked's steps, the bytes appended to
 // `buffer` rather than returned.
-priv read_into_locked: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, end_ns: Int) -[Net, Time.Wait]> Int IOError! {
+priv read_into_locked: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, end_ns: Int) -[Net, Time.Wait, State.Replace]> Int IOError! {
     if tls.closed { return Err(io_error(.Read, "TLS stream is closed")) }
     if tls.pending.len() > 0 {
         count: if limit < tls.pending.len() { limit } else { tls.pending.len() }
@@ -1412,7 +1412,7 @@ priv read_into_locked: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, end_ns: Int
 // write it makes waits at most `wait`, and it never reads the clock. A wait
 // that runs out is NetError.Timeout, as IOError.TimedOut. The HTTP client
 // reads a response body this way, one read timeout per read.
-priv read_into_each: fn(stream: TLSStream, buffer: ^[U8], limit: Int, wait: Duration) -[Net]> Int IOError! {
+priv read_into_each: fn(stream: TLSStream, buffer: ^[U8], limit: Int, wait: Duration) -[Net, State.Replace]> Int IOError! {
     if limit <= 0 {
         return Err(IOError.InvalidInput(io_context(.Read, "tls read_into limit must be positive")))
     }
@@ -1425,7 +1425,7 @@ priv read_into_each: fn(stream: TLSStream, buffer: ^[U8], limit: Int, wait: Dura
 }
 
 // read_into_each under the stream's lock.
-priv read_into_waiting: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, wait: Duration) -[Net]> Int IOError! {
+priv read_into_waiting: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, wait: Duration) -[Net, State.Replace]> Int IOError! {
     if tls.closed { return Err(io_error(.Read, "TLS stream is closed")) }
     if tls.pending.len() > 0 {
         count: if limit < tls.pending.len() { limit } else { tls.pending.len() }
@@ -1517,7 +1517,7 @@ priv stopped: fn(err: NetError) -> Bool {
 
 // read_text under the stream's lock: the bytes it takes past the text it
 // returns go back in front of `pending`.
-priv read_text_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wait]> String IOError! {
+priv read_text_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wait, State.Replace]> String IOError! {
     ^bytes: [U8]{}
     loop {
         want: if bytes.len() < max_bytes { max_bytes - bytes.len() } else { 1 }
@@ -1753,7 +1753,7 @@ priv test_released: fn(tls: TLSState) -> Bool {
 
 // Buffers decrypted bytes for `ready`; true once a read would not block.
 // Only a `readable` socket is read, once.
-priv fill_pending: fn(tls: ^TLSState, operation: IOOperation, end_ns: Int, readable: Bool) -[Net, Time.Wait]> Bool IOError! {
+priv fill_pending: fn(tls: ^TLSState, operation: IOOperation, end_ns: Int, readable: Bool) -[Net, Time.Wait, State.Replace]> Bool IOError! {
     if tls.pending.len() > 0 || tls.read_eof { return Ok(true) }
     ^socket: readable
     loop {
@@ -1779,7 +1779,7 @@ priv fill_pending: fn(tls: ^TLSState, operation: IOOperation, end_ns: Int, reada
     }
 }
 
-priv write_all: fn(tls: ^TLSState, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> IOError! {
+priv write_all: fn(tls: ^TLSState, bytes: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> IOError! {
     if tls.closed || tls.write_closed { return Err(io_error(.Write, "TLS stream is closed")) }
     ^offset: 0
     loop offset < bytes.len() {
@@ -1795,7 +1795,7 @@ priv write_all: fn(tls: ^TLSState, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> 
 
 // One engine write (mbedtls_ssl_write): the count it took, after its records
 // were sent.
-priv write_chunk: fn(tls: ^TLSState, chunk: [U8], end_ns: Int) -[Net, Time.Wait]> Int IOError! {
+priv write_chunk: fn(tls: ^TLSState, chunk: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> Int IOError! {
     loop {
         ^status: 0
         if sslmsg.ssl_write(^tls.ssl, chunk, chunk.len(), ^tls.rng) == {

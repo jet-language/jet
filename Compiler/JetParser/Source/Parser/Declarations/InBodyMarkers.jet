@@ -11,6 +11,7 @@ use {
         Item,
         Marker,
         MarkerCallArg,
+        NAME_MARKER_FX,
         Span,
         TextEdit,
         TraitImplBlock,
@@ -306,11 +307,29 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
         reversed.push(marker)
     }
     first_inside_span: reversed[reversed.len() - 1].span
+    ^inside_cap: Span?{None}
     loop reversed.len() > 0 {
         marker: reversed.pop() ?? break
+        if marker.name == NAME_MARKER_FX && inside_cap == None { inside_cap = Val(marker.span) }
         merged.push(marker)
     }
-    if above.len() == 0 || parser_aborting(^state) { return merged }
+    if parser_aborting(^state) { return merged }
+    // An effect cap is written above its declaration only: an `#FX:` line
+    // is E0785, whose edit moves the whole marker set above.
+    if inside_cap == .Val(cap_span) {
+        cap_diagnostic: diagnostic_from_registry("E0785", Val(cap_span), "{noun} writes its effect cap as an `#FX:` line in its body", "an effect cap is written `#FX(…)` above its declaration, and the pure, empty cap `#FX()`, so one cap has one spelling", "write `#FX(…)` above {noun}")
+        if state.source_offset != 0 || state.tables[0].global_mask != 0 {
+            state.diagnostics.push(cap_diagnostic)
+            return merged
+        }
+        upward_cap: parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, false, false) ?? {
+            state.diagnostics.push(cap_diagnostic)
+            return merged
+        }
+        state.diagnostics.push(diagnostic_with_edit(cap_diagnostic, upward_cap))
+        return merged
+    }
+    if above.len() == 0 { return merged }
     diagnostic: diagnostic_from_registry("E0942", Val(first_inside_span), "{noun} writes markers both above it and inside its body", "a declaration's markers are one set, written in one place, so a reader finds all of them together", "move every marker above {noun}, or every marker into its body as `#X: value` lines")
     if state.source_offset != 0 {
         state.diagnostics.push(diagnostic)
@@ -435,12 +454,14 @@ parser_marker_line_cut: fn(source: [U8], span: Span) -> ParserMarkerSplice {
 // body's closing `}` at `close`. `head` is where the declaration's text
 // starts; markers moved there go on the same line when `same_line` (a
 // module's, since a lone `#Policy(…)` line is the file's policy). None when
-// the set already sits there or `close` is not a `}`.
+// the set already sits there, `close` is not a `}`, or the set holds an
+// effect cap, which is written above its declaration only.
 parser_marker_move_edit: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], head: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
     if markers.len() == 0 || parser_marker_byte(source, close) != 125 { return None }
     ^placed: true
     loop marker in markers {
         if marker.inside != inside { placed = false }
+        if inside && marker.name == NAME_MARKER_FX { return None }
     }
     if placed { return None }
     ^above: [Int]{}

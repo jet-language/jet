@@ -826,9 +826,14 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
             // function value) is reported as the evaluation's own effect.
             reaches: if fact.callee == None { "it" } else { name }
             loop entry in row {
-                if !sema_comptime_effect_pure(entry.name) {
-                    return Val("{reaches} reaches the outside world ({entry.name})")
+                if sema_comptime_effect_pure(entry.name) { skip }
+                // A task-context read answers with the running task's
+                // context, which the build never has.
+                if sema_comptime_effect_root(entry.name) == "Context" {
+                    if fact.callee == None { return Val("it reads `context`, the task context of the code that runs it") }
+                    return Val("it calls {name}, which reads `context`, the task context of the code that runs it")
                 }
+                return Val("{reaches} reaches the outside world ({entry.name})")
             }
             skip
         }
@@ -886,7 +891,7 @@ sema_callable_runtime_only: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // one names storage only the running program has: a computed value would bake
 // an address that points at nothing (an expired sentry frame reads as no
 // allocation at all). A body that reads the task context (`context.<field>`)
-// is refused too: reading it is no effect, but its value is the running
+// is refused too: its value is the running
 // task's, and a value computed while building would read the build's root
 // context instead. With `unsafe_runs` (a local value, which the running
 // program computes otherwise), an `#Unsafe` function or block is also
@@ -910,9 +915,7 @@ sema_comptime_body_unfoldable: fn(graph: SemaRegistrationGraph, function: FnBody
             return Val("it calls {name}, which makes a pointer only the running program can follow")
         }
     }
-    if sema_comptime_tree_reads_context(function.tree) {
-        return Val("it calls {name}, which reads `context`, the task context of the code that runs it")
-    }
+    if sema_comptime_body_context_read(function) == .Val(reason) { return Val(reason) }
     if !unsafe_runs { return None }
     if function.is_unsafe || function.unsafe_gate != None {
         return Val("it calls {name}, which is `#Unsafe` code")
@@ -932,6 +935,15 @@ sema_comptime_body_unfoldable: fn(graph: SemaRegistrationGraph, function: FnBody
         return Val("it calls {name}, which reads module state `{state}`, which the running program can change")
     }
     None
+}
+
+// Why checked body `function` can't be computed while building because it
+// reads the task context (`context.<field>` or a context key), named by the
+// function that reads it, or None. Its own call facts carry the read as a
+// `Context.Read` row with no callee, which would name no function at all.
+sema_comptime_body_context_read: fn(function: FnBody) -> String? {
+    if !sema_comptime_tree_reads_context(function.tree) { return None }
+    Val("it calls `{sema_effect_comptime_callee_name(function.key)}`, which reads `context`, the task context of the code that runs it")
 }
 
 // The first module binding written `^name: …` and not prepared while
@@ -975,11 +987,17 @@ sema_comptime_tree_reads_phase: fn(tree: BodyTree) -> Bool {
 // exclusion (`!X`), `Panic`, `Unsafe`, or a `Mem` right.
 sema_comptime_effect_pure: fn(name: String) -> Bool {
     if name.starts_with("!") { return true }
+    root: sema_comptime_effect_root(name)
+    root == "Panic" || root == "Mem" || root == "Unsafe"
+}
+
+// The root of effect `name`: `Context` for `Context.Read`, `FS` for
+// `FS.Read("data/")`.
+sema_comptime_effect_root: fn(name: String) -> String {
     dotted: name.split(".").to_list()
     head: if dotted.len() > 0 { dotted[0] } else { name }
     parts: head.split("(").to_list()
-    root: if parts.len() > 0 { parts[0].trim() } else { head }
-    root == "Panic" || root == "Mem" || root == "Unsafe"
+    if parts.len() > 0 { parts[0].trim() } else { head }
 }
 
 sema_comptime_dsl_source: fn(evaluation: SemaDSLEvaluation) -> SemaComptimeItemSource {

@@ -65,7 +65,7 @@ ColorChoice: enum {
     }
 
     // Explicit choice > `NO_COLOR` presence > `FORCE_COLOR` presence > TTY.
-    resolve: fn(self, is_tty: Bool) -[Env]> Bool {
+    resolve: fn(self, is_tty: Bool) -[Env, State]> Bool {
         if self == {
             .Always -> true
             .Never -> false
@@ -89,7 +89,7 @@ TerminalPalette: struct {
 
     new: fn(color: Bool) -> TerminalPalette { TerminalPalette{color: color} }
 
-    resolve: fn(choice: ColorChoice, is_tty: Bool) -[Env]> TerminalPalette {
+    resolve: fn(choice: ColorChoice, is_tty: Bool) -[Env, State]> TerminalPalette {
         TerminalPalette.new(choice.resolve(is_tty))
     }
 
@@ -261,7 +261,7 @@ priv TERMINAL_REGION: Shared{TerminalRegion{text: "", rows: 0}}
 
 // Writes permanent `text` to stderr in one write, above the status region
 // when one is drawn (`terminal_region_print`); it may wait for IO.
-terminal_write_output: fn(text: String) -[IO, Time.Wait]> {
+terminal_write_output: fn(text: String) -[IO, Time.Wait, State]> {
     ^held: TERMINAL_REGION.guard_edit()
     write: terminal_region_print(held.value, text)
     held.value = write.region
@@ -270,7 +270,7 @@ terminal_write_output: fn(text: String) -[IO, Time.Wait]> {
 
 // Draws `lines` as the status region, in place of the one drawn; no lines
 // erase it. The caller fits each line to one row.
-terminal_region_show: fn(lines: [String]) -[IO, Time.Wait]> {
+terminal_region_show: fn(lines: [String]) -[IO, Time.Wait, State]> {
     ^held: TERMINAL_REGION.guard_edit()
     write: terminal_region_replace(held.value, lines)
     held.value = write.region
@@ -279,7 +279,7 @@ terminal_region_show: fn(lines: [String]) -[IO, Time.Wait]> {
 
 // Erases the status region and puts permanent `text` where it was, in one
 // write.
-terminal_region_end: fn(text: String) -[IO, Time.Wait]> {
+terminal_region_end: fn(text: String) -[IO, Time.Wait, State]> {
     ^held: TERMINAL_REGION.guard_edit()
     write: terminal_region_replace(held.value, [String]{})
     held.value = write.region
@@ -455,7 +455,7 @@ Theme: struct {
     plain: fn() -> Theme { Theme{color: false} }
 
     // Compatibility entry point: `true` is the historical no-color flag.
-    resolve: fn(no_color: Bool) -[IO, Env]> Theme {
+    resolve: fn(no_color: Bool) -[IO, Env, State]> Theme {
         choice: if no_color { ColorChoice.Never } else { ColorChoice.Auto }
         Theme.resolve_choice(choice)
     }
@@ -501,26 +501,26 @@ Theme: struct {
     gutter: fn(self) -> String { self.cyan(JETPACK_PROMPT_LABEL) }
 
     // A primary status line: `  jetpack  <msg>`.
-    status: fn(self, msg: String) -[IO, Time.Wait]> {
+    status: fn(self, msg: String) -[IO, Time.Wait, State]> {
         terminal_write_output("  {self.gutter()}  {msg}\n")
     }
 
     // A secondary, indented detail line: `           ▸ <msg>`.
-    detail: fn(self, msg: String) -[IO, Time.Wait]> {
+    detail: fn(self, msg: String) -[IO, Time.Wait, State]> {
         terminal_write_output("{terminal_pad()}{self.gray("▸")} {msg}\n")
     }
 
-    graph_identity: fn(self, identity: String) -[IO, Time.Wait]> {
+    graph_identity: fn(self, identity: String) -[IO, Time.Wait, State]> {
         self.detail("package graph identity: {identity}")
     }
 
     // A success line ending in a green check.
-    ok: fn(self, msg: String) -[IO, Time.Wait]> {
+    ok: fn(self, msg: String) -[IO, Time.Wait, State]> {
         terminal_write_output("  {self.gutter()}  {msg} {self.green("✓")}\n")
     }
 
     // A plain note without the gutter, e.g. the trust-prompt preamble.
-    note: fn(self, msg: String) -[IO, Time.Wait]> {
+    note: fn(self, msg: String) -[IO, Time.Wait, State]> {
         terminal_write_output("\n  {self.gray(msg)}\n")
     }
 
@@ -531,7 +531,7 @@ Theme: struct {
         "{self.green("✓")} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(terminal_pad_end(shown, 8))}  {self.gray(state)}"
     }
 
-    row: fn(self, name: String, name_w: Int, version: String, state: String) -[IO, Time.Wait]> {
+    row: fn(self, name: String, name_w: Int, version: String, state: String) -[IO, Time.Wait, State]> {
         terminal_write_output("{terminal_pad()}{self.render_row(name, name_w, version, state)}\n")
     }
 
@@ -546,7 +546,7 @@ Theme: struct {
 
     // A mutation plan row. Color carries the mark on a TTY; plain output
     // keeps the same + / - / ~ symbols.
-    plan_row: fn(self, mark: PlanMark, name: String, name_w: Int, from: String, to: String) -[IO, Time.Wait]> {
+    plan_row: fn(self, mark: PlanMark, name: String, name_w: Int, from: String, to: String) -[IO, Time.Wait, State]> {
         terminal_write_output("{terminal_pad()}{self.render_plan_row(mark, name, name_w, from, to)}\n")
     }
 
@@ -584,7 +584,7 @@ Theme: struct {
     }
 
     // Dependency-chain progress for long phases; the plain ledger floor.
-    progress_chain: fn(self, phase: String, done: Int, total: Int, node: String, edge: String) -[IO, Time.Wait]> {
+    progress_chain: fn(self, phase: String, done: Int, total: Int, node: String, edge: String) -[IO, Time.Wait, State]> {
         terminal_write_output("{terminal_pad()}{self.render_progress_chain(phase, done, total, node, edge)}\n")
     }
 
@@ -594,7 +594,7 @@ Theme: struct {
         "{self.green("✓")} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(shown)}"
     }
 
-    ready_row: fn(self, name: String, name_w: Int, version: String) -[IO, Time.Wait]> {
+    ready_row: fn(self, name: String, name_w: Int, version: String) -[IO, Time.Wait, State]> {
         terminal_write_output("{terminal_pad()}{self.render_ready_row(name, name_w, version)}\n")
     }
 
@@ -604,7 +604,7 @@ Theme: struct {
         "{count} {noun} Ready {self.green("✓")}"
     }
 
-    ready_summary: fn(self, count: Int) -[IO, Time.Wait]> {
+    ready_summary: fn(self, count: Int) -[IO, Time.Wait, State]> {
         terminal_write_output("  {self.gutter()}  {self.render_ready_summary(count)}\n")
     }
 
@@ -633,13 +633,13 @@ Theme: struct {
         "Download {terminal_human_size(bytes)}"
     }
 
-    download_line: fn(self, bytes: Int) -[IO, Time.Wait]> {
+    download_line: fn(self, bytes: Int) -[IO, Time.Wait, State]> {
         self.status(Theme.render_download_line(bytes))
     }
 
     // The mutation gate: `--yes` applies, a non-interactive shell only plans,
     // and an interactive shell asks once.
-    confirm_apply: fn(self, assume_yes: Bool) -[IO, Time.Wait]> Bool {
+    confirm_apply: fn(self, assume_yes: Bool) -[IO, Time.Wait, Context.Read, State]> Bool {
         if assume_yes {
             self.status("applying plan (--yes)")
             return true
@@ -661,7 +661,7 @@ Theme: struct {
 
     // Choose the explicit local-unofficial catalog that bootstraps a project
     // before an official signed registry exists. The prompt is the grant.
-    choose_local_catalog: fn(self, detected: String?, assume_yes: Bool) -[IO, Time.Wait]> String? {
+    choose_local_catalog: fn(self, detected: String?, assume_yes: Bool) -[IO, Time.Wait, Context.Read, State]> String? {
         self.status("package catalog setup")
         self.detail("no official signed Jetpack registry is configured yet")
         self.detail("local catalogs leave package-name mappings unverified; downloaded Nix cache bytes still require valid signatures")
@@ -701,7 +701,7 @@ Theme: struct {
     // `  ── myproj ─ temporary shell · exit to leave ──────────────`.
     // The label is bold cyan; the rest is quiet. It reads the same without
     // color, so the threshold survives NO_COLOR.
-    rule: fn(self, segments: [String]) -[IO, Env, Time.Wait]> {
+    rule: fn(self, segments: [String]) -[IO, Env, Time.Wait, State]> {
         if segments.len() == 0 {
             return
         }
@@ -733,7 +733,7 @@ Theme: struct {
     // interactive, non-CI TTY, as the one-line status region; otherwise the
     // caller's status line stands. Closing it stops the task and erases the
     // region.
-    spinner: fn(self, msg: String) -[IO, Env, Time]> Spinner {
+    spinner: fn(self, msg: String) -[IO, Env, Time, State]> Spinner {
         if !self.live_enabled() { return Spinner{stop: None, running: None} }
         stop: Shared{SpinnerState{stop: false}}
         flag: stop.copy()
@@ -755,7 +755,7 @@ Theme: struct {
     }
 
     // An operational Jet failure through the registered E1340 row.
-    error: fn(self, headline: String, why: String, fix: String) -[IO, Time.Wait]> {
+    error: fn(self, headline: String, why: String, fix: String) -[IO, Time.Wait, State]> {
         shown_why: if why == "" { "Jet cannot finish this command without the input or valid operation named above" } else { why }
         shown_fix: if fix == "" { "correct the named input or operation and run the command again" } else { fix }
         self.error_coded("E1340", headline, shown_why, shown_fix)
@@ -781,11 +781,11 @@ Theme: struct {
 
     // A coded Jetpack failure through the shared renderer. The Why text is
     // the default root-cause key when no structured cause token exists.
-    error_coded: fn(self, code: String, headline: String, why: String, fix: String) -[IO, Time.Wait]> {
+    error_coded: fn(self, code: String, headline: String, why: String, fix: String) -[IO, Time.Wait, State]> {
         self.error_coded_with_root_cause(code, why, headline, why, fix)
     }
 
-    error_coded_with_root_cause: fn(self, code: String, root_cause_key: String, headline: String, why: String, fix: String) -[IO, Time.Wait]> {
+    error_coded_with_root_cause: fn(self, code: String, root_cause_key: String, headline: String, why: String, fix: String) -[IO, Time.Wait, State]> {
         if self.invocation == .Val(collector) {
             permit: collector.guard_edit()
             permit.value.record(self.color, code, root_cause_key, headline, why, fix)
@@ -795,7 +795,7 @@ Theme: struct {
     }
 
     // A coded Jetpack warning through the shared renderer.
-    warning_coded: fn(self, code: String, headline: String, why: String, fix: String) -[IO, Time.Wait]> {
+    warning_coded: fn(self, code: String, headline: String, why: String, fix: String) -[IO, Time.Wait, State]> {
         ^diagnostic: diagnostic_from_registry(code, None, headline, why, fix)
         diagnostic.severity = TERMINAL_LINT_SEVERITY
         terminal_write_output(diagnostic_render(diagnostic, "", "", self.color))
@@ -922,7 +922,7 @@ ByteProgress: struct {
         "{transferred} / {total}"
     }
 
-    discovered_bytes: fn(self, bytes: Int) -[IO, Env, Time.Wait]> {
+    discovered_bytes: fn(self, bytes: Int) -[IO, Env, Time.Wait, State]> {
         if self.record_discovered(bytes) { self.render_if_needed(false) }
     }
 
@@ -943,7 +943,7 @@ ByteProgress: struct {
         true
     }
 
-    transferred_bytes: fn(self, bytes: Int) -[IO, Env, Time.Wait]> {
+    transferred_bytes: fn(self, bytes: Int) -[IO, Env, Time.Wait, State]> {
         self.record_transferred(bytes)
         self.render_if_needed(false)
     }
@@ -957,7 +957,7 @@ ByteProgress: struct {
         }
     }
 
-    phase: fn(self, phase: String) -[IO, Env, Time.Wait]> {
+    phase: fn(self, phase: String) -[IO, Env, Time.Wait, State]> {
         self.record_phase(phase)
         self.render_if_needed(false)
     }
@@ -968,7 +968,7 @@ ByteProgress: struct {
         permit.value.phase = phase
     }
 
-    object_progress: fn(self, done: Int, total: Int) -[IO, Env, Time.Wait]> {
+    object_progress: fn(self, done: Int, total: Int) -[IO, Env, Time.Wait, State]> {
         self.record_objects(done, total)
         self.render_if_needed(false)
     }
@@ -1009,7 +1009,7 @@ ByteProgress: struct {
 
     // Redraw the aggregate line on a structural change or after enough bytes.
     // Non-TTY output only ever appends structural changes.
-    render_if_needed: fn(self, force: Bool) -[IO, Env, Time.Wait]> {
+    render_if_needed: fn(self, force: Bool) -[IO, Env, Time.Wait, State]> {
         state: self.state
         permit: state.guard_edit()
         current: permit.value
@@ -1054,21 +1054,21 @@ LiveRegion: struct {
 
     // Erase the drawn status lines, so no stale progress text sits beside
     // a diagnostic.
-    clear: fn(self) -[IO, Time.Wait]> {
+    clear: fn(self) -[IO, Time.Wait, State]> {
         self.progress.clear_renderer()
         if self.tty { terminal_region_show([String]{}) }
     }
 
     // Promote one finished row: erase the region, then print the row
     // permanently. On non-TTY this is the whole deterministic ledger.
-    finish: fn(self, line: String) -[IO, Env, Time.Wait]> {
+    finish: fn(self, line: String) -[IO, Env, Time.Wait, State]> {
         self.progress.clear_renderer()
         row: "{terminal_pad()}{terminal_fit_live_line(line, terminal_columns())}\n"
         if self.tty { terminal_region_end(row) } else { terminal_write_output(row) }
     }
 
     // Redraw the status lines in place; inert on non-TTY.
-    set_status: fn(self, lines: [String]) -[IO, Env, Time.Wait]> {
+    set_status: fn(self, lines: [String]) -[IO, Env, Time.Wait, State]> {
         if !self.tty {
             return
         }
@@ -1081,7 +1081,7 @@ LiveRegion: struct {
 
     // Start or advance the aggregate realization line with the package-level
     // count and the current phase, before the provider begins work.
-    set_aggregate_status: fn(self, phase: String, completed_packages: Int, total_packages: Int) -[IO, Env, Time.Wait]> {
+    set_aggregate_status: fn(self, phase: String, completed_packages: Int, total_packages: Int) -[IO, Env, Time.Wait, State]> {
         self.progress.begin_aggregate_step(phase, completed_packages, total_packages)
         self.progress.activate_renderer(self.theme, self.tty)
         self.progress.render_if_needed(true)
@@ -1089,7 +1089,7 @@ LiveRegion: struct {
 
     // Project one dependency edge: a two-line pinned region on a TTY, one
     // stable chain line per node otherwise.
-    set_dependency_status: fn(self, phase: String, completed: Int, total: Int, source: String, node: String, state: String) -[IO, Env, Time.Wait]> {
+    set_dependency_status: fn(self, phase: String, completed: Int, total: Int, source: String, node: String, state: String) -[IO, Env, Time.Wait, State]> {
         base_line: self.theme.render_dependency_status(phase, completed, total, source, node, state)
         line: if self.progress.has_facts() { "{base_line}  {self.theme.gray(self.progress.render())}" } else { base_line }
         if !self.tty {
@@ -1100,7 +1100,7 @@ LiveRegion: struct {
     }
 
     // Close the region into one final summary line.
-    collapse: fn(self, summary: String) -[IO, Env, Time.Wait]> {
+    collapse: fn(self, summary: String) -[IO, Env, Time.Wait, State]> {
         self.progress.clear_renderer()
         fitted: terminal_fit_line("  {self.theme.gutter()}  {summary}", terminal_columns())
         line: "{fitted}\n"

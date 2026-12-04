@@ -243,15 +243,18 @@ ir_print_style_key: fn(p: IRProgram, site: IRPrintStyle) -> IRPrintStyleKey? {
 
 // One function's spawn sites and generic trait-box candidates collected in a
 // single pass over `function.tree.nodes`, and its first print-style guard
-// into `print` while that holds none. `check_boxed` is true for non-generic
+// into `print` while that holds none, and the context key word
+// (ir_context_key_word) of each `#Context` handler it installs into
+// `installs`. `check_boxed` is true for non-generic
 // bodies (where trait boxing candidates are valid).
-ir_scan_function_nodes: fn(fn_row: Int, function: FnBody, check_boxed: Bool, type_table: Interner, spawns: ^[IRBodyScanSpawn], boxed: ^[IRBodyScanBoxed], print_value: ^IRPrintStyle?) {
+ir_scan_function_nodes: fn(fn_row: Int, function: FnBody, check_boxed: Bool, type_table: Interner, spawns: ^[IRBodyScanSpawn], boxed: ^[IRBodyScanBoxed], print_value: ^IRPrintStyle?, installs: ^[Int]) {
     loop (stmt, statement) in function.tree.stmts {
         if statement == .ContextBlock(guards, _, _) {
             loop (at, guard) in guards {
                 if print_value == None && guard.field == "print" && guard.key != "" {
                     print_value = Val(IRPrintStyle{fn_row: fn_row, stmt: stmt, guard: at})
                 }
+                if guard.effect_trait != "" { installs.push(ir_context_key_word(guard.key)) }
                 if check_boxed && guard.effect_trait != "" && guard.borrowed && !type_is_none(guard.concrete_type) {
                     ir_trait_boxed_candidate_short(type_table, body_type(type_table, function.tree, guard.value), ir_short_name(guard.effect_trait), ^boxed)
                 }
@@ -908,7 +911,9 @@ ir_trait_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, meth
 // address at +56) and dispatches to the matching implementation. When no
 // `#Context` handler is installed and the `#Effect` trait names a `default:`
 // provider struct, dispatches to a stack-allocated default instance of that
-// provider.
+// provider. When no `#Context` block of the program installs a handler for
+// the effect, the call is that default dispatch alone (ir_effect_default_call),
+// with no chain lookup.
 ir_effect_default_target: fn(m: IRModule, p: IRProgram, targets: [IRTraitTarget], default_provider: String) -> Int {
     if default_provider == "" { return -1 }
     short: ir_short_name(default_provider)
@@ -951,6 +956,9 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
         return ir_unreachable_value(^m, p, ^b, ty)
     }
     default_index: ir_effect_default_target(m, p, targets, default_provider)
+    if !is_prelude_emit && default_index >= 0 && !ir_effect_installed(p, actual_effect_key) {
+        return ir_effect_default_call(^m, p, ^b, targets[default_index], returned, lent, method, args, ty, span)
+    }
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     key_word: ir_word_const(^m, ^b, ir_context_key_word(actual_effect_key))
@@ -1089,6 +1097,41 @@ ir_effect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, effect_key: String
     }
     if is_prelude_emit && result >= 0 && ir_type_view(m, p, ir_untag(m, p, returned)) == .Result(_, _) && !(ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, _)) {
         return ir_try_slot(^m, p, ^b, result, returned, TTryConvert.NoConversion, None, span)
+    }
+    ir_trait_propagate(^m, p, ^b, method, result, ty, span)
+}
+
+// Whether some `#Context` block of the program installs a handler for
+// `effect_key` (IRProgram.effect_installs); true before the body scan ran.
+ir_effect_installed: fn(p: IRProgram, effect_key: String) -> Bool {
+    if p.effect_installs == .Val(installs) { return installs.contains(ir_context_key_word(effect_key)) }
+    true
+}
+
+// An effect call no `#Context` block can override: a direct call of the
+// `default:` provider on a stack instance, with no context-chain lookup.
+ir_effect_default_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, target: IRTraitTarget, returned: TypeID, lent: Bool, method: TMethodRef, args: [BodyCallArg], ty: TypeID, span: Span) -> Int {
+    ^result: -1
+    if !ir_unit_type(m, p, returned) {
+        result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(m, p, ^b, span, returned)
+        result = ir_temp(m, ^b, result_row)
+    }
+    default_row: ir_value_type(^m, p, target.concrete) ?? return ir_type_fail(m, p, ^b, span, target.concrete)
+    default_self: ir_temp(m, ^b, default_row)
+    ir_emit(^b.f, IROp.StackAddress, default_self, m.types[default_row].size, 8, -1, b.line)
+    value: ir_call(^m, p, ^b, target.key, target.args, default_self, [IRWriteBack]{}, args, span)
+    if ir_failed(b) { return -1 }
+    if result >= 0 && value >= 0 {
+        result_row: b.f.slot_type[result]
+        adapted: ir_adapt(^m, p, ^b, value, result_row, span)
+        if ir_failed(b) { return -1 }
+        ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
+        b.fresh[value] = false
+        b.fresh[adapted] = false
+    }
+    if result >= 0 {
+        b.fresh[result] = ir_has_drop(m, b, result)
+        if lent { b.lent[result] = true }
     }
     ir_trait_propagate(^m, p, ^b, method, result, ty, span)
 }

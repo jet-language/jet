@@ -415,6 +415,23 @@ memory, and neither is an open dispatch (a trait-value or function-value call
 whose implementations this proof does not yet seal), so a call through one is
 not refused.
 
+## Effect-cap spelling E0785 contract
+
+An effect cap has one spelling: `#FX(…)` written above its module, struct,
+enum, trait or block, and `#FX()` for the pure, empty cap. E0785
+(`EffectCapSpelling`, a parse-stage rule) refuses the two other shapes where
+they are written, each with a behavior-preserving source edit:
+
+- a bare `#FX` with no list, whose fix writes `#FX()`, as
+  `Tests/UI/Effects/bare_fx_marker_is_refused.stderr` shows;
+- an `#FX:` line inside a declaration's body, whose fix moves the cap above
+  the declaration as `#FX(…)`, as
+  `Tests/UI/Effects/inbody_fx_line_is_refused.stderr` shows.
+
+The diagnostic is at the written marker, and it names the owning declaration
+for a body line. A cap that is spelled correctly but names an effect its
+members exceed is a different rule (E0749 and its siblings), never E0785.
+
 ## Explain and website output
 
 `jet explain Jet.Name` and `jet explain <CODE>` resolve the same registry rows offline through

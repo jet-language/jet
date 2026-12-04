@@ -130,18 +130,20 @@ effect_scope_read_paths: fn(rights: [String]) -> [String] {
     paths
 }
 
-// The write paths a list of canonical rights (`FS.Write("<path>")`) asks to
-// confine a run's writes to, in order. Empty when no right names a write path,
-// or when another right grants every write (`FS`, `FS.Write`).
+// The write paths a list of canonical rights (`FS.Add("<path>")`,
+// `FS.Replace("<path>")`, or `FS("<path>")`) asks to confine a run's writes
+// to, in order. Empty when no right names a write path, or when another right
+// grants writes anywhere (`FS`, `FS.Add`, `FS.Replace`).
 effect_scope_write_paths: fn(rights: [String]) -> [String] {
     ^paths: [String]{}
     loop right in rights {
         split: effect_scope_split(right)
+        writes: split.base == "FS" || split.base == "FS.Add" || split.base == "FS.Replace"
         if split.scope == .Val(path) {
-            if split.base == "FS.Write" && !paths.contains(path) { paths.push(path) }
+            if writes && !paths.contains(path) { paths.push(path) }
             skip
         }
-        if split.base == "FS" || split.base == "FS.Write" { return [String]{} }
+        if writes { return [String]{} }
     }
     paths
 }
@@ -172,25 +174,49 @@ effect_scope_covers: fn(bound: String, need: String) -> Bool {
     rt_authority.covers(bound, need)
 }
 
+// Whether a denial of `bound` refuses `need`: the covers rule, or `bound`
+// covers a root that `need`'s root is a kind of (`!Unsafe` refuses `FFI`
+// and `FFI`'s scoped instances). Only a denial follows a root's `parent:`: a
+// positive `Unsafe` entry holds no `FFI`.
+effect_denial_covers: fn(bound: String, need: String) -> Bool {
+    if rt_authority.covers(bound, need) { return true }
+    if !EFFECT_VOCABULARY_HAS_KINDS { return false }
+    loop ancestor in effect_vocabulary_root_ancestors(effect_scope_base(need)) {
+        if rt_authority.covers(bound, ancestor) { return true }
+    }
+    false
+}
+
 // Core's scope publishers, read off their declarations: a top-level
 // `core.files` function whose first parameter is `path`, the one path it
 // touches, and whose row declares one leaf of a path effect (`FS.Read`,
-// `FS.Write`) publishes that leaf; `core.http.get`, whose URL names the one
-// host it reaches, publishes `Net`. A call with a constant argument needs the
+// `FS.Add`, `FS.Replace`) publishes that leaf; `core.http.get`, whose URL names the one
+// host it reaches, publishes the `Net` entry of its row (`Net`, or the leaf
+// `Net.Read` when the row names one). A call with a constant argument needs the
 // published effect scoped to that argument; any other call needs it bare.
 // `callee_key` is a `kind:module:owner:name` symbol key, `path_first` whether
 // the callee's first parameter is `path`, and `declared` its declared row.
 effect_scope_published_effect: fn(callee_key: String, path_first: Bool, declared: [String]) -> String? {
-    if callee_key.ends_with(":<corelib>/core.http.get") { return Val("Net") }
-    if !callee_key.contains(":<corelib>/core.files.") || !path_first || declared.len() != 1 {
-        return None
-    }
-    leaf: declared[0]
-    if effect_scope_kind(leaf) != "path" || !leaf.contains(".") || effect_scope_is_scoped(leaf) {
-        return None
+    ^at: -1
+    if callee_key.ends_with(":<corelib>/core.http.get") {
+        loop (index, entry) in declared {
+            if entry == "Net" || entry.starts_with("Net.") {
+                at = index
+                break
+            }
+        }
+        if at < 0 { return Val("Net") }
+    } else {
+        if !callee_key.contains(":<corelib>/core.files.") || !path_first || declared.len() != 1 {
+            return None
+        }
+        if effect_scope_kind(declared[0]) != "path" || !declared[0].contains(".") || effect_scope_is_scoped(declared[0]) {
+            return None
+        }
+        at = 0
     }
     // copy: the caller keeps its declared row.
-    Val(leaf.copy())
+    Val(declared[at].copy())
 }
 
 // The run-time effect-scope descriptor (FnBody.effect_scope) of function

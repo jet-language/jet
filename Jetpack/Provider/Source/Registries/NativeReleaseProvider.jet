@@ -51,14 +51,14 @@ NativeReleaseFacts: struct {
 }
 
 NativeReleaseProvider: struct {
-    cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Time.Wait]> CacheExpectation? {
+    cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Time.Wait, State]> CacheExpectation? {
         if provider_cc_toolchain_is_reference(spec) {
             return provider_cc_toolchain_cache_expectation(verification, spec, ctx)
         }
         provider_native_cache_expectation(spec, table, ctx)
     }
 
-    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait]> DownloadPlan ProviderError! {
+    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, State]> DownloadPlan ProviderError! {
         ^plan: DownloadPlan.empty()
         loop spec in specs {
             if provider_cc_toolchain_is_reference(spec) {
@@ -70,7 +70,7 @@ NativeReleaseProvider: struct {
         Ok(plan)
     }
 
-    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait]> Realized ProviderError! {
+    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Realized ProviderError! {
         if provider_cc_toolchain_is_reference(spec) {
             return provider_cc_toolchain_realize(verification, spec, ctx)!
         }
@@ -556,7 +556,7 @@ provider_native_fetch_remote_artifact: fn(url: String, destination: String, labe
         }
         .None -> {}
     }
-    ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Reason("could not create {label} staging file: {err:Debug}"))
+    ^output: files.create_new(destination) !! return Err(RegistryError.Reason("could not create {label} staging file: {err:Debug}"))
     ^total: 0
     loop part in response.body().chunks(PROVIDER_READ_CHUNK) {
         chunk: part !! return Err(RegistryError.Reason("could not read {label}: {err:Debug}"))
@@ -591,7 +591,7 @@ provider_native_copy_bounded_file: fn(source: String, destination: String) -[FS]
         return Err(RegistryError.Provider(provider_native_error("fixture artifact exceeds its size bound")))
     }
     ^input: files.open(source) !! return Err(RegistryError.Provider(provider_native_error("could not open fixture artifact: {err:Debug}")))
-    ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Provider(provider_native_error("could not create fixture staging file: {err:Debug}")))
+    ^output: files.create_new(destination) !! return Err(RegistryError.Provider(provider_native_error("could not create fixture staging file: {err:Debug}")))
     loop {
         chunk: input.read_bytes(PROVIDER_READ_CHUNK) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err:Debug}")))
         if chunk.len() == 0 { break }

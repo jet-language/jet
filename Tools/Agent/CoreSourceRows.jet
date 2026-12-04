@@ -300,15 +300,17 @@ replace_operation_section: fn(doc: String, section: String) -> String CoreRowsEr
 // a type's own name, then each case of an enum family. The text is read in
 // its constrained form: `Name: struct {` or `Name: enum {`, case lines, and an
 // `impl Effect {}` block or one holding, in order, a family's
-// `parent: Root.Case`, the one-line `irreversible: fn(self) -> Bool { … }`
-// and the one-line `expert: fn(self) -> Bool { … }`, each body `true`,
-// `false`, `self == .Case` or an `||` of those. A family under a parent case
-// declares that case's children (`Root.Case.Child`) and no name of its own.
+// `parent: Root.Case` or a struct's `parent: Root`, the one-line
+// `irreversible: fn(self) -> Bool { … }` and the one-line
+// `expert: fn(self) -> Bool { … }`, each body `true`, `false`,
+// `self == .Case` or an `||` of those. A family under a parent case
+// declares that case's children (`Root.Case.Child`) and no name of its own;
+// a struct under a parent root (`FFI` under `Unsafe`) stays its own root.
 // A family is irreversible when any of its cases is. With `machine` (the rows
 // of EFFECTS_PATH), `source` is CORE_EFFECTS_PATH or META_EFFECTS_PATH: each
 // type has a `#FX(…)` line right above it, its entries machine effects, which
-// become the `kernel` of its rows; a bare `#FX` lists none, so a row naming
-// the type admits no machine effect.
+// become the `kernel` of its rows; an empty `#FX()` lists none, so a row
+// naming the type admits no machine effect.
 effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectRow] CoreRowsError! {
     ^rows: [EffectRow]{}
     lines: source.split("\n").to_list()
@@ -331,18 +333,18 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
         place: "{path}:{index + 1}"
         if type_name == "" {
             if machine == .Val(known) {
-                if line == "#FX" && !listed {
+                if line == "#FX()" && !listed {
                     kernel = [String]{}
                     listed = true
                     skip
                 }
-                if line.starts_with("#FX(") && line.ends_with(")") && !listed {
+                if line.starts_with("#FX(") && line.ends_with(")") && line != "#FX()" && !listed {
                     kernel = effect_kernel_list(line, known, place) !! return Err(err)
                     listed = true
                     skip
                 }
                 if !listed {
-                    return Err(rows_fail("{place}: expected the `#FX` or `#FX(…)` line above a Core effect"))
+                    return Err(rows_fail("{place}: expected the `#FX()` or `#FX(…)` line above a Core effect"))
                 }
             }
             if fields.len() != 3 || !fields[0].ends_with(":") || (fields[1] != "struct" && fields[1] != "enum") || fields[2] != "{{" {
@@ -394,6 +396,13 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
                 parent = Val(written)
                 skip
             }
+            if line.starts_with("parent: ") && !family && body == None && expert_body == None {
+                written: byte_tail(line, "parent: ".len()).removesuffix(",").trim()
+                if written == "" || written.contains(".") || written == type_name {
+                    return Err(rows_fail("{place}: `parent: {written}` names no other struct root"))
+                }
+                skip
+            }
             if line.starts_with("expert: fn(self) -> Bool {{ ") && line.ends_with(" }}") && expert_body == None {
                 expert_body = Val(byte_slice(line, "expert: fn(self) -> Bool {{ ".len(), line.len() - 2).trim())
                 if effect_fact(expert_body, cases, if family { Val(cases[0]) } else { None }) == None {
@@ -407,7 +416,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             }
             if line.starts_with("access: fn(self) -> EffectAccess {{ ") && line.ends_with(" }}") { skip }
             if body != None || expert_body != None || !line.starts_with("irreversible: fn(self) -> Bool {{ ") || !line.ends_with(" }}") {
-                return Err(rows_fail("{place}: expected `parent: Root.Case`, `irreversible`, `expert`, or `access` in `impl Effect`"))
+                return Err(rows_fail("{place}: expected `parent: Root.Case` (a family), `parent: Root` (a struct), `irreversible`, `expert`, or `access` in `impl Effect`"))
             }
             body = Val(byte_slice(line, "irreversible: fn(self) -> Bool {{ ".len(), line.len() - 2).trim())
             skip
@@ -629,12 +638,12 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
     loop output in views.files {
         assert_eq(files.read(output.path) !! panic("{output.path} did not read"), output.text)
     }
-    assert(effect_rows_error("Net: struct {{\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\nFS: enum {{\n    Read,\n    Write,\n\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\n", None) == "")
-    rows: effect_rows("FS: enum {{\n    Read,\n    Write,\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\nIO: struct {{\n    impl Effect {{}}\n}}\n", "Effects.jet", None) !! panic("the family was refused: {err.message}")
+    assert(effect_rows_error("Net: struct {{\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\nFS: enum {{\n    Read,\n    Replace,\n\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Replace }}\n    }}\n}}\n", None) == "")
+    rows: effect_rows("FS: enum {{\n    Read,\n    Replace,\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Replace }}\n    }}\n}}\nIO: struct {{\n    impl Effect {{}}\n}}\n", "Effects.jet", None) !! panic("the family was refused: {err.message}")
     assert_eq(rows.len(), 4)
     assert(rows[0].name == "FS" && rows[0].irreversible)
     assert(rows[1].name == "FS.Read" && !rows[1].irreversible)
-    assert(rows[2].name == "FS.Write" && rows[2].irreversible)
+    assert(rows[2].name == "FS.Replace" && rows[2].irreversible)
     assert(rows[3].name == "IO" && !rows[3].irreversible && rows[3].kernel.len() == 0)
     assert(effect_rows_error("FS: enum {{\n    Read,\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Gone }}\n    }}\n}}\n", None).contains("is not `true`, `false`"))
     assert(effect_rows_error("Net: struct {{\n    impl Effect {{}}\n}}\nNet: struct {{\n    impl Effect {{}}\n}}\n", None).contains("duplicate effect Net"))
@@ -642,11 +651,13 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
     assert(effect_rows_error("Net: struct {{\n}}\n", None).contains("has no `impl Effect` block"))
     assert(effect_rows_error("// only a comment\n", None).contains("declares no effects"))
     assert(effect_rows_error("#FX(Net)\nNet: struct {{\n    impl Effect {{}}\n}}\n", None).contains("expected `Name: struct {{`"))
-    service: effect_rows("#FX(IO, FS.Write)\nDB: enum {{\n    Read,\n    Write,\n    impl Effect {{}}\n}}\n", "Effects.jet", Val(rows)) !! panic("the service effect was refused: {err.message}")
+    service: effect_rows("#FX(IO, FS.Replace)\nDB: enum {{\n    Read,\n    Replace,\n    impl Effect {{}}\n}}\n", "Effects.jet", Val(rows)) !! panic("the service effect was refused: {err.message}")
     assert_eq(service.len(), 3)
-    assert(service[0].name == "DB" && service[0].kernel == [String]{"IO", "FS.Write"})
-    assert(service[2].name == "DB.Write" && service[2].kernel == [String]{"IO", "FS.Write"})
-    assert(effect_rows_error("DB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("expected the `#FX` or `#FX(…)` line"))
+    assert(service[0].name == "DB" && service[0].kernel == [String]{"IO", "FS.Replace"})
+    assert(service[2].name == "DB.Replace" && service[2].kernel == [String]{"IO", "FS.Replace"})
+    assert(effect_rows_error("DB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("expected the `#FX()` or `#FX(…)` line"))
+    assert(effect_rows_error("Unsafe: struct {{\n    impl Effect {{}}\n}}\nFFI: struct {{\n    impl Effect {{\n        parent: Unsafe,\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\n", None) == "")
+    assert(effect_rows_error("FFI: struct {{\n    impl Effect {{\n        parent: FFI,\n    }}\n}}\n", None).contains("names no other struct root"))
     assert(effect_rows_error("#FX(Exec)\nDB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("`Exec` is no machine effect"))
     assert(effect_rows_error("#FX(IO, IO)\nDB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("`IO` is listed twice"))
     assert(effect_rows_error("#FX(IO)\nFS: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("`FS` is already a machine effect"))

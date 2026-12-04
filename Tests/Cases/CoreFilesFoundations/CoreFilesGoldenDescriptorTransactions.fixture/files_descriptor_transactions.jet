@@ -1,6 +1,6 @@
 package: {
     name: "files_descriptor_transactions"
-    authority: { allow: [FS, FS.Read, FS.Write, IO, Mem.Alloc] }
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
 }
 
 use files: core.files
@@ -8,7 +8,7 @@ use files: core.files
 byte_io: fn() Err! {
     scratch: files.temp_dir("descriptor-io")!
     directory: files.open_directory(scratch.path)!
-    ^writer: directory.create("payload", if_exists: .Refuse, mode: Val(0o600))!
+    ^writer: directory.create_new("payload", mode: Val(0o600))!
     writer.write_bytes([U8]{0, 127, 128, 255})!
     writer.write_bytes([U8]{})!
     writer.set_mode(0o640)!
@@ -26,11 +26,11 @@ byte_io: fn() Err! {
     assert(reader.read_bytes(0) == .Err(.InvalidInput(_)))
     assert(reader.read_bytes(-1) == .Err(.InvalidInput(_)))
     assert(writer_mode_refused(directory)!)
-    assert(directory.create("payload", if_exists: .Refuse) == .Err(.AlreadyExists(_)))
+    assert(directory.create_new("payload") == .Err(.AlreadyExists(_)))
 }
 
 writer_mode_refused: fn(directory: files.Directory) -> Bool Err! {
-    writer: directory.create("mode", if_exists: .Refuse)!
+    writer: directory.create_new("mode")!
     writer.set_mode(-1) == .Err(.InvalidInput(_))
 }
 
@@ -49,7 +49,7 @@ publication: fn() Err! {
     files.rename(original, moved)!
     files.create_dir_all(original)!
     files.write(files.join(original, "current"), "decoy")!
-    ^writer: directory.create("partial", if_exists: .Refuse)!
+    ^writer: directory.create_new("partial")!
     writer.write_bytes("new".bytes())!
     writer.fsync()!
     published: writer.stat()!
@@ -63,7 +63,7 @@ publication: fn() Err! {
     assert(files.read(outside)! == "old")
     assert(files.read(files.join(original, "current"))! == "decoy")
     assert(directory.open("alias") == .Err(.InvalidInput(_)))
-    ^alias_writer: directory.create("alias.partial", if_exists: .Refuse)!
+    ^alias_writer: directory.create_new("alias.partial")!
     alias_writer.write_bytes("alias-new".bytes())!
     alias_writer.fsync()!
     directory.rename("alias.partial", "alias")!
@@ -107,7 +107,7 @@ scoped_lock: fn(directory: files.Directory) Err! { _lock: directory.lock()! }
 entry_names: fn() Err! {
     scratch: files.temp_dir("descriptor-names")!
     directory: files.open_directory(scratch.path)!
-    ^writer: directory.create("é.bin", if_exists: .Refuse)!
+    ^writer: directory.create_new("é.bin")!
     writer.write_bytes([U8]{})!
     writer.fsync()!
     entries: directory.list()!

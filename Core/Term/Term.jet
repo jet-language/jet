@@ -217,11 +217,11 @@ PrintStyle: struct {
 /// task spawned inside it via `#Context(interaction: provider) { ... }`, and
 /// read the active provider through `context.interaction`.
 Interaction: trait {
-    ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError!,
-    choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError!,
-    confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool,
-    secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError!,
-    progress: fn(self, label: String) -[IO, Time.Wait]> IOError!,
+    ask: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError!,
+    choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait, State.Replace]> String IOError!,
+    confirm: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> Bool,
+    secret: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError!,
+    progress: fn(self, label: String) -[IO, Time.Wait, State.Replace]> IOError!,
 }
 
 /// The default terminal `Interaction` provider. Reads answers from stdin,
@@ -322,17 +322,17 @@ eprint: fn(text: String) -[IO, Time.Wait]> {
     _: rt.stdio_put_text("{text}\n", false, true)
 }
 
-ask: fn(prompt: String{""}) -[IO, Time.Wait]> String IOError! { context.interaction.ask(prompt)! }
+ask: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! { context.interaction.ask(prompt)! }
 
 // jet_std_io_input: the prompt is written and stdout flushed, then one line
 // is read without its line ending; a closed stream reads as "".
-readline: fn(prompt: String{""}) -[IO, Time.Wait]> String IOError! {
+readline: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.ask(prompt)!
 }
 
-secret: fn(prompt: String) -[IO, Time.Wait]> String IOError! { context.interaction.secret(prompt)! }
+secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! { context.interaction.secret(prompt)! }
 
-input_secret: fn(prompt: String) -[IO, Time.Wait]> String IOError! {
+input_secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.secret(prompt)!
 }
 
@@ -473,9 +473,9 @@ binwrite: fn(path: String, bytes: [U8]) -[FS, IO, Time.Wait]> IOError! {
     core.files.write_bytes(path, bytes)!
 }
 
-confirm: fn(prompt: String) -[IO, Time.Wait]> Bool { context.interaction.confirm(prompt) }
+confirm: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> Bool { context.interaction.confirm(prompt) }
 
-choose: fn(prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+choose: fn(prompt: String, options: [String]) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.choose(prompt, options)!
 }
 
@@ -495,7 +495,7 @@ stdin: fn() -> StdinHandle { StdinHandle{fd: 0} }
 // named, the lines of `lines` (standard input) are printed changed. A file
 // that cannot be read or replaced stops the edit with its IOError; the files
 // before it stay edited.
-#Builtin.Role(.InputEdit) priv __input_edit: fn(lines: ^^Iter<String>, change: fn(String) -> String) -[IO, FS.Read, FS.Write, Exec.Args, Time.Wait]> IOError! {
+#Builtin.Role(.InputEdit) priv __input_edit: fn(lines: ^^Iter<String>, change: fn(String) -> String) -[IO, FS.Read, FS.Replace, Exec.Args, Time.Wait]> IOError! {
     paths: core.process.args()
     if paths.len() == 0 {
         loop line in lines { print(change(line)) }
@@ -583,7 +583,7 @@ WinSize: struct {
     __progress_items<T>(items, description, template)
 }
 
-progress: fn(label: String) -[IO, Time.Wait]> IOError! { context.interaction.progress(label)! }
+progress: fn(label: String) -[IO, Time.Wait, Context.Read, State.Replace]> IOError! { context.interaction.progress(label)! }
 
 priv decode_key: fn(raw: [U8], platform: Int) -> Key {
     if platform == 0 || raw.len() == 0 { return .Unknown }
@@ -1010,7 +1010,7 @@ priv TestScriptProvider: struct {
     state: Shared<TestScriptState>,
 
     impl Interaction {
-        ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        ask: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.events.push("ask:{prompt}")
             if guard.value.cursor >= guard.value.answers.len() {
@@ -1021,7 +1021,7 @@ priv TestScriptProvider: struct {
             Ok(reply)
         }
 
-        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait, State.Replace]> String IOError! {
             if options.len() == 0 { return Err(terminal_invalid("choose needs at least one item")) }
             ^guard: self.state.guard_edit()
             guard.value.events.push("choose:{prompt}:[{options.join(",")}]")
@@ -1031,13 +1031,13 @@ priv TestScriptProvider: struct {
             Ok(reply)
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> Bool {
             ^guard: self.state.guard_edit()
             guard.value.events.push("confirm:{prompt}")
             guard.value.confirm_result
         }
 
-        secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        secret: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.events.push("secret:{prompt}")
             if guard.value.cursor >= guard.value.answers.len() {
@@ -1048,7 +1048,7 @@ priv TestScriptProvider: struct {
             Ok(reply)
         }
 
-        progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
+        progress: fn(self, label: String) -[IO, Time.Wait, State.Replace]> IOError! {
             ^guard: self.state.guard_edit()
             guard.value.events.push("progress:{label}")
             Ok()
@@ -1069,13 +1069,13 @@ priv TestAgentProvider: struct {
     state: Shared<TestAgentState>,
 
     impl Interaction {
-        ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        ask: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.calls.push("{{\"tool\":\"interaction.ask\",\"prompt\":\"{test_json_escape(prompt)}\"}}")
             Ok((guard.value.responses.get(prompt) ?? "default-ask").copy())
         }
 
-        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             ^quoted: [String]{}
             loop opt in options { quoted.push("\"{test_json_escape(opt)}\"") }
@@ -1083,19 +1083,19 @@ priv TestAgentProvider: struct {
             Ok((guard.value.responses.get(prompt) ?? options[0]).copy())
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> Bool {
             ^guard: self.state.guard_edit()
             guard.value.calls.push("{{\"tool\":\"interaction.confirm\",\"prompt\":\"{test_json_escape(prompt)}\"}}")
             (guard.value.responses.get(prompt) ?? "false") == "true"
         }
 
-        secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        secret: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.calls.push("{{\"tool\":\"interaction.secret\",\"prompt\":\"{test_json_escape(prompt)}\"}}")
             Ok((guard.value.responses.get(prompt) ?? "redacted-token").copy())
         }
 
-        progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
+        progress: fn(self, label: String) -[IO, Time.Wait, State.Replace]> IOError! {
             ^guard: self.state.guard_edit()
             guard.value.calls.push("{{\"tool\":\"interaction.progress\",\"label\":\"{test_json_escape(label)}\"}}")
             Ok()

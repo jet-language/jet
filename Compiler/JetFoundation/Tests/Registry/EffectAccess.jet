@@ -11,6 +11,8 @@ use jet_foundation.[
     effect_access_rank,
     effect_vocabulary_access,
     effect_vocabulary_action,
+    effect_vocabulary_parent,
+    effect_vocabulary_root_ancestors,
     registration_marker_rules,
 ]
 
@@ -19,6 +21,13 @@ effect_access_test_is_irreversible: fn(name: String) -> Bool {
         if row.name == name { return row.irreversible }
     }
     false
+}
+
+#Test("effect_vocabulary_ffi_is_a_kind_of_unsafe") {
+    assert_eq(effect_vocabulary_parent("FFI"), Val("Unsafe"))
+    assert_eq(effect_vocabulary_parent("FS"), None)
+    assert_eq(effect_vocabulary_root_ancestors("FFI"), [String]{"Unsafe"})
+    assert_eq(effect_vocabulary_root_ancestors("Net"), [String]{})
 }
 
 #Test("effect_access_ordering_and_names_are_consistent") {
@@ -39,21 +48,40 @@ effect_access_test_is_irreversible: fn(name: String) -> Bool {
 #Test("effect_access_vocabulary_classifies_machine_and_core_effects") {
     assert(EFFECT_VOCABULARY_ROWS.len() > 20, "EFFECT_VOCABULARY_ROWS must stay populated")
     assert_eq(effect_vocabulary_access("FS.Read"), EffectAccess.Reads)
-    assert_eq(effect_vocabulary_access("FS.Write"), EffectAccess.Replaces)
+    assert_eq(effect_vocabulary_access("FS.Add"), EffectAccess.Adds)
+    assert_eq(effect_vocabulary_access("FS.Replace"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_access("FS"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_access("Log"), EffectAccess.Reads)
     assert_eq(effect_vocabulary_access("Time"), EffectAccess.Reads)
     assert_eq(effect_vocabulary_access("Rand"), EffectAccess.Reads)
     assert_eq(effect_vocabulary_access("IO"), EffectAccess.Reads)
     assert_eq(effect_vocabulary_access("Net"), EffectAccess.Replaces)
+    assert_eq(effect_vocabulary_access("Net.Read"), EffectAccess.Reads)
+    assert_eq(effect_vocabulary_access("Net.Add"), EffectAccess.Adds)
+    assert_eq(effect_vocabulary_access("Net.Replace"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_access("Env"), EffectAccess.Replaces)
+    assert_eq(effect_vocabulary_access("Env.Read"), EffectAccess.Reads)
+    assert_eq(effect_vocabulary_access("Env.Replace"), EffectAccess.Replaces)
+    assert_eq(effect_vocabulary_access("State.Read"), EffectAccess.Reads)
+    assert_eq(effect_vocabulary_access("State.Replace"), EffectAccess.Replaces)
+    assert_eq(effect_vocabulary_access("Context.Read"), EffectAccess.Reads)
+    assert(!effect_access_test_is_irreversible("FS.Read"), "FS.Read only reads files")
+    assert(effect_access_test_is_irreversible("FS.Add"), "FS.Add adds files the run cannot take back")
+    assert(effect_access_test_is_irreversible("FS.Replace"), "FS.Replace changes or removes files")
+    assert(!effect_access_test_is_irreversible("Net.Read"), "Net.Read only reads from the network")
+    assert(effect_access_test_is_irreversible("Net.Add"), "Net.Add sends new data")
+    assert(!effect_access_test_is_irreversible("Env.Read"), "Env.Read only reads the environment")
+    assert(!effect_access_test_is_irreversible("Env.Replace"), "Env.Replace changes the process environment, which the run can set back")
+    assert(!effect_access_test_is_irreversible("State.Replace"), "State.Replace changes program state, which a rollback restores")
+    assert(effect_access_test_is_irreversible("FFI"), "FFI calls foreign code")
     assert_eq(effect_vocabulary_access("Exec.Args"), EffectAccess.Reads)
     assert_eq(effect_vocabulary_access("Exec.Exit"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_access("Exec"), EffectAccess.Replaces)
     assert(!effect_access_test_is_irreversible("Exec.Args"), "Exec.Args reads process arguments and is reversible")
     assert(effect_access_test_is_irreversible("Exec.Exit"), "Exec.Exit terminates the process and is irreversible")
     assert_eq(effect_vocabulary_access("DB.Read"), EffectAccess.Reads)
-    assert_eq(effect_vocabulary_access("DB.Write"), EffectAccess.Replaces)
+    assert_eq(effect_vocabulary_access("DB.Add"), EffectAccess.Adds)
+    assert_eq(effect_vocabulary_access("DB.Replace"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_access("DB"), EffectAccess.Replaces)
     assert_eq(effect_vocabulary_access("Secret"), EffectAccess.Reads)
     assert_eq(effect_vocabulary_access("Meta.Host"), EffectAccess.Reads)
@@ -66,7 +94,8 @@ effect_access_test_is_irreversible: fn(name: String) -> Bool {
 #Test("effect_action_vocabulary_drives_authority_effect_action") {
     assert_eq(effect_vocabulary_action("FS"), "reads and writes files")
     assert_eq(effect_vocabulary_action("FS.Read"), "reads files")
-    assert_eq(effect_vocabulary_action("FS.Write"), "writes files")
+    assert_eq(effect_vocabulary_action("FS.Add"), "adds files")
+    assert_eq(effect_vocabulary_action("FS.Replace"), "changes or removes files")
     assert_eq(effect_vocabulary_action("Time"), "reads the clock")
     assert_eq(effect_vocabulary_action("Time.Wait"), "waits")
     assert_eq(effect_vocabulary_action("Exec"), "starts other programs")
@@ -74,11 +103,12 @@ effect_access_test_is_irreversible: fn(name: String) -> Bool {
     assert_eq(effect_vocabulary_action("Exec.Args"), "reads its arguments")
     assert_eq(effect_vocabulary_action("DB"), "uses a database")
     assert_eq(effect_vocabulary_action("DB.Read"), "reads a database")
-    assert_eq(effect_vocabulary_action("DB.Write"), "writes a database")
+    assert_eq(effect_vocabulary_action("DB.Add"), "adds database rows")
+    assert_eq(effect_vocabulary_action("DB.Replace"), "replaces database rows")
     assert_eq(effect_vocabulary_action("Rand.Draw"), "draws random numbers")
     assert_eq(effect_vocabulary_action("Mem.Alloc"), "allocates memory")
     assert_eq(authority_effect_action("FS.Read"), "reads files")
-    assert_eq(authority_effect_action("FS.Write"), "writes files")
+    assert_eq(authority_effect_action("FS.Replace"), "changes or removes files")
     assert_eq(authority_effect_action("FS"), "reads and writes files")
     assert_eq(authority_effect_action("Time"), "reads the clock")
     assert_eq(authority_effect_action("Time.Wait"), "waits")
@@ -87,14 +117,15 @@ effect_access_test_is_irreversible: fn(name: String) -> Bool {
     assert_eq(authority_effect_action("Exec.Args"), "reads its arguments")
     assert_eq(authority_effect_action("IO"), "prints text or reads input")
     assert_eq(authority_effect_action("Net"), "uses the network")
-    assert_eq(authority_effect_action("Env"), "reads environment variables")
+    assert_eq(authority_effect_action("Env"), "reads and changes environment variables")
+    assert_eq(authority_effect_action("Env.Read"), "reads environment variables")
     assert_eq(authority_effect_action("Rand"), "draws random numbers")
     assert_eq(authority_effect_action("DB"), "uses a database")
     assert_eq(authority_effect_action("DB.Read"), "reads a database")
-    assert_eq(authority_effect_action("DB.Write"), "writes a database")
+    assert_eq(authority_effect_action("DB.Replace"), "replaces database rows")
     assert_eq(authority_effect_action("Log"), "writes logs")
     assert_eq(authority_effect_action("GPU"), "uses the GPU")
-    assert_eq(authority_effect_action("FFI.C"), "calls foreign code")
+    assert_eq(authority_effect_action("FFI"), "calls foreign code")
     assert_eq(authority_effect_action("Browser"), "uses browser APIs")
     assert_eq(authority_effect_action("Secret"), "reads secrets")
     assert_eq(authority_effect_action("Mem"), "allocates memory")

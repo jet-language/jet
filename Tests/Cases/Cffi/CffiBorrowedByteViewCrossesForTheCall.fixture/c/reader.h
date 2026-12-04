@@ -3,7 +3,7 @@
 // jet-ffi-count-width: 32
 // jet-ffi-retention: borrowed-for-call
 // jet-ffi-borrowed-view
-// jet-ffi-effects: FFI.C
+// jet-ffi-effects: FFI
 // jet-ffi-ownership: borrowed-view
 // jet-ffi-failure: preserve
 // jet-ffi-copies: none

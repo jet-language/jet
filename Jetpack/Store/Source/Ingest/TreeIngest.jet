@@ -66,11 +66,11 @@ VerificationStatus: struct {
     reseal_needed: Bool,
 }
 
-store_try_entry_output_hash: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env]> String StoreError! {
+store_try_entry_output_hash: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, State]> String StoreError! {
     store_try_entry_output_hash_with_options(verification, roots, entry, false)!
 }
 
-store_try_entry_output_hash_with_options: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, force_full: Bool) -[FS, Env]> String StoreError! {
+store_try_entry_output_hash_with_options: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, force_full: Bool) -[FS, Env, State]> String StoreError! {
     hangar: roots.hangar_dir()
     canonical_hangar: files.canonicalize(hangar) !! hangar
     hangar_root: if store_path_starts_with(entry.out, hangar) || store_path_starts_with(entry.out, canonical_hangar) { Val(canonical_hangar) } else { None }
@@ -104,13 +104,13 @@ store_verified_output_hash: fn(verification: StoreVerification, path: String, ha
 // Verify a Hangar output through its sealed stat manifest. A missing,
 // malformed, or drifting seal takes the full canonical hash path and writes
 // a fresh seal only when that hash agrees with the canonical object name.
-store_verified_output_hash_persistent: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
+store_verified_output_hash_persistent: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env, State]> String StoreError! {
     Ok(store_verified_output_hash_persistent_with_status(verification, path, hangar_root, allow_semantic_xattrs, false)!.digest)
 }
 
 // Full cryptographic verification for `jetpack hangar verify`: bypasses the
 // seal and the memo, then refreshes the seal after a clean hash.
-store_full_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
+store_full_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env, State]> String StoreError! {
     Ok(store_verified_output_hash_persistent_with_status(verification, path, Val(hangar_root), allow_semantic_xattrs, true)!.digest)
 }
 
@@ -127,11 +127,11 @@ VerifiedOutputHash: struct {
     status: VerificationStatus,
 }
 
-store_verified_output_hash_persistent_with_status: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool) -[FS, Env]> VerifiedOutputHash StoreError! {
+store_verified_output_hash_persistent_with_status: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool) -[FS, Env, State]> VerifiedOutputHash StoreError! {
     store_verified_output_hash_with_options(verification, path, hangar_root, allow_semantic_xattrs, force_full, true)!
 }
 
-store_verified_output_hash_with_options: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool, write_seal: Bool) -[FS, Env]> VerifiedOutputHash StoreError! {
+store_verified_output_hash_with_options: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool, write_seal: Bool) -[FS, Env, State]> VerifiedOutputHash StoreError! {
     if !force_full && hangar_root == .Val(root) && store_check_seal(verification, path, root)! == .Val(digest) {
         return Ok(VerifiedOutputHash{digest: digest, status: VerificationStatus{reused: true, resealed: false, reseal_needed: false}})
     }
@@ -443,7 +443,7 @@ STORE_QUARANTINE_SEQUENCE: Shared{ProcessSequence{next: 0}}
 // Remove an invalid local cache candidate so provider realization cannot
 // mistake the same tampered directory for a fresh hit. Never removes external
 // outputs such as `/nix/store`; their provider must realize them again.
-store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expectation: CacheExpectation) -[IO, FS, Env, Time]> StoreError! {
+store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expectation: CacheExpectation) -[IO, FS, Env, Time, State]> StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     expected_id: store_expected_entry_id(entry)
     if entry.id != expected_id || !store_is_single_component(entry.id) {
@@ -499,7 +499,7 @@ store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: Hanga
     if restore_failure == .Val(restore) { return Err(restore) }
 }
 
-store_quarantine_move: fn(verification: StoreVerification, roots: HangarRoots, current: StoreEntry, expectation: CacheExpectation, quarantine_output: Bool, permissions: ^MovePathPermissions) -[FS, Env, Time]> StoreError! {
+store_quarantine_move: fn(verification: StoreVerification, roots: HangarRoots, current: StoreEntry, expectation: CacheExpectation, quarantine_output: Bool, permissions: ^MovePathPermissions) -[FS, Env, Time, State]> StoreError! {
     hangar: roots.hangar_dir()
     permissions.make_writable(hangar, hangar)!
     quarantine: files.join(hangar, "quarantine")
@@ -540,7 +540,7 @@ store_is_single_component: fn(id: String) -> Bool {
     count == 1
 }
 
-store_quarantine_suffix: fn() -[Env, Time]> String {
+store_quarantine_suffix: fn() -[Env, Time, State]> String {
     sequence: process_sequence_take(STORE_QUARANTINE_SEQUENCE)
     nanos: time.unix_ns()
     "{sys.pid()}-{if nanos < 0 { 0 } else { nanos }}-{sequence}"
@@ -669,17 +669,17 @@ store_require_real_directory: fn(path: String, label: String) -[FS]> StoreError!
 // Atomic staged ingest: no-follow copy, path-law and canonical digest,
 // fsync/rename into `hangar/objects/<digest>/`, package record, referrers.
 // The same primary digest reuses the object (path-independent dedupe).
-store_ingest_tree: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_tree: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest) -[FS, Env, Time, State]> IngestedObject IngestError! {
     store_ingest_tree_observed(verification, roots, request, None)!
 }
 
 // `store_ingest_tree` with a hook run after each copied child source path.
-store_ingest_tree_observed: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_tree_observed: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar") !! return Err(IngestError.IO("{err:Debug}"))
     store_ingest_tree_unlocked(verification, roots, request, after_child_copy)!
 }
 
-store_ingest_tree_unlocked: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_tree_unlocked: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
     if !request.outputs.has_key("out") {
         return Err(IngestError.Invalid("ingest requires a named output `out`"))
     }
@@ -738,7 +738,7 @@ store_ingest_scrub_failed_stage: fn(hangar: String, stage: String, stamp: String
     }
 }
 
-store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, output_names: [String], stage: String, after_child_copy: (fn(String) -[FS]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, output_names: [String], stage: String, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
     hangar: roots.hangar_dir()
     ^named_digests: [String:String]{}
     ^staged_outs: [String:String]{}

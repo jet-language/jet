@@ -1,0 +1,59 @@
+// One effect list, three spellings. The package's `authority:` row is the
+// ceiling for the whole program, `#FX(...)` caps a type, module, trait, file
+// or block, and the arrow row `-[...]>` bounds one function. Each spelling
+// takes the same entries: effects, leaves such as `FS.Read`, and `!` denials.
+package: {
+    name: "effect_spellings"
+    authority: { allow: [IO], deny: [Net] }
+}
+
+// `#FX(IO)` lets every method of `Meter` print, and nothing more.
+#FX(IO)
+Meter: struct {
+    label: String,
+
+    show: fn(self, n: Int) { print("{self.label}: {n}") }
+}
+
+// `#FX()` is the empty cap: every method of `Sum` is pure.
+#FX()
+Sum: struct {
+    total: Int,
+
+    add: fn(self, n: Int) -> Sum { Sum{total: self.total + n} }
+}
+
+// Module state is the `State` root. Reading a module global is `State.Read`;
+// changing one is `State.Replace`, and the bare `State` covers both. Neither
+// needs a grant, so the package row above doesn't list them, but a function
+// row names them like any effect. A global a function changes lives in a
+// `Shared` holder.
+Visits: struct {
+    count: Int,
+}
+
+VISITS: Shared{Visits{count: 0}}
+
+seen: fn() -[State.Read]> Int { VISITS.count }
+
+visit: fn() -[State]> { VISITS.count += 1 }
+
+// Reading the task context in source is `Context.Read`.
+on_main: fn() -[Context.Read]> Bool { context.thread == 0 }
+
+// Allocating and panicking are ambient: an empty row admits both.
+label: fn(n: Int) -[]> String {
+    if n < 0 { panic("negative count") }
+    "count {n}"
+}
+
+run: fn() {
+    visit()
+    visit()
+    Meter{label: "visits"}.show(seen())
+    sum: Sum{total: 0}.add(2).add(3)
+    print("sum: {sum.total}")
+    print("on main thread: {on_main()}")
+    print(label(7))
+    #FX(IO) { print("inside an #FX(IO) block") }
+}

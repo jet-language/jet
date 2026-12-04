@@ -70,13 +70,13 @@ preview_test_compile_doc: fn(path: String, source: String) -> JetDriverCompileRe
     source: `read_it: fn() -[FS.Read]> Int { 1 }
 
 #Repeatable("overwrite is idempotent")
-write_it: fn() -[FS.Write]> Int { 2 }
+write_it: fn() -[FS.Replace]> Int { 2 }
 
 send_it: fn() -[Net]> Int { 3 }
 
 gen_it: fn() -[Meta.Generate]> Int { 4 }
 
-run: fn() -[FS.Read, Meta.Generate, FS.Write, Net]> {
+run: fn() -[FS.Read, Meta.Generate, FS.Replace, Net]> {
     _: read_it()
     _: gen_it()
     _: write_it()
@@ -90,7 +90,7 @@ run: fn() -[FS.Read, Meta.Generate, FS.Write, Net]> {
     assert(plain.stdout.contains("Preview (not run):"), "preview must announce not run: {plain.stdout}")
     assert(plain.stdout.contains("1 adds, 2 replaces"), "preview summary must count adds and replaces: {plain.stdout}")
     assert(plain.stdout.contains("+ Meta.Generate"), "preview must list Adds effects: {plain.stdout}")
-    assert(plain.stdout.contains("[REPLACES] FS.Write (irreversible)"), "preview must highlight Replaces effects: {plain.stdout}")
+    assert(plain.stdout.contains("[REPLACES] FS.Replace (irreversible)"), "preview must highlight Replaces effects: {plain.stdout}")
     assert(plain.stdout.contains("[REPLACES] Net (irreversible)"), "preview must highlight Net Replaces: {plain.stdout}")
     assert(plain.stdout.contains("readOnlyHint=false"), "preview must print readOnlyHint: {plain.stdout}")
     assert(plain.stdout.contains("destructiveHint=true"), "preview must print destructiveHint: {plain.stdout}")
@@ -105,7 +105,7 @@ run: fn() -[FS.Read, Meta.Generate, FS.Write, Net]> {
     assert(json_out.stdout.contains("\"executed\":false"), "preview JSON must mark executed=false: {json_out.stdout}")
     assert(json_out.stdout.contains("\"access\":\"Replaces\""), "preview JSON must include access: {json_out.stdout}")
     assert(json_out.stdout.contains("\"adds\":[\"Meta.Generate\"]"), "preview JSON must list adds: {json_out.stdout}")
-    assert(json_out.stdout.contains("\"replaces\":[\"FS.Write\",\"Net\"]"), "preview JSON must list replaces: {json_out.stdout}")
+    assert(json_out.stdout.contains("\"replaces\":[\"FS.Replace\",\"Net\"]"), "preview JSON must list replaces: {json_out.stdout}")
     assert(json_out.stdout.contains("\"readOnlyHint\":false"), "preview JSON must carry readOnlyHint: {json_out.stdout}")
     assert(json_out.stdout.contains("\"destructiveHint\":true"), "preview JSON must carry destructiveHint: {json_out.stdout}")
     assert(json_out.stdout.contains("\"idempotentHint\":false"), "preview JSON must carry idempotentHint: {json_out.stdout}")
@@ -117,4 +117,52 @@ run: fn() -[FS.Read, Meta.Generate, FS.Write, Net]> {
     assert(rights_json.stdout.contains("\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false"), "read_it must derive readOnly+idempotent annotations: {rights_json.stdout}")
     assert(rights_json.stdout.contains("\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true,\"openWorldHint\":false"), "write_it must derive destructive+idempotent annotations: {rights_json.stdout}")
     assert(rights_json.stdout.contains("\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false,\"openWorldHint\":true"), "send_it must derive destructive+openWorld annotations: {rights_json.stdout}")
+}
+
+#Test("run_preview_and_inspect_rights_classify_package_effects_by_their_declared_access") {
+    path: "/preview-fixture/main.jet"
+    target: "main.jet"
+    source: `#FX(FS.Add)
+Journal: enum {
+    Append,
+
+    impl Effect {
+        irreversible: fn(self) -> Bool { true }
+        access: fn(self) -> EffectAccess { .Adds }
+    }
+}
+
+#FX(FS.Replace)
+Scratch: struct {
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Replaces }
+    }
+}
+
+append_it: fn() -[Journal.Append]> Int { 1 }
+
+evict_it: fn() -[Scratch]> Int { 2 }
+
+run: fn() -[Journal.Append, Scratch]> {
+    _: append_it()
+    _: evict_it()
+}
+`
+    result: preview_test_compile_doc(path, source)!
+
+    plain: jet_cli_run_preview(result, target, false, false)
+    assert_eq(plain.exit_code, JET_DRIVER_EXIT_OK)
+    assert(plain.stdout.contains("1 adds, 1 replaces (0 reads)"), "a package effect's declared access must classify it, not fall back to Reads: {plain.stdout}")
+    assert(plain.stdout.contains("+ Journal.Append (irreversible)"), "a package effect declared irreversible must say so: {plain.stdout}")
+    assert(plain.stdout.contains("[REPLACES] Scratch\n"), "a reversible package effect carries no irreversible note: {plain.stdout}")
+
+    json_out: jet_cli_run_preview(result, target, true, false)
+    assert(json_out.stdout.contains("\"access\":\"Replaces\""), "preview JSON access must take the package effect's class: {json_out.stdout}")
+    assert(json_out.stdout.contains("\"adds\":[\"Journal.Append\"]"), "preview JSON must list the package Adds effect: {json_out.stdout}")
+    assert(json_out.stdout.contains("\"replaces\":[\"Scratch\"]"), "preview JSON must list the package Replaces effect: {json_out.stdout}")
+
+    rights_json: jet_cli_inspect_rights(result, false, target, true)
+    assert_eq(rights_json.exit_code, JET_DRIVER_EXIT_OK)
+    assert(rights_json.stdout.contains("\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false"), "append_it must derive an Adds (not read-only) annotation: {rights_json.stdout}")
+    assert(rights_json.stdout.contains("\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false,\"openWorldHint\":false"), "evict_it must derive a destructive annotation: {rights_json.stdout}")
 }

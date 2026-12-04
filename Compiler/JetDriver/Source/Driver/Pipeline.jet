@@ -83,6 +83,7 @@ use {
         sema_check_comptime_item,
         sema_remap_comptime_item_check,
         sema_remap_check_rows,
+        sema_comptime_body_context_read,
         sema_comptime_body_unfoldable,
         sema_comptime_tree_reads_context,
         sema_comptime_tree_reads_phase,
@@ -208,6 +209,7 @@ use {
         sema_library_effect_find,
         sema_library_effect_resolve,
         sema_library_effect_view,
+        sema_library_effects,
         SemaEvalHeldRows,
         SemaEvalProbe,
         SemaEvalProbeAnswer,
@@ -239,7 +241,7 @@ use {
         DSLRegionFact,
         DSLSemanticTokenFact,
         typed_lit_body_as_dsl,
-        AUTHORITY_AMBIENT_BASIC_EFFECTS,
+        AUTHORITY_DEFAULT_GRANT_EFFECTS,
         AUTHORITY_PANIC_ROOT,
         CORE_ROLE_TYPED_DECODE_READ,
         authority_expert_only,
@@ -1095,6 +1097,7 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
     ^td_doc: [InternerDelta]{}
     layout_engine: sema_comptime_reflection_layout_engine(^td_doc, registration)
     target_layout: jet_target_layout_from_machine(registration.target_machine)
+    library_effects: sema_library_effects(^td_doc, registration)
     // Module slots: the loaded unit of each registered module id, -1 for none.
     ^loaded_units: ([loop _ in 0..<module_count(registration.module_table) { -1 }])
     ^seen: ([loop _ in 0..<module_count(registration.module_table) { false }])
@@ -1259,6 +1262,7 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
                 alias_shown: sema_type_alias_shown_params(^td_doc, registration, registered_index, graph.programs[index].items),
                 dsl_tokens: dsl_facts.tokens,
                 dsl_regions: dsl_facts.regions,
+                library_effects: sema_library_effect_view(registration.interner.names, library_effects, registered),
             },
         )
     }
@@ -2268,8 +2272,12 @@ jet_driver_comptime_body_refs: fn(graph: SemaRegistrationGraph, index: ^JetDrive
 
 // Why checked function `checked` (its body `function`) keeps a module value,
 // or with `local_value` a local value, from being computed while building:
-// an impure call site, a runtime intrinsic or a body that can't be baked in.
+// a task-context read (named by the function that reads it), an impure call
+// site, a runtime intrinsic or a body that can't be baked in.
 jet_driver_comptime_row_impurity: fn(graph: SemaRegistrationGraph, checked: SemaComptimeFunctionResult, function: FnBody, local_value: Bool) -> String? {
+    if sema_comptime_body_context_read(function) == .Val(reason) {
+        return Val(reason)
+    }
     if sema_comptime_call_facts_impurity(graph, checked.call_facts, local_value) == .Val(reason) {
         return Val(reason)
     }
@@ -9521,7 +9529,7 @@ jet_driver_release_facts_aside: fn(checked: Int, facts: ^^[SemaCheckedFacts]) {
 // a function that runs only through a value still lists its effects. The
 // maximal row an open-world call seeds into `solved` is a ceiling fact (E0743),
 // not an effect the program performs; a written C call with no declared root
-// lists `FFI.C` as a direct effect. Toolchain entry thunks and generated entry
+// lists `FFI` as a direct effect. Toolchain entry thunks and generated entry
 // argument parsers (`FnBody.toolchain_entry`) read argv and env fallbacks,
 // print help and exit on a refusal through Core; that parse is the toolchain's,
 // so only the user functions they dispatch to contribute required effects. The
@@ -10361,8 +10369,9 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
 // authority"). A `deny` over the root's own code is sema's E0749, checked at
 // every function of the package. The written `allow` row adds to the
 // beginner floor every program holds (spec.md:1764-1769). A row's
-// `FS.Read("<path>")` grant holds `FS.Read` itself, and its
-// `FS.Write("<path>")` grant `FS.Write`, as `jet run --allow` rows do: the
+// `FS.Read("<path>")` grant holds `FS.Read` itself, and its scoped write
+// grant (`FS.Add("<path>")`, `FS.Replace("<path>")`) `FS.Add` and
+// `FS.Replace`, as `jet run --allow` rows do: the
 // run's reads, or writes, are confined to their paths (jet-cli
 // Authority.jet jet_cli_merged_scope). No budget, no diagnostic.
 jet_driver_effect_budget_diagnostics: fn(load: JetDriverLoadResult, rows: JetDriverPackageEffectRows) -> [Diagnostic] {
@@ -10372,10 +10381,13 @@ jet_driver_effect_budget_diagnostics: fn(load: JetDriverLoadResult, rows: JetDri
     ceiling: if authority_expert_only(root.authority_allow ?? [String]{}) { None } else { root.authority_allow }
     if ceiling == .Val(allow) {
         ^row: [String]{}
-        loop name in AUTHORITY_AMBIENT_BASIC_EFFECTS { row.push(name) }
+        loop name in AUTHORITY_DEFAULT_GRANT_EFFECTS { row.push(name) }
         loop name in allow { row.push(name.copy()) }
         if effect_scope_read_paths(allow).len() > 0 { row.push("FS.Read") }
-        if effect_scope_write_paths(allow).len() > 0 { row.push("FS.Write") }
+        if effect_scope_write_paths(allow).len() > 0 {
+            row.push("FS.Add")
+            row.push("FS.Replace")
+        }
         manifest.authority.allow = Val(row.move())
     }
     manifest.authority.deny = root.authority_deny

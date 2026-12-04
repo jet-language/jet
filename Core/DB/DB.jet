@@ -1018,7 +1018,7 @@ priv policy_predicate: fn(policy: RowPolicy) -> String {
     if policy.owner { "owner = ?" } else { "true" }
 }
 
-policy: fn(table: String, expression: String) -[DB]> RowPolicy DBError! {
+policy: fn(table: String, expression: String) -[DB.Read]> RowPolicy DBError! {
     name: table.trim()
     expr: expression.trim()
     name_raw: name.bytes()
@@ -1043,7 +1043,7 @@ policy_allows: fn(policy: RowPolicy, *, user: String, owner: String) -> Bool {
     user == owner
 }
 
-policy_audit: fn(scope: DBScope) -[DB]> String {
+policy_audit: fn(scope: DBScope) -[DB.Read]> String {
     "DBPolicy(table={scope.policy.table}, user={scope.user}, expr={policy_expression(scope.policy)}, predicate={policy_predicate(scope.policy)})"
 }
 
@@ -1578,7 +1578,7 @@ priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
 Store: struct {
     priv state: Shared<DBState>,
 
-    with_policy: fn(self, policy: RowPolicy, user: String) -[DB]> DBScope {
+    with_policy: fn(self, policy: RowPolicy, user: String) -[DB.Read]> DBScope {
         DBScope{state: self.state.copy(), policy: RowPolicy{table: policy.table.copy(), owner: policy.owner}, user: user.copy()}
     }
 
@@ -1589,7 +1589,7 @@ Store: struct {
         DBScope{state: self.state.copy(), policy: RowPolicy{table: "", owner: false}, user: ""}
     }
 
-    close: fn(self) -[DB]> Bool { db_shutdown(self.state) }
+    close: fn(self) -[DB.Read, State.Replace]> Bool { db_shutdown(self.state) }
 
     // How many statements the connection has run: each read and write, a row
     // policy's included, and the catalog reads that come with them, but no
@@ -1634,23 +1634,23 @@ Store: struct {
     }
 
     // An opened connection queries directly, meaning every row: `query`
-    // needs DB.Read and `execute` DB.Write, as on its `all_rows()` scope.
+    // needs DB.Read and `execute` DB.Replace, as on its `all_rows()` scope.
     // `begin` opens a transaction; the `DBTransaction` it returns has to be
     // committed or rolled back.
     impl Driver {
-        query: fn(self, sql: SQL) -[DB.Read]> [[String:DBValue]] DBError! {
+        query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
             scope_query(self.all_rows(), sql, false)!
         }
 
-        query_one: fn(self, sql: SQL) -[DB.Read]> [String:DBValue]? DBError! {
+        query_one: fn(self, sql: SQL) -[DB.Read, State]> [String:DBValue]? DBError! {
             scope_query_one(self.all_rows(), sql)!
         }
 
-        execute: fn(self, sql: SQL) -[DB.Write]> Int DBError! {
+        execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! {
             scope_execute(self.all_rows(), sql, false)!
         }
 
-        begin: fn(self) -[DB]> DBTransaction DBError! { db_begin(self.state, false)! }
+        begin: fn(self) -[DB, State]> DBTransaction DBError! { db_begin(self.state, false)! }
     }
 
     // One line: where the database lives and whether it is still open.
@@ -1672,7 +1672,7 @@ DBScope: struct {
     // it; each re-run applies this scope's policy again, and a write to the
     // table it reads (or a rollback of one) re-runs it on the next read. The
     // user, the policy-applied SQL and its values identify the binding.
-    live: fn(self, sql: SQL) -[DB.Read]> Live<[[String:DBValue]], DBError> DBError! {
+    live: fn(self, sql: SQL) -[DB.Read, State]> Live<[[String:DBValue]], DBError> DBError! {
         if sql_verify_integrity(sql) == .Val(problem) { return Err(db_error(problem)) }
         if sql.kind != .Query && sql.kind != .Dynamic {
             return Err(db_error("a live query must be one SELECT"))
@@ -1694,21 +1694,21 @@ DBScope: struct {
         scope_execute_schema(self, sql)!
     }
 
-    close: fn(self) -[DB]> Bool { db_shutdown(self.state) }
+    close: fn(self) -[DB.Read, State.Replace]> Bool { db_shutdown(self.state) }
 
     // A policy scope is the typed-SQL driver a generic `<T: Driver>` takes.
     impl Driver {
-        query: fn(self, sql: SQL) -[DB.Read]> [[String:DBValue]] DBError! {
+        query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
             scope_query(self, sql, false)!
         }
 
-        query_one: fn(self, sql: SQL) -[DB.Read]> [String:DBValue]? DBError! {
+        query_one: fn(self, sql: SQL) -[DB.Read, State]> [String:DBValue]? DBError! {
             scope_query_one(self, sql)!
         }
 
-        execute: fn(self, sql: SQL) -[DB.Write]> Int DBError! { scope_execute(self, sql, false)! }
+        execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! { scope_execute(self, sql, false)! }
 
-        begin: fn(self) -[DB]> DBTransaction DBError! { db_begin(self.state, false)! }
+        begin: fn(self) -[DB, State]> DBTransaction DBError! { db_begin(self.state, false)! }
     }
 }
 
@@ -1722,9 +1722,9 @@ DBScope: struct {
     priv state: Shared<DBState>,
     priv number: Int,
 
-    commit: fn(^^self) -[DB]> DBError! { db_commit(self.state)! }
+    commit: fn(^^self) -[DB, State]> DBError! { db_commit(self.state)! }
 
-    rollback: fn(^^self) -[DB]> DBError! { db_rollback(self.state)! }
+    rollback: fn(^^self) -[DB, State]> DBError! { db_rollback(self.state)! }
 
     priv commit_schema: fn(^^self) DBError! { db_commit(self.state)! }
 
@@ -1779,8 +1779,9 @@ Who: enum {
 // storage codec encodes it, `#Secret` fields included (its wire codec,
 // `encode()`, leaves them off).
 // The first write creates the table, and until then it reads as empty. Reads
-// carry DB.Read and join a running live binding's read set; writes carry
-// DB.Write and re-run the bindings that read the table (DBState.wrote).
+// carry DB.Read and join a running live binding's read set; `add` carries
+// DB.Add and `put`, `delete` and `upgrade` DB.Replace, and each write re-runs
+// the bindings that read the table (DBState.wrote).
 //
 // A table with a row policy (`guard`) asks it about every read and write, as
 // the caller the task acts for (`Who`), unless that is the system: a read on
@@ -1883,7 +1884,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
 
     // The row whose key is `key`, or None, also when the policy refuses to
     // let the caller read it.
-    get: fn(self, key: K) -[DB.Read]> T? DBError! {
+    get: fn(self, key: K) -[DB.Read, State]> T? DBError! {
         cells: table_cells(self.name, key.encode()) !! return Err(err)
         if table_stored<K, T>(self, cells) == {
             .Val(row) -> {
@@ -1902,7 +1903,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     // a project's members: one read for up to TABLE_KEYS_PER_READ keys, not
     // one per key. The row policy judges each row as `get` judges one, and
     // reads a key it looks up once for all of them.
-    get_many: fn(self, keys: [K]) -[DB.Read]> [T] DBError! {
+    get_many: fn(self, keys: [K]) -[DB.Read, State]> [T] DBError! {
         ^sorted: keys.copy()
         sorted.sort_by(fn(left: K, right: K) { left <=> right })
         ^unique: [K]{}
@@ -1933,7 +1934,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     // when the caller may read the row that holds it, and `Denied` when it
     // may not, as a refused write is, so a key a client chose (such as an
     // `app.new_id()`) tells it nothing of a row it can't see.
-    add: fn(self, row: T) -[DB.Read, DB.Write]> T DBError! {
+    add: fn(self, row: T) -[DB.Read, DB.Add, State]> T DBError! {
         allowed: table_allows<K, T>(self, row.copy(), Op.Insert) !! return Err(err)
         if !allowed { return Err(DBError.Denied) }
         if self.policy == .Val(_) {
@@ -1951,7 +1952,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     }
 
     // Adds `row`, or replaces the row that holds its key.
-    put: fn(self, row: T) -[DB.Read, DB.Write]> T DBError! {
+    put: fn(self, row: T) -[DB.Read, DB.Replace, State]> T DBError! {
         if self.policy == .Val(_) {
             cells: table_cells(self.name, self.key_of(row.copy()).encode()) !! return Err(err)
             ^allowed: false
@@ -1971,7 +1972,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     }
 
     // Removes the row whose key is `key`, if there is one.
-    delete: fn(self, key: K) -[DB.Read, DB.Write]> DBError! {
+    delete: fn(self, key: K) -[DB.Read, DB.Replace, State]> DBError! {
         cells: table_cells(self.name, key.encode()) !! return Err(err)
         if self.policy == .Val(_) {
             if table_stored<K, T>(self, cells) == {
@@ -2005,7 +2006,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     // caller this task acts for now, in key order too. A filter the compiler
     // writes as SQL over the field columns (`__query_filter`) narrows what the
     // read selects, and a live binding's read set to the rows it holds for.
-    query: fn(self) -[DB.Read]> Query<T> DBError! {
+    query: fn(self) -[DB.Read, State]> Query<T> DBError! {
         if !sql_identifier(self.name.bytes()) { return Err(table_name_error(self.name)) }
         who: table_who()
         table: self.again()
@@ -2058,7 +2059,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     // caller this task acts for now. A live binding that searches re-runs
     // after any write to the table. A table made without `search` has no
     // index, and searching it is an error.
-    search: fn(self, words: String) -[DB.Read]> Query<T> DBError! {
+    search: fn(self, words: String) -[DB.Read, State]> Query<T> DBError! {
         if !sql_identifier(self.name.bytes()) { return Err(table_name_error(self.name)) }
         if self.search_of == .None {
             return Err(db_error("table `{self.name}` has no search index: give `store.table` a `search` function"))
@@ -2087,7 +2088,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     // by their words. Each row is its own write: a failure part way leaves
     // every row readable, and calling again finishes. It is a schema step, so
     // it runs as the system: the row policy judges none of it.
-    upgrade: fn(self) -[DB.Read, DB.Write]> Int DBError! {
+    upgrade: fn(self) -[DB.Read, DB.Replace, State]> Int DBError! {
         rows: table_rows<K, T>(self, "", [DBValue]{}, None) !! return Err(err)
         ^rewritten: 0
         loop stored in rows {
@@ -2129,7 +2130,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
 // says `filter` is a condition over the field columns alone
 // (`__query_filter`) with these values, so the read joins a running
 // binding's read set as the table narrowed by it (`table_read`).
-priv table_rows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, filter: String, values: [DBValue], narrowed: [String]?) -[DB.Read]> [[String:DBValue]] DBError! {
+priv table_rows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, filter: String, values: [DBValue], narrowed: [String]?) -[DB.Read, State]> [[String:DBValue]] DBError! {
     if !sql_identifier(table.name.bytes()) { return Err(table_name_error(table.name)) }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
@@ -2246,7 +2247,7 @@ priv table_decode_sorted: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode
 // Reads `table` with its compiled read policy join in one SQL statement, or
 // returns None when the table has no compiled join (or an older table lacks a
 // field column) so the caller falls back to `table_rows` + `table_readable`.
-priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, filter: String, values: [DBValue], narrowed: [String]?, who: Who) -[DB.Read]> [[String:DBValue]]? DBError! {
+priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, filter: String, values: [DBValue], narrowed: [String]?, who: Who) -[DB.Read, State]> [[String:DBValue]]? DBError! {
     join: table.policy_join ?? return Ok(None)
     if who == Who.System { return Ok(None) }
     if !sql_identifier(table.name.bytes()) { return Err(table_name_error(table.name)) }
@@ -2299,7 +2300,7 @@ priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>
 // `GROUP BY` query, with any compiled read policy joined in. Returns None when
 // a per-row policy must run or a field column is absent so `Query.count_by`
 // falls back to reading rows and counting in memory.
-priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, column: String, filter: String, values: [String], who: Who) -[DB.Read]> [{key: String, count: Int}]? DBError! {
+priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, column: String, filter: String, values: [String], who: Who) -[DB.Read, State]> [{key: String, count: Int}]? DBError! {
     if !sql_identifier(table.name.bytes()) { return Err(table_name_error(table.name)) }
     prefix: "{TABLE_ROW_COLUMN}."
     if !column.starts_with(prefix) { return Ok(None) }
@@ -2373,7 +2374,7 @@ priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]
 }
 
 // The stored row under the key `cells`, read without the row policy.
-priv table_stored: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, cells: [{column: String, value: DBValue}]) -[DB.Read]> T? DBError! {
+priv table_stored: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, cells: [{column: String, value: DBValue}]) -[DB.Read, State]> T? DBError! {
     rows: table_looked<K, T>(table, cells) !! return Err(err)
     if rows.len() == 0 { return Ok(None) }
     row: table_decode<T>(rows[0]) !! return Err(err)
@@ -2383,7 +2384,7 @@ priv table_stored: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(tabl
 // The stored rows under the key `cells`. While a row policy runs on the
 // connection, a key it has read already is not read again (DBState.looked):
 // the rows come from the first read.
-priv table_looked: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, cells: [{column: String, value: DBValue}]) -[DB.Read]> [[String:DBValue]] DBError! {
+priv table_looked: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, cells: [{column: String, value: DBValue}]) -[DB.Read, State]> [[String:DBValue]] DBError! {
     key: table_looked_key(cells)
     seen: db_looked(table.state, table.name, key) ?? return table_rows<K, T>(table, table_match(cells), table_values(cells), None)!
     if seen.rows == .Val(kept) { return Ok(kept) }
@@ -2470,7 +2471,7 @@ priv table_who: fn() -> Who {
 
 // Whether the table's row policy lets the caller this task acts for do `op`
 // to `row`.
-priv table_allows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, row: T, op: Op) -[DB.Read]> Bool DBError! {
+priv table_allows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, row: T, op: Op) -[DB.Read, State]> Bool DBError! {
     table_judge<K, T>(table, row, op, table_who())!
 }
 
@@ -2479,7 +2480,7 @@ priv table_allows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(tabl
 // system, so the tables it reads don't ask their own policies, and gets a
 // store on the same connection. A key the policy reads is read once for
 // as long as DBState.looked keeps it (`db_judging`).
-priv table_judge: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, row: T, op: Op, who: Who) -[DB.Read]> Bool DBError! {
+priv table_judge: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, row: T, op: Op, who: Who) -[DB.Read, State]> Bool DBError! {
     judge: table.policy ?? return Ok(true)
     if who == Who.System { return Ok(true) }
     app.callers.begin_system()
@@ -2510,7 +2511,7 @@ priv db_judging: fn(state: Shared<DBState>, judging: Int, batch: Int) {
 // The rows of `stored_rows` that the row policy lets `who` read, decoded and
 // in key order, as a table's `query`, `search` and `get_many` give them. The
 // policy reads a key once for all of them (`db_judging`).
-priv table_readable: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, stored_rows: [[String:DBValue]], who: Who) -[DB.Read]> [T] DBError! {
+priv table_readable: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, stored_rows: [[String:DBValue]], who: Who) -[DB.Read, State]> [T] DBError! {
     ^keyed: [{key: K, row: T}]{}
     loop stored in stored_rows {
         row: table_decode<T>(stored) !! return Err(err)
@@ -2614,7 +2615,7 @@ priv table_unindex: fn(driver: ^DBDriver, name: String, cells: [{column: String,
 // them all, then each of those rows by its key. Every row when `terms` is
 // empty. The read joins a running live binding's read set as the whole
 // table, since a write of any row may change what a search finds.
-priv table_found: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, terms: [String]) -[DB.Read]> [[String:DBValue]] DBError! {
+priv table_found: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, terms: [String]) -[DB.Read, State]> [[String:DBValue]] DBError! {
     if terms.len() == 0 { return table_rows<K, T>(table, "", [DBValue]{}, None)! }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
@@ -2659,8 +2660,9 @@ priv table_found: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
 
 // `add` (replace false) and `put` (replace true): creates the table on its
 // first write, then inserts the row's storage encoding under its key columns,
-// with its field columns (`table_fields`).
-priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, row: T, replace: Bool) -[DB.Read, DB.Write]> T DBError! {
+// with its field columns (`table_fields`). Its row is inferred: `add` holds
+// it to DB.Add and `put` to DB.Replace.
+priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, row: T, replace: Bool) -> T DBError! {
     key: table.key_of(row.copy())
     cells: table_cells(table.name, key.encode()) !! return Err(err)
     stored: row.encode_stored()
@@ -2717,7 +2719,7 @@ priv table_blob_known: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(
 // policy admits the caller, 0 when rows hold it and none admits the caller,
 // and -1 when no row holds it or the table can't be read. A row holds the id
 // when its stored text has it, in any field.
-priv table_blob_read: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, id: String) -[DB.Read]> Int {
+priv table_blob_read: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table: Table<K, T>, id: String) -[DB.Read, State]> Int {
     rows: table_rows<K, T>(table, "instr({TABLE_ROW_COLUMN}, ?) > 0", [DBValue]{.Text(id.copy())}, None) !! return -1
     if rows.len() == 0 { return -1 }
     loop stored in rows {
@@ -2873,9 +2875,9 @@ priv db_open: fn(path: String, failure: String) -> Store {
     Store{state: state}
 }
 
-open: fn(path: String) -[DB]> Store { db_open(path, "database open failed") }
+open: fn(path: String) -[DB.Read, State]> Store { db_open(path, "database open failed") }
 
-open_memory: fn() -[DB]> Store { db_open(":memory:", "in-memory database open failed") }
+open_memory: fn() -[DB.Read, State]> Store { db_open(":memory:", "in-memory database open failed") }
 
 // A `begin` waits for a call's transaction on the connection to end first
 // (`db_free`); a call is one transaction already, so it can't begin one.
@@ -4049,7 +4051,7 @@ priv look_test_members: fn(store: Store) -> Table<LookTestKey, LookTestMember> {
 }
 
 // A caller reads the tasks of the projects it is a member of.
-priv look_test_policy: fn(row: LookTestTask, _op: Op, who: Who, store: Store) -[DB.Read]> Bool DBError! {
+priv look_test_policy: fn(row: LookTestTask, _op: Op, who: Who, store: Store) -[DB.Read, State]> Bool DBError! {
     account: if who == {
         .Account(id) -> id.raw()
         .System | .Anonymous -> {
@@ -4063,14 +4065,14 @@ priv look_test_policy: fn(row: LookTestTask, _op: Op, who: Who, store: Store) -[
 }
 
 // How many of `tasks`' rows mia reads, and how many statements the read runs.
-priv look_test_read: fn(store: Store, tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> {rows: Int, statements: Int} {
+priv look_test_read: fn(store: Store, tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read, State]> {rows: Int, statements: Int} {
     before: store.statements()
     held: tasks.again()
     rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { look_test_count(held)! }) !! panic("the tasks read: {err:Debug}")
     {rows: rows, statements: store.statements() - before}
 }
 
-priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> Int DBError! {
+priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read, State]> Int DBError! {
     query: tasks.query() !! return Err(err)
     rows: query.collect() !! return Err(db_error("the tasks collect: {err.reason}"))
     Ok(rows.len())
@@ -4110,7 +4112,7 @@ priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> I
 
 // The ids of the rows under `keys` that mia may read, and how many
 // statements the read runs.
-priv look_test_many: fn(store: Store, tasks: Table<Int, LookTestTask>, keys: [Int]) -[DB.Read]> {ids: [Int], statements: Int} {
+priv look_test_many: fn(store: Store, tasks: Table<Int, LookTestTask>, keys: [Int]) -[DB.Read, State]> {ids: [Int], statements: Int} {
     before: store.statements()
     held: tasks.again()
     wanted: keys.copy()
@@ -4217,7 +4219,7 @@ priv sql_schema: fn(sql: SQL) -> Bool {
 
 // ---- transactions and migrations -----------------------------------------
 
-transaction: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait]> Int DBError! {
+transaction: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait, State]> Int DBError! {
     tx: db_begin(scope.state, false) !! return Err(db_error("could not begin transaction: {name}"))
     done: transaction_steps(scope, steps) !! {
         tx.rollback().drop("the failed step is the reported failure")
@@ -4461,9 +4463,10 @@ priv migration_apply: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBEr
     Ok(steps.len())
 }
 
-// Requires `DB.Schema`, `DB.Read`, `DB.Write`, and `Time.Wait` (`DB.Schema`
-// is added by Sema on every `migrate` call).
-migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB.Read, DB.Write, Time.Wait]> Int DBError! {
+// Requires `DB.Schema`, `DB.Read`, `DB.Add` (the ledger row it records),
+// `DB.Replace` (the steps), and `Time.Wait` (`DB.Schema` is added by Sema on
+// every `migrate` call).
+migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB.Read, DB.Add, DB.Replace, Time.Wait, State]> Int DBError! {
     if migration_validate(name, steps) == .Val(failure) { return Err(failure.copy()) }
     loop step in steps {
         if sql_verify_integrity(step) == .Val(problem) { return Err(db_error(problem)) }
@@ -4590,7 +4593,7 @@ priv PoolState: struct {
 DBPool: struct {
     state: Shared<PoolState>,
 
-    acquire: fn(self, *, deadline: Duration{30000ms}) -[DB, Time.Wait]> DBLease DBError! {
+    acquire: fn(self, *, deadline: Duration{30000ms}) -[DB, Time.Wait, State.Replace]> DBLease DBError! {
         deadline_ns: pool_deadline(deadline)
         ^waiter: PoolWaiter{pool: self.state.copy(), ticket: -1}
         #Defer { close(waiter) }
@@ -4606,7 +4609,7 @@ DBPool: struct {
         }
     }
 
-    ready: fn(self) -[DB, Time.Wait]> Bool DBError! {
+    ready: fn(self) -[DB, Time.Wait, State.Replace]> Bool DBError! {
         state: pool_ready_state(self.state)
         if state == 0 { return Ok(false) }
         if state == 1 { return Ok(true) }
@@ -4615,7 +4618,7 @@ DBPool: struct {
         Ok(true)
     }
 
-    drain: fn(self, *, deadline: Duration{30000ms}) -[DB, Time.Wait]> DBPoolReceipt DBError! {
+    drain: fn(self, *, deadline: Duration{30000ms}) -[DB, Time.Wait, State.Replace]> DBPoolReceipt DBError! {
         deadline_ns: pool_deadline(deadline)
         loop {
             if pool_drain_step(self.state, deadline_ns) == {
@@ -4669,7 +4672,7 @@ priv PoolWaiter: struct {
 DBLease: struct {
     state: Shared<LeaseState>,
 
-    close: fn(self) -[DB]> DBError! {
+    close: fn(self) -[DB.Read, State.Replace]> DBError! {
         ^guard: self.state.guard_edit()
         if guard.value.drivers.len() == 0 { return Ok() }
         driver: guard.value.drivers.remove(0, .Slot) ?? return Ok()
@@ -5899,7 +5902,7 @@ priv materialize_image: fn(base_files: [DiskFile], events: [VfsEvent], boundary:
 // checks PRAGMA integrity_check = ok, then reads both `accounts` and `transfers`
 // (two separate tables / B-tree pages) so a torn multi-page write is always visible.
 // Returns Ok(state_index) in 0..<allowed.len(), or Err(failure_reason).
-priv reopen_and_check: fn(crash_dir: String, db_name: String, disk: [DiskFile], allowed: [String]) -[DB, FS]> Int Err! {
+priv reopen_and_check: fn(crash_dir: String, db_name: String, disk: [DiskFile], allowed: [String]) -[DB, FS, State]> Int Err! {
     if files.exists(crash_dir) { files.remove_all(crash_dir) !! () }
     files.create_dir_all(crash_dir) !! return Err("could not create crash dir: {err:Debug}")
     loop f in disk {
@@ -6006,7 +6009,7 @@ priv build_schedules: fn(base_files: [DiskFile], events: [VfsEvent], seed: Int) 
 
 // Run the real two-transaction workload (updating two separate tables / pages
 // in each transaction) and return base disk snapshot + recorded VFS events.
-priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mode: String) -[DB, FS]> {base: [DiskFile], events: [VfsEvent]} {
+priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mode: String) -[DB, FS, State]> {base: [DiskFile], events: [VfsEvent]} {
     if files.exists(work_dir) { files.remove_all(work_dir) !! () }
     files.create_dir_all(work_dir) !! panic("mkdir work_dir: {err:Debug}")
     db_path: "{work_dir}/ledger.db"
@@ -6065,7 +6068,7 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
 }
 
 // Replay a single CrashSchedule against the real core.db engine.
-priv check_schedule: fn(crash_dir: String, base_files: [DiskFile], events: [VfsEvent], sched: CrashSchedule, allowed: [String]) -[DB, FS]> Int Err! {
+priv check_schedule: fn(crash_dir: String, base_files: [DiskFile], events: [VfsEvent], sched: CrashSchedule, allowed: [String]) -[DB, FS, State]> Int Err! {
     img: materialize_image(base_files, events, sched.boundary, sched.kept_unsynced)
     reopen_and_check(crash_dir, "ledger.db", img, allowed)!
 }
@@ -6073,7 +6076,7 @@ priv check_schedule: fn(crash_dir: String, base_files: [DiskFile], events: [VfsE
 // Reduce a failing CrashSchedule to a 1-minimal failing schedule:
 // drop unnecessary ops from kept_unsynced until every remaining op is necessary,
 // then shrink boundary to the minimal prefix covering kept_unsynced.
-priv reduce_failing_schedule: fn(crash_dir: String, base_files: [DiskFile], events: [VfsEvent], initial: CrashSchedule, allowed: [String]) -[DB, FS]> CrashFailure {
+priv reduce_failing_schedule: fn(crash_dir: String, base_files: [DiskFile], events: [VfsEvent], initial: CrashSchedule, allowed: [String]) -[DB, FS, State]> CrashFailure {
     ^best: initial.copy()
     ^best_reason: ""
     if check_schedule(crash_dir, base_files, events, best, allowed) == {
@@ -6205,7 +6208,7 @@ priv validate_crash_oracle: fn(oracle: CrashOracleSpec) -> String? {
     None
 }
 
-priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent], seed: Int, storage: CrashStorageSpec, oracle: CrashOracleSpec, budget: CrashBudget) -[FS, DB]> CrashVerdict {
+priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent], seed: Int, storage: CrashStorageSpec, oracle: CrashOracleSpec, budget: CrashBudget) -[FS, DB, State]> CrashVerdict {
     if validate_crash_storage(storage) == .Val(reason) { return CrashVerdict.Refused(reason) }
     if validate_crash_oracle(oracle) == .Val(reason) { return CrashVerdict.Refused(reason) }
     if events.len() == 0 { return CrashVerdict.Refused("incomplete schedule: VFS trace recorded zero events") }
@@ -6256,7 +6259,7 @@ priv assert_crash_refused: fn(v: CrashVerdict, expected_substr: String, label: S
     }
 }
 
-priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, synchronous: String, seed: Int, allowed: [String], min_writes: Int, min_syncs: Int) -[FS, DB]> {base: [DiskFile], events: [VfsEvent]} {
+priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, synchronous: String, seed: Int, allowed: [String], min_writes: Int, min_syncs: Int) -[FS, DB, State]> {base: [DiskFile], events: [VfsEvent]} {
     rec: record_two_tx_workload("{root}/{tag}_src", journal_mode, synchronous)
     ^writes: 0
     ^syncs: 0
@@ -6579,7 +6582,7 @@ priv evaluate_crash_run: fn(storage: StorageSpec, oracle: OracleSpec, trace_text
     .Passed(checked)
 }
 
-priv record_real_trace: fn(work_dir: String) -[DB, FS]> String {
+priv record_real_trace: fn(work_dir: String) -[DB, FS, State]> String {
     if files.exists(work_dir) { files.remove_all(work_dir) !! () }
     files.create_dir_all(work_dir) !! panic("mkdir: {err:Debug}")
     db_path: "{work_dir}/refusal.db"

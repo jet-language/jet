@@ -47,6 +47,7 @@ use {
         SemaNameReferenceFact,
         SemaCheckedMemoryFacts,
         SemaLayoutProjectionRow,
+        SemaLibraryEffectName,
         SemaPublicAPIReexport,
         SemaComptimeItemValue,
         SemaRootLoopValue,
@@ -197,6 +198,10 @@ JetDriverDocModule: struct {
     // Remapped semantic tokens and body/hole regions from compile-time `DSL.parse`.
     dsl_tokens: [DSLSemanticTokenFact]{[DSLSemanticTokenFact]{}},
     dsl_regions: [DSLRegionFact]{[DSLRegionFact]{}},
+    // The library effect names the module may write, each with its declared
+    // access and irreversibility (sema_library_effect_view): `jet run
+    // --preview` and `jet inspect rights` classify a package effect by them.
+    library_effects: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
 }
 
 // The key text of `fact`'s callee in the bundle's `symbols`; None when the
@@ -280,8 +285,8 @@ JetDriverCoreSourceReader: trait {
 // to `size` when it is shorter, false when `read` would give None; `size`
 // is how many bytes it has (0 when none).
 JetDriverCoreInterfaceReader: trait {
-    read: fn(self, at: Int, size: Int) -[Env, FFI.Asm]> [U8]?,
-    read_into: fn(self, at: Int, into: ^[U8], size: Int) -[Env, FFI.Asm]> Bool,
+    read: fn(self, at: Int, size: Int) -[Env, FFI, State]> [U8]?,
+    read_into: fn(self, at: Int, into: ^[U8], size: Int) -[Env, FFI, State]> Bool,
     size: fn(self) -[Env]> Int,
 }
 
@@ -693,7 +698,7 @@ JetDriverBuildHTTPError: struct {
 JetDriverBuildHTTPInputs: trait {
     clone_http_inputs: fn(self) -[]> JetDriverBuildHTTPInputs,
     resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] JetDriverBuildHTTPError!,
-    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time.Wait]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError!,
+    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time.Wait, State.Replace]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError!,
 }
 
 JetDriverSharedBuildInputs: struct {
@@ -746,7 +751,7 @@ JetDriverSharedBuildHTTPInputs: struct {
         self.transport.resolve(host, port)!
     }
 
-    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time.Wait]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError! {
+    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time.Wait, State.Replace]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError! {
         self.transport.get(url, addresses, port, timeout_ms, limit)!
     }
 }
@@ -880,7 +885,7 @@ JetDriverPackageInfo: struct {
     // `allow` for that dependency's code.
     authority_grants: [PackageGrant]{[PackageGrant]{}},
     // The absolute paths `authority_allow`'s `FS.Read("<path>")` and
-    // `FS.Write("<path>")` grants confine the package's runs' reads and writes
+    // `FS.Replace("<path>")` grants confine the package's runs' reads and writes
     // to, each resolved at load against the directory holding its manifest
     // (Loader/ManifestDependencies.jet jet_driver_package_scope).
     authority_scope: EffectScopePaths{EffectScopePaths{}},
@@ -1142,7 +1147,7 @@ JetDriverAuthorityPolicy: struct {
     // The package's declared name: the subject a workspace build grant names.
     subject: String{""},
     // The absolute paths the package's `FS.Read("<path>")` and
-    // `FS.Write("<path>")` grants confine its runs' reads and writes to
+    // `FS.Replace("<path>")` grants confine its runs' reads and writes to
     // (JetDriverPackageInfo.authority_scope).
     scope: EffectScopePaths{EffectScopePaths{}},
     // `authority.needs`: the rights a plugin's host imports may use.

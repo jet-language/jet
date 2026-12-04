@@ -214,7 +214,7 @@ Shared bootstrap kernels embedded by comptime bind representation helpers
 locally, without copying their policy. Borrowed list indexing lives with the
 shared collection kernel so both embeddings use the same bounds check and
 E3010 stop. Recursive mkdir dispatch names the single no-fault-probe raw leaf;
-the source caller, not a second evaluator arm, owns the FS.Write preflight.
+the source caller, not a second evaluator arm, owns the FS.Add preflight.
 
 The registry tables are projections, not a second API catalog. The main one,
 [`CoreModules.jet`](../../Compiler/JetFoundation/Source/Registry/CoreModules.jet),

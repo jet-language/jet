@@ -12,7 +12,7 @@ use {
         JetDriverCompileResult,
     ]
     jet_foundation.[
-        AUTHORITY_AMBIENT_BASIC_EFFECTS,
+        AUTHORITY_DEFAULT_GRANT_EFFECTS,
         AuthorityVerdict,
         Diagnostic,
         authority_effect_action,
@@ -24,6 +24,7 @@ use {
         diagnostic_from_registry,
         EffectScopePaths,
         effect_scope_argument_valid,
+        effect_denial_covers,
         effect_scope_covers,
         effect_scope_read_paths,
         effect_scope_split,
@@ -52,9 +53,9 @@ JetCLIAuthority: struct {
     // line, not the policy, when one of them stops the run.
     invocation_denied: [String],
     // The only paths the run may read and the only ones it may write
-    // (jet_cli_merged_scope): its package's `FS.Read("<path>")` and
-    // `FS.Write("<path>")` grants with this invocation's. A list is empty
-    // when that access is not confined.
+    // (jet_cli_merged_scope): its package's `FS.Read("<path>")` and scoped
+    // write (`FS.Add("<path>")`, `FS.Replace("<path>")`) grants with this
+    // invocation's. A list is empty when that access is not confined.
     scope: EffectScopePaths,
 }
 
@@ -116,8 +117,18 @@ jet_cli_covers_any: fn(bounds: [String], right: String) -> Bool {
     false
 }
 
+// Whether a denial in `denied` refuses `right` (effect_denial_covers): a
+// root's `parent:` counts, so `--deny Unsafe` refuses `FFI`.
+jet_cli_denies_any: fn(denied: [String], right: String) -> Bool {
+    parsed: jet_cli_parse_right(right) ?? right.trim()
+    loop bound in denied {
+        if effect_denial_covers(jet_cli_parse_right(bound) ?? bound.trim(), parsed) { return true }
+    }
+    false
+}
+
 jet_cli_answer: fn(authority: JetCLIAuthority, right: String) -> AuthorityVerdict {
-    if jet_cli_covers_any(authority.denied, right) { return AuthorityVerdict.Denied }
+    if jet_cli_denies_any(authority.denied, right) { return AuthorityVerdict.Denied }
     if jet_cli_covers_any(authority.granted, right) { return AuthorityVerdict.Allowed }
     AuthorityVerdict.Missing
 }
@@ -149,7 +160,7 @@ jet_cli_effect_projection: fn(authority: JetCLIAuthority) -> SemEffectProjection
 // The authority of a program that requires `required` under its package
 // `policy`, before this invocation's rows.
 jet_cli_policy_authority: fn(required: [String], authority_policy: JetDriverAuthorityPolicy?) -> JetCLIAuthority {
-    ^authority: JetCLIAuthority{required: jet_cli_sorted_set(required), granted: jet_cli_sorted_set(AUTHORITY_AMBIENT_BASIC_EFFECTS), denied: [String]{}, authority: JET_CLI_APPLICATION_DEFAULT, invocation_denied: [String]{}, scope: EffectScopePaths{}}
+    ^authority: JetCLIAuthority{required: jet_cli_sorted_set(required), granted: jet_cli_sorted_set(AUTHORITY_DEFAULT_GRANT_EFFECTS), denied: [String]{}, authority: JET_CLI_APPLICATION_DEFAULT, invocation_denied: [String]{}, scope: EffectScopePaths{}}
     policy: authority_policy ?? JetDriverAuthorityPolicy{manifest_path: None, inline_package: false, allow: None, deny: None}
     if policy.manifest_path != None {
         if {
@@ -158,17 +169,18 @@ jet_cli_policy_authority: fn(required: [String], authority_policy: JetDriverAuth
             }
             else -> {
                 // A written allow row adds to the floor; deny still wins. Its
-                // `FS.Read("<path>")` and `FS.Write("<path>")` grants hold
-                // `FS.Read` and `FS.Write` themselves and confine the run's
-                // reads and writes to their paths, as `--allow` rows do; the
-                // loader resolved those paths against the manifest's directory.
+                // `FS.Read("<path>")` grants hold `FS.Read` itself and its
+                // scoped write grants `FS.Add` and `FS.Replace`, and they
+                // confine the run's reads and writes to their paths, as
+                // `--allow` rows do; the loader resolved those paths against
+                // the manifest's directory.
                 allowed: jet_cli_policy_effects(policy.allow ?? [String]{})
                 ^granted: [String]{}
-                loop right in AUTHORITY_AMBIENT_BASIC_EFFECTS { granted.push(right) }
+                loop right in AUTHORITY_DEFAULT_GRANT_EFFECTS { granted.push(right) }
                 loop right in allowed { granted.push(right.copy()) }
                 authority.scope = policy.scope.copy()
                 if authority.scope.read.len() > 0 { granted.push("FS.Read") }
-                if authority.scope.write.len() > 0 { granted.push("FS.Write") }
+                if authority.scope.write.len() > 0 { jet_cli_push_write_leaves(^granted) }
                 authority.granted = jet_cli_sorted_set(granted)
                 authority.denied = jet_cli_policy_effects(policy.deny ?? [String]{})
                 authority.authority = if policy.inline_package { "inline Package authority" } else { "package.jet authority" }
@@ -180,9 +192,9 @@ jet_cli_policy_authority: fn(required: [String], authority_policy: JetDriverAuth
 
 // `authority` with this invocation's rows merged in: `-A` grants every
 // grantable right, `--allow` its rights, and `--deny` denies, which wins.
-// `--allow 'FS.Read("<path>")'` grants `FS.Read` itself and
-// `--allow 'FS.Write("<path>")'` `FS.Write`: the run it launches can read,
-// or write, only those paths (jet_cli_merged_scope).
+// `--allow 'FS.Read("<path>")'` grants `FS.Read` itself and a scoped write
+// row (`--allow 'FS.Replace("<path>")'`) `FS.Add` and `FS.Replace`: the run
+// it launches can read, or write, only those paths (jet_cli_merged_scope).
 jet_cli_with_invocation: fn(authority: ^JetCLIAuthority, invocation: JetCLIInvocationAuthority?) {
     rows: invocation ?? return
     if !rows.all && rows.allow.len() == 0 && rows.deny.len() == 0 {
@@ -196,7 +208,7 @@ jet_cli_with_invocation: fn(authority: ^JetCLIAuthority, invocation: JetCLIInvoc
     loop right in rows.allow { granted.push(right) }
     invoked: jet_cli_invocation_scope(invocation)
     if invoked.read.len() > 0 { granted.push("FS.Read") }
-    if invoked.write.len() > 0 { granted.push("FS.Write") }
+    if invoked.write.len() > 0 { jet_cli_push_write_leaves(^granted) }
     // copy: as `granted` above.
     ^denied: authority.denied.copy()
     loop right in rows.deny { denied.push(right) }
@@ -205,6 +217,13 @@ jet_cli_with_invocation: fn(authority: ^JetCLIAuthority, invocation: JetCLIInvoc
     authority.denied = jet_cli_sorted_set(denied)
     authority.invocation_denied = jet_cli_sorted_set(rows.deny)
     authority.authority = "{authority.authority} + CLI invocation"
+}
+
+// The write leaves a scoped write grant holds itself: a run whose writes are
+// confined to paths may add and change files only beneath them.
+jet_cli_push_write_leaves: fn(granted: ^[String]) {
+    granted.push("FS.Add")
+    granted.push("FS.Replace")
 }
 
 // The rows of `names` that parse as rights (jet_cli_parse_right), in order.
@@ -216,12 +235,12 @@ jet_cli_parsed_rights: fn(names: [String]) -> [String] {
     rights
 }
 
-// The paths `--allow 'FS.Read("<path>")'` and `--allow 'FS.Write("<path>")'`
-// rows confine a run's reads and writes to: its launch lets the program read,
-// or write, those files and directories and nothing else (Loader.jet
-// x64_confine). A list is empty when the invocation names no such path, or
-// also grants every such access (`-A`, `--allow FS`, `--allow FS.Read`,
-// `--allow FS.Write`).
+// The paths `--allow 'FS.Read("<path>")'` and scoped write rows
+// (`--allow 'FS.Replace("<path>")'`) confine a run's reads and writes to: its
+// launch lets the program read, or write, those files and directories and
+// nothing else (Loader.jet x64_confine). A list is empty when the invocation
+// names no such path, or also grants every such access (`-A`, `--allow FS`,
+// `--allow FS.Read`, `--allow FS.Add`, `--allow FS.Replace`).
 jet_cli_invocation_scope: fn(invocation: JetCLIInvocationAuthority?) -> EffectScopePaths {
     rows: invocation ?? return EffectScopePaths{}
     if rows.all { return EffectScopePaths{} }
@@ -236,18 +255,20 @@ jet_cli_invocation_scope: fn(invocation: JetCLIInvocationAuthority?) -> EffectSc
 jet_cli_merged_scope: fn(authority: JetCLIAuthority, rows: JetCLIInvocationAuthority) -> EffectScopePaths {
     if rows.all { return EffectScopePaths{} }
     allowed: jet_cli_parsed_rights(rows.allow)
-    EffectScopePaths{read: jet_cli_merged_paths(authority.scope.read, authority.granted, allowed, "FS.Read", effect_scope_read_paths(allowed)), write: jet_cli_merged_paths(authority.scope.write, authority.granted, allowed, "FS.Write", effect_scope_write_paths(allowed))}
+    EffectScopePaths{read: jet_cli_merged_paths(authority.scope.read, authority.granted, allowed, [String]{"FS.Read"}, effect_scope_read_paths(allowed)), write: jet_cli_merged_paths(authority.scope.write, authority.granted, allowed, [String]{"FS.Add", "FS.Replace"}, effect_scope_write_paths(allowed))}
 }
 
-// The paths one access `leaf` (`FS.Read`, `FS.Write`) is confined to: the
-// policy's `paths` with the invocation's `invoked` ones. Empty when either
-// grants every such access (an `allowed` row or a policy grant in `granted`
-// covering the bare `leaf`): a scoped grant never narrows a bare one.
-jet_cli_merged_paths: fn(paths: [String], granted: [String], allowed: [String], leaf: String, invoked: ^^[String]) -> [String] {
-    if jet_cli_covers_any(allowed, leaf) { return [String]{} }
-    // The policy holds `leaf` with no path of its own only when its row
-    // grants every such access.
-    if paths.len() == 0 && jet_cli_covers_any(granted, leaf) { return [String]{} }
+// The paths one access is confined to: the policy's `paths` with the
+// invocation's `invoked` ones. Empty when either grants every such access (an
+// `allowed` row or a policy grant in `granted` covering a bare leaf of
+// `leaves`): a scoped grant never narrows a bare one.
+jet_cli_merged_paths: fn(paths: [String], granted: [String], allowed: [String], leaves: [String], invoked: ^^[String]) -> [String] {
+    loop leaf in leaves {
+        if jet_cli_covers_any(allowed, leaf) { return [String]{} }
+        // The policy holds `leaf` with no path of its own only when its row
+        // grants every such access.
+        if paths.len() == 0 && jet_cli_covers_any(granted, leaf) { return [String]{} }
+    }
     // copy: the merged scope is the authority's new row.
     ^merged: paths.copy()
     loop path in invoked.move() {
@@ -288,7 +309,7 @@ jet_cli_denied_required: fn(authority: JetCLIAuthority) -> [String] {
 }
 
 // `rights` with each right named once: a duplicate goes, and so does a right
-// another listed right covers (`FS` beside `FS.Read`/`FS.Write` lists `FS`
+// another listed right covers (`FS` beside `FS.Read`/`FS.Replace` lists `FS`
 // only).
 jet_cli_named_once: fn(rights: [String]) -> [String] {
     ^named: [String]{}

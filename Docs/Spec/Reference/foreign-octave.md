@@ -57,7 +57,7 @@ use {
     compute: core.compute
 }
 
-run: fn() -[FFI.Octave, GPU, IO]> {
+run: fn() -[FFI, GPU, IO]> {
     session: scale.open() !! panic("Octave sidecar did not start")
     input: compute.matrix(2, 2, 3.0) !! panic("matrix")
     output: scale.scale(session, input, 5000) !! panic("Octave call failed")

@@ -1,6 +1,6 @@
 // jet-ffi-fallible-close
 // jet-ffi-status-out
-// jet-ffi-effects: FFI.C
+// jet-ffi-effects: FFI
 // jet-ffi-ownership: owned-handle
 // jet-ffi-failure: close-status-preserved
 // jet-ffi-copies: none

@@ -137,8 +137,8 @@ reviewer can find every place a program left the rung below.
    and `FFI` are the two escape-hatch effects
    ([D-AUTH-DEFAULT1](../syntax-decisions.md#effects--safety)).
 5. **A foreign function, under `FFI`.** Bind a C function with `#Import(c)`.
-   The binding records the `FFI.C` effect, and a scalar binding needs nothing
-   more:
+   The binding records the `FFI` effect, a kind of `Unsafe`, so a module that
+   denies `Unsafe` cannot reach it; a scalar binding needs nothing more:
 
    ```jet
    #Import(c) host_reenter: fn(value: Int) -> Int = "host_reenter"

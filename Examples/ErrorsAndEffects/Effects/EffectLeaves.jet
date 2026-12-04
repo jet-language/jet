@@ -1,0 +1,43 @@
+package: {
+    name: "effect_leaves"
+    authority: { allow: [FS, IO] }
+}
+
+use files: core.files
+
+// Every file operation names one leaf of `FS` by what it does to kept data:
+// `FS.Read` only looks at it, `FS.Add` makes new data and leaves what is
+// there, and `FS.Replace` may change or remove it. A row names the leaves it
+// needs, so `-[FS.Add]>` tells a reader that `record` never overwrites a
+// file.
+load: fn(path: String) -[FS.Read]> String { files.read(path) !! "" }
+
+record: fn(path: String, line: String) -[FS.Add]> {
+    files.append_all(path, "{line};") !! panic("append failed")
+}
+
+// Writing the same whole text again leaves the same file, so `save` promises
+// it with `#Repeatable("…")`. `reset` only calls repeatable code, so the
+// checker accepts its plain `#Repeatable`. `record` is not repeatable: a
+// second call adds a second entry.
+#Repeatable("writing a whole file again leaves the same file")
+save: fn(path: String, text: String) -[FS.Replace]> {
+    files.write(path, text) !! panic("write failed")
+}
+
+#Repeatable
+reset: fn(path: String) -[FS.Replace]> { save(path, "") }
+
+run: fn() {
+    dir: files.temp_dir("effect-leaves") !! panic("temp_dir failed")
+    notes: files.join(dir.path, "notes.txt")
+    journal: files.join(dir.path, "journal.txt")
+    save(notes, "first")
+    save(notes, "first")
+    print("after two saves: {load(notes)}")
+    record(journal, "one")
+    record(journal, "two")
+    print("after two records: {load(journal)}")
+    reset(notes)
+    print("after reset: \"{load(notes)}\"")
+}

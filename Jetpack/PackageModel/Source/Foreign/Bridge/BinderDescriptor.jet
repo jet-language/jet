@@ -33,7 +33,7 @@ use {
         SWIFT_MODULE_ROOT,
         TCL_MODULE_ROOT,
     ]
-    jet_foundation.[CORE_LANGUAGE_ROOTS, EFFECT_VOCABULARY_LEAVES, TYPE_NAMES, Namespace, effect_vocabulary_enum_view_count]
+    jet_foundation.[CORE_LANGUAGE_ROOTS, TYPE_NAMES, Namespace, effect_vocabulary_enum_view_count]
     jetpack_trust_root.[CacheProvenance]
 }
 
@@ -49,14 +49,12 @@ FOREIGN_ADAPTER_CONTRACT_VERSION: 2
 // A foreign language is the binder that owns its `<lang>` mount root (the
 // root of `<lang>.<lib>`): the language is named by that root, and its row
 // in pkg_foreign_binders below is the one place its binder is registered.
-// While the compiler builds, FOREIGN_LANGUAGE_COUNT checks the table's
-// languages against the `FFI.*` leaves the toolchain tree's
-// Compiler/Prelude/Effects.jet declares (JetFoundation
-// EFFECT_VOCABULARY_LEAVES) and its roots against the languages Core
-// declares (`impl Language` in Core/Prelude/Prelude.jet, JetFoundation
-// CORE_LANGUAGE_ROOTS), and a difference stops the build (E3010) naming each
-// missing and extra language.
-FOREIGN_LANGUAGE_COUNT: #run pkg_foreign_language_count(EFFECT_VOCABULARY_LEAVES, CORE_LANGUAGE_ROOTS)!
+// While the compiler builds, FOREIGN_LANGUAGE_COUNT checks the table's roots
+// against the languages Core declares (`impl Language` in
+// Core/Prelude/Prelude.jet, JetFoundation CORE_LANGUAGE_ROOTS), and a
+// difference stops the build (E3010) naming each missing and extra language.
+// Every binder's calls carry the one `FFI` root.
+FOREIGN_LANGUAGE_COUNT: #run pkg_foreign_language_count(CORE_LANGUAGE_ROOTS)!
 
 // The registered root `root`, or `None` when no binder owns it.
 pkg_foreign_language: fn(root: String) -> String? {
@@ -64,23 +62,19 @@ pkg_foreign_language: fn(root: String) -> String? {
     Val(root)
 }
 
-// Every registered root in the binder table's order: the order of the
-// `FFI` effect's cases.
+// Every registered root in the binder table's order: the order of Core's
+// `impl Language` types.
 pkg_foreign_language_roots: fn() -> [String] {
     [loop descriptor in pkg_foreign_binders() { descriptor.root }]
 }
 
-// The number of binder languages, once the table names the `FFI.*` leaves
-// of `leaves` and binds the roots of `roots` (Core's languages), both in
-// their order; else the build stops naming the difference.
-pkg_foreign_language_count: fn(leaves: [String], roots: [String]) -> Int {
-    named: [loop descriptor in pkg_foreign_binders() { descriptor.name }]
-    declared: [loop leaf in leaves if leaf.starts_with("FFI.") { leaf.removeprefix("FFI.") }]
-    problem: pkg_foreign_language_problem(named, declared, "the `FFI` cases of Compiler/Prelude/Effects.jet")
-    if problem != "" { panic(problem) }
+// The number of binder languages, once the table binds the roots of `roots`
+// (Core's languages) in their order; else the build stops naming the
+// difference.
+pkg_foreign_language_count: fn(roots: [String]) -> Int {
     bound: pkg_foreign_language_problem(pkg_foreign_language_roots(), roots, "the roots of Core's `impl Language` types (Core/Prelude/Prelude.jet)")
     if bound != "" { panic(bound) }
-    named.len()
+    pkg_foreign_binders().len()
 }
 
 // What is wrong with `named` (the binder table's languages) against
@@ -662,15 +656,15 @@ pkg_binder_row: fn(root: String, name: String, runtime: BinderRuntime, stub_kind
         stub_kind: stub_kind,
         contract: contract,
         capabilities: capabilities,
-        effect_root: if root == C_MODULE_ROOT { "FFI" } else { "FFI.{name}" },
+        effect_root: "FFI",
         provider: provider,
         cache_extension: "jet",
         type_stub_file: type_stub_file,
     }
 }
 
-// Canonical descriptor table (`FOREIGN_BINDERS`), in the order of the `FFI`
-// effect's cases. Driver routing and package binders both read this table;
+// Canonical descriptor table (`FOREIGN_BINDERS`), in the order of Core's
+// `impl Language` types. Driver routing and package binders both read this table;
 // no language adapter owns a parallel contract.
 pkg_foreign_binders: fn() -> [BinderDescriptor] {
     c: ForeignABIContract.c()

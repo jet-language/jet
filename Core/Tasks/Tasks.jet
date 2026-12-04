@@ -163,7 +163,7 @@ Semaphore: struct {
 
     /// Takes a unit, waiting until one is free; false when the wait ends
     /// without one, as when the task is canceled.
-    acquire: fn(self) -[Time.Wait]> Bool {
+    acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         guard.wait(self.changed, fn(units) { units > 0 }) !! return false
         guard.value -= 1
@@ -181,7 +181,7 @@ Semaphore: struct {
     /// Takes a unit, waiting at most `limit` for one (sem_timedwait); false
     /// when none came in time or the task is canceled. A timer task marks
     /// the wait expired under the count's guard, so the waiter can't miss it.
-    acquire_within: fn(self, limit: time.Duration) -[Time.Wait]> Bool {
+    acquire_within: fn(self, limit: time.Duration) -[Time.Wait, State.Replace]> Bool {
         if self.try_acquire() { return true }
         expired: Shared{false}
         alarm: task self.expire(expired, limit)
@@ -196,7 +196,7 @@ Semaphore: struct {
     }
 
     // After `limit`, marks `expired` and wakes every waiter.
-    priv expire: fn(self, expired: Shared<Bool>, limit: time.Duration) -[Time.Wait]> {
+    priv expire: fn(self, expired: Shared<Bool>, limit: time.Duration) -[Time.Wait, State.Replace]> {
         timeout(limit)
         _guard: self.count.guard_edit()
         ^flag: expired.guard_edit()
@@ -205,7 +205,7 @@ Semaphore: struct {
     }
 
     // Takes a unit, waiting until one is free or `expired` is set.
-    priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait]> Bool {
+    priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) !! return false
         if guard.value <= 0 { return false }
@@ -362,7 +362,7 @@ SupervisedGroup: struct {
 
     /// Spawns a named worker under this group's restart policy. Does nothing
     /// if the group has already been canceled or failed.
-    spawn: fn(self, name: String, work: ^^fn() Err!) -[Time.Wait]> {
+    spawn: fn(self, name: String, work: ^^fn() Err!) -[Time.Wait, State.Replace]> {
         id: supervised_alloc_id(self.state) ?? return
         worker_name: name.copy()
         policy: self.policy.copy()
@@ -388,7 +388,7 @@ SupervisedGroup: struct {
     /// Waits for every worker in the group to finish and joins them all.
     /// If this task is canceled while waiting, every worker is canceled and
     /// joined before unwinding so no worker outlives the group.
-    wait: fn(self) -[Time.Wait]> GroupFailure! {
+    wait: fn(self) -[Time.Wait, State.Replace]> GroupFailure! {
         #Defer { supervised_cancel_and_join_all(self.state) }
         loop {
             if supervised_runner_count(self.state) == 0 { break }
@@ -519,7 +519,7 @@ priv supervised_worker_entry: fn(
     state: Shared<SupervisedState>,
     done: Sender<Int>,
     work: fn() Err!,
-) -[Time.Wait]> Int {
+) -[Time.Wait, State.Replace]> Int {
     supervised_worker_loop(id, name, policy, state, done, work)
     0
 }
@@ -531,7 +531,7 @@ priv supervised_worker_loop: fn(
     state: Shared<SupervisedState>,
     done: Sender<Int>,
     work: fn() Err!,
-) -[Time.Wait]> {
+) -[Time.Wait, State.Replace]> {
     #Defer {
         if done.send(id) == {
             .Ok(_) -> {}

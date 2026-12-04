@@ -195,7 +195,7 @@ order_response: fn(status: Int, body: OrderResponse) -> HTTPResponse HTTPError! 
 
 decode_order: fn(req: HTTPRequest) -> OrderRequest HTTPError! { return req.json<OrderRequest>()! }
 
-role_allowed: fn(req: HTTPRequest, session_id: String, expected_role: String, now: Int) -[DB, Time]> Bool {
+role_allowed: fn(req: HTTPRequest, session_id: String, expected_role: String, now: Int) -[DB, Time, State.Read]> Bool {
     policy: session_policy()
     provided: session_value(req, policy)
     if provided == "" || provided != session_id { return false }
@@ -207,7 +207,7 @@ role_allowed: fn(req: HTTPRequest, session_id: String, expected_role: String, no
 
 // Hash `password` with Argon2id and register `user` under that hash. The
 // caller keeps the returned hash, never the password, to verify later logins.
-register_account: fn(user: String, password: crypto.Secret) -[DB, Rand]> crypto.PasswordHash Err! {
+register_account: fn(user: String, password: crypto.Secret) -[DB, Rand, State]> crypto.PasswordHash Err! {
     stored: crypto.password_hash(password) !! return Err("password hashing failed")
     auth.register_user(user, stored.text) !! return Err(err)
     return Ok(stored)
@@ -215,7 +215,7 @@ register_account: fn(user: String, password: crypto.Secret) -[DB, Rand]> crypto.
 
 // A session for `user` when `password` verifies against the Argon2id hash
 // `stored`, or "" when it does not.
-issue_session: fn(user: String, password: crypto.Secret, stored: crypto.PasswordHash, now: Int, ttl_ms: Int) -[DB, Rand, Time]> String {
+issue_session: fn(user: String, password: crypto.Secret, stored: crypto.PasswordHash, now: Int, ttl_ms: Int) -[DB, Rand, Time, State]> String {
     if !(crypto.password_verify(password, stored) !! false) { return "" }
     session: auth.password_login(user, stored.text, now, ttl_ms) !! return ""
     return auth.session_id(session)
@@ -270,7 +270,7 @@ pool_fixture: fn(path: String) -> PoolReceipt {
     }
 }
 
-queue_state: fn(delivery: ^^Delivery) -[Env, FS.Read, FS.Write, Time]> String {
+queue_state: fn(delivery: ^^Delivery) -[Env, FS.Read, FS.Replace, Time, FS.Add]> String {
     state: delivery.status() !! return "unknown"
     if state == {
         .Pending -> return "pending"

@@ -36,9 +36,12 @@ priv(toolchain) toolchain: module
 // streaming constructors (`open`, `create`, `append`) share this namespace.
 // `append_all` is the whole-file twin so it does not collide with a handle
 // `.append` method. Each filesystem call names the leaf it needs: reads and
-// queries are `-[FS.Read]>`, changes are `-[FS.Write]>`, and a call that does
-// both keeps `-[FS]>`; current-directory and environment helpers additionally
-// carry `-[Env]>`. Missing files,
+// queries are `-[FS.Read]>`; calls that only make something new (append,
+// create a new file or directory, link, flush to disk) are `-[FS.Add]>`;
+// calls that overwrite, truncate, remove, rename or re-permission existing
+// data are `-[FS.Replace]>`; and a call that reads and changes keeps
+// `-[FS]>`. Current-directory and environment helpers additionally carry
+// `-[Env]>`. Missing files,
 // permission denials, and type mismatches are `IOError`; nothing here panics
 // on a bad path.
 //
@@ -171,7 +174,7 @@ impl Path {
     walk: fn(self) -> [Path] { rt.path_walk(self) }
 
     /// Replaces the file at this path with `bytes` in one atomic step.
-    write_atomic: fn(self, bytes: [U8]) -[FS.Write]> IOError! { write_atomic(self, bytes)! }
+    write_atomic: fn(self, bytes: [U8]) -[FS.Replace]> IOError! { write_atomic(self, bytes)! }
 }
 
 priv path_component_encode: fn(component: String) -> String {
@@ -231,13 +234,6 @@ priv raw_name_order: fn(left: [U8], right: [U8]) -> Ordering {
         i += 1
     }
     left.len() <=> right.len()
-}
-
-/// Whether `create` may replace an existing file.
-/// `Refuse` creates exclusively and reports `IOError.AlreadyExists`.
-CreateIfExists: enum {
-    Replace,
-    Refuse,
 }
 
 /// Whether a call follows a final symbolic link. `Refuse`
@@ -453,7 +449,7 @@ MappedWrite: struct {
 
     /// Store `bytes` at `offset`; an IOError when they are not all inside
     /// the map, which then stores none of them.
-    write_at: fn(^self, offset: Int, bytes: [U8]) -[FS.Write]> IOError! {
+    write_at: fn(^self, offset: Int, bytes: [U8]) -[FS.Replace]> IOError! {
         total: self.mapping.bytes.len()
         if offset < 0 || offset > total || bytes.len() > total - offset {
             return Err(IOError.Other(IOContext{operation: .Write, resource: Val(self.stored_path), os_code: None, cause: Val("mapped write {offset} length {bytes.len()} is outside file length {total}")}))
@@ -462,7 +458,7 @@ MappedWrite: struct {
     }
 
     /// Write every store to the file's storage before returning (msync).
-    sync: fn(self) -[FS.Write]> IOError! { rt.map_sync(self.mapping)! }
+    sync: fn(self) -[FS.Replace]> IOError! { rt.map_sync(self.mapping)! }
 
     impl Index {
         Key: Int,
@@ -475,7 +471,7 @@ MappedWrite: struct {
     }
 
     impl IndexMut {
-        set: fn(^self, k: Int, v: U8) -[FS.Write]> {
+        set: fn(^self, k: Int, v: U8) -[FS.Replace]> {
             total: self.mapping.bytes.len()
             if k < 0 || k >= total { panic("mapped index {k} is outside file length {total}") }
             rt.map_write_at(^self.mapping, k, [U8]{v}) !! panic("mapped store at {k} failed: {err}")
@@ -689,13 +685,13 @@ FileWriter: struct {
 
     /// Set the open file's permission bits (0o0..0o7777) without naming its
     /// path again. Windows keeps only the read-only flag.
-    set_mode: fn(self, mode: Int) -[FS.Write]> IOError! { rt.writer_set_mode(self, mode)! }
+    set_mode: fn(self, mode: Int) -[FS.Replace]> IOError! { rt.writer_set_mode(self, mode)! }
 
     /// Reserve disk space for the first `size` bytes (posix_fallocate), so
     /// later writes there cannot fail for lack of space. A shorter file grows
     /// to `size`, the new bytes zero; a longer one keeps its length.
     /// `IOError.Unsupported` reports a file system that cannot reserve.
-    allocate: fn(self, size: Int) -[FS.Write]> IOError! { rt.writer_allocate(self, size)! }
+    allocate: fn(self, size: Int) -[FS.Add]> IOError! { rt.writer_allocate(self, size)! }
 
     /// Write every byte in `bytes` to the buffered handle.
     write_all: fn(^self, bytes: [U8]) -[Time.Wait]> IOError! { rt.writer_write_all(^self, bytes)! }
@@ -738,16 +734,22 @@ open_nonblocking: fn(path: Path | String) -[FS.Read]> FileReader IOError! {
     rt.open_reader_nonblocking(path_text(path))!
 }
 
-/// Open `path` for writing from empty. `if_exists:
-/// .Refuse` creates exclusively; `mode` sets a new file's permission bits
-/// before the process umask and leaves an existing file's bits alone.
-create: fn(path: Path | String, if_exists: CreateIfExists{.Replace}, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Write]> FileWriter IOError! {
-    rt.open_writer(-1, path_text(path), false, create_code(if_exists), mode ?? -1, link_code(links))!
+/// Open `path` for writing from empty: an existing file's bytes are replaced.
+/// `mode` sets a new file's permission bits before the process umask and
+/// leaves an existing file's bits alone.
+create: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Replace]> FileWriter IOError! {
+    rt.open_writer(-1, path_text(path), false, 0, mode ?? -1, link_code(links))!
+}
+
+/// Create the new file `path` and open it for writing. An existing name is
+/// left alone and reports `IOError.AlreadyExists`; `mode` is `create`'s.
+create_new: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Add]> FileWriter IOError! {
+    rt.open_writer_add(-1, path_text(path), false, 1, mode ?? -1, link_code(links))!
 }
 
 /// Open `path` for appending, creating it when missing.
-append: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Write]> FileWriter IOError! {
-    rt.open_writer(-1, path_text(path), true, 0, mode ?? -1, link_code(links))!
+append: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Add]> FileWriter IOError! {
+    rt.open_writer_add(-1, path_text(path), true, 0, mode ?? -1, link_code(links))!
 }
 
 /// Path parameters take text or a `Path`, the same shape as every other
@@ -761,11 +763,6 @@ priv path_text: fn(path: Path | String) -> String {
 
 priv link_code: fn(links: LinkPolicy) -> Int {
     if links == .Refuse { return 1 }
-    0
-}
-
-priv create_code: fn(if_exists: CreateIfExists) -> Int {
-    if if_exists == .Refuse { return 1 }
     0
 }
 
@@ -792,10 +789,18 @@ Directory: struct {
         rt.open_reader(self.handle, name, 1)!
     }
 
-    /// Create the file `name`, with the same labels as `files.create`.
-    create: fn(self, name: String, if_exists: CreateIfExists{.Replace}, mode: Int?{None}) -[FS.Write]> FileWriter IOError! {
+    /// Create the file `name` from empty, with the same labels as
+    /// `files.create`: an existing file's bytes are replaced.
+    create: fn(self, name: String, mode: Int?{None}) -[FS.Replace]> FileWriter IOError! {
         held_name(self.path, name, true)!
-        rt.open_writer(self.handle, name, false, create_code(if_exists), mode ?? -1, 1)!
+        rt.open_writer(self.handle, name, false, 0, mode ?? -1, 1)!
+    }
+
+    /// Create the new file `name`, as `files.create_new` does: an existing
+    /// name is left alone and reports `IOError.AlreadyExists`.
+    create_new: fn(self, name: String, mode: Int?{None}) -[FS.Add]> FileWriter IOError! {
+        held_name(self.path, name, true)!
+        rt.open_writer_add(self.handle, name, false, 1, mode ?? -1, 1)!
     }
 
     /// Open the regular file whose name is exactly the bytes `name`, such as
@@ -807,11 +812,18 @@ Directory: struct {
         rt.open_reader_raw(self.handle, name)!
     }
 
-    /// Create the file whose name is exactly the bytes `name`, with the same
-    /// labels as `create`; `open_raw` says which names are refused.
-    create_raw: fn(self, name: [U8], if_exists: CreateIfExists{.Replace}, mode: Int?{None}) -[FS.Write]> FileWriter IOError! {
+    /// Create the file whose name is exactly the bytes `name` from empty, as
+    /// `create` does; `open_raw` says which names are refused.
+    create_raw: fn(self, name: [U8], mode: Int?{None}) -[FS.Replace]> FileWriter IOError! {
         raw_held_name(self.path, name, true)!
-        rt.open_writer_raw(self.handle, name, create_code(if_exists), mode ?? -1)!
+        rt.open_writer_raw(self.handle, name, 0, mode ?? -1)!
+    }
+
+    /// Create the new file whose name is exactly the bytes `name`, as
+    /// `create_new` does; `open_raw` says which names are refused.
+    create_new_raw: fn(self, name: [U8], mode: Int?{None}) -[FS.Add]> FileWriter IOError! {
+        raw_held_name(self.path, name, true)!
+        rt.open_writer_raw_add(self.handle, name, 1, mode ?? -1)!
     }
 
     /// Hold the directory `name` inside this one.
@@ -823,7 +835,7 @@ Directory: struct {
 
     /// Create the directory `name` and hold it. An existing name reports
     /// `IOError.AlreadyExists`.
-    create_directory: fn(self, name: String, mode: Int?{None}) -[FS.Read, FS.Write]> Directory IOError! {
+    create_directory: fn(self, name: String, mode: Int?{None}) -[FS.Read, FS.Add]> Directory IOError! {
         held_name(self.path, name, true)!
         rt.create_directory(self.handle, name, mode ?? -1)!
         key: rt.open_directory(self.handle, name)!
@@ -882,7 +894,7 @@ Directory: struct {
 
     /// Rename `from` to `to`, both inside this directory unless `into` names
     /// the directory that receives `to`. `if_exists` follows `files.rename`.
-    rename: fn(self, from: String, to: String, into: Directory?{None}, if_exists: RenameIfExists{.Replace}) -[FS.Write]> IOError! {
+    rename: fn(self, from: String, to: String, into: Directory?{None}, if_exists: RenameIfExists{.Replace}) -[FS.Replace]> IOError! {
         held_name(self.path, from, true)!
         ^target: self.handle
         ^target_path: self.path
@@ -898,31 +910,31 @@ Directory: struct {
     }
 
     /// Remove the non-directory entry `name`; a link is removed, not followed.
-    remove: fn(self, name: String) -[FS.Write]> IOError! {
+    remove: fn(self, name: String) -[FS.Replace]> IOError! {
         held_name(self.path, name, true)!
         rt.remove_at(self.handle, name, false)!
     }
 
     /// Remove the non-directory entry whose name is exactly the bytes `name`;
     /// `open_raw` says which names are refused.
-    remove_raw: fn(self, name: [U8]) -[FS.Write]> IOError! {
+    remove_raw: fn(self, name: [U8]) -[FS.Replace]> IOError! {
         raw_held_name(self.path, name, true)!
         rt.remove_at_raw(self.handle, name)!
     }
 
     /// Remove the empty directory `name`.
-    remove_directory: fn(self, name: String) -[FS.Write]> IOError! {
+    remove_directory: fn(self, name: String) -[FS.Replace]> IOError! {
         held_name(self.path, name, true)!
         rt.remove_at(self.handle, name, true)!
     }
 
     /// Flush the held directory so earlier renames inside it are durable.
-    fsync: fn(self) -[FS.Write]> IOError! { rt.fsync_directory(self.handle)! }
+    fsync: fn(self) -[FS.Add]> IOError! { rt.fsync_directory(self.handle)! }
 
     /// Acquire an exclusive, nonblocking flock on this directory's identity.
     /// An independent descriptor owns the lock until the returned owner closes,
     /// even if the directory is renamed or this Directory is closed.
-    lock: fn(self) -[FS.Read, FS.Write]> AdvisoryLock IOError! {
+    lock: fn(self) -[FS.Read, FS.Add]> AdvisoryLock IOError! {
         key: rt.open_directory(self.handle, ".")!
         if rt.flock(key, 6) == {
             .Ok(_) -> Ok(AdvisoryLock{handle: key})
@@ -1243,7 +1255,7 @@ extended_attribute: fn(path: String, name: String) -[FS.Read]> [U8]? IOError! {
 
 /// Write one extended-attribute value on `path` itself.
 /// Windows and file systems without attributes report `IOError.Unsupported`.
-set_extended_attribute: fn(path: String, name: String, value: [U8]) -[FS.Write]> IOError! {
+set_extended_attribute: fn(path: String, name: String, value: [U8]) -[FS.Replace]> IOError! {
     rt.xattr_set(path, name, value)!
 }
 
@@ -1299,7 +1311,10 @@ priv file_fault: fn(operation_path: String, operation: IOOperation, path: String
 // FS.Read fault (the same checkpoint `stat` takes) answers `false` too.
 priv read_probe_fault: fn() -> Bool { rt.fault_should_fail("FS.Read") }
 
-priv file_writer_refusal: fn(path: String) -[FS.Write]> IOError! {
+// The runtime's refusal of a write to `path` while this process maps it
+// read-only. It looks only at the process's table of mapped files, so a
+// writer's row stays the one leaf it records.
+priv file_writer_refusal: fn(path: String) IOError! {
     if rt.writer_refusal(path) == {
         .None -> {}
         .Val(error) -> return Err(error)
@@ -1356,40 +1371,40 @@ map_raw: fn(path: Path | String) -[FS.Read]> MappedFile IOError! {
 /// store or read past its new end fault with `SIGBUS`, so every caller
 /// vouches for the file inside `#Unsafe`.
 #Unsafe("no other process truncates or replaces the file while this writable shared mapping is live")
-map_write: fn(path: Path | String) -[FS.Read, FS.Write]> MappedWrite IOError! {
+map_write: fn(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Replace", .Write, text)!
     file_writer_refusal(text)!
     mapping: rt.map_write_raw(text)!
     Ok(MappedWrite{stored_path: text, mapping: mapping})
 }
 
-write: fn(path: Path | String, text: String) -[FS.Write]> IOError! {
+write: fn(path: Path | String, text: String) -[FS.Replace]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
-    file_fault("FS.Write", .Write, target)!
+    file_fault("FS.Replace", .Write, target)!
     rt.write_bytes_os(target, text.bytes())!
 }
 
-write_bytes: fn(path: Path | String, bytes: [U8]) -[FS.Write]> IOError! {
+write_bytes: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
-    file_fault("FS.Write", .Write, target)!
+    file_fault("FS.Replace", .Write, target)!
     rt.write_bytes_os(target, bytes)!
 }
 
-append_all: fn(path: Path | String, text: String) -[FS.Write]> IOError! {
+append_all: fn(path: Path | String, text: String) -[FS.Add]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
-    file_fault("FS.Write", .Write, target)!
+    file_fault("FS.Add", .Write, target)!
     rt.append_bytes_os(target, text.bytes())!
 }
 
 // `Path.write_atomic(bytes)` calls this with its receiver (one atomic writer).
-write_atomic: fn(path: Path | String, bytes: [U8]) -[FS.Write]> IOError! {
+write_atomic: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
     destination: path_text(path)
     file_writer_refusal(destination)!
-    file_fault("FS.Write", .Write, destination)!
+    file_fault("FS.Replace", .Write, destination)!
     platform: file_path_platform()
     target: host_path.from_text(destination, platform)
     parent_span: host_path.parent_span(target)
@@ -1452,25 +1467,25 @@ read_at: fn(path: Path | String, offset: Int, count: Int) -[FS.Read]> [U8] IOErr
     rt.read_at_os(source, if offset < 0 { 0 } else { offset }, if count < 0 { 0 } else { count })!
 }
 
-write_at: fn(path: Path | String, offset: Int, bytes: [U8]) -[FS.Write]> IOError! {
+write_at: fn(path: Path | String, offset: Int, bytes: [U8]) -[FS.Replace]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
-    file_fault("FS.Write", .Write, target)!
+    file_fault("FS.Replace", .Write, target)!
     rt.write_at_os(target, if offset < 0 { 0 } else { offset }, bytes)!
 }
 
-fsync: fn(path: Path | String) -[FS.Write]> IOError! {
+fsync: fn(path: Path | String) -[FS.Add]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Flush, text)!
+    files8_preflight("FS.Add", .Flush, text)!
     rt.fsync_raw(text)!
 }
 
 /// Flush every dirty file and directory on the filesystem holding `path` in
 /// one `syncfs`. Write a whole tree, sync once, then publish it with a rename
 /// instead of syncing file by file.
-sync_filesystem: fn(path: Path | String) -[FS.Write]> IOError! {
+sync_filesystem: fn(path: Path | String) -[FS.Add]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Flush, text)!
+    files8_preflight("FS.Add", .Flush, text)!
     rt.syncfs_raw(text)!
 }
 
@@ -1538,7 +1553,7 @@ priv exists_impl: fn(path: String) -> Bool {
 /// Whether something exists at `path`. A final symbolic link is followed, so a
 /// broken link is false (`lexists` sees the link itself), and a path that
 /// cannot be inspected is false too, never an error.
-exists: fn(path: Path | String) -[FS]> Bool {
+exists: fn(path: Path | String) -[FS.Read]> Bool {
     if read_probe_fault() { return false }
     exists_impl(path_text(path))
 }
@@ -1577,9 +1592,9 @@ stat: fn(path: Path | String, links: LinkPolicy?{None}) -[FS.Read]> Stat IOError
 /// The same description as `stat`; neither follows a final link.
 lstat: fn(path: Path | String) -[FS.Read]> Stat IOError! { stat(path)! }
 
-set_mode: fn(path: Path | String, mode: Int) -[FS.Write]> IOError! {
+set_mode: fn(path: Path | String, mode: Int) -[FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Replace", .Write, text)!
     if rt.os_family() == "unix" {
         if !files8_u32(mode) {
             return Err(files8_other(.Write, Val(text), "file mode must be between 0 and U32.MAX"))
@@ -1590,7 +1605,7 @@ set_mode: fn(path: Path | String, mode: Int) -[FS.Write]> IOError! {
     rt.set_mode_raw(text, mode)!
 }
 
-chown: fn(path: Path | String, owner: Int, group: Int) -[FS.Write]> IOError! {
+chown: fn(path: Path | String, owner: Int, group: Int) -[FS.Replace]> IOError! {
     text: path_text(path)
     if rt.os_family() != "unix" {
         return Err(files8_other(.Write, None, "chown is unavailable on this platform"))
@@ -1902,27 +1917,27 @@ priv dirname_impl: fn(path: String) -> String {
 dirname: fn(path: String) -> String { dirname_impl(path) }
 
 /// Create `path` and any missing parents; an existing directory is success.
-create_dir_all: fn(path: Path | String) -[FS.Write]> IOError! {
+create_dir_all: fn(path: Path | String) -[FS.Add]> IOError! {
     target: path_text(path)
-    file_fault("FS.Write", .Write, target)!
+    file_fault("FS.Add", .Write, target)!
     rt.create_dirs_os(target)!
 }
 
-remove: fn(path: Path | String) -[FS.Write]> IOError! {
+remove: fn(path: Path | String) -[FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Replace", .Write, text)!
     rt.remove_raw(text)!
 }
 
-remove_dir: fn(path: Path | String) -[FS.Write]> IOError! {
+remove_dir: fn(path: Path | String) -[FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Replace", .Write, text)!
     rt.remove_dir_raw(text)!
 }
 
 remove_all: fn(path: Path | String) -[FS]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Replace", .Write, text)!
     directory: rt.metadata_directory(text) !! false
     rt.remove_all_raw(text, directory)!
 }
@@ -1931,7 +1946,7 @@ copy: fn(from: Path | String, to: Path | String) -[FS]> IOError! {
     source: path_text(from)
     target: path_text(to)
     files8_preflight("FS.Read", .Read, source)!
-    files8_preflight("FS.Write", .Write, target)!
+    files8_preflight("FS.Replace", .Write, target)!
     rt.copy_raw(source, target)!
 }
 
@@ -1946,7 +1961,7 @@ copy_dir: fn(from: Path | String, to: Path | String) -[FS]> IOError! {
     source: path_text(from)
     destination: path_text(to)
     files8_preflight("FS.Read", .Read, source)!
-    files8_preflight("FS.Write", .Write, destination)!
+    files8_preflight("FS.Replace", .Write, destination)!
     context: rt.entries_context(source, destination, true)
     #Defer { rt.entries_close(context) }
     entries_copy_tree(context, 0, source)!
@@ -1986,7 +2001,7 @@ priv entries_copy_tree: fn(context: Int, directory: Int, resource: String) -[FS]
 /// replaces an existing target, `.Refuse` reports `IOError.AlreadyExists`,
 /// and `.Swap` exchanges the two names in one step (both must exist).
 /// Follow with `fsync(dirname(to))` to make the rename durable.
-rename: fn(from: Path | String, to: Path | String, if_exists: RenameIfExists{.Replace}) -[FS.Write]> IOError! {
+rename: fn(from: Path | String, to: Path | String, if_exists: RenameIfExists{.Replace}) -[FS.Replace]> IOError! {
     rt.rename_at(-1, path_text(from), -1, path_text(to), rename_code(if_exists))!
 }
 
@@ -1996,10 +2011,10 @@ rename: fn(from: Path | String, to: Path | String, if_exists: RenameIfExists{.Re
 /// `canonicalize` results instead. `replace: true` first removes a link or
 /// file already at `link`, so a link to a directory is replaced, not
 /// followed, as `ln -sfn` does; a real directory there is an error.
-symlink: fn(original: Path | String, link: Path | String, replace: Bool{false}) -[FS.Write]> IOError! {
+symlink: fn(original: Path | String, link: Path | String, replace: Bool{false}) -[FS.Replace, FS.Add]> IOError! {
     source: path_text(original)
     target: path_text(link)
-    files8_preflight("FS.Write", .Write, target)!
+    files8_preflight("FS.Replace", .Write, target)!
     platform: rt.os_family()
     if platform != "unix" && platform != "windows" {
         return Err(files8_other(.Write, Val(target), "symbolic links are unavailable on this platform"))
@@ -2032,7 +2047,7 @@ BestEffort: struct {
     }
 
     /// `rm -f`: a path that is already gone is no failure.
-    remove: fn(^self, path: Path | String) -[FS.Write]> {
+    remove: fn(^self, path: Path | String) -[FS.Replace]> {
         if core.files.remove(path) == .Err(failure) && !(failure == .NotFound(_)) {
             self.failures.push(failure)
         }
@@ -2045,11 +2060,11 @@ BestEffort: struct {
         }
     }
 
-    create_dir_all: fn(^self, path: Path | String) -[FS.Write]> {
+    create_dir_all: fn(^self, path: Path | String) -[FS.Add]> {
         if core.files.create_dir_all(path) == .Err(failure) { self.failures.push(failure) }
     }
 
-    symlink: fn(^self, original: Path | String, link: Path | String, replace: Bool{false}) -[FS.Write]> {
+    symlink: fn(^self, original: Path | String, link: Path | String, replace: Bool{false}) -[FS.Replace, FS.Add]> {
         if core.files.symlink(original, link, replace: replace) == .Err(failure) {
             self.failures.push(failure)
         }
@@ -2078,10 +2093,10 @@ BestEffort: struct {
 /// A new, empty best-effort record: `^done: files.best_effort()`.
 best_effort: fn() -> BestEffort { failures: [IOError]{} }
 
-hard_link: fn(original: Path | String, link: Path | String) -[FS.Write]> IOError! {
+hard_link: fn(original: Path | String, link: Path | String) -[FS.Add]> IOError! {
     source: path_text(original)
     target: path_text(link)
-    files8_preflight("FS.Write", .Write, target)!
+    files8_preflight("FS.Add", .Write, target)!
     rt.hard_link_raw(source, target)!
 }
 
@@ -2634,13 +2649,13 @@ glob: fn(pattern: Path | String) -[FS]> [String] IOError! {
 // folder when the process exits.
 temp_dir: fn(prefix: String) -[FS]> TempDir IOError! {
     path: files_run_temp_path(prefix)!
-    files8_preflight("FS.Write", .Write, path)!
+    files8_preflight("FS.Add", .Write, path)!
     rt.temp_dir_raw(path)!
 }
 
 mkdtemp: fn(prefix: String) -[FS]> String IOError! {
     path: files_temp_path(prefix)
-    files8_preflight("FS.Write", .Write, path)!
+    files8_preflight("FS.Add", .Write, path)!
     rt.mkdtemp_raw(path)!
 }
 
@@ -2712,7 +2727,7 @@ priv files_run_temp_base: fn() -[FS]> String {
 
 // Makes the run temp folder `root`, readable and writable by its owner only.
 priv files_run_temp_make: fn(root: String) -[FS]> IOError! {
-    files8_preflight("FS.Write", .Write, root)!
+    files8_preflight("FS.Add", .Write, root)!
     ^_: rt.mkdtemp_raw(root)!
     if rt.os_family() == "unix" { set_mode(root, 448)! }
     Ok()
@@ -2727,7 +2742,7 @@ priv files_run_temp_path: fn(prefix: String) -[FS]> String IOError! {
 // exits.
 temp_file: fn(prefix: String) -[FS]> TempFile IOError! {
     path: files_run_temp_path(prefix)!
-    files8_preflight("FS.Write", .Write, path)!
+    files8_preflight("FS.Add", .Write, path)!
     rt.temp_file_raw(path)!
 }
 
@@ -2737,7 +2752,7 @@ temp_file: fn(prefix: String) -[FS]> TempFile IOError! {
 /// `timeout` bounds acquisition; omitting it waits without limit.
 lock: fn(path: Path | String, timeout: Duration?{None}) -[FS, Env]> FileLock IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Add", .Write, text)!
     lock_path(text)!
     bounded: timeout != None
     ^ns: 0
@@ -2759,7 +2774,7 @@ lock: fn(path: Path | String, timeout: Duration?{None}) -[FS, Env]> FileLock IOE
 /// Missing paths are created as with `lock`; other failures remain errors.
 try_lock: fn(path: Path | String) -[FS, Env]> FileLock? IOError! {
     text: path_text(path)
-    files8_preflight("FS.Write", .Write, text)!
+    files8_preflight("FS.Add", .Write, text)!
     lock_path(text)!
     loop {
         ^fd: lock_open(text)!
@@ -2927,12 +2942,12 @@ priv is_file_impl: fn(path: String) -> Bool {
     row[0] == 0
 }
 
-is_file: fn(path: String) -[FS]> Bool {
+is_file: fn(path: String) -[FS.Read]> Bool {
     if read_probe_fault() { return false }
     is_file_impl(path)
 }
 
-is_symlink: fn(path: String) -[FS]> Bool {
+is_symlink: fn(path: String) -[FS.Read]> Bool {
     if read_probe_fault() { return false }
     row: rt.stat_at(-1, path, false) !! return false
     row[0] == 2
@@ -2963,16 +2978,16 @@ touch: fn(path: String) -[FS]> IOError! {
     write_bytes(path, [U8]{})!
 }
 
-relocate: fn(from: String, to: String) -[FS]> IOError! { rename(from, to)! }
+relocate: fn(from: String, to: String) -[FS.Replace]> IOError! { rename(from, to)! }
 
 /// Python-compatible spelling for an atomic replacement rename.
-replace: fn(from: String, to: String) -[FS]> IOError! { relocate(from, to)! }
+replace: fn(from: String, to: String) -[FS.Replace]> IOError! { relocate(from, to)! }
 
 /// Return `path` relative to `start`, using the same normalized path rules.
 relativeto: fn(path: String, start: String) -> String { relative(path, start) }
 
 /// Python-compatible spelling for `set_mode`.
-chmod: fn(path: String, mode: Int) -[FS]> IOError! { core.files.set_mode(path, mode)! }
+chmod: fn(path: String, mode: Int) -[FS.Replace]> IOError! { core.files.set_mode(path, mode)! }
 
 /// Copy the bytes of `from` to `to`, creating missing parent directories.
 /// Unlike Python's `shutil.copy2`, permission bits and timestamps are not
@@ -2984,20 +2999,20 @@ copyfile: fn(from: String, to: String) -[FS]> IOError! { copy2(from, to)! }
 
 /// Python-compatible spelling of `create_dir_all`: missing parents are always
 /// created, so `parents` does not change the result.
-mkdir: fn(path: String, parents: Bool) -[FS]> IOError! { create_dir_all(path)! }
+mkdir: fn(path: String, parents: Bool) -[FS.Add]> IOError! { create_dir_all(path)! }
 
 joinpath: fn(a: String, b: String) -> String { join(a, b) }
 
-scandir: fn(path: String) -[FS]> [DirEntry] IOError! { core.files.list_dir(path)! }
+scandir: fn(path: String) -[FS.Read]> [DirEntry] IOError! { core.files.list_dir(path)! }
 
 gettempdir: fn() -[Env]> String { sys.temp_dir() }
 
-read_lines: fn(path: String) -[FS]> [String] IOError! {
+read_lines: fn(path: String) -[FS.Read]> [String] IOError! {
     text: read(path)!
     Ok(split_lines(text))
 }
 
-write_lines: fn(path: String, lines: [String]) -[FS]> IOError! {
+write_lines: fn(path: String, lines: [String]) -[FS.Replace]> IOError! {
     ^s: ""
     loop line in lines { s = "{s}{line}\n" }
     write(path, s)!
@@ -3096,12 +3111,12 @@ split: fn(path: String) -> {dir: String, name: String} {
 
 normpath: fn(path: String) -> String { collapse(path) }
 
-getsize: fn(path: String) -[FS]> Int IOError! {
+getsize: fn(path: String) -[FS.Read]> Int IOError! {
     s: stat(path)!
     Ok(s.size)
 }
 
-getmtime: fn(path: String) -[FS]> Int IOError! {
+getmtime: fn(path: String) -[FS.Read]> Int IOError! {
     file_fault("FS.Read", .Read, path)!
     row: rt.stat_at(-1, path, false)!
     Ok(row[9] /% 1000000)
@@ -3109,10 +3124,10 @@ getmtime: fn(path: String) -[FS]> Int IOError! {
 
 /// Whether `path` names an entry, a symbolic link itself included: a broken
 /// link is true here, where `exists` follows it and is false.
-lexists: fn(path: String) -[FS]> Bool { exists_impl(path) || is_symlink(path) }
+lexists: fn(path: String) -[FS.Read]> Bool { exists_impl(path) || is_symlink(path) }
 
 /// Whether `a` and `b` name the same file (equal ids).
-samefile: fn(a: String, b: String) -[FS]> Bool IOError! {
+samefile: fn(a: String, b: String) -[FS.Read]> Bool IOError! {
     left: stat(a)!
     right: stat(b)!
     Ok(left.id.device == right.id.device && left.id.inode == right.id.inode)
@@ -3168,13 +3183,13 @@ expandvars: fn(path: String) -[Env]> String IOError! {
     Ok(String.from_bytes(out) !! panic("core.files.expandvars: expanded UTF-8 text is not UTF-8: {err:Debug}"))
 }
 
-move: fn(from: String, to: String) -[FS]> IOError! { rename(from, to)! }
+move: fn(from: String, to: String) -[FS.Replace]> IOError! { rename(from, to)! }
 
 rmtree: fn(path: String) -[FS]> IOError! { core.files.remove_all(path)! }
 
-makedirs: fn(path: String) -[FS]> IOError! { create_dir_all(path)! }
+makedirs: fn(path: String) -[FS.Add]> IOError! { create_dir_all(path)! }
 
-listdir: fn(path: String) -[FS]> [String] IOError! {
+listdir: fn(path: String) -[FS.Read]> [String] IOError! {
     entries: core.files.list_dir(path)!
     ^out: [String]{}
     loop e in entries { out.push(e.name) }
@@ -3191,14 +3206,14 @@ fnmatch_filter: fn(names: [String], pattern: String) -> [String] {
     out
 }
 
-is_mount: fn(path: String) -[FS]> Bool {
+is_mount: fn(path: String) -[FS.Read]> Bool {
     if !core.files.is_dir(path.copy()) { return false }
     parent: dirname(path)
     if parent == path { return true }
     false
 }
 
-ensure_parent: fn(path: String) -[FS]> IOError! { create_dir_all(dirname_impl(path))! }
+ensure_parent: fn(path: String) -[FS.Add]> IOError! { create_dir_all(dirname_impl(path))! }
 
 priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
@@ -3210,7 +3225,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     }
 }
 
-readdir: fn(path: String) -[FS]> [DirEntry] IOError! { core.files.list_dir(path)! }
+readdir: fn(path: String) -[FS.Read]> [DirEntry] IOError! { core.files.list_dir(path)! }
 
 walkdir: fn(root: String, ignore: String?) -[FS]> Walk {
     Walk{root: root, ignore: ignore, files_only: false, skip: [String]{}}
@@ -3226,9 +3241,9 @@ truncate: fn(path: String, size: Int) -[FS]> IOError! {
     }
 }
 
-createdirectory: fn(path: String) -[FS]> IOError! { create_dir_all(path)! }
+createdirectory: fn(path: String) -[FS.Add]> IOError! { create_dir_all(path)! }
 
-filesize: fn(path: String) -[FS]> Int IOError! {
+filesize: fn(path: String) -[FS.Read]> Int IOError! {
     info: stat(path)!
     Ok(info.size)
 }
@@ -3549,7 +3564,7 @@ priv __reader_read_line: fn(reader: ^FileReader) -[FS.Read]> String? IOError! {
     writer.write_all("one\r\ntwo\nlast".bytes()) !! panic("write: {err:Debug}")
     writer.fsync() !! panic("fsync: {err:Debug}")
     assert_eq((writer.stat() !! panic("stat: {err:Debug}")).mode % 512, 416)
-    assert(directory.create_raw(raw, if_exists: .Refuse) == .Err(.AlreadyExists(_)))
+    assert(directory.create_new_raw(raw) == .Err(.AlreadyExists(_)))
     ^reader: directory.open_raw(raw) !! panic("open_raw: {err:Debug}")
     assert_eq(raw_leaf_line(reader), "one")
     assert_eq(raw_leaf_line(reader), "two")
@@ -3789,7 +3804,7 @@ priv trim_file_line: fn(bytes: ^[U8]) {
 }
 
 // #4750: every path metadata probe takes the FS.Read checkpoint. Setup uses
-// only FS.Write, so each schedule selects exactly the probe under test; the
+// only FS.Add and FS.Replace, so each schedule selects exactly the probe under test; the
 // injected branch prints a marker a captured `jet test` run can find. The
 // fixture returns its TempDir so the directory outlives the fixture call.
 priv metadata_fault_fixture: fn(prefix: String) -[FS]> {root: TempDir, dir: String, file: String, link: String}? {

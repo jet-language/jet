@@ -657,6 +657,11 @@ IRProgram: struct {
     // IRPrintStyle), None when none does: Print then renders as Show, with
     // no style lookup (BuildTypes.jet ir_print_style_find).
     print_style: IRPrintStyle?{None},
+    // The key words (ir_context_key_word) of the `#Effect` keys some
+    // `#Context(Effect: …)` block installs a handler for, sorted; None until the body scan ran. A call of an effect no block
+    // installs goes straight to the trait's `default:` provider, with no
+    // context-chain lookup (BuildTraits.jet ir_effect_call).
+    effect_installs: [Int]?{None},
     // The checked source files' bytes and line starts by row, and each
     // path's row at its id in `source_rows_keys`: a source location reads
     // the file in place.
@@ -1333,7 +1338,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
         scanned: ir_program_bind_parallel(^p, owned, decls, workers, threads)
         p.functions = owned.move()
         p.quiet_points = ir_quiet_points(p)
-        ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print)
+        ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print, scanned.installs)
         return
     }
     rows: ir_first_function_rows(owned)
@@ -1806,16 +1811,18 @@ IRBodyScanPart: struct {
     spawns: [IRBodyScanSpawn],
     boxed: [IRBodyScanBoxed],
     print: IRPrintStyle?{None},
+    installs: [Int]{[Int]{}},
 }
 
 ir_body_scan_range: fn(functions: [FnBody], check_boxed: [Bool], interner: Interner, start: Int, end: Int) -> IRBodyScanPart {
     ^spawns: [IRBodyScanSpawn]{}
     ^boxed: [IRBodyScanBoxed]{}
     ^print_value: IRPrintStyle?{None}
+    ^installs: [Int]{}
     loop row in start..<end {
-        ir_scan_function_nodes(row, functions[row], check_boxed[row], interner, ^spawns, ^boxed, ^print_value)
+        ir_scan_function_nodes(row, functions[row], check_boxed[row], interner, ^spawns, ^boxed, ^print_value, ^installs)
     }
-    IRBodyScanPart{spawns: spawns.move(), boxed: boxed.move(), print: print_value}
+    IRBodyScanPart{spawns: spawns.move(), boxed: boxed.move(), print: print_value, installs: installs.move()}
 }
 
 ir_body_scan_parts: fn(functions: [FnBody], check_boxed: [Bool], interner: Interner, bounds: [Int], part: Int) -> [IRBodyScanPart] {
@@ -1862,9 +1869,10 @@ ir_body_scan_collect: fn(functions: [FnBody], check_boxed: [Bool], interner: Int
     ^spawns: [IRBodyScanSpawn]{}
     ^candidates: [IRBodyScanBoxed]{}
     ^print_value: IRPrintStyle?{None}
+    ^installs: [Int]{}
     if workers <= 1 {
         loop row in 0..<count {
-            ir_scan_function_nodes(row, functions[row], check_boxed[row], interner, ^spawns, ^candidates, ^print_value)
+            ir_scan_function_nodes(row, functions[row], check_boxed[row], interner, ^spawns, ^candidates, ^print_value, ^installs)
         }
     } else {
         bounds: compiler_threads_partition(weights, workers)
@@ -1873,16 +1881,19 @@ ir_body_scan_collect: fn(functions: [FnBody], check_boxed: [Bool], interner: Int
             loop s in part.spawns { spawns.push(s) }
             loop c in part.boxed.move() { candidates.push(c) }
             if print_value == None { print_value = part.print }
+            loop key in part.installs { installs.push(key) }
         }
     }
-    IRBodyScanPart{spawns: spawns.move(), boxed: candidates.move(), print: print_value}
+    IRBodyScanPart{spawns: spawns.move(), boxed: candidates.move(), print: print_value, installs: installs.move()}
 }
 
 // The spawn sites of each file (p.spawn_sites): the reports number a file's
 // spawn sites 0, 1, ... in source order, keyed by the spawned body's span
 // start (the checker's site is the `task` word, which a `task.all` shares).
-// `print` is where a block sets a print style (p.print_style).
-ir_program_scan_bodies_apply: fn(p: ^IRProgram, spawns: [IRBodyScanSpawn], candidates: ^^[IRBodyScanBoxed], print_value: IRPrintStyle?) {
+// `print` is where a block sets a print style (p.print_style); `installs`
+// the key words of the effects `#Context` blocks install handlers for
+// (p.effect_installs).
+ir_program_scan_bodies_apply: fn(p: ^IRProgram, spawns: [IRBodyScanSpawn], candidates: ^^[IRBodyScanBoxed], print_value: IRPrintStyle?, installs: [Int]) {
     ^files: name_column_table()
     ^starts: [[Int]]{[Int]{}}
     loop s in spawns {
@@ -1909,6 +1920,13 @@ ir_program_scan_bodies_apply: fn(p: ^IRProgram, spawns: [IRBodyScanSpawn], candi
     loop c in candidates.move() { ir_trait_boxed_put_short(p, ^boxed, ^seen, c.concrete, c.short) }
     p.trait_boxed = boxed
     p.print_style = print_value
+    ^keys: installs
+    keys.sort()
+    ^unique: [Int]{}
+    loop key in keys {
+        if unique.len() == 0 || unique[unique.len() - 1] != key { unique.push(key) }
+    }
+    p.effect_installs = Val(unique.move())
 }
 
 // Single-pass (parallel across `threads` for large modules) scan of every
@@ -1921,7 +1939,7 @@ ir_program_scan_bodies: fn(p: ^IRProgram, threads: CompilerThreads) {
         check_boxed.push(p.functions[index].generic_params.len() == 0 && ir_owner_binders(p, p.functions[index]).len() == 0)
     }
     scanned: ir_body_scan_collect(p.functions, check_boxed, p.interner, threads)
-    ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print)
+    ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print, scanned.installs)
 }
 
 // `definition` takes over `p`'s constant rows of its key and its symbol key

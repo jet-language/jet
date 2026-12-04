@@ -1,5 +1,5 @@
 // jet-ffi-status-out
-// jet-ffi-effects: FFI.C
+// jet-ffi-effects: FFI
 // jet-ffi-ownership: caller-output
 // jet-ffi-failure: status-out
 // jet-ffi-copies: caller-buffer-only

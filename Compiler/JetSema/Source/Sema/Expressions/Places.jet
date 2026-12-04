@@ -1092,9 +1092,9 @@ sema_expression_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, field
 }
 
 // `context.<field>`: a read of the current task context, an implicit input of
-// every function. Its site records no effect, so the read is known to need
-// none and pure code reads it too; what depends on the read follows it
-// instead: a value computed while building never reads it
+// every function. Its site records `Context.Read`, which every program holds
+// and a row, ceiling or denial names like any effect; what depends on the
+// read follows it too: a value computed while building never reads it
 // (ComptimeItems.jet sema_comptime_body_unfoldable), and a `#Memo` key holds
 // each field and key the function reaches (Effects/Checks.jet
 // sema_effect_context_reach). `deadline` is the installed absolute
@@ -1134,7 +1134,7 @@ sema_expression_context_read: fn(type_delta: ^[InternerDelta], member: String, m
             }
         }
     }
-    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.{member}", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.{member}", span, [EffectRowEntry]{EffectRowEntry{name: "Context.Read", span: span}}) {
         return None
     }
     call: if keyed == {
@@ -1160,10 +1160,11 @@ sema_context_read_fields: fn() -> [String] { [String]{"deadline", "thread"} }
 // the core.debug function that fills the ContextTrace role makes the
 // records: the reading function first, then its callers. The table names no
 // column or module, so `column` is 0 and `module` "". Like every context
-// read it records no effect, and a `#Memo` function that can read it keys
-// its results on the frames (Effects/Checks.jet sema_effect_context_reach).
+// field read it records `Context.Read`, and a `#Memo` function that can read
+// it keys its results on the frames (Effects/Checks.jet
+// sema_effect_context_reach).
 sema_expression_context_trace: fn(type_delta: ^[InternerDelta], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.trace", span, [EffectRowEntry]{}) {
+    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.trace", span, [EffectRowEntry]{EffectRowEntry{name: "Context.Read", span: span}}) {
         return None
     }
     unavailable: sema_error("E0906", span, "the core.debug function that fills the ContextTrace role for `context.trace` is unavailable", "`context.trace` makes its records through the Core debug source", "restore the `core.debug` source module")
@@ -1193,7 +1194,8 @@ sema_expression_context_trace: fn(type_delta: ^[InternerDelta], span: Span, expe
 // Its allocator holds no state: each of its calls goes to whichever
 // allocator is current then, the innermost `#Context(allocator:)` block's,
 // else the program heap, so the value is the same one wherever it is read,
-// passed or kept. Like every context read it records no effect.
+// passed or kept, so reading it observes nothing of the task context and
+// records no effect: its allocations carry `Mem.Alloc`.
 sema_expression_context_allocator: fn(type_delta: ^[InternerDelta], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.allocator", span, [EffectRowEntry]{}) {
         return None
@@ -1221,8 +1223,8 @@ sema_expression_context_allocator: fn(type_delta: ^[InternerDelta], span: Span, 
 
 // `context.dir` (`String`) and `context.env` (a String-to-String map): read the
 // current task's working directory and merged environment map through
-// `core.sys.context_dir_current` / `core.sys.context_env_current`. Like every
-// context read it records no effect row of its own.
+// `core.sys.context_dir_current` / `core.sys.context_env_current`, whose
+// rows carry what the read does; it records no effect row of its own.
 sema_expression_context_sys_field: fn(type_delta: ^[InternerDelta], member: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.{member}", span, [EffectRowEntry]{}) {
         return None

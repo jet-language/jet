@@ -546,7 +546,7 @@
   }
 
   // The effect row follows the parameters' closing `)` and comes before the
-  // result: `name: fn(path: Path) -[FS.Write]> IOError!`.
+  // result: `name: fn(path: Path) -[FS.Replace]> IOError!`.
   function signatureEffectRow(signature) {
     const open = signature.indexOf("(", signature.indexOf("fn"));
     if (open < 0) return null;

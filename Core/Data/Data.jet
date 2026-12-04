@@ -464,7 +464,7 @@ Query: struct<T> {
     // A watch over the query (DataWatch), which keeps its rows and maintains
     // them from the edits of the `data.track` rows the query reads. Only
     // such a query can be watched.
-    watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self)! }
+    watch: fn(self) -[Time, State.Replace]> DataWatch<T> DataError! { query_watch<T>(self)! }
 
     // The rows in a stable order of `key`'s text, at most `max_sort_rows`.
     sort_by: fn(self, key: ^^fn(T) -[]> String) -> Query<T> { __query_sort_by<T>(self, key) }
@@ -766,7 +766,7 @@ priv WatchStep: struct<T> {
 
 // Makes the source of a new watch; None when its input has none.
 priv WatchFactory: struct<T> {
-    make: fn() -[]> WatchSource<T>?,
+    make: fn() -[State.Replace]> WatchSource<T>?,
 }
 
 priv WatchDerive: struct<S, T> {
@@ -809,8 +809,8 @@ priv WatchView: struct<T> {
 // `refresh(revision, prior)` brings `prior`, the result published at
 // `revision`, up to the source's current revision.
 priv WatchSource: struct<T> {
-    initial: fn() -[]> WatchView<T> DataError!,
-    refresh: fn(Int, [WatchEntry<T>]) -[]> WatchView<T> DataError!,
+    initial: fn() -[State.Replace]> WatchView<T> DataError!,
+    refresh: fn(Int, [WatchEntry<T>]) -[State.Replace]> WatchView<T> DataError!,
 }
 
 // A watch's published result and lifecycle. `publications` counts the
@@ -842,7 +842,7 @@ DataWatch: struct<T> {
     __source: Shared<WatchSource<T>>,
     __state: Shared<WatchState<T>>,
 
-    get: fn(self) -[Time]> [T] DataError! { watch_get<T>(self)! }
+    get: fn(self) -[Time, State.Replace]> [T] DataError! { watch_get<T>(self)! }
 
     status: fn(self) -[Time]> DataWatchStatus { watch_status<T>(self) }
 
@@ -2801,7 +2801,7 @@ priv watch_group_view: fn<T, K: Comparable, V>(reduced: ^^GroupWatchState<K, V>,
 
 // `query.watch()` (DataWatch): a query with no maintained source is
 // Unsupported.
-priv query_watch: fn<T>(query: Query<T>) -[Time]> DataWatch<T> DataError! {
+priv query_watch: fn<T>(query: Query<T>) -[Time, State.Replace]> DataWatch<T> DataError! {
     source: query_watch_source<T>(query) ?? return Err(data_error(DataErrorKind.Unsupported, "watch requires a maintained data.track source", "query.watch"))
     view: source.initial() !! return Err(err)
     limit: query.__limits.max_output_rows
@@ -2828,7 +2828,7 @@ priv query_watch: fn<T>(query: Query<T>) -[Time]> DataWatch<T> DataError! {
     Ok(DataWatch<T>{__source: Shared{source}, __state: Shared{state}})
 }
 
-priv watch_get: fn<T>(watch: DataWatch<T>) -[Time]> [T] DataError! {
+priv watch_get: fn<T>(watch: DataWatch<T>) -[Time, State.Replace]> [T] DataError! {
     publications: watch.__state.guard_read().value.publications
     dirty: watch.__state.guard_read().value.dirty
     view: watch_refresh<T>(watch) !! {

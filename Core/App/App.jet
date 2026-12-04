@@ -284,7 +284,7 @@ Remote: struct<S> {
     // `E`. The compiler lowers each such call here: `direct` runs it on the
     // service the Remote holds; otherwise `args`, the encoded arguments, go to
     // the server, and `fail` gives a `CallError` as the method's own error.
-    __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time]> R E! {
+    __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time, State]> R E! {
         if links_cut(self.client) { return fail(links_unreachable(self.client, method))! }
         if self.service == .Val(service) { return remote_direct(service, direct, fail)! }
         if queue_on() { _: queue_drain(self.client) }
@@ -296,7 +296,7 @@ Remote: struct<S> {
     }
 
     // A call of the endpoint method `method` of `S`, which can't fail.
-    __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R) -[Net, Time]> R CallError! {
+    __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R) -[Net, Time, State]> R CallError! {
         if links_cut(self.client) { return Err(links_unreachable(self.client, method)) }
         if self.service == .Val(service) { return remote_direct_value(service, direct)! }
         if queue_on() { _: queue_drain(self.client) }
@@ -312,7 +312,7 @@ Remote: struct<S> {
     // once, when its client is cut off, when the client's earlier writes
     // are still queued, or when no answer comes (`queue_post`); otherwise
     // it runs as `__call` runs a call.
-    __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time]> E! {
+    __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time, State]> E! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
         if !queues && links_cut(self.client) { return fail(links_unreachable(self.client, method))! }
@@ -328,7 +328,7 @@ Remote: struct<S> {
     }
 
     // A write of the endpoint method `method` of `S`, which can't fail.
-    __write_value: fn(self, method: String, args: [String], direct: fn(S)) -[Net, Time]> CallError! {
+    __write_value: fn(self, method: String, args: [String], direct: fn(S)) -[Net, Time, State]> CallError! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
         if !queues && links_cut(self.client) { return Err(links_unreachable(self.client, method)) }
@@ -640,7 +640,7 @@ disconnect: fn(client: String) { links_set(client, true) }
 // Restores the link `disconnect` cut: the client's next call reaches the
 // server again, and the writes the client queued meanwhile are sent now, in
 // order (`queue_drain`).
-reconnect: fn(client: String) -[Net, Time]> {
+reconnect: fn(client: String) -[Net, Time, State]> {
     links_set(client, false)
     _: queue_drain(client)
 }
@@ -844,7 +844,7 @@ priv queue_release: fn(client: String) {
 // screen may be long gone. No answer, `.SignedOut` or `.UpdateRequired`
 // stops the sending and keeps the write. True when the client's queue is
 // empty after.
-priv queue_drain: fn(client: String) -[Net, Time]> Bool {
+priv queue_drain: fn(client: String) -[Net, Time, State]> Bool {
     if !queue_claim(client) { return false }
     sent: queue_send(client)
     queue_release(client)
@@ -854,7 +854,7 @@ priv queue_drain: fn(client: String) -[Net, Time]> Bool {
 // Sends every client's queued writes (`queue_drain`), each client's in
 // order, when the app comes back (`app_resume_run`): the link they waited
 // on may be back.
-priv queue_resume: fn() -[Net, Time]> {
+priv queue_resume: fn() -[Net, Time, State]> {
     ^clients: [String]{}
     loop write in queue_decode(queue_load()) {
         if !clients.contains(write.client) { clients.push(write.client.copy()) }
@@ -862,7 +862,7 @@ priv queue_resume: fn() -[Net, Time]> {
     loop client in clients { _: queue_drain(client) }
 }
 
-priv queue_send: fn(client: String) -[Net, Time]> Bool {
+priv queue_send: fn(client: String) -[Net, Time, State]> Bool {
     loop {
         if links_cut(client) { return false }
         write: queue_first(client) ?? return true
@@ -903,7 +903,7 @@ priv queue_invalid: fn(fields: [FieldError]) -> String {
 // the client is cut off, when its earlier writes are still queued, or when
 // no answer comes; else the reply it got, which is never empty. Sent or
 // queued, the write keeps one request key.
-priv queue_post: fn(client: String, address: String, local: Bool, method: String, args: [String]) -[Net, Time]> String CallError! {
+priv queue_post: fn(client: String, address: String, local: Bool, method: String, args: [String]) -[Net, Time, State]> String CallError! {
     write: QueuedWrite{client: client, address: address, local: local, method: method, body: "[{args.join(",")}]", key: remote_key(address, method)}
     if links_cut(client) || !queue_drain(client) {
         queue_add(write)
@@ -970,7 +970,7 @@ priv REMOTE_RESEND_MS: 200
 
 // One remote call: POST the JSON array of `args` to `{address}/{method}`
 // under a fresh request key (`remote_send`).
-priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time]> String CallError! {
+priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time, State]> String CallError! {
     remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))!
 }
 
@@ -989,7 +989,7 @@ priv remote_key: fn(address: String, method: String) -> String {
 // this process under the same key (`graph_post`). A call to a server the
 // app signed in to (`sign_in`) carries the session's access token, renewed
 // first when it has ended, and once more when the server refuses it.
-priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time]> String CallError! {
+priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time, State]> String CallError! {
     if local { return graph_post("{address}/{method}", key, body)! }
     origin: session_origin(address)
     bearer: session_access(origin) !! return Err(err)
@@ -1005,7 +1005,7 @@ priv remote_send: fn(address: String, local: Bool, method: String, body: String,
 
 // `remote_send`'s sends of one call, carrying `bearer` as its
 // `Authorization` unless it is "".
-priv remote_send_as: fn(address: String, method: String, body: String, key: String, bearer: String) -[Net, Time]> String CallError! {
+priv remote_send_as: fn(address: String, method: String, body: String, key: String, bearer: String) -[Net, Time, State]> String CallError! {
     seed: "{rt.clock_mono_ns()}:{trace_next()}:{key}"
     trace: make_trace_id("trace:{seed}", 16)
     ^headers: [http.Header]{
@@ -1045,7 +1045,7 @@ priv RemoteReply: struct {
 // One send of a remote call: POST `body` to `url` with `headers`. A page
 // sends it through the browser's fetch (`remote_send_page`), every other
 // target through core.http (`remote_send_http`).
-priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[Net, Time]> RemoteReply {
+priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[Net, Time, State]> RemoteReply {
     #if #build.target.os == {
         .Linux -> { return remote_send_http(url, headers, body) }
         .MacOS -> { return remote_send_http(url, headers, body) }
@@ -1056,7 +1056,7 @@ priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[N
     }
 }
 
-priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time]> RemoteReply {
+priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time, State]> RemoteReply {
     ^sent: http.__request("POST", url).__with_body(body)
     loop header in headers { sent = sent.__with_header(header.name, header.value) }
     response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
@@ -1152,7 +1152,7 @@ priv AppSessionRefresh: struct {
 // Remote of that server carries the session. Fails `.SignedOut` when the
 // server refuses the credentials, and `.Unreachable` when the server or
 // the Secret Service doesn't answer.
-sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time]> CallError! {
+sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time, State]> CallError! {
     held: session_start(session_origin(server)) !! return Err(err)
     body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) !! return Err(.Unreachable("the sign-in can't be encoded: {err:Debug}"))
     tokens: session_post(held.origin, "sign-in", body) !! return Err(err)
@@ -1164,7 +1164,7 @@ sign_in: fn(server: String, account: String, password: String, device: String) -
 // signed in to (`sign_in`), or one whose refresh token the Secret Service
 // keeps from an earlier run, which the next call through a Remote of that
 // server spends for its first access token.
-signed_in: fn(server: String) -[Env, Net, Time]> Bool {
+signed_in: fn(server: String) -[Env, Net, Time, State]> Bool {
     origin: session_origin(server)
     if session_held(origin) != None { return true }
     held: session_start(origin) !! return false
@@ -1232,7 +1232,7 @@ priv session_drop: fn(origin: String) {
 
 // The access token a call to `origin` carries: "" with no session, the
 // held one while it lasts, else the one a refresh buys (`session_renew`).
-priv session_access: fn(origin: String) -[Net, Time]> String CallError! {
+priv session_access: fn(origin: String) -[Net, Time, State]> String CallError! {
     held: session_held(origin) ?? return Ok("")
     if held.access != "" && rt.clock_mono_ns() < held.access_until_ns { return Ok(held.access) }
     session_renew(origin)!
@@ -1242,7 +1242,7 @@ priv session_access: fn(origin: String) -[Net, Time]> String CallError! {
 // next pair of tokens, keeps them, and gives the access token. A refresh
 // the server refuses deletes the kept token and drops the session:
 // `.SignedOut`.
-priv session_renew: fn(origin: String) -[Net, Time]> String CallError! {
+priv session_renew: fn(origin: String) -[Net, Time, State]> String CallError! {
     held: session_held(origin) ?? return Err(.SignedOut)
     refresh: session_secret(held, .Lookup) !! return Err(err)
     if refresh == "" {
@@ -1266,7 +1266,7 @@ priv session_renew: fn(origin: String) -[Net, Time]> String CallError! {
 
 // Keeps `tokens` for the session `held`: the refresh token in the Secret
 // Service, then the access token in memory.
-priv session_keep: fn(held: AppSession, tokens: AppSessionTokens) -[Net, Time]> CallError! {
+priv session_keep: fn(held: AppSession, tokens: AppSessionTokens) -[Net, Time, State]> CallError! {
     _: session_secret(held, .Store(tokens.refresh)) !! return Err(err)
     ^next: held.copy()
     next.access = tokens.access.copy()
@@ -1319,7 +1319,7 @@ priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net,
 
 // POSTs `body` to `{origin}{SESSION_PATH}/{step}` and gives the tokens
 // the server answers; 401 is `.SignedOut`.
-priv session_post: fn(origin: String, step: String, body: String) -[Net, Time]> AppSessionTokens CallError! {
+priv session_post: fn(origin: String, step: String, body: String) -[Net, Time, State]> AppSessionTokens CallError! {
     address: "{origin}{SESSION_PATH}/{step}"
     response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() !! return Err(.Unreachable("{address}: {err:Debug}"))
     text: response.body.text(REMOTE_MAX_REPLY) !! return Err(.Unreachable("{address}: {err:Debug}"))
@@ -1393,7 +1393,7 @@ priv remote_invalid: fn(text: String) -> [FieldError] {
 // more, so `state` runs on every target that has those, the web included.
 Live: struct<T, E> {
     id: Int,
-    run: fn() -[DB.Read, Net, Time]> T E!,
+    run: fn() -[DB.Read, Net, Time, State]> T E!,
     priv acting: Acting?,
 }
 
@@ -1537,13 +1537,13 @@ priv live_query_count: fn(registry: LiveRegistry) -> Int {
 
 // `live(source, args...)`: `args` are the encoded arguments. The binding
 // runs as this task's caller.
-#Builtin.Role(.LiveBind) priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], run: ^^fn() -[DB.Read, Net, Time]> T E!) -> Live<T, E> {
+#Builtin.Role(.LiveBind) priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], run: ^^fn() -[DB.Read, Net, Time, State]> T E!) -> Live<T, E> {
     acting: acting_now(tasks.current_task())
     Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), 0), run: run, acting: acting}
 }
 
 // `subscribe(source, args..., every:)`: a binding polled every `every`.
-#Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time]> T E!) -> Live<T, E> {
+#Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, State]> T E!) -> Live<T, E> {
     ^every_ns: 0
     if every == .Val(interval) && interval.ns > 0 { every_ns = interval.ns }
     acting: acting_now(tasks.current_task())
@@ -2112,7 +2112,7 @@ priv(package) callers: module {
 priv CallJoin: struct {
     // Commits (true) or rolls back (false) one store's transaction; false
     // when it couldn't do as asked.
-    end: fn(Bool) -[]> Bool,
+    end: fn(Bool) -[State]> Bool,
     outbox: CallOutbox,
 }
 
@@ -2133,25 +2133,25 @@ priv CallOutbox: struct {
     // Keeps job `name` with its encoded arguments, in the transaction of
     // the call this task runs, taken until `until`; the job's key, a new
     // random one, or "" when the store couldn't keep it.
-    keep: fn(String, String, Int) -[]> String,
+    keep: fn(String, String, Int) -[State.Replace]> String,
     // Deletes the row of key `key`, in the transaction of the call this
     // task runs, as its job runs there: 1; 0 when the row has gone, as
     // another run did the job; -1 when the store couldn't delete it.
-    done: fn(String) -[]> Int,
+    done: fn(String) -[State]> Int,
     // Records on the row of key `key` that its job ran `runs` times and
     // failed each time, the last with `error`, and takes it until `until`;
     // false when the store couldn't.
-    failed: fn(String, Int, String, Int) -[]> Bool,
+    failed: fn(String, Int, String, Int) -[State]> Bool,
     // Takes each row of a job named in `names` that is not taken at `now`,
     // until `until`, and gives each; None once the store has closed.
-    take: fn([String], Int, Int) -[]> [CallQueued]?,
+    take: fn([String], Int, Int) -[State.Replace]> [CallQueued]?,
     // Takes the rows of keys `keys` until `until`; false when the store
     // couldn't.
-    hold: fn([String], Int) -[]> Bool,
+    hold: fn([String], Int) -[State]> Bool,
     // Keeps the reply of request `request`, in the transaction of call
     // `call`, or on its own for call 0 (after the call rolled back); false
     // when the store couldn't.
-    answered: fn(Int, CallRequest, String) -[]> Bool,
+    answered: fn(Int, CallRequest, String) -[State.Replace]> Bool,
 }
 
 // A row a server took from a store's outbox: its job's key, name and
@@ -2259,7 +2259,7 @@ priv(package) transactions: module {
 
     // Joins one store's transaction, which `end` finishes, and that store's
     // outbox to call `call`.
-    join: fn(call: Int, end: ^^fn(Bool) -[]> Bool, outbox: ^^CallOutbox) {
+    join: fn(call: Int, end: ^^fn(Bool) -[State]> Bool, outbox: ^^CallOutbox) {
         ^runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
             if runs.value.runs[index].id == call {
@@ -2489,13 +2489,13 @@ priv PushDevices: struct {
     store: String,
     // Registers a device in place of the one with its service and token;
     // false when the store couldn't.
-    add: fn(PushDevice) -[]> Bool,
+    add: fn(PushDevice) -[State]> Bool,
     // The devices the account registered; None when the store couldn't
     // read them, as once it has closed.
-    of: fn(String) -[]> [PushDevice]?,
+    of: fn(String) -[State]> [PushDevice]?,
     // Forgets the device of a service and a token; false when the store
     // couldn't.
-    forget: fn(String, String) -[]> Bool,
+    forget: fn(String, String) -[State]> Bool,
 }
 
 priv PushRegistry: struct {
@@ -2555,7 +2555,7 @@ priv(package) push: module {
 
     // Sets up the push services `settings` names, in place of the ones set
     // up before.
-    configure: fn(settings: push_wire.PushSettings) -[Net]> push_wire.PushError! {
+    configure: fn(settings: push_wire.PushSettings) -[Net, State]> push_wire.PushError! {
         push_wire.push_configure(settings)!
     }
 
@@ -2571,7 +2571,7 @@ priv(package) push: module {
     // when the graph names none, and otherwise why the start is refused,
     // ending in the `.push` call's place. It reads no variable itself, so a
     // server whose graph names no push services never reaches `Env`.
-    start: fn() -[Net]> String {
+    start: fn() -[Net, State]> String {
         named: app_push_named() ?? return ""
         place: "\n  --> {named.at.file}:{named.at.line} in {named.at.function}"
         if named.again == .Val(again) {
@@ -2727,7 +2727,7 @@ App: struct {
     // domains (`app_links`: `https://crew.example.com/tasks/7`). Any other
     // link, and one no screen opens, opens the not-found state: no screen
     // is current, and `lost_link` gives the link. True when a screen opened.
-    open_link: fn(self, link: String) -[Net, FS.Read]> Bool {
+    open_link: fn(self, link: String) -[Net, FS.Read, State]> Bool {
         found: app_link_address(link) ?? return app_link_lost(link)
         cut: found.partition("?")
         path: cut.head
@@ -2777,7 +2777,7 @@ App: struct {
     // with screens opens the page's address and draws its screen into the
     // page, again after each of the page's turns that changed what it shows
     // (`app_launch_page`); it is true.
-    launch: fn(self) -[Browser, Env, Exec.Args, Exec.Exit, FS.Read, FS.Write, Net, Time]> Bool {
+    launch: fn(self) -[Browser, Env, Exec.Args, Exec.Exit, FS, Net, Time, State]> Bool {
         #if #build.target.os == {
             .Linux -> { return app_launch_desktop(self) }
             .MacOS -> { return app_launch_desktop(self) }
@@ -2886,7 +2886,7 @@ App: struct {
     // call's place. A service left out sends nothing: a push to one of its
     // devices is skipped. A second `.push` on the graph refuses the start,
     // naming both places. Gives back the graph.
-    push: fn(self, *, apns: APNs?{None}, fcm: FCM?{None}, web: WebPush?{None}, at: SourceLocation{#caller}) -[Env]> App {
+    push: fn(self, *, apns: APNs?{None}, fcm: FCM?{None}, web: WebPush?{None}, at: SourceLocation{#caller}) -[Env, State]> App {
         ^held: APP_GRAPH.guard_edit()
         if held.value.push == .Val(first) {
             held.value.push = Val(AppPush{settings: first.settings.copy(), refused: first.refused.copy(), at: first.at.copy(), again: Val(at)})
@@ -2911,7 +2911,7 @@ App: struct {
     // `tokens_refresh` for its servers to call, so the app that gives
     // `.sessions` reaches `DB` and `Rand`, which they use, here. Gives back
     // the graph. Panics when a lifetime is under a millisecond.
-    sessions: fn(self, access: Duration{15min}, refresh: Duration{30day}) -[DB, Rand]> App {
+    sessions: fn(self, access: Duration{15min}, refresh: Duration{30day}) -[DB, Rand, State]> App {
         if access.ns < 1000000 || refresh.ns < 1000000 {
             panic("a session's tokens last at least a millisecond, not {access.ns}ns and {refresh.ns}ns")
         }
@@ -3052,7 +3052,7 @@ App: struct {
     // the screen's route data (app_graph_route_data). The compiler refuses a
     // state that no screen of the program's graph opens, so a state with no
     // screen here is one whose graph this process has not built.
-    __go: fn<V>(state: String, names: [String], values: [String]) -[Net, FS.Read]> {
+    __go: fn<V>(state: String, names: [String], values: [String]) -[Net, FS.Read, State]> {
         ^fields: [String:String]{}
         loop index in 0..<names.len() { fields[names[index].copy()] = values[index].copy() }
         screen: app_screen(state) ?? panic("no screen opens `{state}` yet: build the app graph (`app.new`) before opening a screen")
@@ -3199,7 +3199,7 @@ App: struct {
     // `jet.push.failed`) and kept with its service, account and reason
     // (`push.outcomes`): the published signature declares only Net, so no
     // log record can carry them.
-    __notify: fn(to: auth.AccountID, title: String, body: String, open_route: String) -[Net]> {
+    __notify: fn(to: auth.AccountID, title: String, body: String, open_route: String) -[Net, State]> {
         account: to.raw()
         devices: push.devices(account)
         if devices.len() == 0 {
@@ -3235,7 +3235,7 @@ App: struct {
     // the graph's route set (`open_link`). A notification that can't be
     // shown is never dropped: a notice saying so joins the app's notice
     // list (`notices`).
-    __notify_here: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time]> {
+    __notify_here: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time, State]> {
         #if #build.target.os == {
             .Linux -> { app_notify_linux(title, body, open_route) }
             .MacOS -> { app_notify_unshown(title, NOTIFY_UNBUILT) }
@@ -3500,13 +3500,13 @@ priv KeptReplies: struct {
     // The reply kept under a key while it is fresh by the store's clock:
     // through the instant its max_age ends, and not after it; None when
     // there is none, or the store couldn't read it.
-    find: fn(String) -[]> KeptReply?,
+    find: fn(String) -[State.Replace]> KeptReply?,
     // Keeps a reply under a key for a max_age in milliseconds, in place of
     // the one kept under it, and drops the stale ones; a reply whose run
     // began, the last milliseconds given ago, no later than a write the file
     // took is not kept, as it may hold what the write changed. False when
     // the store couldn't keep or judge it.
-    keep: fn(String, String, Int, Int) -[]> Bool,
+    keep: fn(String, String, Int, Int) -[State.Replace]> Bool,
 }
 
 // The stores named for kept replies, in the order they opened.
@@ -3591,7 +3591,7 @@ priv kept_store_name: fn(replies: Shared<KeptReplies>) -> String {
 // and the address of each state the list gives when asked.
 priv AppSitemap: struct {
     state: String,
-    addresses: fn() -[]> [String],
+    addresses: fn() -[State.Read]> [String],
 }
 
 // The sitemaps the graph gave, in the order it gave them.
@@ -4262,7 +4262,7 @@ priv app_link_fields: fn(screen: AppScreen, path: String, query: String) -> [Str
 // Without a home directory or an XDG directory there is nowhere to install
 // it; a file that can't be written leaves the links unregistered, and the
 // app runs as it would without them.
-priv app_link_register: fn(title: String) -[Env, FS.Read, FS.Write]> {
+priv app_link_register: fn(title: String) -[Env, FS, State.Read]> {
     home: sys.home_dir() ?? ""
     data: app_xdg_dir("XDG_DATA_HOME", home, ".local/share") ?? return
     config: app_xdg_dir("XDG_CONFIG_HOME", home, ".config") ?? return
@@ -4281,7 +4281,7 @@ priv C_APP_HANDOFF_WAIT_NS: 5000000000
 
 // `App.launch` on a desktop: hands the launch's link to the running copy
 // and is false, or becomes that copy, starts its run and opens its window.
-priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS.Read, FS.Write, Net, Time]> Bool {
+priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS, Net, Time, State]> Bool {
     ^link: ""
     loop given in process.args() {
         if app_link_address(given) == None { skip }
@@ -4310,7 +4310,7 @@ priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS.Read, FS
 // address, unless a screen is open already, draws that screen into the
 // page, and has the page run its draw hook after each of its turns
 // (`app_page_redraw`).
-priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time]> Bool {
+priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time, State]> Bool {
     app_lifecycle_start(true)
     hook: ui.button("", fn() { app_page_moments() })
     _: ui_rt.device(WEB_DEVICE_LIFECYCLE, "{hook.__click_slot()}")
@@ -4329,7 +4329,7 @@ priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time]> Bool {
 // (`app_window_wake`), it opens the screen again as a window's frame does
 // (`app_window_tree`) and lays it out within the graph's window size, else
 // a desktop's (`ui.desktop`); the page then shows what it painted.
-priv app_page_redraw: fn() -[Browser, FS.Read, Net]> {
+priv app_page_redraw: fn() -[Browser, FS.Read, Net, State]> {
     now: app_graph_current()
     if !app_page_due(now) {
         return
@@ -4360,7 +4360,7 @@ priv app_page_due: fn(now: AppCurrent?) -> Bool {
 // oldest first, each one observed (`app_moment`): the page shown or
 // hidden, its window taking or losing the focus, the page frozen or
 // resumed, and the page going away.
-priv app_page_moments: fn() -[Net, Time]> {
+priv app_page_moments: fn() -[Net, Time, State]> {
     loop {
         said: ui_rt.device(WEB_DEVICE_MOMENT, "") ?? return
         moment: if said == {
@@ -4405,7 +4405,7 @@ priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Tim
 // hands over (`open_link`) and keeps its activation token, then answers
 // `ok`. When nothing can listen at `socket`, the app runs without taking
 // later launches.
-priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait]> {
+priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait, State]> {
     listener: net.unix_listen(socket) !! return
     serving: task { app_launch_serve(graph, listener) }
     serving.detach()
@@ -4413,7 +4413,7 @@ priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait
 
 // Takes each later launch that connects to `listener` (`App.launch`): opens
 // the link it hands over and keeps its activation token, then answers `ok`.
-priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Time.Wait]> {
+priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Time.Wait, State]> {
     loop {
         ^peer: net.unix_accept(listener) !! return
         // A launch whose connection fails mid-line asked for nothing: it gets
@@ -4451,7 +4451,7 @@ priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String NetError
 // becomes the app's running copy (`App.launch`): a task for each piece
 // runs it on its timer. The app's autostart entry is installed when a
 // piece asks to run at login, and removed otherwise.
-priv app_background_start: fn(title: String) -[Env, FS.Read, FS.Write, Time.Wait]> {
+priv app_background_start: fn(title: String) -[Env, FS, Time.Wait, State]> {
     ^at_login: false
     loop work in app_graph_backgrounds() {
         if work.at_login { at_login = true }
@@ -4469,7 +4469,7 @@ priv app_graph_backgrounds: fn() -> [AppBackground] {
 // Runs one piece of background work every `every_ns` nanoseconds, the
 // first time one interval after it starts; a failed run's notice joins the
 // app's notice list (`__keep_notice`).
-priv app_background_run: fn(every_ns: Int, work: Shared<AppBackgroundRun>) -[Time.Wait]> {
+priv app_background_run: fn(every_ns: Int, work: Shared<AppBackgroundRun>) -[Time.Wait, State]> {
     every_ms: if every_ns < 1000000 { 1 } else { every_ns /% 1000000 }
     loop {
         time.sleep(time.duration_ms(every_ms))
@@ -4623,7 +4623,7 @@ priv app_lifecycle_graph: fn() {
 // with its visibility unknown until the window's first frame, or hidden
 // with no window. A graph without `App.lifecycle` still resumes when the
 // app comes back, with no code of its own (`app_resume_run`).
-priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time]> {
+priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time, State]> {
     ^held: APP_LIFECYCLE.guard_edit()
     held.value.runs += 1
     visibility: if windowed { Visibility.Unknown } else { Visibility.Hidden }
@@ -4646,7 +4646,7 @@ priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time]> {
 
 // The app observes `moment` (`app_observe`), and LIFECYCLE's listeners hear
 // it when it moved the app's phase (`app_lifecycle_hand`).
-priv app_moment: fn(moment: AppMoment) -[Net, Time]> {
+priv app_moment: fn(moment: AppMoment) -[Net, Time, State]> {
     if app_observe(moment) { app_lifecycle_hand() }
 }
 
@@ -4711,7 +4711,7 @@ priv app_observe: fn(moment: AppMoment) -> Bool {
 // task at a time, so the listeners hear one observation at a time, in the
 // order they arrived. A listener's own observation waits for the one it
 // hears.
-priv app_lifecycle_hand: fn() -[Net, Time]> {
+priv app_lifecycle_hand: fn() -[Net, Time, State]> {
     ^handing: false
     loop {
         heard: app_lifecycle_next(handing) ?? return
@@ -4756,7 +4756,7 @@ priv app_visibility: fn(shown: Bool?) -> Visibility {
 // Resumes the app in a task of its own, so the window's frames and the
 // sleep watch never wait on it (`app_resume_run`), with the graph's
 // `on_resume` (`App.lifecycle`) when it gave one.
-priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time]> {
+priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, State]> {
     running: task { app_resume_run(resume) }
     running.detach()
 }
@@ -4768,7 +4768,7 @@ priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time]> {
 // there is one, runs once. The notice it fails with shows at the top of
 // the window (`app_window_resumed`), or joins the notice list without
 // one.
-priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time]> {
+priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time, State]> {
     queue_resume()
     live_invalidate(None, None, None, 0)
     on_resume: resume ?? return
@@ -4789,12 +4789,12 @@ priv APP_SLEEP_WAIT_NS: 60000000000
 // the app's lifecycle (`app_moment`). logind says PrepareForSleep(true)
 // before the sleep and PrepareForSleep(false) after the wake, on the
 // system bus. Without a system bus or logind there is nothing to follow.
-priv app_sleep_start: fn() -[Env, Net, Time]> {
+priv app_sleep_start: fn() -[Env, Net, Time, State]> {
     watching: task { app_sleep_watch() }
     watching.detach()
 }
 
-priv app_sleep_watch: fn() -[Env, Net, Time]> {
+priv app_sleep_watch: fn() -[Env, Net, Time, State]> {
     ^bus: dbus.system(ASK_BUS_WAIT_NS) !! return
     dbus.add_match(^bus, "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep',path='/org/freedesktop/login1'", ASK_BUS_WAIT_NS) !! return
     loop {
@@ -4811,7 +4811,7 @@ priv app_sleep_watch: fn() -[Env, Net, Time]> {
 // Installs the app's XDG autostart entry (`{config}/autostart/{id}.desktop`,
 // its desktop entry), which starts the app when the user logs in, when
 // `at_login`; otherwise removes the one an earlier launch installed.
-priv app_autostart: fn(title: String, at_login: Bool) -[Env, FS.Read, FS.Write]> {
+priv app_autostart: fn(title: String, at_login: Bool) -[Env, FS, State.Read]> {
     config: app_xdg_dir("XDG_CONFIG_HOME", sys.home_dir() ?? "", ".config") ?? return
     entry: "{config}/autostart/{app_desktop_id(title)}.desktop"
     if !at_login {
@@ -4955,7 +4955,7 @@ priv ASKED: Shared{[AppAsked]{}}
 // minutes, is `.Denied`. Without a session bus or a portal, with no page to
 // ask in or a browser without the device, and on the other native targets,
 // the answer is `.Restricted`.
-ask: fn(permission: Permission) -[Env, Net, Time]> Grant {
+ask: fn(permission: Permission) -[Env, Net, Time, State]> Grant {
     if app_asked(permission) == .Val(known) { return known }
     grant: app_ask_system(permission)
     app_remember(permission, grant)
@@ -5049,7 +5049,7 @@ priv app_grant_web: fn(said: String?) -> Grant {
 // start, on the other native targets, and in a page: a browser keeps no
 // settings page of an app's, and the person changes a site's permissions in
 // the browser's own site settings.
-open_settings: fn() -[Env, Exec]> Bool {
+open_settings: fn() -[Env, Exec, State.Read]> Bool {
     #if #build.target.os == {
         .Linux -> {
             page: process.cmd([String]{"gnome-control-center", "applications", app_desktop_id(app_graph_title())})
@@ -5360,7 +5360,7 @@ FileType: enum {
 // (org.freedesktop.portal.FileChooser); in a page the browser's file
 // chooser asks (`app_open_web`); the other native targets keep that
 // notice.
-open_file: fn(types: [FileType]) -[Env, FS.Read, Net, Time]> PickedFile? {
+open_file: fn(types: [FileType]) -[Env, FS.Read, Net, Time, State]> PickedFile? {
     #if #build.target.os == {
         .Linux -> { return app_open_linux(types) }
         .MacOS -> { return app_unopened(OPEN_UNBUILT) }
@@ -5375,7 +5375,7 @@ priv OPEN_UNBUILT: "this system's open dialog is not built yet"
 
 // `open_file` on Linux: the portal's dialog, then the chosen file's size
 // and what its first bytes show it holds.
-priv app_open_linux: fn(types: [FileType]) -[Env, FS.Read, Net, Time]> PickedFile? {
+priv app_open_linux: fn(types: [FileType]) -[Env, FS.Read, Net, Time, State]> PickedFile? {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unopened("{err:Debug}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types { filters.push(app_file_filter(kind)) }
@@ -5459,7 +5459,7 @@ PickedFolder: struct {
     // Writes `bytes` as the file `name` in the folder, all at once, so a
     // failed write leaves any file that was there whole. A name with a `/`,
     // or `.` or `..`, is an error: it would leave the folder.
-    write: fn(self, name: String, bytes: [U8]) -[FS.Write]> IOError! {
+    write: fn(self, name: String, bytes: [U8]) -[FS.Replace]> IOError! {
         if name == "" || name == "." || name == ".." || name.contains("/") {
             return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("a file in a folder is named without a `/`, and is not `.` or `..`")}))
         }
@@ -5475,7 +5475,7 @@ PickedFolder: struct {
     // keeps the folder's path or, for one the document portal shares into a
     // sandbox, its document portal ID (`app_folder_form`). A page's browser
     // keeps the folder's handle (`app_page_keep`).
-    keep: fn(self, key: String) -[Env]> {
+    keep: fn(self, key: String) -[Env, State]> {
         if self.source == {
             .Path(path) -> { app_keep_folder(key, path) }
             .Page(number) -> app_page_keep(number, key)
@@ -5495,7 +5495,7 @@ priv app_folder_files: fn(path: String) -[FS.Read]> [PickedFile] IOError! {
 
 // Keeps the folder at `path` under `key` in the device store
 // (`PickedFolder.keep`).
-priv app_keep_folder: fn(key: String, path: String) -[Env]> {
+priv app_keep_folder: fn(key: String, path: String) -[Env, State]> {
     form: app_folder_form(path, sys.get("XDG_RUNTIME_DIR") ?? "")
     loop {
         seen: device_cell_load(FOLDER_STORE, FOLDER_CELL)
@@ -5527,7 +5527,7 @@ priv FOLDER_STORE: "app.folders"
 // earlier one; `None` when none is, or it is no longer a folder. A page
 // asks its browser (`app_page_kept_folder`), which may ask the person
 // again for access to it.
-kept_folder: fn(key: String) -[Env, FS.Read]> PickedFolder? {
+kept_folder: fn(key: String) -[Env, FS.Read, State.Read]> PickedFolder? {
     #if #build.target.os == {
         .Linux -> { return app_kept_folder(key) }
         .MacOS -> { return app_kept_folder(key) }
@@ -5539,7 +5539,7 @@ kept_folder: fn(key: String) -[Env, FS.Read]> PickedFolder? {
 }
 
 // `kept_folder` on this device: the folder's form in the device store.
-priv app_kept_folder: fn(key: String) -[Env, FS.Read]> PickedFolder? {
+priv app_kept_folder: fn(key: String) -[Env, FS.Read, State.Read]> PickedFolder? {
     listed: live_fields(device_cell_load(FOLDER_STORE, FOLDER_CELL)) ?? return None
     ^at: 0
     loop at + 1 < listed.len() {
@@ -5581,7 +5581,7 @@ priv app_folder_path: fn(form: String, runtime: String) -> String? {
 // directory (org.freedesktop.portal.FileChooser); in a page the browser's
 // directory picker asks (`app_open_folder_web`); the other native targets
 // keep that notice.
-open_folder: fn() -[Env, FS.Read, Net, Time]> PickedFolder? {
+open_folder: fn() -[Env, FS.Read, Net, Time, State]> PickedFolder? {
     #if #build.target.os == {
         .Linux -> { return app_open_folder_linux() }
         .MacOS -> { return app_no_folder(OPEN_UNBUILT) }
@@ -5610,7 +5610,7 @@ priv app_open_folder_web: fn() -> PickedFolder? {
 }
 
 // `open_folder` on Linux: the portal's dialog, asked for a directory.
-priv app_open_folder_linux: fn() -[Env, FS.Read, Net, Time]> PickedFolder? {
+priv app_open_folder_linux: fn() -[Env, FS.Read, Net, Time, State]> PickedFolder? {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_no_folder("{err:Debug}")
     uri: if dbus.portal_open_folder(^bus, "Open Folder", ASK_WAIT_NS) == {
         .Err(err) -> {
@@ -5660,7 +5660,7 @@ copy_text: fn(text: String) {
 // or one outside a gesture, adds a notice and gives None. The other native
 // targets keep a notice that says their clipboard is not built yet and
 // give None.
-paste_text: fn() -[Env, Net, Time]> String? {
+paste_text: fn() -[Env, Net, Time, State]> String? {
     #if #build.target.os == {
         .Linux -> { return app_window_paste() }
         .MacOS -> { return app_no_paste() }
@@ -5833,7 +5833,7 @@ priv app_drop: fn(id: Int) -> AppDrop? {
 // order, to its `on_drop` once. A drop with none of them calls nothing; a
 // file that can't be read, and the notice `on_drop` fails with, join the
 // app's notices.
-priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read]> {
+priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read, State]> {
     target: app_drop(id) ?? return
     ^dropped: [PickedFile]{}
     loop item in items {
@@ -6381,7 +6381,7 @@ priv app_file_kind: fn(name: String, types: [FileType]) -> Bool {
 // Linux the desktop portal's save dialog asks
 // (org.freedesktop.portal.FileChooser); a page downloads the bytes under
 // the name `suggested`; the other targets keep that notice.
-save_file: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Write, Net, Time]> Bool {
+save_file: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Replace, Net, Time, State]> Bool {
     #if #build.target.os == {
         .Linux -> { return app_save_linux(suggested, bytes, types) }
         .MacOS -> { return app_unsaved(suggested, SAVE_UNBUILT) }
@@ -6396,7 +6396,7 @@ priv SAVE_UNBUILT: "this system's save dialog is not built yet"
 
 // `save_file` on Linux: the portal's dialog, then the chosen file written
 // in one step, so a failed write leaves any file that was there whole.
-priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Write, Net, Time]> Bool {
+priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Replace, Net, Time, State]> Bool {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unsaved(suggested, "{err:Debug}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types { filters.push(app_file_filter(kind)) }
@@ -6472,7 +6472,7 @@ priv PHOTOS: Shared{0}
 // a frame of the camera's video as a JPEG where it has none; the page keeps
 // it, and `read` reads it from there. On the other native targets, and with
 // no page to ask in, it is `None`.
-take_photo: fn() -[Env, Exec, FS, Net, Time]> PickedFile? {
+take_photo: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? {
     if app_asked(Permission.Camera) == .Val(known) {
         if known != .Granted { return None }
     }
@@ -6506,7 +6506,7 @@ take_photo: fn() -[Env, Exec, FS, Net, Time]> PickedFile? {
 // (GeoClue finds it). In a page it is the browser's position (the
 // Geolocation API's `getCurrentPosition`, which asks). On the other native
 // targets, and with no page to ask in, it is `None`.
-location: fn() -[Env, Net, Time]> Place? {
+location: fn() -[Env, Net, Time, State]> Place? {
     if app_asked(Permission.Location) == .Val(known) {
         if known != .Granted { return None }
     }
@@ -6552,7 +6552,7 @@ priv UPDATE_WAIT_NS: 60000000000
 // In a page the browser's position watch reports each place, and the
 // stream clears the watch when it stops. On the other native targets the
 // stream is empty.
-location_updates: fn() -[Env, Net, Time]> Stream<Place> {
+location_updates: fn() -[Env, Net, Time, State]> Stream<Place> {
     // One pass: each `break` ends the stream.
     loop {
         #if #build.target.os == {
@@ -6721,7 +6721,7 @@ priv app_linux_place: fn() -[Env, Net, Time]> dbus.PortalFix {
 // this process may still be allowed it: `None` after an answer other than
 // `.Granted`, and on targets other than Linux. With no session bus it is
 // `None` and the location counts as restricted, as `location` has it.
-priv app_location_bus: fn() -[Env, Net, Time]> dbus.DbusConnection? {
+priv app_location_bus: fn() -[Env, Net, Time, State]> dbus.DbusConnection? {
     if app_location_refused() { return None }
     #if #build.target.os == {
         .Linux -> {
@@ -6792,14 +6792,14 @@ priv NOTIFY_UNBUILT: "this system's notifications are not built yet"
 // Shows a notification through the desktop's notification service on the
 // session bus (`App.__notify_here`), in a task that keeps the bus
 // connection until the person clicks the notification or it closes.
-priv app_notify_linux: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time]> {
+priv app_notify_linux: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time, State]> {
     showing: task { app_notify_show(title, body, open_route) }
     showing.detach()
 }
 
 // Shows the notification and waits until the person clicks it or it
 // closes; a click opens `open_route` (`open_link`).
-priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time]> {
+priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time, State]> {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! {
         app_notify_unshown(title, "{err:Debug}")
         return
@@ -6835,7 +6835,7 @@ priv TRAY_TICK_NS: 250000000
 
 // Starts the graph's tray (`App.tray`), when it has one, in a task that
 // keeps the session bus connection while the app runs.
-priv app_tray_start: fn(title: String) -[Env, Exec.Exit, Net, Time]> {
+priv app_tray_start: fn(title: String) -[Env, Exec.Exit, Net, Time, State]> {
     tray: app_graph_tray() ?? return
     showing: task { app_tray_run(title, tray.icon, tray.menu) }
     showing.detach()
@@ -6851,7 +6851,7 @@ priv app_graph_tray: fn() -> AppTray? {
 // call the desktop makes, and the desktop hears when the items change.
 // Choosing an item runs it (`app_menu_choose`). A desktop with no tray, or
 // a bus that goes away, leaves a notice.
-priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time]> {
+priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time, State]> {
     ^bus: dbus.session(TRAY_WAIT_NS) !! return app_tray_lost("{err:Debug}")
     ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) !! return app_tray_lost("{err:Debug}")
     ^shown: [MenuItem]{}
@@ -6899,7 +6899,7 @@ priv app_menu_entries: fn(items: [MenuItem], keys: Bool) -> [dbus.MenuEntry] {
 
 // Runs the item the person chose: Quit ends the app, and an item's failed
 // run puts its notice in the app's notice list.
-priv app_menu_choose: fn(item: MenuItem) -[Exec.Exit]> {
+priv app_menu_choose: fn(item: MenuItem) -[Exec.Exit, State]> {
     if item.kind == .Quit { process.exit(0) }
     held: item.run.guard_read()
     app_background_once(held.value.run)
@@ -6916,7 +6916,7 @@ priv app_tray_lost: fn(why: String) {
 
 // Opens the graph's window (`App.window`), when it has one, in a task that
 // keeps it while the app runs.
-priv app_window_start: fn(title: String) -[Env, Exec.Exit, FS.Read, Net, Time]> {
+priv app_window_start: fn(title: String) -[Env, Exec.Exit, FS.Read, Net, Time, State]> {
     size: app_graph_window() ?? return
     showing: task { app_window_run(title, size) }
     showing.detach()
@@ -6945,7 +6945,7 @@ priv app_graph_window: fn() -> AppWindow? {
 // draws the tree when nothing is drawn yet, the tree is new or an event
 // changed it, or the window took another size. A display that is missing
 // or fails leaves a notice.
-priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Read, Net, Time]> {
+priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Read, Net, Time, State]> {
     window: ui.open(width: size.width, height: size.height, title: title) !! return app_window_lost("{err:Debug}")
     // Taken before the frames: a frame's wait holds the window.
     app_window_watch(window.__waker())
@@ -7061,7 +7061,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
 // it can move to (`open`). Space picks up the focused dragged body
 // (`picked`), which then takes the keys (`app_picked_key`). Whether it
 // took the event, which changes what the window shows.
-priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focused: Int, pressed: ^AppPress?, picked: ^AppPicked?, open: ^AppOpenMenu?) -[Time]> Bool {
+priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focused: Int, pressed: ^AppPress?, picked: ^AppPicked?, open: ^AppOpenMenu?) -[Time, State]> Bool {
     held: picked ?? AppPicked{drag: 0, zone: 0}
     if held.drag != 0 {
         if event == .KeyDown(key) {
@@ -7107,7 +7107,7 @@ priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focus
 // A drop from another program at (x, y), in pixels, on the window showing
 // `tree`: files on a body that takes them go to it (`app_window_drop`),
 // and a drop zone refuses it (`app_zone_refuse`).
-priv app_window_dropped: fn(tree: UINode, frame: ui.Frame, x: Int, y: Int, items: [UIDropItem]) -[FS.Read]> {
+priv app_window_dropped: fn(tree: UINode, frame: ui.Frame, x: Int, y: Int, items: [UIDropItem]) -[FS.Read, State]> {
     files: tree.__files_at(frame, x, y)
     if files != 0 {
         app_window_drop(files, items)
@@ -7120,7 +7120,7 @@ priv app_window_dropped: fn(tree: UINode, frame: ui.Frame, x: Int, y: Int, items
 // text input `focused` of `tree` (`edit_menu`), Minimize on the window,
 // and any other item as the tray runs it (`app_menu_choose`). Whether the
 // tree changed.
-priv app_window_choose: fn(window: ui.Window, frame: ui.Frame, tree: ^UINode, focused: ^Int, chosen: MenuItem) -[Env, Exec.Exit, Net, Time]> Bool {
+priv app_window_choose: fn(window: ui.Window, frame: ui.Frame, tree: ^UINode, focused: ^Int, chosen: MenuItem) -[Env, Exec.Exit, Net, Time, State]> Bool {
     if chosen.kind == {
         .Cut -> {
             text: tree.__focused_text(focused) ?? return false
@@ -7158,7 +7158,7 @@ priv app_graph_menu_bar: fn() -> Shared<AppMenuBar>? {
 // address the task gives it on the window. A desktop without a session
 // bus, or whose display server shows no global menu, has the key
 // equivalents alone.
-priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time]> {
+priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time, State]> {
     pair: channel<String>()
     serving: task { app_menu_bar_run(pair.sender, menus) }
     serving.detach()
@@ -7175,7 +7175,7 @@ priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env,
 // the window (`app_window_act`); any other runs as the tray runs it
 // (`app_menu_choose`). Without a session bus it ends at once, and a bus
 // that goes away leaves a notice.
-priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time]> {
+priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time, State]> {
     ^connection: dbus.session(TRAY_WAIT_NS) !! return
     ^bar: dbus.menu_start(^connection)
     named.send(connection.name.copy()) !! return
@@ -7260,7 +7260,7 @@ priv app_menu_bar_lost: fn(why: String) {
 // before a screen opens and for the not-found state. The drop targets and
 // context menus of the tree shown before (`drop_files`, `context_menu`) go
 // with it.
-priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net]> UINode {
+priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net, State]> UINode {
     app_drops_clear()
     app_context_menus_clear()
     app_drags_clear()
@@ -7337,7 +7337,7 @@ priv app_window_keep: fn(window: ui.Window) {
 // change to the data its screen shows comes (`app_window_wake`): the code
 // that changes data may not touch a file, so it sends on a channel and a
 // task of the window's writes the wake.
-priv app_window_watch: fn(waker: ^^sys.Fd?) -[Env, Time.Wait]> {
+priv app_window_watch: fn(waker: ^^sys.Fd?) -[Env, Time.Wait, State]> {
     fd: waker ?? return
     pair: channel<Int>()
     ^held: APP_WINDOW_WAKE.guard_edit()
@@ -7441,7 +7441,7 @@ priv app_window_copied: fn(text: String, shared: Bool) -> Bool {
 
 // Puts `text` on the clipboard through `window`; whether it did. A copy the
 // display server refuses keeps a notice.
-priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time]> Bool {
+priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time, State]> Bool {
     window.set_clipboard_text(text) !! {
         __keep_notice(Notice{text: "Couldn't copy to the clipboard.", detail_text: "Couldn't copy: {err:Debug}"})
         return false
@@ -7453,7 +7453,7 @@ priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time]> Bool
 // window's own task, between its frames, that is now; another task asks
 // them and waits for the answer. Without a window it keeps a notice and
 // gives None.
-priv app_window_paste: fn() -[Env, Net, Time]> String? {
+priv app_window_paste: fn() -[Env, Net, Time, State]> String? {
     shown: app_window_shown()
     if shown.window == .Val(window) && shown.mine { return app_window_clipboard(window) }
     answer: app_window_ask_paste() ?? {
@@ -7484,7 +7484,7 @@ priv app_window_ask_paste: fn() -> Receiver<String?>? {
 
 // The clipboard's text through `window`; None when it holds none. A read
 // that fails keeps a notice and gives None.
-priv app_window_clipboard: fn(window: ui.Window) -[Env, Net, Time]> String? {
+priv app_window_clipboard: fn(window: ui.Window) -[Env, Net, Time, State]> String? {
     text: window.clipboard_text() !! {
         __keep_notice(Notice{text: "Couldn't paste from the clipboard.", detail_text: "Couldn't paste: {err:Debug}"})
         return None
@@ -7836,7 +7836,7 @@ priv app_photo_name: fn() -> String {
 
 // A photo from the camera through PipeWire, kept in a directory of this
 // process's under the temporary directory. The camera has 30 seconds.
-priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? {
+priv app_photo: fn() -[Env, Exec, FS, Time, State]> PickedFile? {
     name: app_photo_name()
     folder: "{sys.temp_dir()}/jet-photos-{sys.getpid()}"
     files.create_dir_all(folder) !! return None
@@ -7871,7 +7871,7 @@ priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? {
 // keeps a reply under the key answers with that reply. A run that fails
 // rolls back, and a busy store's refusal runs it again, up to
 // `transactions.attempts()` times.
-priv graph_post: fn(path: String, key: String, body: String) -[Time]> String CallError! {
+priv graph_post: fn(path: String, key: String, body: String) -[Time, State]> String CallError! {
     endpoint: graph_endpoint(path) ?? return Err(.Unreachable("no service the app graph mounts answers `{path}`"))
     answer: endpoint.answer ?? return Err(.SignedOut)
     tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
@@ -8234,7 +8234,7 @@ Blobs: struct {
     // bytes decide that, never the type the sender declared. The blob stays
     // only if the call that keeps it commits: a call that rolls back leaves
     // none, and a retry keeps the staged file again.
-    keep: fn(self, file: Upload, allow: [Media]) -[FS.Write]> Blob BlobError! {
+    keep: fn(self, file: Upload, allow: [Media]) -[FS.Add, State]> Blob BlobError! {
         blobs_keep(self.name, file, allow)!
     }
 }
@@ -8285,7 +8285,7 @@ priv KeptBlob: struct {
 // How a table's blob reader (`__blob_reader`) answers whether the caller
 // may read a blob.
 priv BlobReader: struct {
-    read: fn(String) -[DB.Read]> Int,
+    read: fn(String) -[DB.Read, State]> Int,
 }
 
 // The process's blob stores by name; the uploads staged now; whether the
@@ -8307,11 +8307,11 @@ priv BLOBS: Shared{BlobState{stores: [String]{}, staged: [StagedUpload]{}, clean
 priv FileJob: struct {
     step: builtin.FileStep,
 
-    run: fn(self) -[FS, DB.Read]> builtin.FileDone { file_steps(self.step) }
+    run: fn(self) -[FS, DB.Read, State]> builtin.FileDone { file_steps(self.step) }
 }
 
 // Runs one file step of an upload endpoint (`FileJob`).
-priv file_steps: fn(step: builtin.FileStep) -[FS, DB.Read]> builtin.FileDone {
+priv file_steps: fn(step: builtin.FileStep) -[FS, DB.Read, State]> builtin.FileDone {
     if step == {
         .Open -> uploads_open()
         .Write(name, piece) -> uploads_write(name, piece)
@@ -8332,7 +8332,7 @@ priv file_done: fn(status: Int) -> builtin.FileDone {
 
 // Stages an empty file for a request whose body the server is about to
 // read, and gives its name.
-priv uploads_open: fn() -[FS.Write]> builtin.FileDone {
+priv uploads_open: fn() -[FS.Add, FS.Replace, State]> builtin.FileDone {
     files.create_dir_all(UPLOAD_STAGING) !! return file_done(500)
     name: blob_id()
     path: "{UPLOAD_STAGING}/{name}"
@@ -8345,7 +8345,7 @@ priv uploads_open: fn() -[FS.Write]> builtin.FileDone {
 
 // Appends `piece`, the next bytes of a body, to the staged file `name`, and
 // keeps the first BLOB_HEAD bytes, which tell what the file is.
-priv uploads_write: fn(name: String, piece: [U8]) -[FS.Write]> builtin.FileDone {
+priv uploads_write: fn(name: String, piece: [U8]) -[FS.Add, State]> builtin.FileDone {
     if !blob_id_valid(name) { return file_done(404) }
     path: "{UPLOAD_STAGING}/{name}"
     ^writer: files.append(path) !! return file_done(500)
@@ -8366,7 +8366,7 @@ priv uploads_write: fn(name: String, piece: [U8]) -[FS.Write]> builtin.FileDone 
 }
 
 // Removes the staged file `name`, whose request ended before its body did.
-priv uploads_abandon: fn(name: String) -[FS.Write]> builtin.FileDone {
+priv uploads_abandon: fn(name: String) -[FS.Replace, State]> builtin.FileDone {
     if !blob_id_valid(name) { return file_done(404) }
     path: "{UPLOAD_STAGING}/{name}"
     ^held: BLOBS.guard_edit()
@@ -8395,7 +8395,7 @@ priv uploads_claim: fn(name: String) -> builtin.FileDone {
 }
 
 // Removes the files a stopped server left staged, once per process.
-priv uploads_clean: fn() -[FS]> {
+priv uploads_clean: fn() -[FS, State]> {
     ^held: BLOBS.guard_edit()
     if held.value.cleaned {
         return
@@ -8412,7 +8412,7 @@ priv uploads_clean: fn() -[FS]> {
 // Ends the request this task answers: removes its staged file and each blob
 // that a run of its call kept and that call did not commit. 415 when `keep`
 // refused the file's media, else 200.
-priv uploads_finish: fn() -[FS.Write]> builtin.FileDone {
+priv uploads_finish: fn() -[FS.Replace, State]> builtin.FileDone {
     ended: uploads_take(tasks.current_task()) ?? return file_done(200)
     files.remove(ended.path).drop("a staged file that can't be removed waits for the next start")
     loop kept in ended.kept {
@@ -8476,7 +8476,7 @@ priv uploads_committed: fn(call: Int) {
 
 // `Blobs.keep` of the store `store`: links the staged file into the store
 // under a fresh id, so a retry finds the staged file still there.
-priv blobs_keep: fn(store: String, file: Upload, allow: [Media]) -[FS.Write]> Blob BlobError! {
+priv blobs_keep: fn(store: String, file: Upload, allow: [Media]) -[FS.Add, State]> Blob BlobError! {
     me: tasks.current_task()
     staged: uploads_staged(me) ?? return Err(.Storage("no upload is staged for this request: `keep` keeps only the Upload its endpoint was called with"))
     if staged.bytes != file.bytes {
@@ -8581,7 +8581,7 @@ priv blob_byte: fn(head: [U8], at: Int) -> Int { Int{head[at]} }
 // a store this process made and the read policy of a row that holds the id
 // admits the caller (`blobs_admitted`); else 404, the same for a blob that
 // isn't there as for one the caller may not read.
-priv blobs_serve: fn(id: String) -[FS.Read, DB.Read]> builtin.FileDone {
+priv blobs_serve: fn(id: String) -[FS.Read, DB.Read, State]> builtin.FileDone {
     if !blob_id_valid(id) || !blobs_admitted(id) { return file_done(404) }
     loop store in blob_stores() {
         body: files.read_bytes("{store}/{id}") !! skip
@@ -8611,7 +8611,7 @@ priv __blob_reader_wanted: fn(store: String, table: String, guarded: Bool) -> Bo
 // the row's read policy admits the caller, 0 when rows hold it and none
 // admits the caller, and -1 when no row holds it. The reader of a guarded
 // table is never replaced by one that isn't.
-priv __blob_reader: fn(store: String, table: String, guarded: Bool, read: ^^fn(String) -[DB.Read]> Int) {
+priv __blob_reader: fn(store: String, table: String, guarded: Bool, read: ^^fn(String) -[DB.Read, State]> Int) {
     key: "{store} {table}"
     ^held: BLOBS.guard_edit()
     if (held.value.guarded.get(key) ?? false) && !guarded {
@@ -8624,7 +8624,7 @@ priv __blob_reader: fn(store: String, table: String, guarded: Bool, read: ^^fn(S
 // Whether the caller may read the blob `id`: some table holds it in a row
 // whose read policy admits the caller. The readers run after the lock is
 // released, since each one reads its table.
-priv blobs_admitted: fn(id: String) -[DB.Read]> Bool {
+priv blobs_admitted: fn(id: String) -[DB.Read, State]> Bool {
     loop reader in blob_readers() {
         each: reader.guard_read()
         if each.value.read(id) == 1 { return true }

@@ -101,7 +101,7 @@ store_optimize_object_dirs: fn(objects: String) -[FS]> [String] StoreError! {
     Ok(object_dirs)
 }
 
-store_optimize_hangar: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
+store_optimize_hangar: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time, State]> CleanReport StoreError! {
     ^report: store_optimize_package_tree_hardlinks(roots.hangar_dir())!
     cas: store_optimize_objects_cas_pool(verification, roots)!
     report.optimized_files += cas.optimized_files
@@ -111,7 +111,7 @@ store_optimize_hangar: fn(verification: StoreVerification, roots: HangarRoots) -
 
 // Legacy package-directory hardlink dedupe (pre-`objects/` layout). A failed
 // replacement is skipped.
-store_optimize_package_tree_hardlinks: fn(hangar: String) -[FS, Env]> CleanReport StoreError! {
+store_optimize_package_tree_hardlinks: fn(hangar: String) -[FS, Env, State]> CleanReport StoreError! {
     ^seen: [String:String]{}
     ^report: CleanReport.empty()
     records: store_object_dirs(hangar)!
@@ -145,7 +145,7 @@ store_optimize_package_tree_hardlinks: fn(hangar: String) -[FS, Env]> CleanRepor
 // links, which changes the inode and mtime tuples a seal records, so an object
 // whose seal held before the swap is resealed after it; an unsealed object
 // stays unsealed.
-store_optimize_objects_cas_pool: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
+store_optimize_objects_cas_pool: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time, State]> CleanReport StoreError! {
     hangar: roots.hangar_dir()
     objects: files.join(hangar, STORE_OBJECTS_DIR)
     store_ensure_real_directory(hangar, "Hangar root")!
@@ -179,7 +179,7 @@ store_optimize_same_file: fn(left: String, right: String) -[FS, Env]> Bool {
 }
 
 // The CAS-pool optimizer under the Hangar lock (also run by `clean`).
-store_optimize_cas_pool: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
+store_optimize_cas_pool: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time, State]> CleanReport StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     store_optimize_objects_cas_pool(verification, roots)!
 }
@@ -187,7 +187,7 @@ store_optimize_cas_pool: fn(verification: StoreVerification, roots: HangarRoots)
 // Replace `file` with a hardlink to `first`. Unix links a temporary name and
 // renames it over `file`; Windows moves `file` aside first and restores it when
 // linking fails.
-store_hardlink_replace: fn(first: String, file: String) -[FS, Env]> StoreError! {
+store_hardlink_replace: fn(first: String, file: String) -[FS, Env, State]> StoreError! {
     if first == file {
         return
     }
@@ -218,7 +218,7 @@ store_hardlink_replace: fn(first: String, file: String) -[FS, Env]> StoreError! 
 
 // Re-hash a Hangar object under the Hangar lock with the CAS-peer hardlink law
 // (Hangar-internal peers are accepted).
-store_verify_hangar_object: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, Time]> IngestError! {
+store_verify_hangar_object: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, Time, State]> IngestError! {
     _hangar_lock: env_acquire_lock(roots.root, "hangar") !! return Err(IngestError.IO("{err:Debug}"))
     store_verify_hangar_object_unlocked(verification, roots, entry)!
 }
@@ -226,7 +226,7 @@ store_verify_hangar_object: fn(verification: StoreVerification, roots: HangarRoo
 // The closure graph must agree with the record's primary, action key,
 // references and output map; every named output must re-hash to its recorded
 // digest; every reference must exist; and every store closure proof must hold.
-store_verify_hangar_object_unlocked: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, Time]> IngestError! {
+store_verify_hangar_object_unlocked: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, Time, State]> IngestError! {
     hangar: roots.hangar_dir()
     allow: entry.platform_artifact_kind != ""
     migrated: store_migrate_closure_graph_unlocked(verification, roots) !! return Err(IngestError.Invalid(err.message()))

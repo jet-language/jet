@@ -33,13 +33,16 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [EffectDeclarations](Effects/EffectDeclarations.jet)
 - [EffectGrant](Effects/EffectGrant.jet)
 - [EffectHigherOrder](Effects/EffectHigherOrder.jet) — Effects flow through higher-order calls.
+- [EffectLeaves](Effects/EffectLeaves.jet) — Every file operation names one leaf of `FS` by what it does to kept data: `FS.Read`, `FS.Add` or `FS.Replace`, with `#Repeatable` on the overwrites.
 - [EffectLevers](Effects/EffectLevers.jet) — Expert effect levers.
 - [EffectProhibition](Effects/EffectProhibition.jet) — effect prohibition -[!E]>.
 - [EffectProviderTraits](Effects/EffectProviderTraits.jet) — `#Effect` provider traits unite service operations and effect rows, letting `#Context` swap implementations, discharge effects to `-[]>`, or substitute handler effects with LIFO restoration.
 - [EffectRowLayers](Effects/EffectRowLayers.jet) — Every layer that bounds effects, in one program.
 - [Effects](Effects/Effects.jet) — Effect system: every function carries an inferred effect set — the ambient powers its body reaches.
+- [EffectSpellings](Effects/EffectSpellings.jet) — One effect list, three spellings: the package's `authority:` row, `#FX(...)` (with `#FX()` as the empty cap), and the arrow row, beside the `State`, `Context.Read` and ambient rows.
 - [EffectTraitBound](Effects/EffectTraitBound.jet) — A trait method may declare an effect upper bound.
 - [EffectTree](Effects/EffectTree.jet) — The ten effect names (`Net`, `FS`, `DB`, …) are tree ROOTS.
+- [FFIBridge](Effects/FFIBridge.jet) — `FFI` is the one root for foreign calls and a kind of `Unsafe`: a granted C call runs, and `-[!Unsafe]>` keeps a function to Jet code.
 - [FileScope](Effects/FileScope.jet)
 - [GenericRow](Effects/GenericRow.jet) — A generic type's row belongs to each instance: what `Traced` does through its type parameter is charged to the caller that writes `Traced<Parser>`.
 - [LibraryEffect](Effects/LibraryEffect.jet) — A library effect written as a type: `SQL` implements `Effect`, and the `#FX(…)` above it names the kernel effects a row that names `SQL` may do.

@@ -64,7 +64,7 @@ note_policy: fn(row: Note, _op: db.Op, who: db.Who, _store: db.Store) -[DB.Read]
 
 // The texts of the notes the caller may read, a query function an app binds
 // with app.live.
-note_texts: fn() -[DB.Read]> [String] NoteError! {
+note_texts: fn() -[DB.Read, State]> [String] NoteError! {
     notes: NOTES.guard_edit()
     store: notes.value.store ?? return Err(NoteError.Unopened)
     rows: (notes_in(store).query() !! return Err(NoteError.Read)).collect() !! return Err(NoteError.Read)
@@ -82,7 +82,7 @@ shown: fn(state: Loadable<[String], NoteError>) -> String {
 }
 
 // What the caller reads now, without a binding.
-texts_now: fn() -[DB.Read]> String {
+texts_now: fn() -[DB.Read, State]> String {
     if note_texts() == {
         .Ok(list) -> "[{list.join(", ")}]"
         .Err(_) -> "failed"
@@ -91,12 +91,12 @@ texts_now: fn() -[DB.Read]> String {
 
 // What a task spawned here reads: a task acts for no one unless it runs as
 // someone itself.
-spawned_reads: fn() -[DB.Read]> String TaskFailure! {
+spawned_reads: fn() -[DB.Read, State]> String TaskFailure! {
     worker: task { texts_now() }
     worker.join() !! "the task failed"
 }
 
-note_read: fn(id: Int) -[DB.Read]> String {
+note_read: fn(id: Int) -[DB.Read, State]> String {
     if notes_now().get(id) == {
         .Val(note) -> note.text
         .None -> "none"
@@ -111,11 +111,11 @@ wrote: fn(result: Note db.DBError!) -> String {
     }
 }
 
-added: fn(row: Note) -[DB.Read, DB.Write]> String { wrote(notes_now().add(row)) }
+added: fn(row: Note) -[DB.Read, DB.Add, State]> String { wrote(notes_now().add(row)) }
 
-replaced: fn(row: Note) -[DB.Read, DB.Write]> String { wrote(notes_now().put(row)) }
+replaced: fn(row: Note) -[DB.Read, DB.Replace, State]> String { wrote(notes_now().put(row)) }
 
-deleted: fn(id: Int) -[DB.Read, DB.Write]> String {
+deleted: fn(id: Int) -[DB.Read, DB.Replace, State]> String {
     if notes_now().delete(id) == {
         .Ok(_) -> "ok"
         .Err(failure) -> failure.message()

@@ -1093,7 +1093,7 @@ jet_cli_runtime_part_size: fn(name: String) -[Env]> Int {
 // one lent (jet_cli_runtime_part), so positioned reads of the file read the
 // lent bytes without mapping them; None when this jet carries no such part
 // or the file's is not that one.
-jet_cli_runtime_part_file: fn(name: String) -[FS.Read, Env, FFI.Asm]> X64ImagePart? {
+jet_cli_runtime_part_file: fn(name: String) -[FS.Read, Env, FFI, State]> X64ImagePart? {
     part: "{JET_CLI_RUNTIME_PART_PREFIX}{name}"
     size: cli_runtime.image_part_size(part) ?? return None
     found: x64_image_part_file(part) ?? return None
@@ -1131,7 +1131,7 @@ jet_cli_core_facts: fn(facts: [U8]) -> JetCLICoreFacts {
 // loader maps the image part from that file (Image/Loader.jet
 // x64_executable_load); else offset 0 and no identity, and the loader
 // copies the lent bytes.
-jet_cli_runtime_image_lent: fn() -[FS.Read, Env, FFI.Asm]> X64ImageFile {
+jet_cli_runtime_image_lent: fn() -[FS.Read, Env, FFI, State]> X64ImageFile {
     image: jet_cli_runtime_part(JET_CLI_RUNTIME_IMAGE_FILE)
     part: x64_image_part_file("{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_RUNTIME_IMAGE_FILE}") ?? X64ImagePart{at: 0, size: -1, stamp: [Int]{}}
     if part.size != image.len() {
@@ -1293,7 +1293,7 @@ jet_cli_ice_report: fn(summary: String, census: [JetDriverIceRow]) -[FS, Env, Ex
 // `jet build`; jet_cli_symbols_file links that name to the symbol store).
 // `recorded`: the sources the image records it was compiled from
 // (jet_cli_build_digests).
-jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, sources: JetCLIForeignSources, options: BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], debug_link: String?, recorded: [X64DebugSource]) -[FS, Env, Exec, Time, FFI.Asm]> JetCLINativeLinked {
+jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, sources: JetCLIForeignSources, options: BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], debug_link: String?, recorded: [X64DebugSource]) -[FS, Env, Exec, Time, FFI, State]> JetCLINativeLinked {
     trace_sink: result.trace_sink
     checked: inputs.move()
     if harness == None && checked.entry_key == None {
@@ -1631,7 +1631,7 @@ JetCLIForeignRealized: struct {
 // without one is read whole, as before. A jet that carries its runtime
 // (jet_cli_runtime_embedded) lends its image part, which the loader maps
 // from the jet's own file, and reads no file but that file's part table.
-jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources, runtime_dir: String, runtime_key: String?, bind: Bool, dynamic_mode: Bool{false}) -[FS, Env, Exec, Time.Wait, FFI.Asm]> JetCLIForeignRealized {
+jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources, runtime_dir: String, runtime_key: String?, bind: Bool, dynamic_mode: Bool{false}) -[FS, Env, Exec, Time.Wait, FFI, State]> JetCLIForeignRealized {
     ^realized: JetCLIForeignRealized{inputs: None, error: "", runtime: None, runtime_path: "", runtime_stamp: [Int]{}, runtime_at: 0, runtime_gap_at: 0, runtime_gap: 0, runtime_error: "", bound: false}
     ^platform: false
     ^no_closure: false
@@ -2013,7 +2013,7 @@ jet_cli_plugin_needs: fn(result: JetDriverCompileResult) -> [String] {
 // `jet debug`'s evaluated expression (DebugCompile.jet). Without `own` the
 // program keeps its process root even where its stops need none, as the
 // image an evaluation is placed in does when its `main` doesn't own it.
-jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}) -[FS, Env, Time, Exec.Args]> JetCLINativeProgram {
+jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}) -[FS, Env, Time, Exec.Args, State]> JetCLINativeProgram {
     trace_sink: result.trace_sink
     level: jet_cli_native_level(options)
     ^checked: inputs.move()
@@ -2179,7 +2179,7 @@ jet_cli_native_checks: fn(result: JetDriverCompileResult, checked: ^JetDriverLow
 // (jet_cli_opt_options) at its level (O0's jet_cli_native_o0, else the
 // optimizer and one IR Lint over its result), each finding an ICE row of
 // `census` that traps its function.
-jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: CompilerThreads, census: ^[JetDriverIceRow], trace_sink: CompilerTraceSink?) -[FS, Env, Time, Exec.Args]> {
+jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: CompilerThreads, census: ^[JetDriverIceRow], trace_sink: CompilerTraceSink?) -[FS, Env, Time, Exec.Args, State]> {
     function_count: program.functions.len()
     level: opt.level
     if level <= 0 {
@@ -2210,7 +2210,7 @@ jet_cli_native_optimize: fn(program: ^IRModule, opt: IROptOptions, threads: Comp
 // `ir_x64_compile_module_logged` run early Drops fused before selection so
 // O0 avoids an extra stop-the-world pass. Under verify/stress/dump it runs
 // the full ir_opt_o0_bodies pass.
-jet_cli_native_o0: fn(program: ^IRModule, options: IROptOptions, threads: CompilerThreads, census: ^[JetDriverIceRow], trace_sink: CompilerTraceSink?) -[FS, Time]> {
+jet_cli_native_o0: fn(program: ^IRModule, options: IROptOptions, threads: CompilerThreads, census: ^[JetDriverIceRow], trace_sink: CompilerTraceSink?) -[FS, Time, State]> {
     count: program.functions.len()
     if !options.verify && !options.stress && options.dump == "" {
         if trace_sink == .Val(sink) { sink.begin("ir.opt", "O0", -1, -1) }
@@ -2270,7 +2270,7 @@ jet_cli_emit_log_report: fn(lines: [String]) -[FS, Env]> String {
 // first (ir_x64_hot_order); `--trace` counts the names that name none
 // (`ir.object.hot_missing`). Its debug info records the sources `recorded`
 // (`.debug_jetsource`).
-jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], recorded: [X64DebugSource], split: Bool{false}) -[FS, Env, Time, Exec.Args]> JetCLINativeObject {
+jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], recorded: [X64DebugSource], split: Bool{false}) -[FS, Env, Time, Exec.Args, State]> JetCLINativeObject {
     trace_sink: result.trace_sink
     ^built: jet_cli_native_program(result, inputs, harness, options, runtime, ^census, file, root)
     if built.failure == .Val(failure) { return jet_cli_native_object_failure(failure) }
@@ -2350,7 +2350,7 @@ jet_cli_ir_trap: fn(function: ^IRFunction) {
 // image and writes it (jet_cli_link_step), its effects granted by
 // `invocation` beside the package's and the workspace's policy. The image
 // records the sources `recorded` (jet_cli_build_digests).
-jet_cli_build_native: fn(file: String, command: String, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, snapshot: JetDriverAuthorizedSourceSnapshot, binary: String, invocation: JetCLIInvocationAuthority?, color: Bool, recorded: [X64DebugSource]) -[FS, Env, Exec, IO, Net, Time, Rand, FFI.Asm]> JetCLIBuilt {
+jet_cli_build_native: fn(file: String, command: String, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, snapshot: JetDriverAuthorizedSourceSnapshot, binary: String, invocation: JetCLIInvocationAuthority?, color: Bool, recorded: [X64DebugSource]) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State]> JetCLIBuilt {
     if result.trace_sink == .Val(sink) { sink.begin("native.sources", "", -1, -1) }
     sources: jet_cli_native_c_sources(snapshot, options) !! return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't realize C dependencies for `{file}`: {err.message}", jet_cli_why("E2105"), "check the declared C source/library paths and the installed C toolchain", color)}
     if result.trace_sink == .Val(sink) { sink.end("native.sources", -1) }
@@ -2554,7 +2554,7 @@ JetCLIBuilt: enum {
 // `post_link` steps then turn it into the executable written
 // (jet_cli_post_link_steps), with the effects `invocation` grants. The
 // image records the sources `recorded` (jet_cli_build_digests).
-jet_cli_build_binary: fn(file: String, name: String, command: String, color: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, invocation: JetCLIInvocationAuthority?, recorded: [X64DebugSource]) -[Env, FS, Exec, IO, Net, Time, Rand, FFI.Asm]> JetCLIBuilt {
+jet_cli_build_binary: fn(file: String, name: String, command: String, color: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, invocation: JetCLIInvocationAuthority?, recorded: [X64DebugSource]) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State]> JetCLIBuilt {
     if result.internal_problem == .Val(problem) {
         return JetCLIBuilt.Failed{output: jet_cli_ice(problem)}
     }
@@ -2612,7 +2612,7 @@ jet_cli_build_dir: fn(build_dir: String, color: Bool) -[FS]> JetDriverVerbOutput
 
 // The application authority of a checked compile (jet_cli_application_authority),
 // traced as `cli.authority`.
-jet_cli_traced_authority: fn(invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult) -[FS, Env, Time]> JetCLIAuthority {
+jet_cli_traced_authority: fn(invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult) -[FS, Env, Time, State.Replace]> JetCLIAuthority {
     if result.trace_sink == .Val(sink) { sink.begin("cli.authority", "", -1, -1) }
     authority: jet_cli_application_authority(result, invocation)
     if result.trace_sink == .Val(sink) { sink.end("cli.authority", authority.required.len()) }
@@ -2658,7 +2658,7 @@ jet_cli_present_shown: fn(result: JetDriverCompileResult, snapshot: JetDriverAut
 // native lowering pipeline in memory over the clean and trapped items, appends
 // every backend fault row plus one lowering census row to the keep-going
 // report, and writes no output binary.
-jet_cli_keep_going_lower_census: fn(file: String, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, snapshot: JetDriverAuthorizedSourceSnapshot) -[FS, Env, Time, Exec.Args]> {
+jet_cli_keep_going_lower_census: fn(file: String, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, snapshot: JetDriverAuthorizedSourceSnapshot) -[FS, Env, Time, Exec.Args, State]> {
     checked: inputs.move()
     if checked.entry_key == None { return }
     function_count: checked.functions.len()
@@ -2693,7 +2693,7 @@ jet_cli_record_build_options: fn(root: String, profile: String, values: [BuildOp
 
 // Emit a single relocatable ELF object (`output_kind: object`) into the output
 // directory as `<name>.o`.
-jet_cli_build_object_file: fn(file: String, name: String, color: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Time, Exec.Args]> JetDriverVerbOutput {
+jet_cli_build_object_file: fn(file: String, name: String, color: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Time, Exec.Args, State]> JetDriverVerbOutput {
     checked: inputs.move() ?? return jet_cli_ice("the compiler finished `{file}` without its checked functions")
     root: jet_driver_entry_root_path(snapshot)
     runtime_exports: jet_cli_runtime_exports(jet_cli_runtime_dir())
@@ -2712,7 +2712,7 @@ jet_cli_build_object_file: fn(file: String, name: String, color: Bool, options: 
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool, options: BuildOptions, invocation: JetCLIInvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Exec, IO, Net, Time, Rand, FFI.Asm]> JetDriverVerbOutput {
+jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool, options: BuildOptions, invocation: JetCLIInvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State]> JetDriverVerbOutput {
     diag_format: build_options_value(options, "diagnostic_format")
     use_json: json || diag_format == "json"
     effective_name: if build_options_value(options, "output_name") != "" { build_options_value(options, "output_name") } else { name }
@@ -3027,7 +3027,7 @@ jet_cli_finish: fn(output: JetDriverVerbOutput, trace_sink: JetCLITraceSink?{Non
 // Launching its own path again runs it the way it runs now: this jet, this
 // profile and build-option flags, this invocation's authority
 // (`jet run [--profile …] [-O0|-O1|-O2] [--log …] [--deep-checks-in …] [--gate …] [-A] [--allow …] [--deny …]`).
-// A run confined by `FS.Read("<path>")` or `FS.Write("<path>")` grants, its
+// A run confined by `FS.Read("<path>")` or `FS.Replace("<path>")` grants, its
 // package's or this invocation's (jet_cli_merged_scope), reads or writes
 // only the paths of `scope` (Loader.jet x64_confine), and JET_READ_SCOPE
 // names its read paths, so the runtime's refusal of any other read names

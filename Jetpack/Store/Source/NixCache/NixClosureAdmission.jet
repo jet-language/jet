@@ -99,7 +99,7 @@ NixAdmission: struct {
     stage: String,
     priv committed: Bool,
 
-    new: fn(verification: StoreVerification, roots: HangarRoots, expected_closure_receipt: String?, hangar_locked: Bool) -[FS, Env, Time]> NixAdmission NixCacheError! {
+    new: fn(verification: StoreVerification, roots: HangarRoots, expected_closure_receipt: String?, hangar_locked: Bool) -[FS, Env, Time, State]> NixAdmission NixCacheError! {
         hangar: roots.hangar_dir()
         store_nix_ensure_dir(hangar, .Admission)!
         stage_parent: files.join(hangar, "stage")
@@ -110,7 +110,7 @@ NixAdmission: struct {
         Ok(NixAdmission{verification: verification.copy(), roots: roots, expected_closure_receipt: expected_closure_receipt, hangar_locked: hangar_locked, stage: stage, committed: false})
     }
 
-    admit: fn(^self, requested: [NixOutputRequest], offline: Bool, progress: ProgressHandle?) -[IO, FS, Net, Env, Time, Time.Wait]> AdmittedNixClosure NixCacheError! {
+    admit: fn(^self, requested: [NixOutputRequest], offline: Bool, progress: ProgressHandle?) -[IO, FS, Net, Env, Time, Time.Wait, State]> AdmittedNixClosure NixCacheError! {
         download_started: time.start()
         requests: store_nix_validate_requests(requested)!
         endpoint: NixCacheEndpoint.from_roots(self.roots)!
@@ -294,7 +294,7 @@ NixAdmission: struct {
     // The locked publication runs under the Hangar lock, and any of its
     // failures is an atomic-admission failure with the same detail. A
     // hangar-locked admission publishes under its caller's hold.
-    publish: fn(self, fetched: ^[String:FetchedObject], requests: [String:NixOutputRequest], store_dir: String, progress: ProgressHandle?) -[IO, FS, Env, Time, Time.Wait]> String NixCacheError! {
+    publish: fn(self, fetched: ^[String:FetchedObject], requests: [String:NixOutputRequest], store_dir: String, progress: ProgressHandle?) -[IO, FS, Env, Time, Time.Wait, State]> String NixCacheError! {
         if self.hangar_locked {
             receipt: self.publish_locked(^fetched, requests, store_dir, progress) !! return Err(NixCacheError.new(.Admission, err.detail))
             return Ok(receipt)
@@ -304,7 +304,7 @@ NixAdmission: struct {
         Ok(receipt)
     }
 
-    publish_locked: fn(self, fetched: ^[String:FetchedObject], requests: [String:NixOutputRequest], store_dir: String, progress: ProgressHandle?) -[IO, FS, Env, Time, Time.Wait]> String NixCacheError! {
+    publish_locked: fn(self, fetched: ^[String:FetchedObject], requests: [String:NixOutputRequest], store_dir: String, progress: ProgressHandle?) -[IO, FS, Env, Time, Time.Wait, State]> String NixCacheError! {
         hangar: self.roots.hangar_dir()
         objects_dir: files.join(hangar, "objects")
         store_nix_ensure_dir(objects_dir, .Admission)!
@@ -413,7 +413,7 @@ NixAdmission: struct {
 
     // Remove the private stage unless the closure was committed. Callers run
     // it on every exit that did not commit.
-    rollback: fn(self) -[FS]> {
+    rollback: fn(self) -[FS, State]> {
         if self.committed {
             return
         }
@@ -467,7 +467,7 @@ store_nix_entries_by_store_path: fn(entries: [StoreEntry]) -> [String:StoreEntry
 
 // An already admitted, still verified Hangar object for `store_path`, or
 // `None` when it must be (re)fetched.
-store_nix_existing_object: fn(verification: StoreVerification, roots: HangarRoots, entries: [String:StoreEntry], store_path: String, store_dir: String) -[FS, Env]> FetchedObject? NixCacheError! {
+store_nix_existing_object: fn(verification: StoreVerification, roots: HangarRoots, entries: [String:StoreEntry], store_path: String, store_dir: String) -[FS, Env, State]> FetchedObject? NixCacheError! {
     entry: entries.get(store_path) ?? return Ok(None)
     output: entry.out
     info: files.stat(output) !! return Ok(None)

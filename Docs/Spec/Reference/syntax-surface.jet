@@ -553,6 +553,25 @@ announce: fn(label: String, n: Int) -[IO]> {    // upper bound: may use IO
 run_all: fn(cb: fn(Int) -[]> Int) { }           // param-type effect bound
 map_each: fn(f: fn(Int) -> Int) -[]> { }        // automatic callback pass-through
 
+// The three spellings of one effect list: the arrow row on a function,
+// `#FX(...)` on every other rung (`#FX()` is the empty cap; a bare `#FX` is
+// refused), and the package's `authority: { allow, deny, grants }`.
+// Leaves: `Read`/`Add`/`Replace` under `FS`, `Net`, `DB`; `Env.Read`,
+// `Env.Replace`; module state is `State.Read`/`State.Replace` and a
+// `context.<field>` read is `Context.Read` (no grant needed for either).
+^visits: 0
+seen: fn() -[State.Read]> Int { visits }
+visit: fn() -[State]> { visits += 1 }
+on_main: fn() -[Context.Read]> Bool { context.thread == 0 }
+#FX()
+Clean: struct { n: Int }
+Bucket: struct {
+    name: String,
+
+    impl Effect {}
+}
+upload: fn() -[Bucket{name: "photos"}, !Net]> { }  // one value of a struct effect
+
 // Scoped Authority: bound in a lexical scope, revoked at scope end (D-ABILITY-NAME2).
 with_fs: fn() {
     #FX(grant: FS) {
@@ -562,7 +581,7 @@ with_fs: fn() {
 
 // Effect access classes (`EffectAccess.Reads | .Adds | .Replaces`) and
 // checked repeatability (`#Repeatable`, `#Repeatable("reason")`, `#Repeatable(key: expr)`).
-#FX(FS.Read, FS.Write)
+#FX(FS.Read, FS.Add, FS.Replace)
 Journal: enum {
     Read,
     Append,
@@ -581,10 +600,10 @@ Journal: enum {
 }
 
 #Repeatable("overwriting the same snapshot path is idempotent")
-write_snapshot: fn(path: String) -[FS.Write]> { }
+write_snapshot: fn(path: String) -[FS.Replace]> { }
 
 #Repeatable
-sync_snapshot: fn(path: String) -[FS.Write]> { write_snapshot(path) }
+sync_snapshot: fn(path: String) -[FS.Replace]> { write_snapshot(path) }
 
 #Repeatable(key: "order:{order_id}")
 charge_once: fn(order_id: Int) -[Net]> { }

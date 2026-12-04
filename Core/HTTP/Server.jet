@@ -189,7 +189,7 @@ priv HTTPTLSOps: struct {
     // the stream arrives as the one item of a shared list the handshake pops
     // it from: the TLS stream is then its one owner, and the caller, whose
     // list is empty, does not close it again.
-    accept: fn(Shared<[TCPStream]>, String, String, Duration) -[Net, Time.Wait]> HTTPSecure?,
+    accept: fn(Shared<[TCPStream]>, String, String, Duration) -[Net, Time.Wait, State.Replace]> HTTPSecure?,
 }
 
 /// What one served lifetime did: connections accepted, refused (over the
@@ -245,7 +245,7 @@ HTTPReadiness: enum {
 }
 
 priv HTTPHandlerCell: struct {
-    call: fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!,
+    call: fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!,
 }
 
 /// A request handler: what a route runs and what middleware wraps. Copies
@@ -253,7 +253,7 @@ priv HTTPHandlerCell: struct {
 HTTPHandler: struct {
     __cell: Shared<HTTPHandlerCell>,
 
-    handle: fn(self, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
+    handle: fn(self, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
         guard: self.__cell.guard_read()
         guard.value.call(request)!
     }
@@ -262,7 +262,7 @@ HTTPHandler: struct {
 // The HTTPHandler every route uses: the compiler builds a lambda written
 // where an `HTTPHandler` is expected with the function that fills the
 // HTTPHandlerNew role (Sema Lambdas.jet sema_expression_lambda_http_handler).
-#Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!) -> HTTPHandler {
+#Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!) -> HTTPHandler {
     HTTPHandler{__cell: Shared{HTTPHandlerCell{call: call.move()}}}
 }
 
@@ -294,13 +294,13 @@ priv HTTPParsedRoute: struct {
 // (`HTTPHandler.handle`) is the layer's, as a lambda body's row is its
 // enclosing function's.
 priv HTTPLayerCell: struct {
-    wrap: fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler,
+    wrap: fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler,
 }
 
 // What a server runs each time the handler of a request it upgraded
 // returns (`__on_upgraded`).
 priv HTTPUpgradedCell: struct {
-    ended: fn() -[Time]>,
+    ended: fn() -[Time, State]>,
 }
 
 priv HTTPMuxState: struct {
@@ -309,8 +309,8 @@ priv HTTPMuxState: struct {
     request_seq: Int,
     // What the first server that serves this table starts (`__on_serve`),
     // and what that server runs once it stops serving (`__on_stop`).
-    starts: [fn() -[Time]>],
-    stops: [fn(Int) -[Time]>],
+    starts: [fn() -[Time, State]>],
+    stops: [fn(Int) -[Time, State]>],
     upgraded: [Shared<HTTPUpgradedCell>],
     // The checks of the routes that admit a request by its head before its
     // body is read (`__route_add_admitted`).
@@ -345,7 +345,7 @@ HTTPSpool: struct {
 }
 
 priv HTTPAdmitCell: struct {
-    check: fn(HTTPRequest) -[Net, FS.Read]> HTTPAdmit,
+    check: fn(HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit,
     spool: HTTPSpool,
 }
 
@@ -429,20 +429,20 @@ priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler
 // `spool` piece by piece as it reads it, never holding it whole: the request
 // the handler gets has an empty body, and `__spooled` names the place the
 // spool opened for it.
-priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
+priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
     route_add(mux, method, pattern, handler, "", at)
     ^guard: mux.__state.guard_edit()
     guard.value.admits.push(HTTPAdmitRow{method: method, pattern: pattern, cell: Shared{HTTPAdmitCell{check: admit.move(), spool: spool.move()}}})
 }
 
 // A middleware layer: the first registered layer is the outermost.
-priv layer_add: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) {
+priv layer_add: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) {
     ^guard: mux.__state.guard_edit()
     guard.value.layers.push(Shared{HTTPLayerCell{wrap: layer.move()}})
 }
 
 // A middleware layer outside every layer added so far.
-priv layer_add_outermost: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) {
+priv layer_add_outermost: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) {
     ^guard: mux.__state.guard_edit()
     guard.value.layers.insert(0, Shared{HTTPLayerCell{wrap: layer.move()}})
 }
@@ -521,7 +521,7 @@ HTTPServer: struct {
     // then waits up to one connection deadline for them; the report counts
     // the connections still open after that as canceled. What the app runs
     // as it stops (`__on_stop`) has the rest of that time.
-    serve: fn(self) -[Net, FS.Read, Time]> HTTPShutdownReport HTTPError! {
+    serve: fn(self) -[Net, FS.Read, Time, State]> HTTPShutdownReport HTTPError! {
         if !server_begin(self) { return Err(.IO{operation: "HTTP server can only be served once"}) }
         stops: mux_serving(self.__mux)
         ^accepted: 0
@@ -621,11 +621,11 @@ HTTPServer: struct {
         Ok(report)
     }
 
-    wait: fn(self) -[Net, FS.Read, Time]> HTTPShutdownReport HTTPError! { self.serve()! }
+    wait: fn(self) -[Net, FS.Read, Time, State]> HTTPShutdownReport HTTPError! { self.serve()! }
 
     // `serve` answers the connections in flight before it reports, for at
     // most `grace` (none by default), and shutdown waits for that report.
-    shutdown: fn(self, grace: Duration{0ms}) -[Net]> HTTPShutdownReport HTTPError! {
+    shutdown: fn(self, grace: Duration{0ms}) -[Net, State.Replace]> HTTPShutdownReport HTTPError! {
         phase: server_request_stop(self, grace)
         if phase == 0 {
             return Ok(HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0})
@@ -779,13 +779,13 @@ priv peer_leave: fn(state: ^HTTPServerState, peer: String) {
 // One admitted connection's task: the TLS handshake and its request, then its
 // count given back, all shielded from cancellation so a signal lets the
 // request finish and the count reach the drain.
-priv serve_admitted: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time]> {
+priv serve_admitted: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time, State]> {
     #Shield { serve_taken(state, handoff, peer, tls, mux, deadline, false) }
 }
 
 // A connection taken once accepting work stopped: within the limits, its own
 // task answers it 503 (or the readiness probe); past them, it is refused now.
-priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.Read, Time]> {
+priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.Read, Time, State]> {
     peer: peer_host(stream)
     if admit_refusing(server.__state, peer) {
         state: server.__state
@@ -800,14 +800,14 @@ priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.
 
 // A connection taken while draining: its request is answered 503, or by the
 // readiness probe, and its count given back.
-priv serve_refusing: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time]> {
+priv serve_refusing: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time, State]> {
     #Shield { serve_taken(state, handoff, peer, tls, mux, deadline, true) }
 }
 
 // The handed-off stream's handshake and request, then its count given back
 // (settle), and only then its plain socket's lingering close. A `refusing`
 // connection, taken while draining, is answered 503.
-priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?, refusing: Bool) -[Net, FS.Read, Time]> {
+priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?, refusing: Bool) -[Net, FS.Read, Time, State]> {
     stream: taken_stream(handoff) ?? {
         settle(state, peer, refusing, false)
         return
@@ -888,13 +888,13 @@ priv accept_transient_code: fn(os_code: Int?) -> Bool {
 // An empty route table: a `web.app()`'s, and the one an `http.router()`
 // routes with.
 priv mux_new: fn() -> HTTPMux {
-    HTTPMux{__state: Shared{HTTPMuxState{routes: [HTTPRoute]{}, layers: [Shared<HTTPLayerCell>]{}, request_seq: 0, starts: [fn() -[Time]>]{}, stops: [fn(Int) -[Time]>]{}, upgraded: [Shared<HTTPUpgradedCell>]{}, admits: [HTTPAdmitRow]{}, errors: [HTTPErrorRecord]{}, error_sinks: [fn(HTTPErrorRecord) -[]>]{}, pending_operator_logs: [HTTPErrorRecord]{}}}}
+    HTTPMux{__state: Shared{HTTPMuxState{routes: [HTTPRoute]{}, layers: [Shared<HTTPLayerCell>]{}, request_seq: 0, starts: [fn() -[Time, State]>]{}, stops: [fn(Int) -[Time, State]>]{}, upgraded: [Shared<HTTPUpgradedCell>]{}, admits: [HTTPAdmitRow]{}, errors: [HTTPErrorRecord]{}, error_sinks: [fn(HTTPErrorRecord) -[]>]{}, pending_operator_logs: [HTTPErrorRecord]{}}}}
 }
 
 // Has the first server that serves `mux`, by `serve` or `serve_once`, run
 // `start` as it begins, once: a web app's schedules start so, and a table a
 // server is only bound over starts nothing.
-priv __on_serve: fn(mux: HTTPMux, start: ^^fn() -[Time]>) {
+priv __on_serve: fn(mux: HTTPMux, start: ^^fn() -[Time, State]>) {
     ^guard: mux.__state.guard_edit()
     guard.value.starts.push(^^start)
 }
@@ -903,7 +903,7 @@ priv __on_serve: fn(mux: HTTPMux, start: ^^fn() -[Time]>) {
 // it stops serving, after its drain, with the milliseconds left of the
 // drain budget: a web app's jobs wait so long for the jobs that run. A
 // `serve_once` connection runs none, as nothing drains it.
-priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time]>) {
+priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time, State]>) {
     ^guard: mux.__state.guard_edit()
     guard.value.stops.push(^^stop)
 }
@@ -912,14 +912,14 @@ priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time]>) {
 // request it upgraded to a WebSocket returns, so after the connection that
 // handler held is closed: a web app's live hub so learns which bindings no
 // open connection watches any more.
-priv __on_upgraded: fn(mux: HTTPMux, ended: ^^fn() -[Time]>) {
+priv __on_upgraded: fn(mux: HTTPMux, ended: ^^fn() -[Time, State]>) {
     ^guard: mux.__state.guard_edit()
     guard.value.upgraded.push(Shared{HTTPUpgradedCell{ended: ended.move()}})
 }
 
 // Runs what `__on_upgraded` left on `mux`, in the order it was left, after
 // the table's guard is let go.
-priv mux_upgraded: fn(mux: HTTPMux) -[Time]> {
+priv mux_upgraded: fn(mux: HTTPMux) -[Time, State]> {
     loop cell in mux_upgraded_cells(mux) {
         held: cell.guard_read()
         held.value.ended()
@@ -934,7 +934,7 @@ priv mux_upgraded_cells: fn(mux: HTTPMux) -> [Shared<HTTPUpgradedCell>] {
 // Runs, and drops, what `__on_serve` left on `mux`, in the order it was
 // left, and hands over, and drops, what `__on_stop` left there. The starts
 // run after the table's guard is let go, so a start may use the table.
-priv mux_serving: fn(mux: HTTPMux) -[Time]> [fn(Int) -[Time]>] {
+priv mux_serving: fn(mux: HTTPMux) -[Time, State]> [fn(Int) -[Time, State]>] {
     ^starts: mux_starts_taken(mux)
     loop {
         start: starts.pop() ?? break
@@ -945,9 +945,9 @@ priv mux_serving: fn(mux: HTTPMux) -[Time]> [fn(Int) -[Time]>] {
 
 // Takes what `__on_serve` left on `mux`, last first, and leaves none, so a
 // later server starts nothing.
-priv mux_starts_taken: fn(mux: HTTPMux) -> [fn() -[Time]>] {
+priv mux_starts_taken: fn(mux: HTTPMux) -> [fn() -[Time, State]>] {
     ^guard: mux.__state.guard_edit()
-    ^taken: [fn() -[Time]>]{}
+    ^taken: [fn() -[Time, State]>]{}
     loop {
         start: guard.value.starts.pop() ?? break
         taken.push(start)
@@ -957,9 +957,9 @@ priv mux_starts_taken: fn(mux: HTTPMux) -> [fn() -[Time]>] {
 
 // Takes what `__on_stop` left on `mux`, in the order it was left, and
 // leaves none.
-priv mux_stops_taken: fn(mux: HTTPMux) -> [fn(Int) -[Time]>] {
+priv mux_stops_taken: fn(mux: HTTPMux) -> [fn(Int) -[Time, State]>] {
     ^guard: mux.__state.guard_edit()
-    ^taken: [fn(Int) -[Time]>]{}
+    ^taken: [fn(Int) -[Time, State]>]{}
     loop {
         stop: guard.value.stops.pop() ?? break
         taken.insert(0, stop)
@@ -968,7 +968,7 @@ priv mux_stops_taken: fn(mux: HTTPMux) -> [fn(Int) -[Time]>] {
 }
 
 // Answer one connection the listener accepts (`app.serve_once(listener)`).
-priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, Time]> HTTPError! {
+priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, Time, State]> HTTPError! {
     _: mux_serving(mux)
     stream: listener.accept(deadline: Duration{ns: C_ACCEPT_ONCE_NS}) !! {
         if accept_timed_out(err) { return Err(.IO{operation: "HTTP serve_once accept timed out"}) }
@@ -1076,7 +1076,7 @@ priv taken_stream: fn(accepted: Shared<[TCPStream]>) -> TCPStream? {
     guard.value.pop()
 }
 
-priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: String, budget: Duration) -[Net, Time.Wait]> HTTPSecure? {
+priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: String, budget: Duration) -[Net, Time.Wait, State.Replace]> HTTPSecure? {
     tcp: taken_stream(accepted) ?? return None
     secure: server_tls.__server(tcp, cert_pem, key_pem, [String]{}, budget) !! return None
     // The three methods drive the one TLS session; each lambda holds the
@@ -1242,13 +1242,13 @@ priv mux_next_seq: fn(mux: HTTPMux) -> Int {
 }
 
 // A served request's handler run, cancellation deferred until it answers.
-priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     ^reply: status_page(500)
     #Shield { reply = __dispatch(mux, request) }
     reply
 }
 
-priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
+priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     tagged: with_request_id(mux, request)
     layers: mux_layers(mux)
     ^current: __handler(fn(routed: HTTPRequest) { select(mux, routed)! })
@@ -1308,7 +1308,7 @@ priv operator_log_line: fn(record: HTTPErrorRecord) -> String {
 
 // Default operator sink: writes unhandled HTTP error records with full detail()
 // to stderr whenever no custom `on_error` callback was registered on the mux.
-priv mux_flush_default_operator_sink: fn(mux: HTTPMux) -[Time.Wait]> {
+priv mux_flush_default_operator_sink: fn(mux: HTTPMux) -[Time.Wait, State.Replace]> {
     pending: mux_drain_default_operator_logs(mux)
     loop record in pending {
         _: term_rt.terminal8_write_stderr(operator_log_line(record), true)
@@ -2126,18 +2126,18 @@ priv HTTPConn: struct {
 priv HTTPSecure: struct {
     // Appends up to the limit's plaintext bytes to `staged`: the count, 0 at
     // the end of the stream. `staged` keeps its capacity across reads.
-    read_into: fn(Int, Duration) -[Net, Time.Wait]> Int IOError!,
+    read_into: fn(Int, Duration) -[Net, Time.Wait, State.Replace]> Int IOError!,
     staged: Shared<[U8]>,
     // Whether every byte was sent within the deadline.
-    write_all: fn([U8], Duration) -[Net, Time.Wait]> Bool,
+    write_all: fn([U8], Duration) -[Net, Time.Wait, State.Replace]> Bool,
     // Sends close_notify and closes the socket the stream owns.
-    close: fn() -[Net, Time.Wait]> (),
+    close: fn() -[Net, Time.Wait, State.Replace]> (),
 }
 
 // The accepted stream, which the connection now owns, after the server
 // handshake within the connection budget when the server has a TLS identity;
 // None drops a failed handshake.
-priv accept_conn: fn(stream: ^^TCPStream, tls: HTTPServerTLS?, deadline: Duration?) -[Net, Time.Wait]> HTTPConn? {
+priv accept_conn: fn(stream: ^^TCPStream, tls: HTTPServerTLS?, deadline: Duration?) -[Net, Time.Wait, State.Replace]> HTTPConn? {
     peer: peer_host(stream)
     if tls == .Val(identity) {
         budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
@@ -2164,7 +2164,7 @@ priv HTTPServed: struct {
 // while the handler ran, the connection was reported canceled, so its
 // response is not sent and the socket just closes. The server answers the
 // readiness probe, and a `refusing` connection, itself (server_answer).
-priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time]> HTTPServed {
+priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time, State]> HTTPServed {
     budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
     ^wire: HTTPWire{buffer: [U8]{}, end_ns: rt.clock_mono_ns() + budget}
     ^answered: false
@@ -2286,7 +2286,7 @@ priv server_answer: fn(server: Shared<HTTPServerState>?, mux: HTTPMux, request: 
     None
 }
 
-priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> Bool {
+priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> Bool {
     remaining: end_ns - rt.clock_mono_ns()
     if remaining <= 0 { return false }
     if stream.tls == .Val(secure) { return secure.write_all(bytes, Duration{ns: remaining}) }
@@ -2301,7 +2301,7 @@ priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> B
 
 // Append what the peer sends next; false at end of stream. Both streams
 // append with read_into, so a connection's reads reuse their buffers.
-priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait]> Bool HTTPFault! {
+priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait, State.Replace]> Bool HTTPFault! {
     remaining: wire.end_ns - rt.clock_mono_ns()
     if remaining <= 0 { return Err(.Reply(408)) }
     if stream.tls == .Val(secure) {
@@ -2326,7 +2326,7 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait]> Bool HT
 }
 
 // Fill until `need` bytes are buffered; a short stream is a bad request.
-priv wire_need: fn(stream: HTTPConn, wire: ^HTTPWire, need: Int) -[Net, Time.Wait]> HTTPFault! {
+priv wire_need: fn(stream: HTTPConn, wire: ^HTTPWire, need: Int) -[Net, Time.Wait, State.Replace]> HTTPFault! {
     loop wire.buffer.len() < need {
         more: wire_fill(stream, ^wire) !! return Err(err)
         if !more { return Err(.Reply(400)) }
@@ -2335,7 +2335,7 @@ priv wire_need: fn(stream: HTTPConn, wire: ^HTTPWire, need: Int) -[Net, Time.Wai
 }
 
 // The index of the CRLF ending the line at `from`, filling as needed.
-priv wire_line: fn(stream: HTTPConn, wire: ^HTTPWire, from: Int) -[Net, Time.Wait]> Int HTTPFault! {
+priv wire_line: fn(stream: HTTPConn, wire: ^HTTPWire, from: Int) -[Net, Time.Wait, State.Replace]> Int HTTPFault! {
     ^at: crlf_at(wire.buffer, from)
     loop at < 0 {
         if wire.buffer.len() - from > C_MAX_LINE_BYTES { return Err(.Reply(400)) }
@@ -2376,7 +2376,7 @@ priv field_line: fn(raw: [U8]) -> Header? {
 
 // One request off the wire. When a route of `mux` admits requests by their
 // head (`mux_admit`), the head is checked before the body is read.
-priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS.Read, Time]> HTTPRequest HTTPFault! {
+priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS.Read, Time, State]> HTTPRequest HTTPFault! {
     ^split: http.find_double_crlf(wire.buffer)
     loop split < 0 {
         if wire.buffer.len() > C_MAX_HEAD_BYTES { return Err(.Reply(431)) }
@@ -2529,7 +2529,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
 // A spooled body (`spool_pass`) after the head that ends at `start`: its
 // `length` bytes, or its chunks when `chunked`; the trailers of a chunked
 // one.
-priv spool_read: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, length: Int, chunked: Bool, declared: [String], limit: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait]> Headers? HTTPFault! {
+priv spool_read: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, length: Int, chunked: Bool, declared: [String], limit: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait, State.Replace]> Headers? HTTPFault! {
     if chunked {
         decoded: read_chunked(stream, ^wire, start, declared, limit, Val(to)) !! return Err(err)
         return Ok(Val(decoded.trailers))
@@ -2548,7 +2548,7 @@ priv mux_admits: fn(mux: HTTPMux) -> Bool {
 // own, as a handler is, so a panic in it is a 500, with the route's cell. A
 // request that no admitted route takes is admitted under the server's own
 // limit.
-priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read]> HTTPAdmitted {
+priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read, State]> HTTPAdmitted {
     pick: mux_pick(mux, head)
     open: HTTPAdmitted{admit: HTTPAdmit{refused: None, max_body: C_MAX_BODY_BYTES}, cell: None}
     if pick.answer != .None { return open }
@@ -2569,7 +2569,7 @@ priv mux_admit_cell: fn(mux: HTTPMux, method: String, pattern: String) -> Shared
     None
 }
 
-priv mux_admit_run: fn(cell: Shared<HTTPAdmitCell>, request: HTTPRequest) -[Net, FS.Read]> HTTPAdmit {
+priv mux_admit_run: fn(cell: Shared<HTTPAdmitCell>, request: HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit {
     guard: cell.guard_read()
     guard.value.check(request)
 }
@@ -2591,7 +2591,7 @@ priv chunk_size: fn(line: [U8]) -> Int? {
 // chunks would pass `limit`, before the chunk that would is read. Without
 // `spool` the body is held; with it each chunk goes to the spool as it
 // arrives (`spool_pass`) and the body given is empty.
-priv read_chunked: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, declared: [String], limit: Int, spool: HTTPSpoolTo?) -[Net, FS.Read, Time.Wait]> HTTPChunked HTTPFault! {
+priv read_chunked: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, declared: [String], limit: Int, spool: HTTPSpoolTo?) -[Net, FS.Read, Time.Wait, State.Replace]> HTTPChunked HTTPFault! {
     ^at: start
     ^body: [U8]{}
     ^total: 0
@@ -2628,7 +2628,7 @@ priv read_chunked: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, declared: [
 // the spool as they arrive, so the buffer never holds more than one read of
 // them, then keeps only what follows them in the buffer. Gives where that
 // starts: 0. A spool that can't take a piece is a 500.
-priv spool_pass: fn(stream: HTTPConn, wire: ^HTTPWire, at: Int, count: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait]> Int HTTPFault! {
+priv spool_pass: fn(stream: HTTPConn, wire: ^HTTPWire, at: Int, count: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait, State.Replace]> Int HTTPFault! {
     ^from: at
     ^left: count
     loop left > 0 {
@@ -2684,7 +2684,7 @@ priv push_text: fn(out: ^[U8], text: String) {
 // The response on the wire. Framing fields are the server's: user
 // Content-Length, Transfer-Encoding, Trailer and Connection fields, and any
 // field Connection names, are not sent.
-priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time]> [U8] HTTPError! {
+priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]> [U8] HTTPError! {
     status: reply.status
     head_only: method == "HEAD"
     no_body: (status >= 100 && status < 200) || status == 204 || status == 304

@@ -31,6 +31,7 @@ use {
         sema_comptime_reflection_effect_info,
         sema_comptime_reflection_func_repeatable,
         sema_effect_access,
+        sema_effect_irreversible_named,
         sema_effect_row_access,
     ]
 }
@@ -80,16 +81,16 @@ effect_access_test_error_codes: fn(diagnostics: [Diagnostic]) -> [String] {
         `read_only: fn() -[FS.Read]> Int { 1 }
 
 #Repeatable("same path overwrite is idempotent")
-write_leaf: fn(path: String) -[FS.Write]> Int { path.len() }
+write_leaf: fn(path: String) -[FS.Replace]> Int { path.len() }
 
 #Repeatable
-sync_state: fn(path: String) -[FS.Read, FS.Write]> Int {
+sync_state: fn(path: String) -[FS.Read, FS.Replace]> Int {
     a: read_only()
     b: write_leaf(path)
     a + b
 }
 
-main: fn() -[FS.Read, FS.Write]> {
+main: fn() -[FS.Read, FS.Replace]> {
     _: sync_state("a.txt")
 }
 `,
@@ -97,14 +98,14 @@ main: fn() -[FS.Read, FS.Write]> {
     assert_eq(effect_access_test_error_codes(good.diagnostics), [String]{})
 
     bad: effect_access_test_compile(
-        `append_line: fn(path: String) -[FS.Write]> Int { path.len() }
+        `append_line: fn(path: String) -[FS.Add]> Int { path.len() }
 
 #Repeatable
-bad_sync: fn(path: String) -[FS.Write]> Int {
+bad_sync: fn(path: String) -[FS.Add]> Int {
     append_line(path)
 }
 
-main: fn() -[FS.Write]> {
+main: fn() -[FS.Add]> {
     _: bad_sync("a.txt")
 }
 `,
@@ -217,7 +218,7 @@ send_push_once: fn(id: Int) -[Net]> Int {
     send_push(id)
 }
 
-save_db: fn(id: Int) -[DB.Write]> Int { id }
+save_db: fn(id: Int) -[DB.Replace]> Int { id }
 
 Mailer: struct {
     #App.Job(retries: 3, at_least_once: true)
@@ -236,12 +237,12 @@ Mailer: struct {
     }
 
     #App.Job(retries: 3)
-    save_only_reversible_db: fn(self, id: Int) -[DB.Write]> Int {
+    save_only_reversible_db: fn(self, id: Int) -[DB.Replace]> Int {
         save_db(id)
     }
 }
 
-main: fn() -[Net, DB.Write]> {
+main: fn() -[Net, DB.Replace]> {
     m: Mailer{}
     _: m.notify_at_least_once(1)
     _: m.notify_no_retry(2)
@@ -256,12 +257,22 @@ main: fn() -[Net, DB.Write]> {
 
 #Test("effect_access_reader_and_reflection_project_access_open_world_and_repeatable") {
     library: [SemaLibraryEffectName]{
-        SemaLibraryEffectName{written: "Journal.Append", kernel: [String]{"FS.Write"}, token: "pkg/Journal.Append", ancestors: [String]{}, access: EffectAccess.Adds},
+        SemaLibraryEffectName{written: "Journal.Append", kernel: [String]{"FS.Add"}, token: "pkg/Journal.Append", ancestors: [String]{}, access: EffectAccess.Adds},
     }
     assert_eq(sema_effect_access("FS.Read(\"data/\")", library), EffectAccess.Reads)
     assert_eq(sema_effect_access("pkg/Journal.Append", library), EffectAccess.Adds)
     assert_eq(sema_effect_row_access([String]{"FS.Read", "pkg/Journal.Append"}, library), EffectAccess.Adds)
     assert_eq(sema_effect_row_access([String]{"FS.Read", "Net"}, library), EffectAccess.Replaces)
+    kinds: [SemaLibraryEffectName]{
+        SemaLibraryEffectName{written: "Ledger.Post", kernel: [String]{"Net.Add"}, token: "pkg/Ledger.Post", ancestors: [String]{}, access: EffectAccess.Adds, irreversible: true},
+        SemaLibraryEffectName{written: "python.FFI", kernel: [String]{"FFI"}, token: "python/FFI", ancestors: [String]{"FFI"}, access: EffectAccess.Replaces},
+        SemaLibraryEffectName{written: "Cache.Put", kernel: [String]{"State.Replace"}, token: "pkg/Cache.Put", ancestors: [String]{}, access: EffectAccess.Replaces},
+    }
+    assert(sema_effect_irreversible_named("Ledger.Post", kinds), "a package effect declared irreversible stays irreversible")
+    assert(sema_effect_irreversible_named("python.FFI", kinds), "a kind of FFI follows its Prelude ancestor")
+    assert(!sema_effect_irreversible_named("Cache.Put", kinds), "a package effect that declares nothing is reversible")
+    assert(!sema_effect_irreversible_named("FS.Read", kinds))
+    assert(sema_effect_irreversible_named("FS.Add(\"out/\")", kinds), "a scoped name follows its base leaf")
 
     info: sema_comptime_reflection_effect_info(Val([String]{"FS.Read", "Net"}), None)
     ^saw_access: ""
@@ -281,9 +292,9 @@ main: fn() -[Net, DB.Write]> {
 
     parsed: parse_source(
         `read_fn: fn() -[FS.Read]> Int { 1 }
-write_fn: fn() -[FS.Write]> Int { 1 }
+write_fn: fn() -[FS.Replace]> Int { 1 }
 #Repeatable("idempotent")
-marked_fn: fn() -[FS.Write]> Int { 1 }
+marked_fn: fn() -[FS.Replace]> Int { 1 }
 `.bytes(),
     )
     assert_eq(parsed.diagnostics.len(), 0)
@@ -291,8 +302,8 @@ marked_fn: fn() -[FS.Write]> Int { 1 }
     parsed.program.items[1] == .Func(write_fn) ?? panic("expected write_fn")
     parsed.program.items[2] == .Func(marked_fn) ?? panic("expected marked_fn")
     assert(sema_comptime_reflection_func_repeatable(read_fn, Val([String]{"FS.Read"})))
-    assert(!sema_comptime_reflection_func_repeatable(write_fn, Val([String]{"FS.Write"})))
-    assert(sema_comptime_reflection_func_repeatable(marked_fn, Val([String]{"FS.Write"})))
+    assert(!sema_comptime_reflection_func_repeatable(write_fn, Val([String]{"FS.Replace"})))
+    assert(sema_comptime_reflection_func_repeatable(marked_fn, Val([String]{"FS.Replace"})))
 }
 
 effect_access_check_real_file: fn(file: String) -> String Err! {
@@ -312,7 +323,7 @@ effect_access_check_real_source: fn(source: String) -> String Err! {
     bad_mux_get: effect_access_check_real_source(
         `package: {
     name: "bad_mux_get"
-    authority: { allow: [FS.Read, FS.Write, IO, Mem.Alloc, Net] }
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, IO, Net] }
 }
 
 use {
@@ -330,12 +341,12 @@ run: fn() {
 }
 `,
     )!
-    assert(bad_mux_get.contains("Jet.GetRouteReachesMutation"), "expected E0781 on mux.get reaching FS.Write, got:\n{bad_mux_get}")
+    assert(bad_mux_get.contains("Jet.GetRouteReachesMutation"), "expected E0781 on mux.get reaching FS.Replace, got:\n{bad_mux_get}")
 
     bad_mux_get_bound: effect_access_check_real_source(
         `package: {
     name: "bad_mux_get_bound"
-    authority: { allow: [FS.Read, Mem.Alloc, Net, Rand] }
+    authority: { allow: [FS.Read, Net, Rand] }
 }
 
 use {
@@ -359,7 +370,7 @@ run: fn() {
     bad_custom_adds: effect_access_check_real_source(
         `package: {
     name: "bad_custom_adds"
-    authority: { allow: [FS.Read, FS.Write, Mem.Alloc, Net] }
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, Net] }
 }
 
 use {
@@ -367,7 +378,7 @@ use {
     web: core.web
 }
 
-#FX(FS.Write)
+#FX(FS.Add)
 Journal: enum {
     Append,
 
@@ -392,7 +403,7 @@ run: fn() {
     bad_router_get: effect_access_check_real_source(
         `package: {
     name: "bad_router_get"
-    authority: { allow: [FS.Read, FS.Write, Mem.Alloc, Net] }
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, Net] }
 }
 
 use {
@@ -416,7 +427,7 @@ run: fn() {
     good_routes: effect_access_check_real_source(
         `package: {
     name: "good_routes"
-    authority: { allow: [FS.Read, FS.Write, Mem.Alloc, Net] }
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, Net] }
 }
 
 use {
@@ -451,7 +462,7 @@ run: fn() {
 }
 `,
     )!
-    assert(bad_tx.contains("Jet.IrreversibleEffectInTransaction"), "expected E0746 on #Transact reaching FS.Write, got:\n{bad_tx}")
+    assert(bad_tx.contains("Jet.IrreversibleEffectInTransaction"), "expected E0746 on #Transact reaching FS.Replace, got:\n{bad_tx}")
 
     good_tx: effect_access_check_real_source(
         `use { files: core.files }

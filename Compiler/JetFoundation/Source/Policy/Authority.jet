@@ -19,13 +19,15 @@ authority_own_process_leaf: fn(right: String) -> Bool {
     right == AUTHORITY_EXEC_ARGS_LEAF || right == AUTHORITY_EXEC_EXIT_LEAF
 }
 
-// The beginner floor every program holds: print, allocate, and read
-// arguments. Never the `Exec` root. Two basics need no grant beyond the `FS`
-// effect their call names, though neither is a floor right: reading a path
-// the command line designates (jet-cli Designate.jet, also inside a run whose
-// reads are confined) and the run's own temp folder (core.files temp_dir and
+// The default grant every program holds: print, allocate, read arguments,
+// and read and change its own state and read its task context (`State`,
+// `Context`, which no authority grants and a row still names). Never the
+// `Exec` root. Two basics need no grant beyond the `FS` effect their call
+// names, though neither is a floor right: reading a path the command line
+// designates (jet-cli Designate.jet, also inside a run whose reads are
+// confined) and the run's own temp folder (core.files temp_dir and
 // temp_file). A designation grants no writing, and a `deny` refuses both.
-AUTHORITY_AMBIENT_BASIC_EFFECTS: #run { [String]{"IO", "Mem.Alloc", AUTHORITY_EXEC_ARGS_LEAF} }
+AUTHORITY_DEFAULT_GRANT_EFFECTS: #run { [String]{"IO", "Mem.Alloc", AUTHORITY_EXEC_ARGS_LEAF, "State", "Context"} }
 
 // The deny-only stop root.
 AUTHORITY_PANIC_ROOT: "Panic"
@@ -76,7 +78,7 @@ AuthorityProcessGrant: struct {
 // per line.
 AUTHORITY_PROCESS_GRANTS: [AuthorityProcessGrant]{
     AuthorityProcessGrant{name: "workspace_read", right: "FS.Read(\"repo\")", workspace: true, program: false},
-    AuthorityProcessGrant{name: "workspace_write", right: "FS.Write(\".jet/build\")", workspace: true, program: false},
+    AuthorityProcessGrant{name: "workspace_write", right: "FS(\".jet/build\")", workspace: true, program: false},
     AuthorityProcessGrant{name: "net", right: "Net", workspace: false, program: false},
     AuthorityProcessGrant{name: "exec", right: "Exec", workspace: false, program: true},
     AuthorityProcessGrant{name: "io", right: "IO", workspace: false, program: false},
@@ -155,7 +157,7 @@ authority_parse_right: fn(right: String) -> String? {
 // A bound covers itself and every descendant in the rights tree, and a
 // scoped bound covers by its scope's law (EffectScope.jet): `/data` covers
 // `/data/a.txt` but not `/database`. This is the runtime's one rule on the
-// text as written, so `fs.Write` or ` FS.Write` is no spelling of `FS.Write`
+// text as written, so `fs.Replace` or ` FS.Replace` is no spelling of `FS.Replace`
 // here either; the manifest and command-line readers canonicalize a row.
 authority_covers: fn(bound: String, right: String) -> Bool {
     effect_scope_covers(bound, right)
@@ -168,8 +170,18 @@ authority_covers_any: fn(bounds: [String], right: String) -> Bool {
     false
 }
 
+// Whether a denial in `denied` refuses `right`: the covers rule, and a root's
+// `parent:` too (EffectScope.jet effect_denial_covers), so `deny: [Unsafe]`
+// refuses `FFI`.
+authority_denies_any: fn(denied: [String], right: String) -> Bool {
+    loop bound in denied {
+        if effect_denial_covers(bound, right) { return true }
+    }
+    false
+}
+
 authority_answer: fn(held: [String], denied: [String], right: String) -> AuthorityVerdict {
-    if authority_covers_any(denied, right) { return AuthorityVerdict.Denied }
+    if authority_denies_any(denied, right) { return AuthorityVerdict.Denied }
     if authority_covers_any(held, right) { return AuthorityVerdict.Allowed }
     AuthorityVerdict.Missing
 }

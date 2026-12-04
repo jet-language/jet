@@ -177,7 +177,7 @@ int main(int argc,char **argv) {
     assert(empty_clone!=none && empty_clone->len==0 && jet_rt_handle_eq_jet_authority(empty_clone,none));
     Authority *workspace=jet_authority_workspace();
     authority_watch(workspace);
-    Text *workspace_read=heap("FS.Read(\"repo\")"),*workspace_write=heap("FS.Write(\".jet/build\")");
+    Text *workspace_read=heap("FS.Read(\"repo\")"),*workspace_write=heap("FS(\".jet/build\")");
     Text *workspace_slots[]={workspace_write,workspace_read};
     Authority *workspace_expected=from(workspace_slots,2);
     independent(workspace,workspace_expected);

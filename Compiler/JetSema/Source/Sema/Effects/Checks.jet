@@ -130,6 +130,7 @@ use jet_foundation.[
     jet_frame_types,
     jet_frame_value_bytes,
     sema_effect_covers,
+    sema_effect_denies,
     symbol_find,
     symbol_is_local,
     symbol_is_none,
@@ -144,10 +145,6 @@ use jet_foundation.[
     type_nominal_heads_equal,
     TextEdit,
     diagnostic_with_edit,
-    diagnostic_with_migration_edit,
-    effect_list_entry_removal,
-    effect_root_removed,
-    effect_row_entry_source,
     ModuleID,
     ModuleTable,
     module_find,
@@ -807,6 +804,19 @@ SemaEffectDischargedCall: struct {
 
 // The rare rows of a node that fills none of them.
 SEMA_EFFECT_NODE_NO_RARE: SemaEffectNodeRare{}
+
+// The leaves a body reaches by touching changeable module state and by
+// reading its task context (Prelude/Effects.jet `State`, `Context`).
+SEMA_EFFECT_STATE_READ: "State.Read"
+SEMA_EFFECT_STATE_REPLACE: "State.Replace"
+SEMA_EFFECT_CONTEXT_READ: "Context.Read"
+
+// Whether `name` is a `State` or `Context` effect: every program holds them,
+// no authority grants them, and a `#Memo` key covers a context read.
+sema_effect_is_state_or_context: fn(name: String) -> Bool {
+    root: sema_effect_root(name)
+    root == "State" || root == "Context"
+}
 
 // The guards of the arms the walk collecting `node` is in.
 sema_effect_open_guards: fn(node: SemaEffectNode) -> [SemaEffectGuard] {
@@ -1525,7 +1535,7 @@ sema_effect_covered: fn(inferred: [String], prohibited: [String]) -> [String] {
     ^result: [String]{}
     loop effect_name in inferred {
         loop bound in prohibited {
-            if sema_effect_covers(bound, effect_name) {
+            if sema_effect_denies(bound, effect_name) {
                 sema_effect_set_add(^result, effect_name)
                 break
             }
@@ -1537,14 +1547,14 @@ sema_effect_covered: fn(inferred: [String], prohibited: [String]) -> [String] {
 priv sema_effect_covered_one: fn(inferred: [String], bound: String) -> [String] {
     ^result: [String]{}
     loop effect_name in inferred {
-        if sema_effect_covers(bound, effect_name) { sema_effect_set_add(^result, effect_name) }
+        if sema_effect_denies(bound, effect_name) { sema_effect_set_add(^result, effect_name) }
     }
     result
 }
 
 priv sema_effect_is_covered_by: fn(effect_name: String, bounds: [String]) -> Bool {
     loop bound in bounds {
-        if sema_effect_covers(bound, effect_name) { return true }
+        if sema_effect_denies(bound, effect_name) { return true }
     }
     false
 }
@@ -1556,7 +1566,7 @@ sema_effect_span_contains: fn(outer: Span, inner: Span) -> Bool {
 }
 
 // An effect's own declaration says whether it is irreversible (`FS.Read`
-// is not, `FS.Write` is, and the family `FS` is because a case is); a
+// is not, `FS.Replace` is, and the family `FS` is because a case is); a
 // name the canonical module does not declare follows its root. A scoped
 // name is judged by its base effect.
 sema_effect_declarations_irreversible_fact: fn(declarations: [Item], effect_name: String) -> Bool? {
@@ -1570,6 +1580,16 @@ sema_effect_declarations_irreversible_fact: fn(declarations: [Item], effect_name
         }
     }
     root_fact
+}
+
+// Whether `library_effects` declares `effect_name` (by its base effect), so
+// sema_effect_access and sema_effect_irreversible_named answer from it.
+sema_effect_library_declares: fn(effect_name: String, library_effects: [SemaLibraryEffectName]) -> Bool {
+    base: effect_value_base(effect_scope_split(effect_name).base)
+    loop entry in library_effects {
+        if entry.token == base || entry.written == base { return true }
+    }
+    false
 }
 
 // The declared EffectAccess of `effect_name`, reading library effects visible
@@ -1587,6 +1607,24 @@ sema_effect_access: fn(effect_name: String, library_effects: [SemaLibraryEffectN
         if row.name == root { family = row.access }
     }
     family
+}
+
+// Whether `effect_name` is irreversible, reading library effects visible to
+// the module first (its own declaration, else the Prelude effect it is a kind
+// of) and then the canonical effect vocabulary (exact leaf, else family root).
+// Scoped and valued names follow their base effect.
+sema_effect_irreversible_named: fn(effect_name: String, library_effects: [SemaLibraryEffectName]) -> Bool {
+    base: effect_value_base(effect_scope_split(effect_name).base)
+    loop entry in library_effects {
+        if entry.token == base || entry.written == base {
+            if entry.irreversible { return true }
+            loop ancestor in entry.ancestors {
+                if !ancestor.contains("/") && sema_effect_vocabulary_irreversible(ancestor) { return true }
+            }
+            return false
+        }
+    }
+    sema_effect_vocabulary_irreversible(base)
 }
 
 // The strongest EffectAccess across every positive effect in `effects`.
@@ -1702,20 +1740,6 @@ sema_effect_unknown: fn(name: String, span: Span) -> Diagnostic {
         }
     }
     sema_error("E0119", span, "`{name}` isn't a known effect", "an effect list names compiler-known effects like `Net`, `FS`, `IO`, `DB`, or `Time`", "use one of the known effect names, or remove it from the list")
-}
-
-// E0119 at `span` for the entry at `index` of a written effect list whose
-// entries were written at `sources`. An entry naming a root a language change
-// removed carries the edit that drops it from the list, which `jet fix` applies.
-sema_effect_unknown_entry: fn(name: String, span: Span, sources: [Span], index: Int) -> Diagnostic {
-    diagnostic: sema_effect_unknown(name, span)
-    if !effect_root_removed(name) { return diagnostic }
-    diagnostic_with_migration_edit(diagnostic, TextEdit{span: effect_list_entry_removal(sources, index), new_text: ""})
-}
-
-// Where each entry of a written effect row was written (effect_row_entry_source).
-sema_effect_row_sources: fn(entries: [EffectRowEntry]) -> [Span] {
-    [loop entry in entries { effect_row_entry_source(entry) }]
 }
 
 sema_effect_positive_panic: fn(span: Span) -> Diagnostic {
@@ -1874,26 +1898,23 @@ sema_effect_pure_diagnostic: fn(node: SemaEffectNode, reached: [String]) -> Diag
     sema_error("E3401", node.span, "`{node.name}` calls or reaches impure effects `{sema_effect_show(reached)}`", "a pure function must produce the same result without ambient effects", "remove the call that introduces `{sema_effect_show(reached)}`, or drop the `-[]>` bound from `{node.name}` so its effects are inferred")
 }
 
-// A pure function that writes state outliving the call (`path` is the
-// function alone) or reaches a function that does (`path` runs from the pure
-// function to it). The report points at the write; a write through a held
-// cell (a parameter or local) names the holder.
+// E0740: a pure (`-[]>`) function that writes state outliving the call
+// (`path` is the function alone) or reaches a function that does (`path` runs
+// from the pure function to it) uses `State.Replace`, which its empty ceiling
+// leaves out. The report points at the write; a write through a held cell (a
+// parameter or local) names the holder.
 sema_effect_pure_state_diagnostic: fn(nodes: [SemaEffectNode], path: [Int]) -> Diagnostic {
     node: nodes[path[0]]
     writer: nodes[path[path.len() - 1]]
     writes: writer.rare ?? SEMA_EFFECT_NODE_NO_RARE
     write: writes.module_writes[0]
     chain: [loop step in path { nodes[step].chain_name }]
-    written: if write.held { "a cell through `{write.name}`" } else { "module state `{write.name}`" }
-    if path.len() == 1 {
-        why: if write.held { "`{write.name}` may hold a module cell, and a write to it outlives the call so a later read sees it, but `{node.name}` declares `-[]>`" } else { "module state outlives the call, so a later call sees the write, but `{node.name}` declares `-[]>`" }
-        instead: if write.held { "take the cell as a `^` parameter so the caller lends it for writing, return the new value instead" } else { "pass the state in and return the new value" }
-        diagnostic: sema_error("E3401", write.span, "`{node.name}` writes {written}", why, "{instead}, or drop the `-[]>` bound from `{node.name}` so its effects are inferred")
-        return diagnostic_with_rights(diagnostic, "pure", chain, [String]{}, None)
-    }
-    target: if write.held { "a cell through `{write.name}`" } else { "`{write.name}`" }
-    diagnostic: sema_error("E3401", write.span, "`{node.name}` reaches a write of {written}", "{chain.join(" → ")} writes {target}, which outlives the call — the whole call chain must be pure inside `{node.name}`", "move the write out of `{writer.chain_name}`, or drop the `-[]>` bound from `{node.name}` so its effects are inferred")
-    diagnostic_with_rights(diagnostic, "pure", chain, [String]{}, None)
+    leaf: SEMA_EFFECT_STATE_REPLACE
+    written: if write.held { "a cell through `{write.name}`, which may hold a module cell" } else { "module state `{write.name}`" }
+    who: if path.len() == 1 { "`{node.name}`" } else { chain.join(" → ") }
+    instead: if path.len() > 1 { "move the write out of `{writer.chain_name}`" } else if write.held { "take the cell as a `^` parameter so the caller lends it for writing" } else { "pass the state in and return the new value" }
+    diagnostic: sema_error("E0740", write.span, "`{node.name}` uses the effect `{leaf}`, which its signature doesn't allow", "{who} writes {written}, which outlives the call, so it uses `{leaf}`; the signature declares no effects", "add `{leaf}` to the effect list, or {instead}")
+    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 // The call path from `index` to the first function reached depth-first that
@@ -1916,21 +1937,21 @@ sema_effect_state_writer_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[B
     [Int]{}
 }
 
-// A pure function that reads changeable module state (`path` is the function
-// alone) or reaches a function that does (`path` runs from the pure function
-// to it). The report points at the read.
+// E0740: a pure (`-[]>`) function that reads changeable module state (`path`
+// is the function alone) or reaches a function that does (`path` runs from
+// the pure function to it) uses `State.Read`, which its empty ceiling leaves
+// out. The report points at the read.
 sema_effect_pure_read_diagnostic: fn(nodes: [SemaEffectNode], path: [Int]) -> Diagnostic {
     node: nodes[path[0]]
     reader: nodes[path[path.len() - 1]]
     reads: reader.rare ?? SEMA_EFFECT_NODE_NO_RARE
     read: reads.module_reads[0]
     chain: [loop step in path { nodes[step].chain_name }]
-    if path.len() == 1 {
-        diagnostic: sema_error("E3401", read.span, "`{node.name}` reads module state `{read.name}`", "changeable module state can vary between calls with the same arguments, so `{node.name}` cannot stay pure under `-[]>`", "pass `{read.name}` in as a parameter, or drop the `-[]>` bound from `{node.name}` so its effects are inferred")
-        return diagnostic_with_rights(diagnostic, "pure", chain, [String]{}, None)
-    }
-    diagnostic: sema_error("E3401", read.span, "`{node.name}` reaches a read of module state `{read.name}`", "{chain.join(" → ")} reads changeable module state `{read.name}`, which can vary between calls — the whole call chain must be pure inside `{node.name}`", "pass `{read.name}` in as a parameter, move the read out of `{reader.chain_name}`, or drop the `-[]>` bound from `{node.name}` so its effects are inferred")
-    diagnostic_with_rights(diagnostic, "pure", chain, [String]{}, None)
+    leaf: SEMA_EFFECT_STATE_READ
+    who: if path.len() == 1 { "`{node.name}`" } else { chain.join(" → ") }
+    instead: if path.len() > 1 { "pass `{read.name}` in as a parameter, or move the read out of `{reader.chain_name}`" } else { "pass `{read.name}` in as a parameter" }
+    diagnostic: sema_error("E0740", read.span, "`{node.name}` uses the effect `{leaf}`, which its signature doesn't allow", "{who} reads changeable module state `{read.name}`, which can vary between calls, so it uses `{leaf}`; the signature declares no effects", "add `{leaf}` to the effect list, or {instead}")
+    diagnostic_with_rights(diagnostic, "invocation", chain, [String]{}, None)
 }
 
 // E0938: a `#Memo` function that writes or reads changeable module state (directly
@@ -3314,7 +3335,7 @@ sema_effect_check_module_cap: fn(ast_names: NameTable, nodes: [SemaEffectNode], 
 sema_effect_declared_hits: fn(declared: [String], denied: String) -> [String] {
     ^hits: [String]{}
     loop effect_name in declared {
-        if sema_effect_covers(denied, effect_name) || sema_effect_covers(effect_name, denied) {
+        if sema_effect_denies(denied, effect_name) || sema_effect_covers(effect_name, denied) {
             sema_effect_set_add(^hits, effect_name)
         }
     }
@@ -3502,7 +3523,7 @@ sema_effect_cap_entry_names: fn(cap: ModuleCap, diagnostics: ^[Diagnostic]) {
         entry: cap.entries[index]
         raw: if entry.name.starts_with("!") { entry.name.slice(1, entry.name.len()) } else { entry.name }
         effect_name: sema_effect_parse_name(raw) ?? {
-            diagnostics.push(sema_effect_unknown_entry(raw, entry.span, ([loop written in cap.entries { written.span }]), index))
+            diagnostics.push(sema_effect_unknown(raw, entry.span))
             skip
         }
         if !entry.name.starts_with("!") && sema_effect_root(effect_name) == "Panic" {
@@ -4133,6 +4154,20 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         rare.module_reads = ([loop item in function.effects.module_reads { TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable} }])
         node.rare = Val(rare)
     }
+    // Module state is an effect: each read the body makes of changeable
+    // module state is `State.Read`, and each write, or write to a cell that
+    // may be a module cell, is `State.Replace`, at its site. The solver
+    // carries them up every call path like any effect.
+    loop write in function.effects.module_writes {
+        if sema_effect_set_add(^node.direct, SEMA_EFFECT_STATE_REPLACE) {
+            node.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_REPLACE, span: write.span})
+        }
+    }
+    loop read in function.effects.module_reads {
+        if sema_effect_set_add(^node.direct, SEMA_EFFECT_STATE_READ) {
+            node.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_READ, span: read.span})
+        }
+    }
     if function.effects.maximal {
         node.maximal = true
         node.maximal_span = Val(function.source_span)
@@ -4209,7 +4244,7 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
                     emit_token: "core.prelude/{raw}"
                     SemaLibraryEffectName{written: raw.move(), kernel: [String]{}, token: emit_token, ancestors: [String]{}, fields: [SemaLibraryEffectField]{}, access: EffectAccess.Adds, is_trait: true, swappable: true, has_write_receiver: true}
                 } else {
-                    diagnostics.push(sema_effect_unknown_entry(raw, entry.span, sema_effect_row_sources(effect_row), index))
+                    diagnostics.push(sema_effect_unknown(raw, entry.span))
                     skip
                 }
                 if prohibited {
@@ -4368,7 +4403,7 @@ sema_effect_record_fact: fn(type_table: Interner, nodes: ^[SemaEffectNode], fact
     }
     row_known: fact.facts.effect_bound != None
     // The closed `core.db` table carries its declared leaves
-    // (`DB.Read` on queries, `DB.Write` on `execute`, the `DB` root on
+    // (`DB.Read` on queries, `DB.Replace` on `execute`, the `DB` root on
     // transaction control) even though its body reaches only intrinsics.
     declared_row: !known_callee || sema_effect_core_db_callee(callee_key)
     if fact.facts.effect_bound == .Val(effect_row) {
@@ -6579,7 +6614,7 @@ sema_effect_callers: fn(nodes: [SemaEffectNode], table: ModuleTable) -> [[Int]] 
 
 // The SQL engine's parts (`<corelib>/__core_db_*`) reach `core.db` the way
 // the C library they replace did: `core.db`'s declared rows (`DB.Read` on
-// queries, `DB.Write` on `execute`, the `DB` root on transaction control)
+// queries, `DB.Replace` on `execute`, the `DB` root on transaction control)
 // are the effects its callers see, so an engine row does not flow into a
 // `core.db` body. Calls between engine parts keep their edges.
 sema_effect_sealed_edge: fn(table: ModuleTable, core_db: ModuleID?, caller: SemaEffectNode, target: SemaEffectNode) -> Bool {
@@ -8483,9 +8518,13 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
     library_named: if node.rare == .Val(rare) { rare.library_rows.len() > 0 } else { false }
     // E0938: a `#Memo` function that is not declared pure is judged by its
     // solved row; panic and memory are deny-only, as for an explicit empty
-    // bound.
+    // bound. Its key covers a context read, and the state pass names the
+    // module state it touches.
     if !node.is_pure && node.memo_span == .Val(memo_span) {
-        ^impure: sema_effect_uncovered(solved, [String]{})
+        ^impure: [loop name in sema_effect_uncovered(solved, [String]{}) {
+            if sema_effect_is_state_or_context(name) { skip }
+            name
+        }]
         if impure.len() > 0 {
             impure.sort()
             shown: impure.join(", ")
@@ -8518,12 +8557,25 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
             reached: sema_effect_without_deny_only(solved)
             // A non-deterministic Core call in this body already reported
             // E3403 for its `Time`/`Rand` row; any other effect still reports.
+            // `State` and `Context` need no grant, so reaching them exceeds
+            // the empty ceiling (E0740): the state pass names the module
+            // state touched, and a context read reports here.
+            ^context_over: [String]{}
             over: [loop name in reached {
                 root: sema_effect_root(name)
                 if node.nondeterministic_call && (root == "Time" || root == "Rand") { skip }
+                if root == "State" { skip }
+                if root == "Context" {
+                    context_over.push(name)
+                    skip
+                }
                 name
             }]
             if node.nondeterministic_call { valid = false }
+            if context_over.len() > 0 {
+                diagnostics.push(sema_effect_with_instance_notes(sema_effect_bound_diagnostic(node, context_over), notes, context_over))
+                valid = false
+            }
             if over.len() > 0 {
                 loop name in over { pure_reached.push(name) }
                 valid = false
@@ -8880,14 +8932,15 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         }
     }
     solved_writes: sema_effect_solve_module_writes(nodes, callers, any_module_writes)
-    // The debugger's probe answers take their verdicts from the solved rows
-    // and solved module-write touch facts.
-    sema_eval_probe_judge_effects(^modules, nodes, calls, solved, solved_writes)
+    // The debugger's probe answers take their verdicts from the solved rows.
+    sema_eval_probe_judge_effects(^modules, nodes, calls, solved)
     sema_effect_check_compiler_hooks(type_table, type_delta, table, modules, inputs, nodes, calls.node_by_key, solved, ^diagnostics)
-    // A pure (`-[]>`) or `#Memo` function may not write or read changeable
-    // module state, itself or through any function it calls or takes as a
-    // value. Reuse one seen bitmap + undo list instead of allocating O(nodes)
-    // bools per function.
+    // A pure (`-[]>`) function that writes or reads changeable module state,
+    // itself or through any function it calls or takes as a value, exceeds
+    // its empty ceiling with `State.Replace` / `State.Read` (E0740), and a
+    // `#Memo` function may touch none (E0938); both name the touch. Reuse
+    // one seen bitmap + undo list instead of allocating O(nodes) bools per
+    // function.
     if any_module_writes || any_module_reads {
         state_extra_callers: sema_effect_state_extra_callers(nodes, table)
         can_write: if any_module_writes { sema_effect_state_reach(nodes, callers, state_extra_callers, true) } else { [Bool]{} }
@@ -8922,7 +8975,11 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
                 }
                 skip
             }
-            if memo_span == .Val(at_memo) && sema_effect_uncovered(solved[node_index], [String]{}).len() == 0 {
+            memo_other: [loop name in sema_effect_uncovered(solved[node_index], [String]{}) {
+                if sema_effect_is_state_or_context(name) { skip }
+                name
+            }]
+            if memo_span == .Val(at_memo) && memo_other.len() == 0 {
                 if any_module_writes && can_write[node_index] {
                     write_path: sema_effect_state_writer_path(nodes, node_index, ^state_seen, ^state_visited)
                     loop row in state_visited { state_seen[row] = false }
@@ -9070,7 +9127,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
             if !authority_expert(used.name) { skip }
             ^row_denied: false
             loop bound in nodes[node_index].prohibited {
-                if sema_effect_covers(bound, used.name) { row_denied = true }
+                if sema_effect_denies(bound, used.name) { row_denied = true }
             }
             if row_denied { skip }
             denied: authority_covers_any(package_denials, used.name) || authority_covers_any(organization_denials, used.name) || authority_covers_any(policy.authority_deny ?? [String]{}, used.name)
@@ -11446,7 +11503,9 @@ sema_effect_library_written_name: fn(effect_name: String, library_effects: [Sema
 
 // Checks every GET and HEAD HTTP route handler against EffectAccess once
 // function rows are solved: reaching any non-transport effect that adds or
-// replaces kept state is E0781 (`Jet.GetRouteReachesMutation`).
+// replaces kept state is E0781 (`Jet.GetRouteReachesMutation`). The
+// process's own memory (`State`) is not kept state: a handler may update an
+// in-memory session or cache, as HTTP lets a safe method do.
 sema_effect_check_get_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], diagnostics: ^[Diagnostic]) {
     loop node_index in 0..<nodes.len() {
         rare: nodes[node_index].rare ?? skip
@@ -11491,7 +11550,7 @@ sema_effect_check_get_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMod
                 }
             }
             loop effect_name in inferred {
-                if effect_name == "Net" { skip }
+                if effect_name == "Net" || sema_effect_is_state_or_context(effect_name) { skip }
                 access: sema_effect_access(effect_name, library)
                 if access == EffectAccess.Reads { skip }
                 if offender_name == "" || (offender_access != EffectAccess.Replaces && access == EffectAccess.Replaces) {

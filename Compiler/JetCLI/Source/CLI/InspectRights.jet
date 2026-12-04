@@ -14,7 +14,7 @@ use {
         JET_DRIVER_EXIT_OK,
     ]
     jet_foundation.[
-        AUTHORITY_AMBIENT_BASIC_EFFECTS,
+        AUTHORITY_DEFAULT_GRANT_EFFECTS,
         EFFECT_VOCABULARY_LEAVES,
         EFFECT_VOCABULARY_ROWS,
         EffectAccess,
@@ -29,6 +29,7 @@ use {
         NameTable,
         ast_name_text,
     ]
+    jet_sema.[SemaLibraryEffectName, sema_effect_access, sema_effect_irreversible_named, sema_effect_library_declares]
     jet_semindex.[semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
 }
 
@@ -248,7 +249,7 @@ jet_cli_rights_authority: fn(result: JetDriverCompileResult) -> JetCLIAuthority 
     policy: result.authority_policy ?? JetDriverAuthorityPolicy{manifest_path: None, inline_package: false, allow: None, deny: None}
     if policy.manifest_path == .Val(manifest) {
         ^granted: [String]{}
-        loop right in AUTHORITY_AMBIENT_BASIC_EFFECTS { granted.push(right) }
+        loop right in AUTHORITY_DEFAULT_GRANT_EFFECTS { granted.push(right) }
         loop right in jet_cli_policy_effects(policy.allow ?? [String]{}) { granted.push(right) }
         authority.granted = jet_cli_sorted_set(granted)
         authority.denied = jet_cli_policy_effects(policy.deny ?? [String]{})
@@ -345,9 +346,12 @@ jet_cli_rights_sorted: fn(views: [JetCLICallableView]) -> [JetCLICallableView] {
 jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target: String, json: Bool) -[FS]> JetDriverVerbOutput {
     modules: result.doc_modules
     ^views: [JetCLICallableView]{}
-    loop doc_module in modules {
+    // The modules the report covers, whose library effects classify it.
+    ^library: [Int]{}
+    loop (index, doc_module) in modules {
         if !project && !jet_cli_rights_selected(doc_module, target) { skip }
         jet_cli_rights_collect(doc_module.ast_names, doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
+        library.push(index)
     }
     callables: jet_cli_rights_sorted(views)
     summaries: semindex_summaries(modules, result.doc_name_ledger)
@@ -441,7 +445,7 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
             }
         }
         effective_effects = jet_cli_sorted_set(effective_effects)
-        access: jet_cli_rights_row_access(effective_effects, maximal)
+        access: jet_cli_rights_row_access(effective_effects, maximal, modules, library)
         repeatable: view.is_repeatable || (!maximal && access == EffectAccess.Reads)
         open_world: maximal || jet_cli_rights_row_open_world(effective_effects)
         annotations: jet_cli_rights_tool_annotations_value(access, repeatable, open_world)
@@ -495,34 +499,35 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
     JetDriverVerbOutput{stdout: text, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-jet_cli_rights_effect_access: fn(effect_name: String) -> EffectAccess {
-    base: effect_scope_split(effect_name).base
-    root: if base.index(".") == .Val(dot) { base.slice(0..<dot) } else { base }
-    ^family: EffectAccess.Reads
-    loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == base { return row.access }
-        if row.name == root { family = row.access }
+// The access class of a reached effect: a package effect's own declared
+// `access`, from the library effect names of the first covered module
+// (`library`, indexes into `modules`) that declares it, else the canonical
+// vocabulary's leaf or family row.
+jet_cli_rights_effect_access: fn(effect_name: String, modules: [JetDriverDocModule], library: [Int]) -> EffectAccess {
+    loop index in library {
+        if sema_effect_library_declares(effect_name, modules[index].library_effects) {
+            return sema_effect_access(effect_name, modules[index].library_effects)
+        }
     }
-    family
+    sema_effect_access(effect_name, [SemaLibraryEffectName]{})
 }
 
-jet_cli_rights_effect_irreversible: fn(effect_name: String) -> Bool {
-    base: effect_scope_split(effect_name).base
-    root: if base.index(".") == .Val(dot) { base.slice(0..<dot) } else { base }
-    ^family: false
-    loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == base { return row.irreversible }
-        if row.name == root { family = row.irreversible }
+// Whether a reached effect is irreversible, by the same lookup.
+jet_cli_rights_effect_irreversible: fn(effect_name: String, modules: [JetDriverDocModule], library: [Int]) -> Bool {
+    loop index in library {
+        if sema_effect_library_declares(effect_name, modules[index].library_effects) {
+            return sema_effect_irreversible_named(effect_name, modules[index].library_effects)
+        }
     }
-    family
+    sema_effect_irreversible_named(effect_name, [SemaLibraryEffectName]{})
 }
 
-jet_cli_rights_row_access: fn(effects: [String], maximal: Bool) -> EffectAccess {
+jet_cli_rights_row_access: fn(effects: [String], maximal: Bool, modules: [JetDriverDocModule], library: [Int]) -> EffectAccess {
     if maximal { return EffectAccess.Replaces }
     ^highest: EffectAccess.Reads
     loop effect_name in effects {
         if effect_name.starts_with("!") { skip }
-        highest = effect_access_max(highest, jet_cli_rights_effect_access(effect_name))
+        highest = effect_access_max(highest, jet_cli_rights_effect_access(effect_name, modules, library))
     }
     highest
 }
@@ -557,9 +562,12 @@ jet_cli_rights_tool_annotations_value: fn(access: EffectAccess, repeatable: Bool
 jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bool, color: Bool) -[FS]> JetDriverVerbOutput {
     modules: result.doc_modules
     ^views: [JetCLICallableView]{}
-    loop doc_module in modules {
+    // The modules the preview covers, whose library effects classify it.
+    ^library: [Int]{}
+    loop (index, doc_module) in modules {
         if !jet_cli_rights_selected(doc_module, target) { skip }
         jet_cli_rights_collect(doc_module.ast_names, doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
+        library.push(index)
     }
     callables: jet_cli_rights_sorted(views)
     summaries: semindex_summaries(modules, result.doc_name_ledger)
@@ -594,14 +602,14 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
     ^replaces: [String]{}
     loop effect_name in reached {
         if effect_name.starts_with("!") { skip }
-        kind: jet_cli_rights_effect_access(effect_name)
+        kind: jet_cli_rights_effect_access(effect_name, modules, library)
         if kind == {
             .Reads -> reads.push(effect_name)
             .Adds -> adds.push(effect_name)
             .Replaces -> replaces.push(effect_name)
         }
     }
-    access: jet_cli_rights_row_access(reached, entry_maximal)
+    access: jet_cli_rights_row_access(reached, entry_maximal, modules, library)
     repeatable: entry_repeatable || (!entry_maximal && access == EffectAccess.Reads)
     open_world: entry_maximal || jet_cli_rights_row_open_world(reached)
     if json {
@@ -631,7 +639,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
             text = "{text}Adds:\n"
             loop effect_name in adds {
                 note: if {
-                    jet_cli_rights_effect_irreversible(effect_name) -> {
+                    jet_cli_rights_effect_irreversible(effect_name, modules, library) -> {
                         " (irreversible)"
                     }
                     else -> {
@@ -648,7 +656,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
             text = "{text}Replaces (destructive):\n"
             loop effect_name in replaces {
                 note: if {
-                    jet_cli_rights_effect_irreversible(effect_name) -> {
+                    jet_cli_rights_effect_irreversible(effect_name, modules, library) -> {
                         " (irreversible)"
                     }
                     else -> {

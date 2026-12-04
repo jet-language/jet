@@ -6,9 +6,12 @@
 // an enum is a family, each case a `Root.Case` leaf. A family whose
 // `impl Effect` names a `parent: Root.Case` declared above it holds that
 // case's children instead, `Root.Case.Child`, and declares no name of its
-// own. A family is irreversible when any of its cases is. An `expert` fact
+// own. A struct whose `impl Effect` names a `parent: Root` struct declared in
+// the same source is a kind of that root (`FFI` under `Unsafe`): the parent
+// covers it, while it keeps its own facts and stays its own root. A family is
+// irreversible when any of its cases is. An `expert` fact
 // marks the effects only the main package holds, and only by naming them
-// (authority_expert). A Core or Meta effect has a `#FX` or `#FX(…)` line
+// (authority_expert). A Core or Meta effect has a `#FX()` or `#FX(…)` line
 // right above it, its entries machine effects: the `kernel` a row naming it
 // may use. A source that breaks this form stops the build (E3010) naming the
 // file and line.
@@ -34,6 +37,8 @@ EffectVocabularyRow: struct {
     access: EffectAccess{EffectAccess.Reads},
     // Plain-English action phrase for notices and authority prompts.
     action: String{""},
+    // The root a struct root is a kind of (`Unsafe` for `FFI`), else "".
+    parent: String{""},
 }
 
 effect_access_rank: fn(access: EffectAccess) -> Int {
@@ -83,6 +88,36 @@ effect_vocabulary_action: fn(name: String) -> String {
         if row.name == name { return row.action }
     }
     ""
+}
+
+// Whether any root is a kind of another (`FFI` under `Unsafe`).
+EFFECT_VOCABULARY_HAS_KINDS: #run { [loop row in EFFECT_VOCABULARY_ROWS if row.parent != "" { true }].len() > 0 }
+
+// The root that root `name` is a kind of (`Unsafe` for `FFI`), or None.
+effect_vocabulary_parent: fn(name: String) -> String? {
+    loop ancestor in effect_vocabulary_root_ancestors(name) { return Val(ancestor) }
+    None
+}
+
+// The roots root `name` (or a leaf or instance of it, `FFI.x` or
+// `FFI("x")`) is a kind of, nearest first: empty for a root with no
+// `parent:`. The scan refuses a cycle, so the walk ends.
+effect_vocabulary_root_ancestors: fn(name: String) -> [String] {
+    ^out: [String]{}
+    ^at: -1
+    loop (index, row) in EFFECT_VOCABULARY_ROWS {
+        if row.parent != "" && (row.name == name || name.starts_with("{row.name}.") || name.starts_with("{row.name}(")) {
+            at = index
+            break
+        }
+    }
+    loop {
+        if at < 0 || EFFECT_VOCABULARY_ROWS[at].parent == "" { break }
+        if out.contains(EFFECT_VOCABULARY_ROWS[at].parent) || EFFECT_VOCABULARY_ROWS[at].parent == name { break }
+        out.push(EFFECT_VOCABULARY_ROWS[at].parent.copy())
+        at = effect_vocabulary_row_at(EFFECT_VOCABULARY_ROWS, EFFECT_VOCABULARY_ROWS[at].parent)
+    }
+    out
 }
 
 // Every declared root and leaf, in source order.
@@ -326,6 +361,11 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
     ^action_body: String?{None}
     ^root_action_text: String?{None}
     ^parent: String?{None}
+    ^root_parent: String?{None}
+    // Each struct root with a `parent:`, by the place its row takes in
+    // `rows`, and the line naming the parent, checked once the whole source
+    // is read.
+    ^root_parents: [{at: Int, place: String}]{}
     ^impl_seen: false
     ^in_impl: false
     ^access_depth: 0
@@ -351,18 +391,18 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         place: "{path}:{index + 1}"
         if type_name_value == "" {
             if machine == .Val(known) {
-                if line == "#FX" && !listed {
+                if line == "#FX()" && !listed {
                     kernel = [String]{}
                     listed = true
                     skip
                 }
-                if line.starts_with("#FX(") && line.ends_with(")") && !listed {
+                if line.starts_with("#FX(") && line.ends_with(")") && line != "#FX()" && !listed {
                     kernel = effect_vocabulary_kernel(line, known, place)
                     listed = true
                     skip
                 }
                 if !listed {
-                    build_time_refused("{place}: expected the `#FX` or `#FX(…)` line above a Core effect")
+                    build_time_refused("{place}: expected the `#FX()` or `#FX(…)` line above a Core effect")
                 }
             }
             if fields.len() != 3 || !fields[0].ends_with(":") || (fields[1] != "struct" && fields[1] != "enum") || fields[2] != "{{" {
@@ -390,6 +430,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             action_body = None
             root_action_text = None
             parent = None
+            root_parent = None
             impl_seen = false
             skip
         }
@@ -424,6 +465,15 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                 parent = Val(written)
                 skip
             }
+            if line.starts_with(parent_head) && root_parent == None && !family && body == None && expert_body == None && access_body == None {
+                written: line.removeprefix(parent_head).removesuffix(",").trim()
+                if written.contains(".") || written == type_name_value || written == "" {
+                    build_time_refused("{place}: `parent: {written}` names no other struct root")
+                }
+                root_parent = Val(written)
+                root_parents.push({at: rows.len(), place: place})
+                skip
+            }
             if line.starts_with(expert_head) && line.ends_with(" }}") && expert_body == None {
                 expert_body = Val(line.removeprefix(expert_head).removesuffix(" }}").trim())
                 skip
@@ -438,7 +488,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                 skip
             }
             if body != None || !line.starts_with(impl_head) || !line.ends_with(" }}") {
-                build_time_refused("{place}: expected `parent: Root.Case`, `irreversible: fn(self) -> Bool {{ … }}`, `expert: fn(self) -> Bool {{ … }}`, or `access: fn(self) -> EffectAccess {{ … }}` in `impl Effect`")
+                build_time_refused("{place}: expected `parent: Root.Case` (a family), `parent: Root` (a struct), `irreversible: fn(self) -> Bool {{ … }}`, `expert: fn(self) -> Bool {{ … }}`, or `access: fn(self) -> EffectAccess {{ … }}` in `impl Effect`")
             }
             body = Val(line.removeprefix(impl_head).removesuffix(" }}").trim())
             skip
@@ -495,14 +545,21 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             }
             // A family under a parent case names its cases below that case.
             prefix: parent ?? type_name_value
+            // Every row of the type takes the type's machine effects; the
+            // last row takes the list itself.
+            first_row: rows.len()
             if parent == None {
                 decls.push(EffectDecl{name: "{type_name_value}", name_span: type_span, irreversible: root, span: type_span, access: root_access})
-                rows.push(EffectVocabularyRow{name: type_name_value.copy(), irreversible: root, kernel: kernel.copy(), expert: root_expert, access: root_access, action: root_action})
+                rows.push(EffectVocabularyRow{name: type_name_value.copy(), irreversible: root, kernel: [String]{}, expert: root_expert, access: root_access, action: root_action, parent: root_parent ?? ""})
             }
             loop (at, member) in cases {
                 full: "{prefix}.{member}"
                 decls.push(EffectDecl{name: "{full}", name_span: case_spans[at], irreversible: case_facts[at].irreversible, span: case_spans[at], access: case_facts[at].access})
-                rows.push(EffectVocabularyRow{name: full, irreversible: case_facts[at].irreversible, kernel: kernel.copy(), expert: case_facts[at].expert, access: case_facts[at].access, action: case_facts[at].action})
+                rows.push(EffectVocabularyRow{name: full, irreversible: case_facts[at].irreversible, kernel: [String]{}, expert: case_facts[at].expert, access: case_facts[at].access, action: case_facts[at].action})
+            }
+            if rows.len() > first_row {
+                loop at in first_row..<rows.len() - 1 { rows[at].kernel = kernel.copy() }
+                rows[rows.len() - 1].kernel = kernel
             }
             type_name_value = ""
             kernel = [String]{}
@@ -522,6 +579,28 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
     }
     if type_name_value != "" { build_time_refused("{path}: `{type_name_value}` is not closed") }
     if rows.len() == 0 { build_time_refused("{path} declares no effects") }
+    // A struct root's parent is another struct root of this source, and
+    // following the parents never comes back.
+    loop named in root_parents {
+        at: effect_vocabulary_row_at(rows, rows[named.at].parent)
+        if at < 0 || rows[at].name.contains(".") {
+            build_time_refused("{named.place}: `parent: {rows[named.at].parent}` names no struct root of {path}")
+        }
+        loop seen in rows {
+            if seen.name.starts_with("{rows[named.at].parent}.") {
+                build_time_refused("{named.place}: `parent: {rows[named.at].parent}` names a family; a struct root's parent is a struct root")
+            }
+        }
+        ^current: at
+        ^steps: 0
+        loop {
+            if current == named.at { build_time_refused("{named.place}: the parents of `{rows[named.at].name}` form a cycle") }
+            steps += 1
+            if steps > rows.len() || rows[current].parent == "" { break }
+            current = effect_vocabulary_row_at(rows, rows[current].parent)
+            if current < 0 { break }
+        }
+    }
     EffectVocabularyScan{rows: rows, decls: decls}
 }
 

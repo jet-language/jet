@@ -469,7 +469,7 @@ priv PushFCMGrant: struct {
 /// Sets up the services `settings` names, parsing each one's key, in place
 /// of the services set up before. Fails, keeping those, when a key is not
 /// the kind its service takes; the reason names where the key came from.
-push_configure: fn(settings: PushSettings) -[Net]> PushError! {
+push_configure: fn(settings: PushSettings) -[Net, State]> PushError! {
     ^rng: push_rng() !! return Err(err)
     ^senders: PushSenders{apns: None, apns_key: [U8]{}, apns_token: "", apns_until: 0, fcm: None, fcm_key: "", fcm_token: "", fcm_until: 0, web: None, web_key: None}
     if settings.apns == .Val(apns) {
@@ -521,7 +521,7 @@ push_fresh_key: fn() -> String PushError! {
 /// `open`, to the device `token` of the set-up push service `service`; a
 /// Web Push device's token is its subscription's endpoint, with its `p256dh`
 /// key and `auth` secret base64url. `now` (Unix seconds) dates the tokens.
-push_deliver: fn(service: String, token: String, p256dh: String, auth: String, key: String, title: String, body: String, open: String, now: Int) -[Net, Time.Wait]> PushOutcome {
+push_deliver: fn(service: String, token: String, p256dh: String, auth: String, key: String, title: String, body: String, open: String, now: Int) -[Net, Time.Wait, State]> PushOutcome {
     ^rng: push_rng() !! return push_failed(err.reason)
     if service == "apns" { return push_deliver_apns(token, key, title, body, open, now, ^rng) }
     if service == "fcm" { return push_deliver_fcm(token, key, title, body, open, now, ^rng) }
@@ -548,7 +548,7 @@ priv push_senders: fn() -> PushSenders {
     held.value.copy()
 }
 
-priv push_deliver_apns: fn<R: RNG>(token: String, key: String, title: String, body: String, open: String, now: Int, rng: ^R) -[Net, Time.Wait]> PushOutcome {
+priv push_deliver_apns: fn<R: RNG>(token: String, key: String, title: String, body: String, open: String, now: Int, rng: ^R) -[Net, Time.Wait, State]> PushOutcome {
     senders: push_senders()
     apns: senders.apns ?? return push_failed("no APNs settings")
     ^bearer: senders.apns_token.copy()
@@ -574,7 +574,7 @@ priv push_deliver_apns: fn<R: RNG>(token: String, key: String, title: String, bo
     PushOutcome{reason: "APNs answered {response.status} {answer}", gone: gone}
 }
 
-priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, body: String, open: String, now: Int, rng: ^R) -[Net, Time.Wait]> PushOutcome {
+priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, body: String, open: String, now: Int, rng: ^R) -[Net, Time.Wait, State]> PushOutcome {
     senders: push_senders()
     fcm: senders.fcm ?? return push_failed("no FCM settings")
     ^bearer: senders.fcm_token.copy()
@@ -602,7 +602,7 @@ priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, bod
     PushOutcome{reason: "FCM answered {response.status} {answer}", gone: response.status == 404}
 }
 
-priv push_deliver_web: fn<R: RNG>(endpoint: String, p256dh: String, auth: String, key: String, title: String, body: String, open: String, now: Int, rng: ^R) -[Net, Time.Wait]> PushOutcome {
+priv push_deliver_web: fn<R: RNG>(endpoint: String, p256dh: String, auth: String, key: String, title: String, body: String, open: String, now: Int, rng: ^R) -[Net, Time.Wait, State]> PushOutcome {
     senders: push_senders()
     web: senders.web ?? return push_failed("no Web Push settings")
     sender: senders.web_key ?? return push_failed("no Web Push settings")
@@ -619,7 +619,7 @@ priv push_deliver_web: fn<R: RNG>(endpoint: String, p256dh: String, auth: String
 }
 
 // Sends `request` over HTTP/1.1.
-priv push_post: fn(request: PushRequest) -[Net, Time.Wait]> http.HTTPResponse http.HTTPError! {
+priv push_post: fn(request: PushRequest) -[Net, Time.Wait, State]> http.HTTPResponse http.HTTPError! {
     ^out: http.__request("POST", request.url).timeout(PUSH_SEND_MS)
     loop header in request.headers { out = out.__with_header(header.name, header.value) }
     out.__with_body_value(http.body_bytes(request.body.copy())).send()!
