@@ -1193,6 +1193,9 @@ JetCLINativeFailure: enum {
     RuntimeKey(what: String),
     Runtime(what: String),
     Foreign(message: String),
+    // The program's `#Export(c)` rows break the C export law a native
+    // library holds them to (JetIR ir_export_rows): each problem.
+    Exports(problems: [String]),
 }
 
 // A compiler fault stopped the route before an image: the census holds
@@ -2062,6 +2065,9 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     ^built: if harness == .Val(plan) { ir_build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks) } else { ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink) }
     function_count: built.program.functions.len()
     if trace_sink == .Val(sink) { sink.end("ir.build", function_count) }
+    if built.refused.len() > 0 {
+        return JetCLINativeProgram{program: ir_module_new(), failure: Val(JetCLINativeFailure.Exports{problems: built.refused.move()})}
+    }
     loop failure in built.failures {
         message: "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}"
         jet_cli_ice_trap(^census, ^built.program, failure.key, "ir.build", "unlowered", message)
@@ -2398,7 +2404,14 @@ jet_cli_native_report: fn(file: String, command: String, failure: JetCLINativeFa
         .RuntimeKey(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "build the toolchain with `jet build Compiler`, which puts the runtime key and pack beside jet", color)
         .Runtime(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "build the toolchain with `jet build Compiler`, which puts the runtime pack and object beside jet", color)
         .Foreign(message) -> jet_cli_build_failed("couldn't realize C dependencies for `{file}`: {message}", jet_cli_why("E2105"), "check the declared C source/library paths and the installed C toolchain", color)
+        .Exports(problems) -> jet_cli_native_exports_refused(problems, color)
     }
+}
+
+// E1341 for a program's `#Export(c)` rows that break the C export law, as
+// `jet build --lib` reports them for a native library.
+jet_cli_native_exports_refused: fn(problems: [String], color: Bool) -> JetDriverVerbOutput {
+    jet_cli_report_output("", "E1341", problems.join("; "), jet_cli_why("E1341"), "give each export its own C symbol, and export only functions a C host can call", color, JET_DRIVER_EXIT_USER_ERROR)
 }
 
 // AGENTS.md I9: the backend level of the `optimize` build option: O0 (the
@@ -2457,9 +2470,10 @@ jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: ^JetDriverLowering
     // `type_info` controls run-time type-info retention (`full`, `reachable`, `none`).
     checks.type_info = build_options_value(options, "type_info")
     // The entry module's `#Export(c)` functions: the object keeps each and
-    // exports it under its C symbol, as a native library does. One named for
-    // a runtime provider hook (a scheduler provider's run queue) replaces the
-    // runtime's own at link time, and the runtime calls it directly.
+    // exports it under its C symbol, as a native library does, after the
+    // same checks (JetIR ir_export_rows). One named for a runtime provider
+    // hook (a scheduler provider's run queue) replaces the runtime's own at
+    // link time, and the runtime calls it directly.
     checks.hooks = jet_cli_library_export_rows(inputs)
     // `--deep-checks` keeps the `#On(.Deep)` bodies of the functions it
     // selects, in every profile.
@@ -3968,6 +3982,7 @@ jet_cli_test_native_failure: fn(file: String, failure: JetCLINativeFailure, colo
         .RuntimeKey(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "package the matching test runtime beside jet", color)
         .Runtime(what) -> jet_cli_build_failed(what, jet_cli_why("E2105"), "package the matching test runtime beside jet", color)
         .Foreign(message) -> jet_cli_build_failed("couldn't realize C dependencies for `{file}`: {message}", jet_cli_why("E2105"), "check the declared C source/library paths and the installed C toolchain", color)
+        .Exports(problems) -> jet_cli_native_exports_refused(problems, color)
     }
 }
 

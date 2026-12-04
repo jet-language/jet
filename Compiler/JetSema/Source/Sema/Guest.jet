@@ -37,6 +37,7 @@ use {
         type_name,
         ModuleID,
         TYPE_ID_INT,
+        RUNTIME_PROVIDER_HOOKS,
     TYPE_ID_FLOAT,
     TYPE_ID_STRING,
     TYPE_ID_UNIT,
@@ -341,6 +342,29 @@ SEMA_GUEST_RUNTIME_INTERFACE_PACKAGE: "<corelib>/jet.runtime."
 // (Toolchain/RuntimePack.jet test_package).
 SEMA_GUEST_RUNTIME_PACKAGES: [String]{"package:11:jet_runtime:", "package:17:jet_runtime_tests:"}
 
+// Whether `package_identity` is the runtime's or one of its test units'
+// (SEMA_GUEST_RUNTIME_PACKAGES).
+sema_guest_runtime_package: fn(package_identity: String) -> Bool {
+    loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
+        if package_identity.starts_with(prefix) { return true }
+    }
+    false
+}
+
+// The C symbols a program's native artifact links beside its own exports:
+// the program entry (`main`, and the start routines the link writes).
+SEMA_GUEST_ENTRY_SYMBOLS: [String]{"main", "_start", "__jet_start"}
+
+// What else defines C symbol `symbol` in every native artifact of a program
+// outside the runtime (an executable and a Library both link the runtime),
+// else None: the program entry, or the Jet runtime, except a provider hook
+// the program may define in the runtime's place (RUNTIME_PROVIDER_HOOKS).
+sema_guest_reserved_symbol: fn(symbol: String) -> String? {
+    if SEMA_GUEST_ENTRY_SYMBOLS.contains(symbol) { return Val("the program entry") }
+    if runtime_c_export(symbol) && !RUNTIME_PROVIDER_HOOKS.contains(symbol) { return Val("the Jet runtime") }
+    None
+}
+
 // The ABI of a runtime binding's foreign row: the runtime's route carriers
 // (IR ir_runtime_binding_call), not the C law.
 SEMA_GUEST_RUNTIME_ABI: "jet-runtime"
@@ -355,10 +379,7 @@ sema_guest_runtime_binding: fn(ast_names: NameTable, tables: ASTTables, package_
     symbol: parser_guest_import_symbol(ast_names, tables, function) ?? return false
     if package_identity.starts_with(SEMA_GUEST_RUNTIME_INTERFACE_PACKAGE) { return true }
     if !runtime_c_export(symbol) || sema_inline_member_module(ast_name_text(ast_names, function.name)) == "" { return false }
-    loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
-        if package_identity.starts_with(prefix) { return true }
-    }
-    false
+    sema_guest_runtime_package(package_identity)
 }
 
 // What runtime binding `function` reads when its export is run-time only
@@ -606,6 +627,8 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
         }
     }
     ^symbols: SemaGuestSymbols{}
+    // The runtime defines the runtime's symbols; any other entry may not.
+    runtime_entry: entry_index >= 0 && sema_guest_runtime_package(graph.modules[entry_index].package_identity)
     ^has_text_export: false
     loop module_index in 0..<graph.modules.len() {
         ^diagnostics: [Diagnostic]{}
@@ -624,7 +647,11 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
                         if sema_guest_scalar_shape(graph.interner, ^type_delta, function.params, export_ret) == (Val(JetLibScalar.Text)) {
                             has_text_export = true
                         }
-                        sema_guest_record_symbol(^symbols, sema_guest_export_native_symbol(sema_graph_name_text(graph, function.name)), owner, "Library exports", sema_graph_name_text(graph, function.name), Val(function.name_span), ^diagnostics)
+                        symbol: sema_guest_export_native_symbol(sema_graph_name_text(graph, function.name))
+                        if !runtime_entry && sema_guest_reserved_symbol(symbol) == .Val(other) {
+                            diagnostics.push(sema_error("E1341", function.name_span, "`#Export(c)` function `{sema_graph_name_text(graph, function.name)}` in module `{owner}` uses the C symbol `{symbol}`, which {other} defines", "an executable and a Library both link the program entry and the Jet runtime, so a second definition of one of their C symbols collides at link time", "rename the export"))
+                        }
+                        sema_guest_record_symbol(^symbols, symbol, owner, "Library exports", sema_graph_name_text(graph, function.name), Val(function.name_span), ^diagnostics)
                     }
                 }
                 .Module(c_module) -> {

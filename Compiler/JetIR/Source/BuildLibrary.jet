@@ -313,49 +313,15 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     ir_foreign_index(^p, foreign, decls)
     p.stop_points = false
     p.zone_table = true
-    ^exports: [IRLibraryExportRow]{}
-    ^export_rows: [Int]{}
+    ^checked: ir_export_rows(p, rows)
+    if checked.rows.len() == 0 {
+        return ir_library_failed([String]{"the checked NativeLibrary artifact has no #Export(c) functions ({rows.len()} export rows: {checked.unchecked} without a checked function, {checked.outside} outside the C export law)"})
+    }
+    if checked.problems.len() > 0 { return ir_library_failed(checked.problems.move()) }
+    exports: checked.rows.move()
+    export_rows: checked.functions.move()
     // The wave build's roots: each export's checked function, in row order.
-    ^jobs: [IRWaveJob]{}
-    ^unchecked: 0
-    ^outside: 0
-    loop row in rows {
-        index: ir_function_row(p, row.key) ?? {
-            unchecked += 1
-            skip
-        }
-        if !ir_c_export_law(p.interner, p.functions[index]) {
-            outside += 1
-            skip
-        }
-        exports.push(IRLibraryExportRow{key: row.key, symbol: row.symbol})
-        export_rows.push(index)
-        jobs.push(IRWaveJob{key: row.key, row: index, args: [Type]{}, lambda: -1, part: -1, local: -1})
-    }
-    if exports.len() == 0 {
-        return ir_library_failed([String]{"the checked NativeLibrary artifact has no #Export(c) functions ({rows.len()} export rows: {unchecked} without a checked function, {outside} outside the C export law)"})
-    }
-    // Every export problem is collected, so one run lists them all.
-    ^problems: [String]{}
-    ^export_symbols_keys: name_column_table(exports.len())
-    ^export_symbols: name_column(exports.len())
-    ^export_keys_keys: name_column_table(exports.len())
-    ^export_keys: name_column(exports.len())
-    loop (index, row) in exports {
-        if name_column_get(export_symbols_keys, export_symbols, row.symbol) != None {
-            problems.push("duplicate checked export symbol {row.symbol}")
-        } else { name_column_set(^export_symbols_keys, ^export_symbols, row.symbol, index) }
-        if name_column_get(export_keys_keys, export_keys, row.key) != None {
-            problems.push("duplicate checked export function {row.symbol}")
-        } else { name_column_set(^export_keys_keys, ^export_keys, row.key, index) }
-        loop problem in ir_export_signature_problems(p.interner, p.functions[export_rows[index]]) {
-            problems.push("export {row.symbol} {problem}")
-        }
-        if row.symbol == "jet_rt_alloc_init" && !ir_void_hook(p.interner, p.functions[export_rows[index]]) {
-            problems.push("jet_rt_alloc_init must take no parameters and return nothing")
-        }
-    }
-    if problems.len() > 0 { return ir_library_failed(problems) }
+    ^jobs: [loop (index, row) in exports { IRWaveJob{key: row.key, row: export_rows[index], args: [Type]{}, lambda: -1, part: -1, local: -1} }]
     ^lifecycle: IRLifecycles{keys: name_column_table(), rows: name_column(), hooks: [IRLifecycle]{}}
     lifecycle_problem: ir_lifecycle_rows(lifecycle_rows, ^lifecycle)
     if lifecycle_problem != "" { return ir_library_failed([String]{lifecycle_problem}) }
@@ -1155,6 +1121,59 @@ ir_c_export_law: fn(table: Interner, function: FnBody) -> Bool {
     result: ir_c_export_result(table, function)
     if type_is_none(result) { return true }
     ir_c_primitive(table, result) != None
+}
+
+// The exports among an artifact's `#Export(c)` rows `rows`, in row order:
+// each row whose checked function satisfies the C export law, with its
+// function's row of `p`, the count of rows with no checked function
+// (`unchecked`) and outside the law (`outside`), and every problem that
+// refuses them, collected so one run lists them all. A native library
+// (ir_build_library) and an executable (ir_build_program) export through it.
+IRExportRows: struct {
+    rows: [IRLibraryExportRow],
+    functions: [Int],
+    unchecked: Int,
+    outside: Int,
+    problems: [String],
+}
+
+ir_export_rows: fn(p: IRProgram, rows: [IRLibraryExportRow]) -> IRExportRows {
+    ^exports: [IRLibraryExportRow]{}
+    ^functions: [Int]{}
+    ^unchecked: 0
+    ^outside: 0
+    loop row in rows {
+        index: ir_function_row(p, row.key) ?? {
+            unchecked += 1
+            skip
+        }
+        if !ir_c_export_law(p.interner, p.functions[index]) {
+            outside += 1
+            skip
+        }
+        exports.push(IRLibraryExportRow{key: row.key, symbol: row.symbol})
+        functions.push(index)
+    }
+    ^problems: [String]{}
+    ^symbols_keys: name_column_table(exports.len())
+    ^symbols: name_column(exports.len())
+    ^keys_keys: name_column_table(exports.len())
+    ^keys: name_column(exports.len())
+    loop (index, row) in exports {
+        if name_column_get(symbols_keys, symbols, row.symbol) != None {
+            problems.push("duplicate checked export symbol {row.symbol}")
+        } else { name_column_set(^symbols_keys, ^symbols, row.symbol, index) }
+        if name_column_get(keys_keys, keys, row.key) != None {
+            problems.push("duplicate checked export function {row.symbol}")
+        } else { name_column_set(^keys_keys, ^keys, row.key, index) }
+        loop problem in ir_export_signature_problems(p.interner, p.functions[functions[index]]) {
+            problems.push("export {row.symbol} {problem}")
+        }
+        if row.symbol == "jet_rt_alloc_init" && !ir_void_hook(p.interner, p.functions[functions[index]]) {
+            problems.push("jet_rt_alloc_init must take no parameters and return nothing")
+        }
+    }
+    IRExportRows{rows: exports.move(), functions: functions.move(), unchecked: unchecked, outside: outside, problems: problems.move()}
 }
 
 ir_export_native_type: fn(table: Interner, ty: TypeID) -> String? {

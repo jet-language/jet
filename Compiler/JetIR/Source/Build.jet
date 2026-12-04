@@ -15,9 +15,14 @@ IRBuildFailure: struct {
     span: Span,
 }
 
+// A built program and the functions the builder could not build (each a
+// compiler fault); `refused` holds the problems of the program's
+// `#Export(c)` rows (ir_export_rows), which stop the build before any body
+// is built.
 IRBuildResult: struct {
     program: IRModule,
     failures: [IRBuildFailure],
+    refused: [String]{[String]{}},
 }
 
 // A build that hands its checked program back (ir_build_roots_in): the
@@ -498,11 +503,12 @@ IRChecks: struct {
     // `debug_view` is built as a root next to the entry (ir_build_program),
     // so a debugger can call it on a stopped program's value.
     debug_views: Bool{false},
-    // The program's `#Export(c)` functions under their C symbols: each is
-    // built as a root beside the entry (ir_build_program) and is a global
-    // symbol of the program's object (IRModule.hooks). One named for a
-    // runtime provider hook (JetFoundation RUNTIME_PROVIDER_HOOKS), a
-    // scheduler provider's run queue, takes the runtime's calls of the hook.
+    // The program's `#Export(c)` functions under their C symbols: each one
+    // ir_export_rows exports is built as a root beside the entry
+    // (ir_build_program) and is a global symbol of the program's object
+    // (IRModule.hooks). One named for a runtime provider hook (JetFoundation
+    // RUNTIME_PROVIDER_HOOKS), a scheduler provider's run queue, takes the
+    // runtime's calls of the hook.
     hooks: [IRLibraryExportRow]{[IRLibraryExportRow]{}},
     // Checked function keys built as roots beside the entry
     // (ir_build_program): a debugger's evaluated expression, which nothing
@@ -2369,8 +2375,9 @@ ir_symbol_name: fn(function: FnBody) -> String {
 // non-generic DebugView implementation's `debug_view` is one, so a debugger
 // can call it, and the drop of the [DebugItem] list they return is kept as
 // X64_DEBUG_ITEMS_DROP_SYMBOL, so the debugger gives back the list a view
-// it called returned; each `#Export(c)` function the program defines
-// (checks.hooks) is one, which the object exports (IRModule.hooks). With
+// it called returned; each `#Export(c)` function the program exports
+// (checks.hooks through ir_export_rows, whose problems refuse the build) is
+// one, which the object exports (IRModule.hooks). With
 // `trace_sink` the build's steps are
 // spans inside the host's `ir.build`: `ir.build.program` (the checked
 // program's tables), the steps of ir_build_waves_parted, and
@@ -2384,6 +2391,13 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     p.user_values = true
     if !ir_core_image_fits(p) { p.checks.core = None }
     ir_foreign_index(^p, foreign, decls)
+    // The export rows a native library checks, checked the same way.
+    ^exported: ir_export_rows(p, p.checks.hooks)
+    if exported.problems.len() > 0 {
+        if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
+        return IRBuildResult{program: ir_module_for(p), failures: [IRBuildFailure]{}, refused: exported.problems.move()}
+    }
+    p.checks.hooks = exported.rows.move()
     row: ir_function_row(p, entry_key) ?? {
         if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
         failures: [IRBuildFailure]{IRBuildFailure{key: entry_key, name: entry_key, message: "the entry function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}}}
@@ -2406,8 +2420,7 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
             if kept != row && !taken { kept_rows.push(kept) }
         }
     }
-    loop hook in p.checks.hooks {
-        hook_row: ir_function_row(p, hook.key) ?? skip
+    loop hook_row in exported.functions {
         if hook_row != row && !kept_rows.contains(hook_row) { kept_rows.push(hook_row) }
     }
     loop key in p.checks.roots {

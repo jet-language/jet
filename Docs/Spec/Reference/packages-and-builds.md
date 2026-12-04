@@ -351,6 +351,14 @@ lambda (**E3203**) cannot directly or transitively read or write an ordinary
 mutable module global. Share cross-thread state across the C boundary through a
 `Shared{…}` holder, or use a raw word whose every write sits inside `#Unsafe`.
 
+An executable is a native artifact too: it exports its `#Export(c)` functions
+after the same checks `jet build --lib` makes, and refuses the build on any
+problem (**E1341**). Every native artifact links the program entry and the Jet
+runtime, so two exports under one C symbol, or an export whose C symbol is
+`main`, `_start`, `__jet_start` or a Jet runtime export, is **E1341** in every
+build and in `jet check`; only a runtime provider hook (a scheduler provider's
+run queue) may take a runtime symbol.
+
 `jet build --lib` emits a linkable native static or shared library and a C
 header. It needs no Component runtime, but the native artifact is trusted code:
 the C host owns its ABI and capabilities. Text results are released with the
