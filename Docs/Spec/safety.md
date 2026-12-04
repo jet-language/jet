@@ -225,10 +225,19 @@ perform a raw memory action outside their package's kernel files (the files
 A rise fails. A fall fails `--check` and lowers the line on a plain run. The
 memory kernel cutover takes it to zero. `jet Tools/Agent/UnsafeRatchet.jet
 --inventory` lists each region with its actions and kernel, and
-`--inventory --json` prints the same for tools. A package under a `Tests/`
-directory is test-only, and the inventory marks it so: its kernel may name
-only `*Tests.jet` test files, and a shipped package's kernel may not name a
-file in a `Tests/` tree. The ratchet refuses either.
+`--inventory --json` prints the same for tools. A region that performs no raw
+memory action carries a class instead: syscall, CPU instruction, start-up
+state, shared state, layout view, process control, crypto expert, secret
+owner, host leaf, private carrier, unchecked text, DSL hook, ownership
+transfer, kernel call (it calls an `#Unsafe` function that performs a raw
+memory action), contract call (it calls only functions without an `#Unsafe`
+of their own), or no operation. A region whose own code fits none of the
+first thirteen takes the class of an `#Unsafe` function it calls, or of an
+OS-layer function whose body holds a classified region. The inventory counts
+each class per area, and a region no class fits counts as `other`. A package
+under a `Tests/` directory is test-only, and the inventory marks it so: its
+kernel may name only `*Tests.jet` test files, and a shipped package's kernel
+may not name a file in a `Tests/` tree. The ratchet refuses either.
 
 <!-- memory-kernel:outside 0 -->
 <!-- unsafe-ratchet:begin -->

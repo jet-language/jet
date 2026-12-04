@@ -18,8 +18,10 @@
 // its package's `policy.memory` kernel files. The count of regions outside
 // kernel files that perform a raw memory action is ratcheted like the region
 // counts, against a one-line baseline beside the unsafe-ratchet data; the
-// memory kernel cutover takes it to zero. `--inventory` prints the classified
-// regions on demand, `--inventory --json` for tools.
+// memory kernel cutover takes it to zero. A region that performs no raw memory
+// action gets a REGION_CLASSES class instead (syscall, start-up state, host
+// leaf, ...). `--inventory` prints the classified regions on demand,
+// `--inventory --json` for tools.
 //
 // The scanner works on UTF-8 bytes. Positions and columns match the source
 // text: a column counts Unicode scalars, as the baseline rows always have.
@@ -97,8 +99,13 @@ MEMORY_AREA_PREFIXES: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/OS/",
 
 MEMORY_AREA_NAMES: ["runtime", "OS layer", "compiler", "Core", "Jetpack"]
 
+// The MEMORY_AREA_NAMES index of the OS layer, whose functions are the
+// runtime's system-call and CPU leaves.
+OS_LAYER_AREA: 1
+
 // The raw memory actions, each spotted by its pattern over a region's code
-// with comments and quoted text blanked. A region none of them match is `other`.
+// with comments and quoted text blanked. A region none of them match takes a
+// REGION_CLASSES class.
 MEMORY_ACTIONS: ["allocate", "free", "resize", "raw read/write", "pointer offset", "byte copy/move", "atomic", "OS mapping", "foreign crossing"]
 
 MEMORY_PATTERNS: [Regex]{
@@ -133,13 +140,146 @@ ATOMIC: 6
 
 FOREIGN_CROSSING: 8
 
+// The classes of a region that performs no raw memory action, in the order a
+// region takes the first that fits:
+// - syscall: spells a Linux system call (`os_syscall*`, `host_syscall`, an
+//   `OS_SYS_*` number, a `syscall` instruction in an `#FFI(asm)` template);
+// - CPU instruction: an `#FFI(asm)` leaf that makes no system call (pause,
+//   cpuid, rdtsc, a TLS base read);
+// - start-up state: writes package-level mutable state on a path its reason
+//   places before any other thread or reader exists (STARTUP_REASON);
+// - shared state: writes package-level mutable state otherwise (under a lock,
+//   an idempotent install, a once latch);
+// - layout view: reads or writes a runtime block through an `rt_ptr<Layout>`
+//   view;
+// - process control: a POSIX process control (POSIX_CONTROL_NAMES) or the
+//   unmapped process exit;
+// - crypto expert: calls a `core.crypto.expert` primitive (by its full path
+//   or through a binding of the module or its `__core_crypto_ct` engine), or
+//   is one;
+// - secret owner: borrows, views or hands over a Secret owner's bytes, or
+//   crosses the vault provider;
+// - host leaf: calls a runtime host leaf through a `jet.runtime` binding;
+// - private carrier: builds or inspects a compiler-private Dyn or event
+//   carrier, or a private `core.mem` intrinsic;
+// - unchecked text: builds SQL or a shell command from unchecked text;
+// - DSL hook: calls a literal type's `build` hook;
+// - ownership transfer: consumes a linear owner (`consume`);
+// - kernel call: calls an `#Unsafe` function whose own region performs a raw
+//   memory action;
+// - contract call: calls only functions that carry no `#Unsafe` of their own,
+//   so the region states a precondition the callee's signature does not;
+// - no operation: a region whose code calls and writes nothing.
+// A region that calls an `#Unsafe` function, or an OS-layer function whose
+// body holds a region, takes that function's class when its own code fits
+// none. A region no class fits is `other`.
+REGION_CLASSES: ["syscall", "CPU instruction", "start-up state", "shared state", "layout view", "process control", "crypto expert", "secret owner", "host leaf", "private carrier", "unchecked text", "DSL hook", "ownership transfer", "kernel call", "contract call", "no operation"]
+
+SYSCALL_CLASS: 0
+
+CPU_CLASS: 1
+
+STARTUP_CLASS: 2
+
+SHARED_STATE_CLASS: 3
+
+LAYOUT_VIEW_CLASS: 4
+
+PROCESS_CONTROL_CLASS: 5
+
+CRYPTO_EXPERT_CLASS: 6
+
+SECRET_OWNER_CLASS: 7
+
+HOST_LEAF_CLASS: 8
+
+PRIVATE_CARRIER_CLASS: 9
+
+UNCHECKED_TEXT_CLASS: 10
+
+DSL_HOOK_CLASS: 11
+
+OWNERSHIP_CLASS: 12
+
+KERNEL_CALL_CLASS: 13
+
+CONTRACT_CALL_CLASS: 14
+
+NO_OPERATION_CLASS: 15
+
+SYSCALL_CALL: Regex{\bos_syscall\w*\s*\(|\bhost_syscall\s*\(|\bhost_call\d*\s*\(|\bobserve_syscall\s*\(|\bx64_trace_call\s*\(|\b[A-Z][A-Z0-9]*_SYS_[A-Z0-9_]+\b}
+
+// The `syscall` instruction of an `#FFI(asm)` template.
+ASM_SYSCALL: Regex{\bsyscall\b}
+
+LAYOUT_VIEW: Regex{\brt_ptr\s*<}
+
+// The POSIX controls (POSIX_CONTROL, and the getpgid and getsid inspections
+// Core/Sys also gates): a declared `#Unsafe` function of Core/Sys, or a call
+// through a `sys` binding.
+POSIX_CONTROL_NAMES: ["fork", "setuid", "setgid", "set_user_ids", "set_group_ids", "setpgid", "setpgrp", "setsid", "initgroups", "kill", "reset_signal", "wait", "waitpid", "pipe", "close_fd", "mkfifo", "mknod", "umask", "getpriority", "setpriority", "set_scheduling", "set_wall_clock", "utime", "atexit", "stop", "getpgid", "getsid"]
+
+POSIX_CONTROL_FILE: "Core/Sys/"
+
+UNMAPPED_EXIT: Regex{\bexit_unmapped\s*\(}
+
+UNMAPPED_EXIT_NAME: "exit_unmapped"
+
+CRYPTO_EXPERT: Regex{\bcore\s*\.\s*crypto\s*\.\s*expert\s*\.\s*\w+\s*\(}
+
+// A `use` block binding of `core.crypto.expert` or of its private fixed-limb
+// engine part `__core_crypto_ct`.
+EXPERT_BINDING: Regex{\b([A-Za-z_]\w*)[ \t]*:[ \t]*(?:core\s*\.\s*crypto\s*\.\s*expert|__core_crypto_ct)[ \t]*(?:\n|$)}
+
+EXPERT_ENGINE: "__core_crypto_ct"
+
+// The Core module whose `#Unsafe` functions are the crypto expert primitives.
+CRYPTO_EXPERT_FILE: "Core/Crypto/Expert.jet"
+
+SECRET_OWNER: Regex{\b__\w*(?:secret|key)\w*\s*[<(]|\bvault\s*\.\s*\w+\s*[<(]}
+
+PRIVATE_CARRIER: Regex{\.\s*(?:Number|Bytes)\s*\(|\bmem\s*\.\s*__\w+}
+
+UNCHECKED_TEXT: Regex{\b(?:SQL|Sh)\s*\.\s*raw\s*\(}
+
+DSL_HOOK: Regex{\b[A-Z]\w*\s*\.\s*build\s*\(|\b__query_\w+\s*[<(]}
+
+OWNERSHIP_TRANSFER: Regex{\bconsume\s*\(}
+
+// A `name: jet.runtime...` binding of a `use` block.
+RUNTIME_BINDING: Regex{\b([A-Za-z_]\w*)\s*:\s*jet\s*\.\s*runtime\b}
+
+// A call `name(` or `name<T>(`, not a `#Marker(`; group 1 is the name.
+CALLED_NAME: Regex{(?<!#)\b([A-Za-z_]\w*)\s*(?:<[^()<>]*>)?\s*\(}
+
+// A qualified call `binding.name(`; group 1 is the binding, group 2 the name.
+QUALIFIED_CALL: Regex{\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*(?:<[^()<>]*>)?\s*\(}
+
+// A plain assignment statement `name = …` or `name += …`; group 1 is the name.
+ASSIGNED_NAME: Regex{(?:^|[\n;\x7B])[ \t]*([A-Za-z_]\w*)[ \t]*(?:\+|-|\*|/|%|\||&|~|<<|>>)?=[^=]}
+
+// A package-level mutable declaration line, `^name:` or `#Persist ^name:`;
+// group 1 is the name.
+GLOBAL_DECLARATION: Regex{^(?:#Persist[ \t]+)?\^([A-Za-z_]\w*)[ \t]*:}
+
+// A reason that places a state write before any other thread or reader of
+// the state exists.
+STARTUP_REASON: Regex{runtime-init|before (?:any|every) other thread|before (?:it|the program|the image) starts any|single-threaded|precedes user code|image.s only thread|runs on one thread|on its one thread|startup|before any (?:task|test|fiber|lease|handler|call|turn|program thread)|before the (?:init arrays|entry|program|timer|first|writer|exit|table)|no (?:timer|sampler) is armed|start runs|runs once|runs alone|before it serves|sets it before|configures before|handler can run}
+
+// Words CALLED_NAME matches that call nothing.
+NOT_CALLS: ["fn", "if", "loop", "return", "match", "while", "else"]
+
 // A package's kernel files: `policy: { memory: .Kernel(["src/kernel", ...]) }`
 // in its package.jet, each path relative to the package, a file or a directory.
 MEMORY_KERNEL_FIELD: Regex{\bmemory\s*:\s*\.\s*Kernel\s*\(\s*\[([^\]]*)\]}
 
 QUOTED_PATH: Regex{\"([^\"]*)\"}
 
+TAB: 9
+
 NEWLINE: 10
+
+SPACE: 32
 
 BANG: 33
 
@@ -170,6 +310,8 @@ OPEN_BRACKET: 91
 BACKSLASH: 92
 
 CLOSE_BRACKET: 93
+
+CARET: 94
 
 UNDERSCORE: 95
 
@@ -313,6 +455,46 @@ MemoryRow: struct {
     // The file is one of its package's kernel files, or no package.jet holds
     // it (a loose file is its own kernel).
     kernel: Bool,
+    // The region's class when it performs no raw memory action, an index into
+    // REGION_CLASSES; -1 for a memory region and until classified, and for a
+    // region no class fits.
+    class: Int,
+    // What classify_regions reads. The marker's reason; the function the
+    // marker heads ("" for a block); for a block in the OS layer, the
+    // function whose body holds it ("" otherwise); one flag per
+    // REGION_CLASSES entry the region's own code decides; the bare names it
+    // assigns and the functions it calls.
+    reason: String,
+    declared: String,
+    wrapper: String,
+    traits: [Bool],
+    assigned: [String],
+    calls: [String],
+    // The directory of its package (mark_kernels), "" for the root or none.
+    package: String,
+}
+
+// The bindings of a file's `use` block that the classes read.
+FileBindings: struct {
+    // Names of `jet.runtime` modules.
+    runtime: [String],
+    // Names of `core.crypto.expert`.
+    expert: [String],
+}
+
+// A package-level mutable name and the file that declares it.
+FileGlobal: struct {
+    file: String,
+    name: String,
+    // The declaring package's directory, as MemoryRow.package.
+    package: String,
+}
+
+// The memory inventory's regions and the package-level mutable names their
+// files declare.
+MemoryScan: struct {
+    rows: [MemoryRow],
+    globals: [FileGlobal],
 }
 
 // The kernel declaration of a package that holds inventory regions.
@@ -337,7 +519,8 @@ usage: fn() -> String {
         "--check never writes: any difference from the baseline, a shrink included, fails.",
         "The count of Compiler, Core and Jetpack regions outside memory kernel files that perform a raw",
         "memory action is ratcheted the same way: a rise fails, a fall lowers the baseline.",
-        "--inventory prints every such region with its actions and kernel; --json prints it as JSON.",
+        "--inventory prints every such region with its actions, or the class of one that performs none,",
+        "and its kernel; --json prints it as JSON.",
     }.join("\n")
 }
 
@@ -789,19 +972,45 @@ colon_fn_at: fn(source: [U8], index: Int) -> Int {
     if fn_keyword_at(source, keyword) { keyword } else { -1 }
 }
 
-leads_to_function: fn(source: [U8], start: Int) -> Bool {
+// The offset past the markers and layout at `start` where a function
+// declaration begins, or -1 when none follows.
+function_head: fn(source: [U8], start: Int) -> Int {
     ^index: skip_layout(source, start)
     loop {
         if byte_at(source, index) == SEMICOLON { index = skip_layout(source, index + 1) } else if marker_group_start(source, index) >= 0 {
-            group: marker_group_at(source, index) ?? return false
+            group: marker_group_at(source, index) ?? return -1
             index = skip_layout(source, group.end)
         } else if byte_at(source, index) == HASH {
             end: skip_bare_marker(source, index)
-            if end < 0 { return false }
+            if end < 0 { return -1 }
             index = skip_layout(source, end)
         } else { break }
     }
-    fn_keyword_at(source, index) || colon_fn_at(source, index) >= 0
+    if fn_keyword_at(source, index) || colon_fn_at(source, index) >= 0 { index } else { -1 }
+}
+
+leads_to_function: fn(source: [U8], start: Int) -> Bool {
+    function_head(source, start) >= 0
+}
+
+// The name of the `name: fn` declaration past the markers at `start` (the
+// last segment of `Owner.name`), or "" when none follows.
+declared_function: fn(source: [U8], start: Int) -> String {
+    head: function_head(source, start)
+    if head < 0 || colon_fn_at(source, head) < 0 { return "" }
+    function_name(source, head)
+}
+
+// The name a `name: fn` declaration head at `head` declares (the last segment
+// of `Owner.name`).
+function_name: fn(source: [U8], head: Int) -> String {
+    ^name: past_visibility(source, head)
+    ^end: identifier_end(source, name)
+    loop byte_at(source, end) == DOT && identifier_start_at(source, end + 1) {
+        name = end + 1
+        end = identifier_end(source, name)
+    }
+    span_text(source, name, end)
 }
 
 leads_to_block_or_function: fn(source: [U8], start: Int) -> Bool {
@@ -963,19 +1172,192 @@ memory_actions: fn(source: [U8], code: [U8], start: Int, end: Int) -> [Bool] {
     actions
 }
 
-// One inventory row per region of `source`, pushed onto `out`.
-memory_regions: fn(source: [U8], file: String, area: Int, out: ^[MemoryRow]) {
+// One inventory row per region of `source`, and one global per package-level
+// mutable name it declares, pushed onto `out`.
+memory_regions: fn(source: [U8], file: String, area: Int, out: ^MemoryScan) {
+    loop name in declared_globals(source) { out.globals.push(FileGlobal{file: file.copy(), name: name, package: ""}) }
     markers: unsafe_markers(source)
     if markers.len() == 0 {
         return
     }
     code: blank_literals(source)
+    bindings: file_bindings(span_text(code, 0, code.len()))
     ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
     loop marker in markers {
         at: locate(source, ^cursor, marker.start)
-        actions: memory_actions(source, code, marker.start, region_end(code, marker.end))
-        out.push(MemoryRow{file: file.copy(), line: at.line, area: area, actions: actions, kernel: true})
+        end: region_end(code, marker.end)
+        actions: memory_actions(source, code, marker.start, end)
+        declared: declared_function(code, marker.end)
+        wrapper: if area == OS_LAYER_AREA && declared == "" { enclosing_function(code, marker.start) } else { "" }
+        body: span_text(code, marker.end, end)
+        asm: span_text(code, marker.start, end).contains("FFI(asm)")
+        traits: class_traits(body, if asm { span_text(source, marker.end, end) } else { "" }, file, declared, bindings)
+        out.rows.push(MemoryRow{file: file.copy(), line: at.line, area: area, actions: actions, kernel: true, class: -1, reason: marker.reason.copy(), declared: declared, wrapper: wrapper, traits: traits, assigned: matched_names(ASSIGNED_NAME, body), calls: called_names(body), package: ""})
     }
+}
+
+// The package-level mutable names `source` declares: a line that starts with
+// `^name:`, or with `#Persist ^name:`.
+declared_globals: fn(source: [U8]) -> [String] {
+    ^names: [String]{}
+    ^start: 0
+    loop start < source.len() {
+        ^end: start
+        loop end < source.len() && (Int{source[end]}) != NEWLINE { end += 1 }
+        if byte_at(source, start) == CARET || bytes_at(source, start, "#Persist") {
+            if GLOBAL_DECLARATION.match(span_text(source, start, end)) == .Val(found) { names.push(found.groups[0].copy()) }
+        }
+        start = end + 1
+    }
+    names
+}
+
+// The bindings of `code`'s `use` block that the classes read.
+file_bindings: fn(code: String) -> FileBindings {
+    runtime: if code.contains("jet.runtime") { matched_names(RUNTIME_BINDING, code) } else { [String]{} }
+    expert: if code.contains("crypto.expert") || code.contains(EXPERT_ENGINE) { matched_names(EXPERT_BINDING, code) } else { [String]{} }
+    FileBindings{runtime: runtime, expert: expert}
+}
+
+// The name of the nearest `name: fn` declaration that starts a line at or
+// before `index` in `code`, or "" when none does.
+enclosing_function: fn(code: [U8], index: Int) -> String {
+    ^cursor: index
+    loop cursor > 0 {
+        ^start: cursor
+        loop start > 0 && (Int{code[start - 1]}) != NEWLINE { start -= 1 }
+        ^at: start
+        loop at < cursor && (byte_at(code, at) == SPACE || byte_at(code, at) == TAB) { at += 1 }
+        if colon_fn_at(code, at) >= 0 { return function_name(code, at) }
+        cursor = start - 1
+    }
+    ""
+}
+
+// The distinct first groups of `pattern`'s matches in `text`, in order.
+matched_names: fn(pattern: Regex, text: String) -> [String] {
+    ^names: [String]{}
+    loop found in pattern.matches(text) {
+        if !names.contains(found.groups[0]) { names.push(found.groups[0].copy()) }
+    }
+    names
+}
+
+// The distinct functions `body` calls, in order.
+called_names: fn(body: String) -> [String] {
+    ^names: [String]{}
+    loop name in matched_names(CALLED_NAME, body) {
+        if !NOT_CALLS.contains(name) { names.push(name) }
+    }
+    names
+}
+
+// One flag per REGION_CLASSES entry a region's own code decides: `body` is its
+// literal-blanked code after the marker, `template` its `#FFI(asm)` template
+// as written ("" for none), `declared` the function its marker heads and
+// `bindings` its file's bindings. The state classes need the
+// package's globals and the kernel call class the other regions, so
+// classify_regions decides those.
+class_traits: fn(body: String, template: String, file: String, declared: String, bindings: FileBindings) -> [Bool] {
+    ^traits: [Bool]{}
+    loop _ in 0..<REGION_CLASSES.len() { traits.push(false) }
+    traits[SYSCALL_CLASS] = SYSCALL_CALL.is_match(body) || ASM_SYSCALL.is_match(template)
+    traits[CPU_CLASS] = template != ""
+    traits[LAYOUT_VIEW_CLASS] = LAYOUT_VIEW.is_match(body)
+    traits[PROCESS_CONTROL_CLASS] = UNMAPPED_EXIT.is_match(body) || declared == UNMAPPED_EXIT_NAME || (file.starts_with(POSIX_CONTROL_FILE) && POSIX_CONTROL_NAMES.contains(declared))
+    traits[CRYPTO_EXPERT_CLASS] = CRYPTO_EXPERT.is_match(body) || (file == CRYPTO_EXPERT_FILE && declared != "")
+    traits[SECRET_OWNER_CLASS] = SECRET_OWNER.is_match(body)
+    traits[PRIVATE_CARRIER_CLASS] = PRIVATE_CARRIER.is_match(body)
+    traits[UNCHECKED_TEXT_CLASS] = UNCHECKED_TEXT.is_match(body)
+    traits[DSL_HOOK_CLASS] = DSL_HOOK.is_match(body)
+    traits[OWNERSHIP_CLASS] = OWNERSHIP_TRANSFER.is_match(body)
+    loop found in QUALIFIED_CALL.matches(body) {
+        if bindings.runtime.contains(found.groups[0]) { traits[HOST_LEAF_CLASS] = true }
+        if bindings.expert.contains(found.groups[0]) { traits[CRYPTO_EXPERT_CLASS] = true }
+        if found.groups[0] == "sys" && POSIX_CONTROL_NAMES.contains(found.groups[1]) { traits[PROCESS_CONTROL_CLASS] = true }
+    }
+    traits
+}
+
+// Give every region that performs no raw memory action its class: the first
+// REGION_CLASSES entry its own code fits, its state writes judged against the
+// `globals` of its package or of a package it sits inside (a fixture package
+// under Tests/ links its parent); then, until nothing changes, the class of an
+// `#Unsafe` function or OS-layer wrapper it calls (kernel call for one with a
+// memory action); then contract call when it calls only functions without an
+// `#Unsafe` of their own, and no operation when it calls and writes nothing.
+// The rest stay -1 (other).
+classify_regions: fn(rows: ^[MemoryRow], globals: [FileGlobal]) {
+    ^declared: [String:Bool]{}
+    loop global in globals { declared["{global.package}\t{global.name}"] = true }
+    loop index in 0..<rows.len() {
+        if rows[index].actions.contains(true) { skip }
+        ^traits: rows[index].traits.copy()
+        loop name in rows[index].assigned {
+            if package_global(declared, rows[index].package, name) {
+                if STARTUP_REASON.is_match(rows[index].reason) { traits[STARTUP_CLASS] = true } else { traits[SHARED_STATE_CLASS] = true }
+            }
+        }
+        loop class in 0..<traits.len() {
+            if traits[class] {
+                rows[index].class = class
+                break
+            }
+        }
+    }
+    ^unsafe_functions: [String:Bool]{}
+    loop row in rows {
+        if row.declared != "" { unsafe_functions[row.declared.copy()] = true }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        ^classes: [String:Int]{}
+        loop row in rows {
+            class: if row.actions.contains(true) { KERNEL_CALL_CLASS } else { row.class }
+            if class < 0 { skip }
+            loop name in [String]{row.declared.copy(), row.wrapper.copy()} {
+                if name != "" && class < (classes.get(name) ?? REGION_CLASSES.len()) { classes[name.copy()] = class }
+            }
+        }
+        loop index in 0..<rows.len() {
+            if rows[index].actions.contains(true) || rows[index].class >= 0 { skip }
+            ^best: REGION_CLASSES.len()
+            loop name in rows[index].calls {
+                class: classes.get(name) ?? REGION_CLASSES.len()
+                if class < best { best = class }
+            }
+            if best < REGION_CLASSES.len() {
+                rows[index].class = best
+                changed = true
+            }
+        }
+    }
+    loop index in 0..<rows.len() {
+        if rows[index].actions.contains(true) || rows[index].class >= 0 { skip }
+        if rows[index].calls.len() == 0 {
+            if rows[index].assigned.len() == 0 { rows[index].class = NO_OPERATION_CLASS }
+            skip
+        }
+        ^plain: true
+        loop name in rows[index].calls {
+            if unsafe_functions.get(name) != None { plain = false }
+        }
+        if plain { rows[index].class = CONTRACT_CALL_CLASS }
+    }
+}
+
+// `name` is a package-level mutable name of `package` or of a package that
+// holds it, as keyed in `declared`.
+package_global: fn(declared: [String:Bool], package: String, name: String) -> Bool {
+    ^directory: package.copy()
+    loop {
+        if declared.get("{directory}\t{name}") != None { return true }
+        if directory == "" { return false }
+        parent: directory.rpartition("/").head
+        directory = parent
+    }
+    false
 }
 
 // The directory of the nearest package.jet above `file`, relative to `root`
@@ -994,8 +1376,8 @@ package_directory: fn(root: String, file: String) -[FS]> String? {
 // package, without a leading `./` or a trailing `/`.
 kernel_paths: fn(text: String) -> [String] {
     ^paths: [String]{}
-    field: MEMORY_KERNEL_FIELD.match(text) ?? return paths
-    loop found in QUOTED_PATH.matches(field.groups[0]) {
+    kernel_field: MEMORY_KERNEL_FIELD.match(text) ?? return paths
+    loop found in QUOTED_PATH.matches(kernel_field.groups[0]) {
         path: found.groups[0]
         trimmed: if path.starts_with("./") { byte_tail(path, 2) } else { path.copy() }
         paths.push(if trimmed.ends_with("/") { byte_slice(trimmed, 0, byte_len(trimmed) - 1) } else { trimmed })
@@ -1035,18 +1417,21 @@ kernel_scope_problems: fn(packages: [KernelPackage]) -> [String] {
     problems
 }
 
-// Set each row's kernel flag from its package's `policy.memory`; the
-// packages that hold rows, sorted by directory.
+// Set each row's kernel flag from its package's `policy.memory`, and its
+// package directory; the packages that hold rows, sorted by directory.
 mark_kernels: fn(root: String, rows: ^[MemoryRow]) -[FS]> [KernelPackage] RatchetError! {
     ^packages: [KernelPackage]{}
     ^file: ""
     ^kernel: true
+    ^package: ""
     loop index in 0..<rows.len() {
         if rows[index].file != file {
             file = rows[index].file.copy()
             kernel = true
+            package = ""
             if package_directory(root, file) == {
                 .Val(directory) -> {
+                    package = directory.copy()
                     ^known: -1
                     loop at in 0..<packages.len() {
                         if packages[at].directory == directory { known = at }
@@ -1064,6 +1449,7 @@ mark_kernels: fn(root: String, rows: ^[MemoryRow]) -[FS]> [KernelPackage] Ratche
             }
         }
         rows[index].kernel = kernel
+        rows[index].package = package.copy()
     }
     packages.sort_by(fn(left: KernelPackage, right: KernelPackage) { left.directory <=> right.directory })
     Ok(packages)
@@ -1079,7 +1465,8 @@ memory_outside_count: fn(rows: [MemoryRow]) -> Int {
     count
 }
 
-// Add `row` to `counts`: regions, outside the kernel, one per action, other.
+// Add `row` to `counts`: regions, outside the kernel, one per action, no
+// memory action.
 memory_count: fn(row: MemoryRow, counts: ^[Int]) {
     counts[0] = counts[0] + 1
     if memory_outside(row) { counts[1] = counts[1] + 1 }
@@ -1100,16 +1487,37 @@ memory_count_line: fn(label: String, counts: [Int]) -> String {
     "{line} |"
 }
 
+// The region's memory actions, or its class when it performs none.
 memory_action_names: fn(row: MemoryRow) -> String {
     ^names: [String]{}
     loop index in 0..<row.actions.len() {
         if row.actions[index] { names.push(MEMORY_ACTIONS[index].copy()) }
     }
-    if names.len() == 0 { "other" } else { names.join(", ") }
+    if names.len() == 0 { region_class_name(row) } else { names.join(", ") }
+}
+
+// The REGION_CLASSES name of a region that performs no raw memory action,
+// "other" when no class fits.
+region_class_name: fn(row: MemoryRow) -> String {
+    if row.class >= 0 { REGION_CLASSES[row.class].copy() } else { "other" }
+}
+
+// Per REGION_CLASSES entry then other, the regions of `rows` in `area` (every
+// area when -1) that perform no raw memory action.
+class_counts: fn(rows: [MemoryRow], area: Int) -> [Int] {
+    ^counts: [Int]{}
+    loop _ in 0..<(REGION_CLASSES.len() + 1) { counts.push(0) }
+    loop row in rows {
+        if (area >= 0 && row.area != area) || row.actions.contains(true) { skip }
+        at: if row.class >= 0 { row.class } else { REGION_CLASSES.len() }
+        counts[at] = counts[at] + 1
+    }
+    counts
 }
 
 // The memory inventory as Markdown tables: the outside-kernel count, the
-// counts by area and action, the kernel packages, and one row per region.
+// counts by area and action, the counts by area and class of the regions that
+// perform no memory action, the kernel packages, and one row per region.
 render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> String {
     ^lines: [String]{"Regions outside kernel files that perform a raw memory action: {memory_outside_count(rows)}", ""}
     ^header: "| area | regions | outside the kernel"
@@ -1118,7 +1526,7 @@ render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Str
         header = "{header} | {name}"
         rule = "{rule} | ---:"
     }
-    lines.push("{header} | other |")
+    lines.push("{header} | no memory action |")
     lines.push("{rule} | ---: |")
     width: MEMORY_ACTIONS.len() + 3
     ^totals: [Int]{}
@@ -1135,6 +1543,17 @@ render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Str
     }
     lines.push(memory_count_line("total", totals))
     lines.push("")
+    ^classes: "| area"
+    ^class_rule: "| ---"
+    loop name in REGION_CLASSES {
+        classes = "{classes} | {name}"
+        class_rule = "{class_rule} | ---:"
+    }
+    lines.push("{classes} | other |")
+    lines.push("{class_rule} | ---: |")
+    loop area in 0..<MEMORY_AREA_NAMES.len() { lines.push(memory_count_line(MEMORY_AREA_NAMES[area], class_counts(rows, area))) }
+    lines.push(memory_count_line("total", class_counts(rows, -1)))
+    lines.push("")
     lines.push("| package | policy.memory | test-only |")
     lines.push("| --- | --- | --- |")
     if packages.len() == 0 { lines.push("| (none) | (none) | - |") }
@@ -1145,7 +1564,7 @@ render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Str
         lines.push("| {markdown_cell(name)} | {markdown_cell(declared)} | {test_only} |")
     }
     lines.push("")
-    lines.push("| file | line | actions | kernel |")
+    lines.push("| file | line | actions or class | kernel |")
     lines.push("| --- | ---: | --- | --- |")
     if rows.len() == 0 { lines.push("| (none) | - | (none) | - |") }
     loop row in rows {
@@ -1169,9 +1588,14 @@ memory_inventory_json: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Dyn {
         loop index in 0..<row.actions.len() {
             if row.actions[index] { actions.push(Dyn.Text(MEMORY_ACTIONS[index].copy())) }
         }
-        regions.push(Dyn.Object([String:Dyn]{"file": Dyn.Text(row.file.copy()), "line": Dyn.Int(row.line), "area": Dyn.Text(MEMORY_AREA_NAMES[row.area].copy()), "actions": Dyn.Array(actions), "kernel": Dyn.Bool(row.kernel)}))
+        class: if row.actions.contains(true) { Dyn.Null } else { Dyn.Text(region_class_name(row)) }
+        regions.push(Dyn.Object([String:Dyn]{"file": Dyn.Text(row.file.copy()), "line": Dyn.Int(row.line), "area": Dyn.Text(MEMORY_AREA_NAMES[row.area].copy()), "actions": Dyn.Array(actions), "class": class, "kernel": Dyn.Bool(row.kernel)}))
     }
-    Dyn.Object([String:Dyn]{"outside_kernel": Dyn.Int(memory_outside_count(rows)), "packages": Dyn.Array(kernels), "regions": Dyn.Array(regions)})
+    totals: class_counts(rows, -1)
+    ^classes: [String:Dyn]{}
+    loop index in 0..<REGION_CLASSES.len() { classes[REGION_CLASSES[index].copy()] = Dyn.Int(totals[index]) }
+    classes["other"] = Dyn.Int(totals[REGION_CLASSES.len()])
+    Dyn.Object([String:Dyn]{"outside_kernel": Dyn.Int(memory_outside_count(rows)), "classes": Dyn.Object(classes), "packages": Dyn.Array(kernels), "regions": Dyn.Array(regions)})
 }
 
 // The outside-kernel count recorded in the baseline `text`, or None when it
@@ -1231,12 +1655,22 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
 // Print the classified inventory, as JSON when `json`.
 print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
     ^signals: [Region]{}
-    ^rows: [MemoryRow]{}
-    ^_: scan(options.root, ^signals, ^rows) !! return Err(err)
-    packages: mark_kernels(options.root, ^rows) !! return Err(err)
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^_: scan(options.root, ^signals, ^memory) !! return Err(err)
+    packages: mark_kernels(options.root, ^memory.rows) !! return Err(err)
+    ^file: ""
+    ^package: ""
+    loop index in 0..<memory.globals.len() {
+        if memory.globals[index].file != file {
+            file = memory.globals[index].file.copy()
+            package = package_directory(options.root, file) ?? ""
+        }
+        memory.globals[index].package = package.copy()
+    }
+    classify_regions(^memory.rows, memory.globals)
     if options.json {
-        print(json.to_string_pretty(memory_inventory_json(rows, packages)) !! return Err(ratchet_fail("cannot encode the inventory: {err:Debug}")))
-    } else { print(render_memory_inventory(rows, packages)) }
+        print(json.to_string_pretty(memory_inventory_json(memory.rows, packages)) !! return Err(ratchet_fail("cannot encode the inventory: {err:Debug}")))
+    } else { print(render_memory_inventory(memory.rows, packages)) }
     Ok()
 }
 
@@ -1309,8 +1743,8 @@ compare_regions: fn(left: Region, right: Region) -> Ordering {
 
 // The census of `root`; the regions that register a signal handler outside
 // the vetted runtime boundary go to `signals`, and the memory inventory's
-// regions to `memory`.
-scan: fn(root: String, signals: ^[Region], memory: ^[MemoryRow]) -[FS]> Census RatchetError! {
+// regions and package-level mutable names to `memory`.
+scan: fn(root: String, signals: ^[Region], memory: ^MemoryScan) -[FS]> Census RatchetError! {
     ^paths: [String]{}
     jet_files(root, "", ^paths) !! return Err(err)
     ^regions: [Region]{}
@@ -1895,7 +2329,7 @@ write_text: fn(path: String, text: String) -[FS]> RatchetError! {
 }
 
 // Compare the scan with the baseline; false when the check failed.
-ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
+ratchet: fn(options: Options, signals: ^[Region], memory: ^MemoryScan) -[FS, IO]> Bool RatchetError! {
     current: scan(options.root, ^signals, ^memory) !! return Err(err)
     baseline: read_baseline(options.baseline) !! {
         if !options.update { return Err(err) }
@@ -1990,13 +2424,13 @@ unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
         return Ok(true)
     }
     ^signals: [Region]{}
-    ^memory: [MemoryRow]{}
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
     ^passed: ratchet(options, ^signals, ^memory) !! return Err(err)
     if signals.len() > 0 {
         term.eprint(format_signals(signals) !! return Err(err))
         passed = false
     }
-    if !(memory_ratchet(options, ^memory) !! return Err(err)) { passed = false }
+    if !(memory_ratchet(options, ^memory.rows) !! return Err(err)) { passed = false }
     baseline_text: if files.exists(options.baseline) { read_text(options.baseline) !! return Err(err) } else { "" }
     problems: check_corelib(options.root, baseline_text) !! return Err(err)
     if problems != "" {
@@ -2142,10 +2576,12 @@ signals_in: fn(text: String) -> [Region] {
     assert_eq(missing.len(), 0)
 }
 
+// The classified inventory rows of `text`, as a file of one package.
 inventoried: fn(text: String, file: String) -> [MemoryRow] {
-    ^rows: [MemoryRow]{}
-    memory_regions(text.bytes(), file, memory_area(file), ^rows)
-    rows
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    memory_regions(text.bytes(), file, memory_area(file), ^memory)
+    classify_regions(^memory.rows, memory.globals)
+    memory.rows
 }
 
 #Test("the memory inventory tags each region with the raw memory actions its code spells") {
@@ -2154,7 +2590,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert_eq(rows.len(), 4)
     assert_eq(rows[0].line, 2)
     assert_eq(memory_action_names(rows[0]), "allocate, raw read/write")
-    assert_eq(memory_action_names(rows[1]), "other")
+    assert_eq(memory_action_names(rows[1]), "no operation")
     assert_eq(rows[2].line, 7)
     assert_eq(memory_action_names(rows[2]), "raw read/write")
     assert_eq(rows[3].line, 13)
@@ -2167,12 +2603,83 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     text: render_memory_inventory(rows, packages)
     assert(text.starts_with("Regions outside kernel files that perform a raw memory action: 3\n"))
     assert(text.contains("\n| Core | 4 | 3 | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 1 | 1 |\n"))
+    assert(text.contains("\n| Core | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |\n"))
+    assert(text.contains("\n| Core/A.jet | 5 | no operation | no |\n"))
     assert(text.contains("\n| Core | (none) | no |\n"))
     assert(text.contains("\n| Core/A.jet | 2 | allocate, raw read/write | no |\n"))
     encoded: json.to_string(memory_inventory_json(rows, packages)) !! panic("json: {err:Debug}")
     assert(encoded.starts_with("{{\"outside_kernel\":3,"))
-    assert(encoded.contains("{{\"file\":\"Core/A.jet\",\"line\":2,\"area\":\"Core\",\"actions\":[\"allocate\",\"raw read/write\"],\"kernel\":false}}"))
+    assert(encoded.contains("{{\"file\":\"Core/A.jet\",\"line\":2,\"area\":\"Core\",\"actions\":[\"allocate\",\"raw read/write\"],\"class\":null,\"kernel\":false}}"))
+    assert(encoded.contains("\"class\":\"no operation\""))
+    assert(encoded.contains("\"no operation\":1"))
+    assert(encoded.contains("\"other\":0"))
     assert(encoded.contains("\"test_only\":false"))
+}
+
+#Test("a region with no raw memory action takes the first class its code fits, or a called #Unsafe function's") {
+    source: [String]{
+        "use {{",
+        "    rt: jet.runtime.files",
+        "    sealing: core.crypto.expert",
+        "}}",
+        "^level: 0",
+        "f: fn(p: Ptr<U8>, next: ^^Block, key: Secret) {{",
+        "    #Unsafe(\"a\") {{ ^_: os_syscall_i64(I64{{39}}, 0, 0, 0, 0, 0, 0) }}",
+        "    #Unsafe(\"runtime-init runs before any other thread exists\") {{ level = 1 }}",
+        "    #Unsafe(\"the lock is held\") {{ level += 1 }}",
+        "    #Unsafe(\"b\") {{ ^_: rt_ptr<Block>(address).size }}",
+        "    #Unsafe(\"c\") {{ ^_: sys.kill(1, 15) }}",
+        "    #Unsafe(\"d\") {{ ^_: sealing.hkdf(key) }}",
+        "    #Unsafe(\"e\") {{ ^_: __secret_bytes(key) }}",
+        "    #Unsafe(\"f\") {{ ^_: rt.read_all(path) }}",
+        "    #Unsafe(\"g\") {{ ^_: Dyn.Number(text) }}",
+        "    #Unsafe(\"h\") {{ ^_: SQL.raw(text) }}",
+        "    #Unsafe(\"i\") {{ ^_: Html.build(parts) }}",
+        "    #Unsafe(\"j\") {{ consume(next) }}",
+        "    #Unsafe(\"k\") {{ stamp(p) }}",
+        "    #Unsafe(\"l\") {{ }}",
+        "    #Unsafe(\"m\") {{ spin() }}",
+        "    #Unsafe(\"n\") {{ helper(p) }}",
+        "    #Unsafe(\"o\") {{ ^x: 0\n x = 1 }}",
+        "}}",
+        "#[Unsafe(\"pause\"), FFI(asm)]",
+        "spin: fn() {{",
+        "    \"\"\"",
+        "    pause",
+        "    \"\"\"",
+        "}}",
+        "#Unsafe(\"store\")",
+        "stamp: fn(p: Ptr<U8>) {{ p.* = 1 }}",
+    }.join("\n")
+    rows: inventoried(source, "Core/A.jet")
+    ^names: [String]{}
+    loop row in rows { names.push(memory_action_names(row)) }
+    assert_eq(names.join("; "), "syscall; start-up state; shared state; layout view; process control; crypto expert; secret owner; host leaf; private carrier; unchecked text; DSL hook; ownership transfer; kernel call; no operation; CPU instruction; contract call; other; CPU instruction; raw read/write")
+    assert_eq(rows[14].line, 21)
+    assert_eq(rows[17].declared, "spin")
+    shell: inventoried("#[Unsafe(\"exec\"), FFI(asm)]\nraw_exec: fn(n: Int) -> Int {{\n    \"\"\"\n    syscall\n    \"\"\"\n}}\n", "Compiler/JetBackend/Source/OS/A.jet")
+    assert_eq(memory_action_names(shell[0]), "syscall")
+    posix: inventoried("#Unsafe(\"posix\")\npub kill: fn(pid: Int) -> Int {{ sys_rt.kill(pid) }}\n", "Core/Sys/Sys.jet")
+    assert_eq(memory_action_names(posix[0]), "process control")
+    expert: inventoried("#Unsafe(\"crypto expert: raw key\")\npub hkdf: fn(key: Bytes) -> Bytes {{ derive(key) }}\n", "Core/Crypto/Expert.jet")
+    assert_eq(memory_action_names(expert[0]), "crypto expert")
+    engine: inventoried("use {{\n    ct: __core_crypto_ct\n}}\nf: fn() {{ #Unsafe(\"e\") {{ ^_: ct.poly1305(k, d) }} }}\n", "Core/Crypto/A.jet")
+    assert_eq(memory_action_names(engine[0]), "crypto expert")
+    ^other_package: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    memory_regions("^level: 0\n".bytes(), "Core/B.jet", memory_area("Core/B.jet"), ^other_package)
+    memory_regions("f: fn() {{ #Unsafe(\"lock\") {{ level = 1 }} }}\n".bytes(), "Core/C.jet", memory_area("Core/C.jet"), ^other_package)
+    other_package.globals[0].package = "Core/B"
+    classify_regions(^other_package.rows, other_package.globals)
+    assert_eq(memory_action_names(other_package.rows[0]), "other")
+    other_package.rows[0].package = "Core/B/Tests/Witness.fixture"
+    classify_regions(^other_package.rows, other_package.globals)
+    assert_eq(memory_action_names(other_package.rows[0]), "shared state")
+    ^wrapped: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    memory_regions("os_kill_i64: fn(pid: I64) -> I64 {{\n    #Unsafe(\"kill\") {{\n        os_syscall_i64(I64{{62}}, pid, 15, 0, 0, 0, 0)\n    }}\n}}\n".bytes(), "Compiler/JetBackend/Source/OS/Linux.jet", OS_LAYER_AREA, ^wrapped)
+    memory_regions("stop: fn() {{ #Unsafe(\"signal\") {{ ^_: os_kill_i64(1) }} }}\n".bytes(), "Compiler/JetRuntime/Source/A.jet", memory_area("Compiler/JetRuntime/Source/A.jet"), ^wrapped)
+    classify_regions(^wrapped.rows, wrapped.globals)
+    assert_eq(wrapped.rows[0].wrapper, "os_kill_i64")
+    assert_eq(memory_action_names(wrapped.rows[1]), "syscall")
 }
 
 #Test("kernel files come from policy.memory, and the outside-kernel count has a one-line baseline") {
@@ -2197,7 +2704,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     witnesses: KernelPackage{directory: "Lib/Tests/Witness.fixture", paths: [String]{"AllocTests.jet", "helpers"}, test_only: tests_tree("Lib/Tests/Witness.fixture")}
     shipped: KernelPackage{directory: "Lib", paths: [String]{"Source/Alloc.jet", "Tests/AllocTests.jet"}, test_only: tests_tree("Lib")}
     assert(witnesses.test_only && !shipped.test_only)
-    assert(!tests_tree("Lib/Testsuite") && !tests_tree("Tests/UI/case") && tests_tree("Tests"))
+    assert(!tests_tree("Lib/Testsuite") && tests_tree("Tests/UI/case") && tests_tree("Tests"))
     problems: kernel_scope_problems([KernelPackage]{witnesses.copy(), shipped.copy()})
     assert_eq(problems.len(), 2)
     assert(problems[0].starts_with("Lib/Tests/Witness.fixture: the test-only kernel entry `helpers` is not a *Tests.jet test file"))
