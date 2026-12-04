@@ -14,6 +14,7 @@ use jet_foundation.[
     ModuleID,
     NAME_COPY,
     NAME_ERR,
+    NAME_MOVE,
     NAME_OK,
     NAME_UNDERSCORE,
     NAME_VAL,
@@ -478,6 +479,17 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                 if projectable {
                     places = sema_ownership_places_from_expr_in_state(ast_names, tables, own, projected_expr, scopes, state)
                 }
+                // An element (`[]`) or deref (`*`) slot is no field to project:
+                // a value stored from the local keeps the owners the local
+                // holds at that slot (`views = inner`, `inner[0]`, `...inner`).
+                if !projectable && elements {
+                    owner_path: sema_stmt_view_owner_path(local_fact.output_path)
+                    loop view in state.views {
+                        if view.active && view.carrier_id == symbol.id && sema_stmt_view_slot_equal(view.output_path, owner_path) {
+                            places.push(sema_ownership_place_snapshot(view.source))
+                        }
+                    }
+                }
                 result.push(SemaCallReturnViewFact{slot: local_fact.output_path, access: local_fact.access, places: places.move(), sources: local_fact.sources})
             }
             // A range binding records its owner in the ownership state rather
@@ -635,6 +647,33 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
             return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Read, places: places, sources: [ViewSourcePath]{}}}
         }
+        // An element read out of a collection (`inner[0]`, `table["k"]`) keeps
+        // the views the collection holds at its element slot `[]`, and a whole
+        // collection local's views (a declared `from` contract) cover each
+        // element. `xs[a..b]` is a window, as a slice is.
+        .Index -> {
+            if !elements { return [SemaCallReturnViewFact]{} }
+            base: ast_over_expr_index(tables, own, expr).base
+            if ast_over_expr_kind(tables, own, ast_over_expr_index(tables, own, expr).index) == .Range {
+                if !aggregate { return [SemaCallReturnViewFact]{} }
+                places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
+                return [SemaCallReturnViewFact]{SemaCallReturnViewFact{slot: [String]{}, access: AccessConvention.Read, places: places, sources: [ViewSourcePath]{}}}
+            }
+            whole: sema_stmt_ident_is_collection(ast_names, tables, own, base, scopes, context)
+            ^result: [SemaCallReturnViewFact]{}
+            loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, base, scopes, ^state, ^context, true, allow_aggregate, elements) {
+                element: fact.slot.len() > 0 && fact.slot[0] == "[]"
+                if !element && !(whole && fact.slot.len() == 0) { skip }
+                ^slot: [String]{}
+                ^part_index: if element { 1 } else { 0 }
+                loop part_index < fact.slot.len() {
+                    slot.push(fact.slot[part_index])
+                    part_index += 1
+                }
+                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: fact.span})
+            }
+            return result
+        }
         // A `trim`/`after`/`before` window on a `String` name stored straight
         // into an aggregate field borrows that name. `mem.pin(place)` stored
         // in a struct field carries a write view into `place`. An enum variant
@@ -644,6 +683,10 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             receiver: ast_over_expr_method_call(tables, own, expr).receiver
             method: ast_over_expr_method_call(tables, own, expr).method
             args: ast_view_owned(ast_over_expr_method_call(tables, own, expr).args)
+            // `inner.move()` stores the very value `inner` holds, its views too.
+            if elements && method == NAME_MOVE && args.len() == 0 && ast_over_expr_method_call(tables, own, expr).type_args.len() == 0 {
+                return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, receiver, scopes, ^state, ^context, aggregate, allow_aggregate, elements)
+            }
             if aggregate && sema_pin_call_argument(ast_names, tables, own, expr) != None {
                 pin_places: sema_stmt_pin_source_places(ast_names, tables, own, expr, scopes, state)
                 if pin_places.len() > 0 {
@@ -715,7 +758,7 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             }
             return result
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .Err | .OrFallback | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> [SemaCallReturnViewFact]{}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .Err | .OrFallback | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> [SemaCallReturnViewFact]{}
     }
 }
 
@@ -1287,9 +1330,10 @@ sema_stmt_stored_value_view_facts: fn(type_delta: [InternerDelta], type_table: I
 
 // A call that writes `carrier` (a `^self` receiver or a `^` argument) can keep
 // in it each value it is handed: `views.push(w)`, `h.vs.push(w)`,
-// `fill(^views, w)`. Each value is judged at its own span as `carrier = value`
-// would be (sema_stmt_refuse_outliving_owner), against the root local of
-// `carrier`.
+// `fill(^views, w)`. Each value is judged over its whole source span as
+// `carrier = value` would be (sema_stmt_refuse_outliving_owner), against the
+// root local of `carrier`. A refused call still counts as a write of
+// `carrier`, so its `^` mark is not reported unused as well (E0514).
 sema_stmt_refuse_call_stored_views: fn(type_delta: [InternerDelta], tables: ASTTables, program: SemaProgramTables, check: ^SemaBodyCheck, carrier: ExprNode, values: [ExprNode], value_types: [TypeID]) -> Bool {
     if values.len() == 0 { return false }
     root: sema_expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, carrier) ?? return false
@@ -1297,7 +1341,8 @@ sema_stmt_refuse_call_stored_views: fn(type_delta: [InternerDelta], tables: ASTT
     carrier_id: check.scopes.bindings[root_index].symbol.id
     loop index in 0..<values.len() {
         stored: sema_stmt_stored_value_view_facts(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, values[index], value_types[index], check.scopes, ^check.state, ^check.context)
-        if sema_stmt_refuse_outliving_owner(root, carrier_id, stored, ast_over_expr_span(tables, check.tables_own, values[index]), check.scopes, check.state, ^check.diagnostics) {
+        if sema_stmt_refuse_outliving_owner(root, carrier_id, stored, ast_over_expr_source_span(tables, check.tables_own, values[index]), check.scopes, check.state, ^check.diagnostics) {
+            sema_ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, carrier, check.scopes)
             return true
         }
     }
@@ -1330,6 +1375,10 @@ sema_stmt_refuse_bound_call_stored_views: fn(type_delta: ^[InternerDelta], table
     }
     loop carrier in carriers {
         if sema_stmt_refuse_call_stored_views(type_delta, tables, program, ^check, carrier, values, value_types) {
+            // Every carrier the refused call writes counts as written (E0514).
+            loop written in carriers {
+                sema_ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, written, check.scopes)
+            }
             return true
         }
     }
@@ -1433,4 +1482,18 @@ sema_stmt_syntax_type_is_view: fn(ty: Type) -> Bool {
         .Option(inner) -> sema_stmt_syntax_type_is_view(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
     }
+}
+
+// Whether `expr` names a list, fixed-list or map binding.
+sema_stmt_ident_is_collection: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) != .Ident { return false }
+    name: ast_over_expr_ident(tables, own, expr).name
+    index: sema_scope_resolve_index(scopes, sema_check_name_text(ast_names, context, name)) ?? return false
+    if scopes.bindings[index].symbol.ty == .Val(ty) {
+        if ty == {
+            .List(_) | .FixedList(_, _) | .Map(_, _, _) -> return true
+            .Apply(_, _) | .Option(_) | .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return false
+        }
+    }
+    false
 }

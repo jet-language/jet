@@ -1743,6 +1743,37 @@ sema_stmt_for_in_lend_view_item: fn(type_table: Interner, type_delta: [InternerD
     check.context.lending_view_parameter_keys.push(key)
 }
 
+// Each `View` item read out of a collection that holds views is a view into
+// the collection's owners for its iteration, as a ViewMut item is
+// (sema_stmt_for_in_lend_view_item): `loop line in m.lines()` and
+// `loop v in inner` (`inner: [View<U8>]{w}`). A value stored from the item
+// (`views.push(line)`) is then judged by those owners
+// (sema_stmt_refuse_outliving_owner). A literal's views sit at its element
+// slot `[]`; a list's whole-value views (a declared `from` contract) cover
+// each element.
+sema_stmt_for_in_hold_view_item: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, local: TLocal?, ty: TypeID, collection: ExprNode, collection_type: TypeID, check: ^SemaBodyCheck) {
+    if types_view(type_table, type_delta, ty) == .Apply(hold_name, item_args) && hold_name == "View" {
+        if item_args.len() != 1 {
+            return
+        }
+    } else {
+        return
+    }
+    variable: local ?? return
+    whole: sema_stmt_for_in_is_list(type_table, type_delta, collection_type)
+    ^facts: sema_stmt_call_return_views_for_expr(ast_names, tables, check.tables_own, collection, check.scopes, check.context)
+    loop fact in sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^check.tables_own, collection, check.scopes, ^check.state, ^check.context, true) {
+        facts.push(fact)
+    }
+    loop fact in facts {
+        element: fact.slot.len() == 1 && fact.slot[0] == "[]"
+        if !element && !(whole && fact.slot.len() == 0) { skip }
+        loop place in fact.places {
+            ^_: sema_ownership_record_view_fact_inner(^check.state, variable.name, variable.span, place, [String]{}, AccessConvention.Read, check.scopes, -1)
+        }
+    }
+}
+
 sema_stmt_for_in_pair_types: fn(type_table: Interner, type_delta: [InternerDelta], collection_type: TypeID, item_type: TypeID) -> SemaForInPairTypes? {
     if types_view(type_table, type_delta, collection_type) == {
         .List(_) | .FixedList(_, _) -> return Val(SemaForInPairTypes{first: TYPE_ID_INT, second: item_type})
