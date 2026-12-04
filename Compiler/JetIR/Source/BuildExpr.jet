@@ -9414,10 +9414,12 @@ ir_window_subject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, pla
 // `task.group` child the cell outlives (sema_taskgroup_check_lambda_captures).
 // Any other capture is a copy the box owns until its release helper drops
 // it; an escaping lambda's writes stay in that copy, which outlives the
-// frame. A capture the lambda takes (`^^name`, or one with no clone an
-// escaping lambda captures) is the variable's own value instead, which the
-// variable gives up, so the release helper closes and drops it once. A task
-// body owns its captures instead (ir_lambda_box).
+// frame. The variable a lambda that does not escape copies still closes its
+// own value at its scope end, after the box's release. A capture the lambda
+// takes (`^^name`, or one with no clone an escaping lambda captures) is the
+// variable's own value instead, which the variable gives up, so the release
+// helper closes and drops it once. A body that runs once owns the captures
+// it moves out of instead (ir_lambda_box).
 //
 // The lambda's function is keyed by its enclosing function and its place
 // among the closures that function's body creates (ir_closure_key).
@@ -9442,17 +9444,20 @@ ir_closure_key: fn(m: IRModule, b: ^IRBuilder, kind: String) -> String {
 }
 
 // The closure box of `lambda` with its code queued. A task body
-// (`task_body`) or `#Once` lambda (`once_body`) runs at most once, so the body
-// owns each capture it takes by value: the body closes and drops what it does
-// not move on (ir_build_lambda), and the box's release helper ends those
-// captures only when the body never started (IR_TASK_STARTED, the word before
-// the box's captures). The box of a repeatable lambda that writes its captures
-// starts with its invocation lock free (IR_CLOSURE_LOCK, ir_lambda_locked).
+// (`task_body`), a `#Once` lambda (`once_body`), and a lambda sema proved
+// runs once that takes captures (TCaptureFacts.runs_once) run at most once,
+// so the body owns each capture it takes by value: the body closes and drops
+// what it does not move on, on every path (ir_build_lambda), and the box's
+// release helper ends those captures only when the body never started
+// (IR_TASK_STARTED, the word before the box's captures). The box of a
+// repeatable lambda that writes its captures starts with its invocation lock
+// free (IR_CLOSURE_LOCK, ir_lambda_locked).
 ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda: BodyLambda, task_body: Bool, span: Span, once_body: Bool{false}) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     ^captures: [IRCaptureSlot]{}
     ^takes: [Bool]{}
-    runs_once: task_body || once_body
+    once: once_body || lambda.capture_facts.runs_once
+    runs_once: task_body || once
     locked: ir_lambda_locked(lambda, runs_once)
     ^offset: if {
         runs_once -> IR_TASK_STARTED + 8
@@ -9483,13 +9488,13 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
                 owned_row = ir_value_type(^m, p, owned) ?? return ir_type_fail(m, p, ^b, span, owned)
             }
         }
-        // A capture the lambda takes (`^^name`, a capture moved by a `#Once`
-        // lambda, or one with no clone an escaping lambda captures) is the
-        // variable's own value, which the box or the one-shot body then closes
-        // in the variable's place. A cell the variable does not own (a write
-        // parameter's) is never taken.
+        // A capture the lambda takes (`^^name`, a capture moved whole by a
+        // body that runs once, or one with no clone an escaping lambda
+        // captures) is the variable's own value, which the box or the
+        // one-shot body then closes in the variable's place. A cell the
+        // variable does not own (a write parameter's) is never taken.
         taken: moved && !by_ref && !borrowed && owned_row < 0 && (binding.indirect < 0 || binding.owned)
-        body_owned: (task_body || (once_body && taken)) && !by_ref && !borrowed && owned_row < 0
+        body_owned: (task_body || (once && taken)) && !by_ref && !borrowed && owned_row < 0
         takes.push(taken)
         close: if body_owned || taken { ir_close_glue(^m, p, ^b, value_row, false, span) } else { -1 }
         if ir_failed(b) { return -1 }
@@ -9534,18 +9539,22 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
         } else {
             // A capture copies the variable, which stays its own owner;
             // the box owns the copy: a materialized window's own List of
-            // its elements, read through the window's header. A value the
-            // lambda takes moves into the box instead: the variable stops
-            // owning and closing it, so the box (or a task body) alone ends
-            // it (ir_own copies any value its variable does not own). An
-            // escaping closure's box is the heap's and outlives the block,
-            // so the copy moves there (BuildMove.jet).
+            // its elements, read through the window's header. The variable
+            // of a lambda that does not escape still closes its value at its
+            // scope end, after the box's release, the box only dropping its
+            // copy, unless the body owns the copy and closes it in the
+            // variable's place. A value the lambda takes moves into the box
+            // instead: the variable stops owning and closing it, so the box
+            // (or a body that runs once) alone ends it (ir_own copies any
+            // value its variable does not own). An escaping closure's box is
+            // the heap's and outlives the block, so the copy moves there
+            // (BuildMove.jet).
             captured: ir_read_binding(m, ^b, binding)
             taken: takes[index]
             ^kept: if {
                 taken -> captured
                 slot.owned_row >= 0 -> ir_lambda_owned_window(^m, p, ^b, captured, slot.owned_row, span)
-                m.types[b.f.slot_type[captured]].kind == .Aggregate -> ir_copy_value(^m, p, ^b, captured, span)
+                m.types[b.f.slot_type[captured]].kind == .Aggregate -> ir_copy_value(^m, p, ^b, captured, span, hands_close: slot.body_owned || lambda.capture_facts.escapes)
                 else -> captured
             }
             if {
@@ -9564,7 +9573,7 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
         }
     }
     if runs_once || lambda.capture_facts.escapes { ir_hand_senders(^m, p, ^b, boxed, captures) }
-    id: ir_lambda_function(^m, ^b, lambda, captures, task_body, once_body: once_body)
+    id: ir_lambda_function(^m, ^b, lambda, captures, task_body, once_body: once)
     pointer_row: ir_pointer_row(^m)
     code: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.FunctionAddress, code, id, -1, -1, b.line)
@@ -9575,7 +9584,7 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
 // Whether a call of `lambda` holds its box's invocation lock
 // (IR_CLOSURE_LOCK) while its body runs: a lambda that writes its captures,
 // as one function value two tasks call may (a `task.group` child and its
-// owner, or two children), but not a task or `#Once` body, which runs once.
+// owner, or two children), but not a body that runs once.
 ir_lambda_locked: fn(lambda: BodyLambda, task_body: Bool) -> Bool {
     !task_body && lambda.capture_facts.needs_fn_mut
 }
@@ -9682,9 +9691,9 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
     loop capture in job.captures {
         aggregate: m.types[capture.row].kind == .Aggregate
         if capture.body_owned && m.types[capture.row].kind != .Unit {
-            // The task or `#Once` body owns this capture as a function owns a
-            // taken parameter: its scope end closes and drops what the body did
-            // not move on.
+            // A body that runs once owns this capture as a function owns a
+            // taken parameter: its scope end closes and drops what the body
+            // did not move on.
             value: ir_load_at(m, ^b, env, capture.offset, capture.row)
             b.bindings.push(IRBinding{name: capture.name, slot: value, owned: ir_has_drop(m, b, value)})
             // A Sender the spawner handed over (ir_hand_senders) becomes

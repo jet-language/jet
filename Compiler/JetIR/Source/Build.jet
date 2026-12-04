@@ -930,7 +930,7 @@ IRLambdaJob: struct {
 // One closure capture: the name the body reads, its byte offset in the box,
 // its value type row, whether the box holds its address (a capture the
 // body writes) instead of its value, and whether the body owns the value (a
-// task body, which runs once: ir_build_lambda) instead of the box.
+// body that runs once: ir_build_lambda) instead of the box.
 IRCaptureSlot: struct {
     name: String,
     offset: Int,
@@ -946,9 +946,9 @@ IRCaptureSlot: struct {
     // the release helper, and read by the body without dropping.
     borrowed: Bool{false},
     // The close glue of a capture taken from its variable or owned by a
-    // task body (-1: nothing closes): the release helper runs it for a
-    // capture the box took, and for a body-owned one when the body never
-    // started.
+    // body that runs once (-1: nothing closes): the release helper runs it
+    // for a capture the box took, and for a body-owned one when the body
+    // never started.
     close: Int{-1},
     // Whether the body reads this aggregate capture as a held place
     // (IRBinding.held_capture): the box's own copy, or an owned variable's
@@ -6312,12 +6312,15 @@ ir_index_order: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, op: IROp, native: 
 
 // A copy of the value in `slot` that owns its own storage: a value with a
 // runtime clone through it, an aggregate byte for byte with every buffer and
-// cloned part of its own at any depth (BuildOwn.jet ir_copy_fixup).
-ir_copy_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Int {
+// cloned part of its own at any depth (BuildOwn.jet ir_copy_fixup). The
+// copy's holder closes it in the place of `slot`'s variable, which stops
+// closing its own (`hands_close`); a copy whose holder only drops it leaves
+// that close with the variable.
+ir_copy_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span, hands_close: Bool{true}) -> Int {
     row: b.f.slot_type[slot]
     kind: m.types[row].kind
     clones: m.types[row].clone.id != U32{0}
-    ir_close_disarm(^b, slot)
+    if hands_close { ir_close_disarm(^b, slot) }
     if clones { return ir_clone(p, ^m, ^b, slot, row) }
     if kind == .Aggregate {
         storage: ir_fresh_temp(m, ^b, row)

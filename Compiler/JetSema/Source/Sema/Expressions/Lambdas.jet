@@ -2831,24 +2831,6 @@ sema_expression_lambda_repeated_capture_move: fn(check: ^SemaBodyCheck, moved: S
     check.diagnostics.push(diagnostic_with_label(sema_error("E0121", span, "`{name}` moves out of a lambda that can run more than once", "the lambda is passed on or stored, so it may be called again, and that call would use `{name}` after the first call gave it away", "pass a copy (`{name}.copy()`), or move `{name}` in as a parameter of the lambda instead of capturing it"), lambda_span, "this lambda may run more than once"))
 }
 
-// A lambda bound to a local or called where it is written runs once, but it
-// keeps its captures until it ends and closes and drops them then: a move out
-// of one that holds a resource (a Close value, or a value holding one at any
-// depth) would leave that holder ending it after the move already did. One
-// report per move, though a nested lambda's move reaches each enclosing
-// lambda too.
-sema_expression_lambda_resource_capture_move: fn(check: ^SemaBodyCheck, moved: SemaOwnershipMovedPlace, lambda_span: Span) {
-    span: moved.origin.span
-    loop known in check.diagnostics {
-        if known.code == "E0121" && known.span == .Val(reported) && sema_ownership_span_same(reported, span) {
-            return
-        }
-    }
-    name: sema_ownership_place_name(moved.place)
-    root: moved.place.root
-    check.diagnostics.push(diagnostic_with_label(sema_error("E0121", span, "`{name}` holds a resource, so it can't move out of the lambda that captures it", "the lambda keeps its captured `{root}` until the lambda ends and closes it then, so it would close `{name}` again after this move gave it away", "pass `{root}` to the lambda as a `^^` parameter instead of capturing it, or move `{name}` outside the lambda"), lambda_span, "this lambda keeps `{root}` until it ends"))
-}
-
 sema_expression_lambda_view_diagnostic: fn(name: String, span: Span) -> Diagnostic {
     sema_error("E0631", span, "`{name}` cannot be shared — it does not live long enough to be captured by a stored lambda", "a view borrows storage owned by the surrounding scope; retaining the lambda could outlive that storage", "copy the view into an owned value before capturing it, or keep the lambda inside the view's scope")
 }
@@ -4030,11 +4012,18 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     // Only a task body, a lambda called where it is written, and a lambda bound
     // to a local that only direct calls reach are known to run once (the
     // binding's calls are counted); any other lambda is passed on or stored,
-    // may run again, and would move the capture again (E0121). A task or
-    // `#Once` body that moves a whole owned capture takes the owner's value
-    // into its box, never a copy of it: the body owns it from then on, so
-    // moving it on or dropping it frees it (ir_lambda_box).
+    // may run again, and would move the capture again (E0121). A body that
+    // runs once and moves a whole owned capture takes the owner's value into
+    // its box, never a copy of it: the body owns it from then on, so moving
+    // it on or dropping it frees it, and it closes and drops what it leaves
+    // at its own end, on every path (TCaptureFacts.runs_once,
+    // ir_lambda_box). A part move takes the whole capture so when the
+    // capture may hold a resource (a Close value at any depth, or a generic
+    // parameter's value, which may be one): the body closes the rest at its
+    // end, so the enclosing body can't use any of it after the lambda is
+    // made. A part move out of any other capture takes that part only.
     ^body_moved_captures: [String]{}
+    ^takes_captures: false
     if !inline_loop {
         // A move on a path that leaves early by `return` takes the capture as
         // one on the fall-through path does: the join after that branch
@@ -4067,27 +4056,30 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 if sema_name_text(program, check.context, capture.name) == moved.place.root { explicit_capture = true }
             }
             if explicit_capture { skip }
-            if !task_body && !expected_once {
-                if !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
-                    sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
-                } else {
-                    // A lambda that runs once keeps each capture it does not
-                    // own as a body (a task's or `#Once` body's) until the
-                    // lambda ends, and ends what is left there then: a take
-                    // of one that holds a resource would leave it closed
-                    // twice.
+            runs_once: task_body || expected_once || sema_ownership_is_direct_call_lambda(check.state, lambda.span)
+            if !runs_once {
+                sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
+            }
+            ^whole: moved.place.projections.len() == 0
+            if !outer_borrowed && runs_once {
+                if !whole && !task_body {
                     capture_ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, outer_row)
                     held_facts: sema_copy_classify(^type_delta, capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, outer_binding.string_view)
-                    if held_facts.holds_resource {
-                        sema_expression_lambda_resource_capture_move(^check, moved, lambda.span)
-                    }
+                    whole = held_facts.holds_resource || sema_ownership_type_mentions_generic(program.registration_graph.interner, type_delta, capture_ty, check.context.generic_params)
+                }
+                if whole {
+                    sema_expression_lambda_append_name(^body_moved_captures, moved.place.root)
+                    if !task_body { takes_captures = true }
                 }
             }
-            if !outer_borrowed && (expected_once || task_body) && moved.place.projections.len() == 0 {
-                sema_expression_lambda_append_name(^body_moved_captures, moved.place.root)
-            }
+            parts: moved.place.projections.len() > 0
             sema_ownership_note_once_lambda(^check.state, lambda.span, moved.place.root)
             check.state.moved.push(moved)
+            if whole && parts {
+                last: check.state.moved.len() - 1
+                check.state.moved[last].place.projections = [String]{}
+                check.state.moved[last].place.typed_projections = [SemaOwnershipProjection]{}
+            }
         }
     }
     ^captures: [TCapture]{}
@@ -4483,7 +4475,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     param_types_id: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     fn_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: param_types_id, ret: ret_slot_id, effect_bound: effect_bound, param_contract: expected_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_return_provenance})
-    captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures, cloned: lambda_work.meta.cloned_captures, frozen: lambda_work.meta.frozen_captures, materialized: lambda_work.meta.materialized_captures, moved: lambda_work.meta.moved_captures, lent: left_captures}
+    captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures, cloned: lambda_work.meta.cloned_captures, frozen: lambda_work.meta.frozen_captures, materialized: lambda_work.meta.materialized_captures, moved: lambda_work.meta.moved_captures, lent: left_captures, runs_once: takes_captures}
     sema_ownership_note_lambda_facts(^check.state, lambda.span, captures_facts)
     sema_ownership_keep_mutations(^check.state, lambda_state)
     // A deferred body's reads and writes of enclosing bindings count for
