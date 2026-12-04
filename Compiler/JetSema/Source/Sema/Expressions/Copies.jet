@@ -106,9 +106,7 @@ sema_expr_copy_name_string_view: fn(name: String, scopes: SemaScopeTable) -> Boo
     scopes.bindings[index].string_view
 }
 
-// `share`: a share site (sema_expr_check_shared_identifier),
-// whose copy IR records with the Share fact, not the authored `.copy()`.
-sema_expr_check_copy_typed: fn(type_delta: ^[InternerDelta], checked: TExpr, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic], string_view: Bool, share: Bool) -> TExpr? {
+sema_expr_check_copy_typed: fn(type_delta: ^[InternerDelta], checked: TExpr, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic], string_view: Bool) -> TExpr? {
     facts: sema_copy_classify(^type_delta, checked.ty, SemaCopyIntent.Explicit, environment, program, context.generic_params, string_view)
     effect_name: sema_copy_effect_name(facts)
     if effect_name != None { context.copy_events.push(SemaCopyEvent{span: span, facts: facts}) }
@@ -126,11 +124,10 @@ sema_expr_check_copy_typed: fn(type_delta: ^[InternerDelta], checked: TExpr, spa
     if sema_copy_memory_operation(program.registration_graph.interner, type_delta, facts) != None && effect_name == None {
         context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     }
-    share_fact: sema_copy_hidden_fact(facts, CopyFact.Share)
-    ^result_kind: if share { TExprKind.Clone{value: checked, fact: share_fact} } else { TExprKind.ExplicitCopy{value: checked} }
+    ^result_kind: TExprKind.ExplicitCopy{value: checked}
     if facts.lowering == {
         .Clone -> {
-            result_kind = TExprKind.Clone{value: checked, fact: if share { share_fact } else { CopyFact.Explicit }}
+            result_kind = TExprKind.Clone{value: checked, fact: CopyFact.Explicit}
         }
         .MaterializeView -> { result_kind = TExprKind.MaterializeView{value: checked} }
         .ExplicitCopy -> {}
@@ -188,7 +185,7 @@ sema_expr_check_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, value:
     }
     window_copy: sema_call_compute_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
     if window_copy.handled { return window_copy.value }
-    sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(program.registration_graph.interner.names, tables, check.tables_own, value, ^check.scopes), false)
+    sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(program.registration_graph.interner.names, tables, check.tables_own, value, ^check.scopes))
 }
 
 // Copying a value that holds an observable Clock reads ambient time (E3403
@@ -513,19 +510,4 @@ sema_expr_copy_fork_name: fn(ast_names: NameTable, name: String, span: Span, che
 // and any other part copies.
 sema_expr_copy_fork_part: fn(part: ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ast_add_expr_copy(^check.tables_own, part, span, AST_NODE_GENERATED)
-}
-
-// An unmarked move site that a later use reached is a
-// share. It checks like the authored copy `name.copy()`; IR records it as a Share
-// copy, the clone the checked-tree read paths can elide like any sema-inserted copy.
-sema_expr_check_shared_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    previous_borrow: check.context.borrow_ctx
-    previous_string_view_read: check.context.allow_string_view_read
-    check.context.borrow_ctx = true
-    check.context.allow_string_view_read = true
-    checked_value: sema_expr_check_identifier(^type_delta, tables, name, span, type_none(), program, environment, ^check)
-    check.context.borrow_ctx = previous_borrow
-    check.context.allow_string_view_read = previous_string_view_read
-    checked: checked_value ?? return None
-    sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_name_string_view(name, check.scopes), true)
 }

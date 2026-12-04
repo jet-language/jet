@@ -1,0 +1,69 @@
+// Every retained owned copy is written `.copy()`. A read call borrows its
+// argument and copies nothing. An owning position (a binding, a field, a
+// collection element, a result, a take argument) takes a name at its last
+// use, and nothing is copied. Where a later use still reads the name, the copy
+// the position keeps is written, for `Int` and every other type alike: an
+// unwritten one is E0121 (E0209 at a take argument), whose Safe `jet fix`
+// edit writes the `.copy()`. The report runs the same at build time.
+Point: struct {
+    x: Int,
+    y: Int,
+}
+
+Holder: struct {
+    items: [Int],
+}
+
+// A read parameter borrows: the call copies nothing.
+total: fn(items: [Int]) -> Int {
+    ^sum: 0
+    loop item in items { sum += item }
+    sum
+}
+
+// A read parameter returned as an owned value is a copy, so it is written.
+snapshot: fn(items: [Int]) -> [Int] { items.copy() }
+
+// A generic take parameter: the caller hands over a value or writes a copy.
+wrap: fn<T>(value: ^^T) -> [T] { [T]{value} }
+
+// A take parameter receives the caller's last use: nothing is copied.
+grow: fn(items: ^^[Int]) -> [Int] {
+    ^owned: items
+    owned.push(4)
+    owned
+}
+
+report: fn() -> [String] {
+    ^lines: [String]{}
+    // An Int kept by a binding while `count` is read again: a written copy.
+    count: 3
+    kept: count.copy()
+    lines.push("count {count}, kept {kept}")
+    // A struct value follows the same rule.
+    p: Point{x: 1, y: 2}
+    q: p.copy()
+    lines.push("p ({p.x}, {p.y}), q ({q.x}, {q.y})")
+    // A field keeps its own list while `xs` changes on.
+    ^xs: [1, 2, 3]
+    holder: Holder{items: xs.copy()}
+    xs.push(9)
+    lines.push("xs {xs}, holder {holder.items}")
+    // A read call borrows `xs`; a returned read parameter is a written copy.
+    lines.push("total {total(xs)}")
+    lines.push("snapshot {snapshot(xs)}")
+    // A generic take keeps `p` through the written copy.
+    points: wrap(p.copy())
+    lines.push("points {points.len()}, p.x {p.x}")
+    // The last use of `xs` moves it into `grow`: no copy, no mark.
+    grown: grow(xs)
+    lines.push("grown {grown}")
+    lines
+}
+
+AT_BUILD: #run report()
+
+run: fn() {
+    loop line in report() { print(line) }
+    loop line in AT_BUILD { print("at build: {line}") }
+}

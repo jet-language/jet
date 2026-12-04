@@ -2295,7 +2295,8 @@ once per evaluation, and a second direct call of that binding is **E0121**.
 Any other such lambda—passed to a call, stored, or returned—may be called
 again, so the move is **E0121** at the move: pass a copy (`name.copy()`), or
 take the value as a parameter of the lambda instead of capturing it. An
-unmarked move of a clonable name there copies instead, as it does in a loop
+unmarked move of a copyable name there is the same **E0121**, whose Safe edit
+writes `name.copy()`: a copy is never made on its own, in a lambda or a loop
 body.
 
 Function values expose only read parameters when coerced from a named
@@ -2819,10 +2820,10 @@ write `^^name`. For
 non-scalar values, a read call borrows the existing value without an
 allocation. A body write through an unmarked parameter, or passing it to a
 write or take position, is a hard error at the definition or call site; add
-`^` or `^^` to the contract. A cloneable read value entering an owning
-destination is materialized automatically. A bare `:` binding of a place
-remains a read window; a non-cloneable value requires an explicit `.copy()` or
-an owning `^^` contract.
+`^` or `^^` to the contract. An owning destination never copies on its own: a
+read value entering one is written `x.copy()` (E0120 otherwise, with the Safe
+edit), or the parameter is declared `^^` to take it. A bare `:` binding of a
+place remains a read window.
 
 Move facts follow executable control-flow paths. A loop repeats a move only
 when that path reaches its back edge (including `skip`); a `return` or `break`
@@ -2909,11 +2910,11 @@ checked (`jet fmt` leaves optional `^^` as written), and a whole
 `name.move()` written straight into a `^^` parameter is E0225 rewriting to
 `^^name`. A written `^^name` always ends the name, whatever its type: after
 `send(^^p)` with a copying `p: Int`, a use of `p` is E0121 until `p` is
-assigned again, and removing `^^` passes a copy instead. Without the mark, a
-copying name stays usable after the call. Any later use on any path of a
-non-copy name, or a later iteration of a loop the name outlives, is E0209,
-which names the call and teaches `x.copy()` or a reorder.
-Jet never hides a clone to make that call work. A name in two argument slots of
+assigned again, and writing `p.copy()` in place of `^^p` passes a copy and
+keeps `p`. Without the mark the call is the name's last use, for a copying
+type as for any other: any later use on any path, or a later iteration of a
+loop the name outlives, is E0209, which names the call and teaches `x.copy()`
+or a reorder. Jet never hides a copy to make that call work. A name in two argument slots of
 one call has no last use in that call, so a take slot is E0209 there. A field
 passed to a take parameter is written `owner.field.move()`, so a partial move
 is always visible. One call that reads a name through one argument and takes it
@@ -2974,18 +2975,22 @@ element (`items[i].tags.move()`, whose copy is spelled `items[i].tags.copy()`)
 is E0225; on a read or write parameter it is E0201. A call argument that takes a
 resource-holding field out of a write parameter or window (`next(self.r.move())`)
 is E0211, as the unmarked `next(self.r)` is: a stop inside the callee before the
-field is refilled would close the resource twice. An unmarked use that is not
-the last one shares the value instead of moving it: the source stays usable and
-each holder has its own value, so a write through one never shows in the other
-(a list or box shares its buffer until a write copies it; a `String` has one
-owner, so the later holder gets its own copy of the bytes).
+field is refilled would close the resource twice. A read call borrows and
+copies nothing. An unmarked name at an owning position (a binding, assignment,
+field initializer, collection element, result, capture, or take argument)
+moves at its last use, whatever its type, `Int` and other copying types
+included. When a later use, or the next iteration of a loop the name outlives,
+still reads it, the position would keep a copy, and a copy is never made on its
+own: every retained owned copy is written `.copy()`. The site is one E0121 that
+labels each later use, with the Safe edit writing `name.copy()` (E0209 at a
+take argument); `jet fix` applies it.
 A use in `return`, or in a loop's `break` value, is the last use for the loops
 it leaves. Values that cannot be copied (resources, one-pass iterators, consume
-duties, tasks) keep E0121 on the later use. Named arguments to `^T` write
+duties, tasks) keep E0121 on the later use, with no copy edit. Named arguments to `^T` write
 parameters carry `^` at the call site while receivers stay plain, and whole
 names passed to `^^T` take parameters may write `^^name`, which ends the name.
 See [`view_move_copy.jet`](../../Examples/Memory/Views/ViewMoveCopy.jet)
-and [`share_on_reuse.jet`](../../Examples/Memory/Shared/ShareOnReuse.jet).
+and [`retained_copy.jet`](../../Examples/Memory/RetainedCopy.jet).
 
 After a partial move from an owned local, assigning a replacement to that
 field initializes that field and its descendants again; it does not restore a
@@ -3031,21 +3036,22 @@ Span: struct {
 }
 
 describe: fn(source: String, kind: String) {
-    value: Span{text: source, meta: kind}
+    value: Span{text: source.copy(), meta: kind.copy()}
     print(value.text)
 }
 ```
 
 Use `Shared<T>` or `Slots<T>`/`ID<T>` when many owners need one value. A plain
-owned `String` is not a borrowed window. A read-only view entering an owning
-slot is materialized as an owned copy, as though `.copy()` had been written. This
-covers bindings, returns, fields, collection elements, enum payloads, fallback
-values, and stored read-only captures. Declared `View<T>` and `ViewMut<T>`
-boundaries retain their provenance; `ViewMut<T>` is never copied implicitly.
+owned `String` is not a borrowed window. A read-only value or view entering an
+owning slot is never copied on its own: its copy is written `.copy()` (E0120
+otherwise, with the Safe edit). This covers bindings, returns, fields,
+collection elements, enum payloads, fallback values, and stored read-only
+captures. Declared `View<T>` and `ViewMut<T>` boundaries retain their
+provenance; `ViewMut<T>` is never copied implicitly.
 An imported function's declared `from` contract follows its module-alias call
 too: an eager comparator may read that returned window without taking it away
 from the caller.
-Read-only materialization follows one rule, shared by AOT, interpreter,
+The written copy follows one rule, shared by AOT, interpreter,
 comptime, and web lowering; each engine marshals the sema-approved result.
 
 A place is a name followed by its maximal field, index, or range projection. A
@@ -3060,7 +3066,7 @@ copy: values[0..1].copy()
 ```
 
 The windows above are disjoint. A bare read window remains a view in a non-owning
-place and materializes when it enters an owning slot. Constant disjoint indexes
+place, and its copy is written `.copy()` where it enters an owning slot. Constant disjoint indexes
 and ranges lower through a safe structural split; known fields are disjoint;
 dynamic projections conservatively overlap. Jet's sema validates these facts.
 A call or temporary is not a place: bind it first (E0213).
@@ -3171,7 +3177,7 @@ compile time. It has three forms, none visible in the language:
 
 A String has one owner: no two Strings ever own one buffer, so a write to a
 String never checks for or copies around another holder. Copying a String
-(`.copy()`, or a use that is not the last) copies its bytes, and every copy
+(`.copy()`, the one copy spelling) copies its bytes, and every copy
 keeps its own text whatever another copy does next. A slice (`trim`,
 `trim_start`, `trim_end`, `before`, `after`, `byte_slice`, `slice`, a line of
 `lines()` or a piece of `split`) is a plain `String`: one that stays in its
@@ -3226,14 +3232,16 @@ print("padded still readable: {padded}")
 ```
 
 A local view may chain another string-view operation, be interpolated, or be
-copied with `.copy()`. An owning destination holds its own copy (see String
-storage). Handing back a view or slice of a parameter or the receiver hands back
+copied with `.copy()`. An owning destination never copies a view on its own:
+the view's copy is written `name.copy()` (E0120 otherwise, see String
+storage). A slice call handed back on a parameter or the receiver hands back
 an owned `String` and does not move the original owner. A slice of a local the
 function owns (a view binding, or `trim`, `after`, `before`, `slice` or
 `byte_slice` called on that local) would outlive that owner, which is freed when
 the function returns, so handing it back (a `return`, a value tail, an arm
-handed back whole, or a field of a struct handed back) is refused with E2305:
-hand back `name.copy()`, or take the source as a parameter. Storing such a slice
+handed back whole, or a field of a struct handed back) is refused with E2305
+(a bare view binding handed back is the E0120 above): hand back
+`name.copy()`, or take the source as a parameter. Storing such a slice
 where it outlives its owner (a local, field, or element declared outside the
 owner's block, a parameter or the receiver, or a list `push`/`insert` into one)
 is refused with E2305 too. Text crosses a function boundary only as the

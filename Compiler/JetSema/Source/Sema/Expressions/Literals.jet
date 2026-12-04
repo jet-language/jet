@@ -373,19 +373,17 @@ sema_expression_list_mark_owned_value: fn(type_delta: ^[InternerDelta], tables: 
             binding_index: sema_scope_resolve_index_at(check.scopes, sema_name_text(program, check.context, name), span) ?? return true
             binding: check.scopes.bindings[binding_index]
             if binding.symbol.kind != SymbolKind.Local { return true }
-            // A share site copies; the source stays usable.
-            if sema_ownership_is_share_site(check.state, span) { return true }
             if sema_ownership_report_invalidated_view(program.registration_graph.interner.names, tables, check.tables_own, check.state, value, check.scopes, span, ^check.diagnostics) {
                 return false
             }
             places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.state)
             if places.len() == 0 { return true }
-            if sema_ownership_report_own_place_moved(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, value, check.scopes, ^check.diagnostics) {
+            if sema_ownership_report_own_place_moved(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, value, check.scopes, ^check.diagnostics) {
                 return false
             }
             loop place in places {
                 if sema_ownership_place_moved(check.state, place) == .Val(origin) {
-                    sema_ownership_report_moved(program.registration_graph.interner, type_delta, ^check.state, origin, place, span, ^check.diagnostics)
+                    sema_ownership_report_moved(program.registration_graph.interner, type_delta, origin, place, span, ^check.diagnostics)
                     return false
                 }
                 if sema_ownership_active_view_conflict_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) {
@@ -401,9 +399,12 @@ sema_expression_list_mark_owned_value: fn(type_delta: ^[InternerDelta], tables: 
                 }
             }
             ty_id: if binding.symbol.ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() }
-            if !sema_copy_is_copy(^type_delta, type_or(ty_id, TYPE_ID_UNIT), environment, program, check.context.generic_params) {
-                ty_id2: if binding.symbol.ty == .Val(written2) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { type_none() }
-                origin: sema_ownership_move_origin(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, type_or(ty_id2, TYPE_ID_UNIT), "the list literal", true, check.scopes.copies_explicit)
+            // A Copy element moves by its whole owned name like any other: a
+            // later use makes the element a retained copy (E0120). A string
+            // view, a `:` projection and a lent name keep their value.
+            is_copy: sema_copy_is_copy(^type_delta, type_or(ty_id, TYPE_ID_UNIT), environment, program, check.context.generic_params)
+            if !is_copy || (!binding.string_view && !binding.place_alias && !sema_ownership_binding_lends(binding)) {
+                origin: sema_ownership_move_origin(^type_delta, tables, check.tables_own, program, environment, check.context.generic_params, value, type_or(ty_id, TYPE_ID_UNIT), "the list literal", true)
                 sema_ownership_record_moved_places(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, value, places, check.scopes, true, origin)
                 loop place in places {
                     if !sema_ownership_note_place_reference(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, value, place, span, check.scopes, AccessConvention.Move) {

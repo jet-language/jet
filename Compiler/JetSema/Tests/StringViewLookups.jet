@@ -1,9 +1,9 @@
 // Zero-copy string views (`.trim()`, `.trim_start()`, `.trim_end()`, `.after()`,
 // `.before()`) and plain `String` parameter keys borrow cleanly in non-storing
-// `Map`/`Set` lookup/remove methods and read-only `m[k]` under both default
-// copy policy (zero `MaterializeView` nodes) and `#Policy(copies: .Explicit)`
-// (zero `E0120`), while owning writes (`m[k] = v`) materialize under default
-// policy and refuse with the copy site's `E0120` under `copies: .Explicit`.
+// `Map`/`Set` lookup/remove methods and read-only `m[k]` (zero `MaterializeView`
+// nodes, zero `E0120`), while an owning write (`m[k] = v`) never copies the view
+// on its own: the bare view is the copy site's `E0120`, and the written
+// `m[k.copy()] = v` materializes it.
 use {
     jet_driver.[jet_driver_canonical_effect_module]
     jet_foundation.[
@@ -91,68 +91,7 @@ count_str_view_lets: fn(functions: [FnBody]) -> Int {
     count
 }
 
-#Test("string views and String keys borrow cleanly in non-storing Map/Set lookups under copies: .Explicit") {
-    ok_source: `
-lookup_key: fn(m: ^[String:Int], s: ^Set<String>, key: String) -> Int {
-    ^result: 0
-    #Policy(copies: .Explicit) {
-        ^total: m.get(key) ?? 0
-        if m.has_key(key) { total += 1 }
-        total += m[key]
-        if s.has(key) { total += 1 }
-        ^_: m.remove(key)
-        ^_: m.pop(key)
-        s.remove(key)
-        s.discard(key)
-        ^_: s.pop(key)
-        ^_: s.take(key)
-        result = total
-    }
-    result
-}
-
-demo: fn(line: String) -> Int {
-    ^result: 0
-    #Policy(copies: .Explicit) {
-        ^m: [String:Int]{"alpha": 1, "beta": 2}
-        ^s: Set.from([String]{"alpha", "beta"})
-        t1: line.trim()
-        t2: line.trim_start()
-        t3: line.trim_end()
-        t4: line.after("=")
-        t5: line.before("=")
-        ^total: (m.get(t1) ?? 0) + (m.get(t2) ?? 0) + m[t3]
-        if m.has_key(t4) { total += 1 }
-        if s.has(t5) { total += 1 }
-        ^_: m.remove(t2)
-        ^_: m.pop(t3)
-        s.remove(t4)
-        s.discard(t5)
-        ^_: s.pop(t1)
-        ^_: s.take(t1)
-        result = total
-    }
-    result
-}
-`
-    checked_ok: string_view_check_graph(ok_source)!
-    if sema_has_error_since(checked_ok.diagnostics, 0) {
-        lines: [loop diag in checked_ok.diagnostics { "{diag.code}: {diag.what}" }]
-        panic("string-view lookup check failed: {lines.join("; ")}")
-    }
-    ok_funcs: checked_ok.modules[0].functions
-    if ok_funcs.len() != 2 {
-        panic("expected 2 checked functions in ok_source, got {ok_funcs.len()}")
-    }
-    explicit_materializes: count_materialize_views(ok_funcs)
-    if explicit_materializes != 0 {
-        panic("expected 0 MaterializeView nodes under copies: .Explicit, got {explicit_materializes}")
-    }
-    explicit_str_views: count_str_view_lets(ok_funcs)
-    if explicit_str_views != 5 {
-        panic("expected 5 StrView bindings (trim, trim_start, trim_end, after, before), got {explicit_str_views}")
-    }
-
+#Test("string views and String keys borrow cleanly in non-storing Map/Set lookups") {
     default_source: `
 lookup_default: fn(m: ^[String:Int], s: ^Set<String>, key: String, line: String) -> Int {
     t1: line.trim()
@@ -181,7 +120,7 @@ lookup_default: fn(m: ^[String:Int], s: ^Set<String>, key: String, line: String)
     checked_default: string_view_check_graph(default_source)!
     if sema_has_error_since(checked_default.diagnostics, 0) {
         lines: [loop diag in checked_default.diagnostics { "{diag.code}: {diag.what}" }]
-        panic("default-policy string-view lookup check failed: {lines.join("; ")}")
+        panic("string-view lookup check failed: {lines.join("; ")}")
     }
     default_funcs: checked_default.modules[0].functions
     if default_funcs.len() != 1 {
@@ -189,43 +128,19 @@ lookup_default: fn(m: ^[String:Int], s: ^Set<String>, key: String, line: String)
     }
     default_materializes: count_materialize_views(default_funcs)
     if default_materializes != 0 {
-        panic("expected 0 MaterializeView nodes under default policy, got {default_materializes}")
+        panic("expected 0 MaterializeView nodes, got {default_materializes}")
     }
     default_str_views: count_str_view_lets(default_funcs)
     if default_str_views != 5 {
-        panic("expected 5 StrView bindings under default policy, got {default_str_views}")
+        panic("expected 5 StrView bindings, got {default_str_views}")
     }
 
-    // Positive control: storing a string view as a map key under default policy
-    // still inserts a MaterializeView node.
-    store_default_source: `
-store_default: fn(line: String) {
-    ^m: [String:Int]{}
-    k: line.trim_start()
-    m[k] = 1
-}
-`
-    checked_store: string_view_check_graph(store_default_source)!
-    if sema_has_error_since(checked_store.diagnostics, 0) {
-        lines: [loop diag in checked_store.diagnostics { "{diag.code}: {diag.what}" }]
-        panic("default-policy store control failed: {lines.join("; ")}")
-    }
-    store_funcs: checked_store.modules[0].functions
-    if store_funcs.len() != 1 {
-        panic("expected 1 checked function in store_default_source, got {store_funcs.len()}")
-    }
-    store_materializes: count_materialize_views(store_funcs)
-    if store_materializes == 0 {
-        panic("expected owning map store m[k] = 1 to materialize string view")
-    }
-
+    // A bare view key stored by `m[k] = 1` is the copy site's E0120.
     bad_source: `
-demo: fn(line: String) {
-    #Policy(copies: .Explicit) {
-        ^m: [String:Int]{}
-        k: line.trim()
-        m[k] = 1
-    }
+store_view: fn(line: String) {
+    ^m: [String:Int]{}
+    k: line.trim()
+    m[k] = 1
 }
 `
     checked_bad: string_view_check_graph(bad_source)!
@@ -234,4 +149,26 @@ demo: fn(line: String) {
         if diag.code == "E0120" { has_e0120 = true }
     }
     assert(has_e0120)
+
+    // The written copy stores an owned key: no error, and the `.copy()`
+    // materializes the view.
+    written_source: `
+store_copy: fn(line: String) {
+    ^m: [String:Int]{}
+    k: line.trim_start()
+    m[k.copy()] = 1
+}
+`
+    checked_written: string_view_check_graph(written_source)!
+    if sema_has_error_since(checked_written.diagnostics, 0) {
+        lines: [loop diag in checked_written.diagnostics { "{diag.code}: {diag.what}" }]
+        panic("written-copy store failed: {lines.join("; ")}")
+    }
+    written_funcs: checked_written.modules[0].functions
+    if written_funcs.len() != 1 {
+        panic("expected 1 checked function in written_source, got {written_funcs.len()}")
+    }
+    if count_materialize_views(written_funcs) == 0 {
+        panic("expected the written k.copy() to materialize the string view")
+    }
 }

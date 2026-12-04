@@ -49,7 +49,6 @@ use jet_foundation.[
     dead_key_circumflex_base,
     checked_generated_local,
     checked_symbol_local,
-    type_identity_equal,
     type_name,
     TextEdit,
     diagnostic_with_edit,
@@ -801,16 +800,15 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
     check.context.binding_initializer = previous_binding_initializer
     check.context.allow_fixed_constructor = previous_fixed_constructor
     check.context.taskgroups.binding_name = previous_binding_name
-    checked_value: checked_init ?? {
+    init: checked_init ?? {
         sema_stmt_declare_unchecked_binding(binding, program, environment, ^check)
         return None
     }
     // A body already reported (an unknown parameter type, say) has no
     // trustworthy last value to call lost.
     if binding.ty == None && check.diagnostics.len() == init_diagnostic_start {
-        sema_stmt_check_stored_lambda_result(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, binding, checked_value, ^check.diagnostics)
+        sema_stmt_check_stored_lambda_result(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, binding, init, ^check.diagnostics)
     }
-    init: sema_stmt_owning_view_init(^type_delta, tables, checked_value, binding, program, environment, ^check)
     is_discard: binding.name == NAME_UNDERSCORE
     owned: if is_discard { true } else if !binding.mutable && sema_stmt_binding_reads_projection(program.registration_graph.interner.names, tables, check.tables_own, binding.init, check.scopes) { sema_copy_site_check_view_binding(^type_delta, tables, init, program, environment, ^check) } else { sema_copy_site_check_guard_owned(^type_delta, tables, init, program, environment, ^check, false) }
     if !owned || (binding.mutable && !is_discard && !sema_copy_site_refuse_borrowed_copy(^type_delta, tables, binding.init, "the binding `{sema_name_text(program, check.context, binding.name)}`", program, environment, ^check)) {
@@ -987,36 +985,6 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
         local.run_time_reason = computed.reason
     }
     Val(TStmt.Let{local: local, let_ty: let_ty, init: stored, span: span})
-}
-
-// A changeable binding, or a value `if` bound as a non-view, owns its value, so a
-// read-view initializer (a `View<T>`, or a zero-copy string window such as
-// `s.trim()`) materializes one owned copy (`[T]`, `String`) under the default
-// copy policy. A binding declared `View`/`ViewMut` keeps the view.
-sema_stmt_owning_view_init: fn(type_delta: ^[InternerDelta], tables: ASTTables, init: ^^TExpr, binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr {
-    declared_view: if binding.ty == .Val(.Apply(name, _)) { name == "View" || name == "ViewMut" } else { false }
-    value_if: if ast_over_expr_kind(tables, check.tables_own, binding.init) == {
-        .If -> true
-        .Paren -> {
-            paren_view: ast_over_expr_paren(tables, check.tables_own, binding.init)
-            inner: paren_view.value
-            ast_over_expr_kind(tables, check.tables_own, inner) == .If
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
-    }
-    if check.scopes.copies_explicit || declared_view || !(binding.mutable || value_if) {
-        return init
-    }
-    owned: sema_copy_owned_view_type(program.registration_graph.interner, ^type_delta, init.ty, false)
-    if !owned.materialized { return init }
-    if binding.ty == .Val(declared) && !type_identity_equal(declared, types_syntax(program.registration_graph.interner, type_delta, owned.ty)) { return init }
-    facts: sema_copy_classify(^type_delta, init.ty, SemaCopyIntent.Materialize, environment, program, check.context.generic_params, true)
-    if !facts.accepted { return init }
-    if sema_copy_effect_name(facts) != None || sema_copy_memory_operation(program.registration_graph.interner, type_delta, facts) != None {
-        check.context.copy_events.push(SemaCopyEvent{span: init.span, facts: facts})
-    }
-    span: init.span
-    sema_tree_node(program.registration_graph.interner, type_delta, facts.target, TExprKind.MaterializeView{value: init}, span)
 }
 
 // A `:` initializer that is a field or element projection of a value name

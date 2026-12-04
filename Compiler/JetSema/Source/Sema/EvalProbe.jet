@@ -64,7 +64,6 @@ use {
         type_none,
         TypeView,
         types_make,
-        types_intern_syntax,
         types_syntax,
         types_view,
     ]
@@ -88,7 +87,7 @@ SemaEvalProbe: struct {
 // function's instances each answer. `complete` is false when the check
 // produced no value or reported an error; `value_type` is None for an
 // expression with no value. `lent` is true when the expression is a bare
-// name of a non-scalar local (sema_eval_probe_lends): the expression's
+// name of a local (sema_eval_probe_lends): the expression's
 // function takes that capture and hands it back as-is, so a debugger reads
 // the value the stopped frame lends it and drops nothing of it.
 SemaEvalProbeAnswer: struct {
@@ -376,7 +375,7 @@ sema_eval_answer_put: fn(answers: ^[SemaEvalProbeAnswer], answer: ^^SemaEvalProb
 // function is an obligation of the bundle failure solve, which settles after
 // this walk (sema_failure_defer_obligation), so it refuses nothing here: the
 // solve settles the compiled function's failure (sema_eval_probe_function).
-// A bare name of a non-scalar local is lent (sema_eval_probe_lends): the
+// A bare name of a local is lent (sema_eval_probe_lends): the
 // compiled function takes it, so returning it as-is is no refusal (E0120).
 sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, probe: Int, expression: Int, exact: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEvalProbeAnswer {
     ^probe_state: sema_ownership_state_snapshot(check.state)
@@ -390,7 +389,7 @@ sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value
         probe_value = ast_copy_expr(probes.probes[probe].tables, probes.probes[probe].tables, value, ^check.tables_own)
     }
     span: ast_over_expr_span(tables, check.tables_own, probe_value)
-    lent: sema_eval_probe_lends(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, probe_value, check)
+    lent: sema_eval_probe_lends(program.registration_graph.interner.names, tables, probe_value, check)
     lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: probe_value}, span: span, meta: ast_empty_lambda_meta()}
     expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     ^diagnostics: [Diagnostic]{}
@@ -416,19 +415,18 @@ sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value
     answer
 }
 
-// Whether `value` is a bare name of a local, parameter or loop element of a
-// non-scalar type. The compiled function would take each capture as a read
-// parameter, which it can't return as-is (E0120), so it takes this one
-// (`^^`) and returns it. A debugger passes the stopped frame's value and
-// drops nothing of the result, so the frame keeps its value and nothing is
-// copied. A value of a generic parameter's type is returned as-is.
-sema_eval_probe_lends: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
+// Whether `value` is a bare name of a local, parameter or loop element. The
+// compiled function would take each capture as a read parameter, which it
+// can't return as-is (E0120: a copy is never made on its own, whatever the
+// type), so it takes this one (`^^`) and returns it. A debugger passes the
+// stopped frame's value and drops nothing of the result, so the frame keeps
+// its value and nothing is copied.
+sema_eval_probe_lends: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
     if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, value)
         name: ident_view.name
         index: sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, name)) ?? return false
-        ty: check.scopes.bindings[index].symbol.ty ?? return false
-        return !sema_ownership_type_is_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)) && !sema_copy_site_is_type_parameter(type_delta, type_table, types_intern_syntax(type_table, ^type_delta, ty), check.context)
+        return check.scopes.bindings[index].symbol.ty != None
     }
     false
 }

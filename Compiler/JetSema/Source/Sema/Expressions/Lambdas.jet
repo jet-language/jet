@@ -2940,10 +2940,10 @@ sema_expression_lambda_write_capture_diagnostic: fn(type_table: Interner, type_d
 }
 
 // A lambda that may run more than once moves its capture: its second run
-// would use the value the first gave away. An unmarked move that may become a
-// share is noted as one, as a loop's is, and the next pass copies there. One
-// report per move, though a nested lambda's move reaches each enclosing
-// lambda too.
+// would use the value the first gave away. An unmarked move of the whole
+// capture by name keeps a copy on every run after the first, and that copy is
+// written: the Safe edit adds `.copy()` at the name. One report per move,
+// though a nested lambda's move reaches each enclosing lambda too.
 sema_expression_lambda_repeated_capture_move: fn(check: ^SemaBodyCheck, moved: SemaOwnershipMovedPlace, lambda_span: Span) {
     span: moved.origin.span
     loop known in check.diagnostics {
@@ -2951,12 +2951,14 @@ sema_expression_lambda_repeated_capture_move: fn(check: ^SemaBodyCheck, moved: S
             return
         }
     }
-    if !type_is_none(moved.origin.share_ty) {
-        ty: moved.origin.share_ty
-        sema_ownership_note_share_found_span(^check.state, span, ty)
-    }
     name: sema_ownership_place_name(moved.place)
-    check.diagnostics.push(diagnostic_with_label(sema_error("E0121", span, "`{name}` moves out of a lambda that can run more than once", "the lambda is passed on or stored, so it may be called again, and that call would use `{name}` after the first call gave it away", "pass a copy (`{name}.copy()`), or move `{name}` in as a parameter of the lambda instead of capturing it"), lambda_span, "this lambda may run more than once"))
+    diagnostic: diagnostic_with_label(sema_error("E0121", span, "`{name}` moves out of a lambda that can run more than once", "the lambda is passed on or stored, so it may be called again, and that call would use `{name}` after the first call gave it away", "pass a copy (`{name}.copy()`), or move `{name}` in as a parameter of the lambda instead of capturing it"), lambda_span, "this lambda may run more than once")
+    if type_is_none(moved.origin.retained_ty) || !moved.origin.retained_edit {
+        check.diagnostics.push(diagnostic)
+        return
+    }
+    site: moved.origin.retained_name ?? span
+    check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: site.end, end: site.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
 sema_expression_lambda_view_diagnostic: fn(name: String, span: Span) -> Diagnostic {
@@ -3901,8 +3903,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     }
 
     first_reference: lambda_state.references.len()
-    // A share site the body finds is found for the enclosing function too, even
-    // when that use stops this body's check with its E0121.
     ^body_result_ty: TYPE_ID_UNIT
     ^executable: TLambdaBody?{None}
     if lambda_work.body == {
@@ -3914,7 +3914,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             expected_ret_id: if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
             checked_value: if sema_expression_lambda_uses_expected_ret(^type_delta, tables, value, expected_ret_id, program, environment, check) { sema_check_expression(^type_delta, tables, value, expected_ret_id2, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, value, body_expected_id2, program, environment, ^check) }
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-            sema_ownership_keep_share_found(^check.state, lambda_state)
             sema_ownership_keep_mutations(^check.state, lambda_state)
             checked: checked_value ?? {
                 sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
@@ -3962,7 +3961,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             lambda_context.defers.next_slot = check.context.defers.next_slot
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             lambda_context.value_tail_span = saved_value_tail
-            sema_ownership_keep_share_found(^check.state, lambda_state)
             sema_ownership_keep_mutations(^check.state, lambda_state)
             if !checked_block.complete {
                 sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
@@ -3997,7 +3995,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     edited: sema_stmt_check_shared_bound(^type_delta, tables, bound_tail, program, environment, ^check)
                     sema_shared_cycle_check_hoisted_call(^type_delta, tables, tail, program, environment, ^check)
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    sema_ownership_keep_share_found(^check.state, lambda_state)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
                     checked_edit: edited ?? {
                         sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
@@ -4015,7 +4012,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     expected_ret_id3: if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
                     checked_tail_value: if sema_expression_lambda_uses_expected_ret(^type_delta, tables, tail, expected_ret_id3, program, environment, check) { sema_check_expression(^type_delta, tables, tail, expected_ret_id4, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, tail, body_expected_id3, program, environment, ^check) }
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    sema_ownership_keep_share_found(^check.state, lambda_state)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
                     // A body that is one value (`fn(x) { x }`) reports its
                     // return mismatch on the lambda, as an expression body does.

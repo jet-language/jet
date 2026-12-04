@@ -2,11 +2,11 @@
 // deliberate boundary.
 //
 // Anti-pattern from the dogfood port: treat every derived slice as a new owner,
-// or hide repeated view materialization inside a hot loop. Rule:
+// or copy a view again on every turn of a hot loop. Rule:
 // derived reads reuse their owner; write `.copy()` at an intentional owning boundary.
 // The loop below is also the cost-view proof site:
-// `jet explain --cost Examples/Apps/Programs/Ownership.jet` reports its view
-// materialization with the shared-IR tier label.
+// `jet explain --cost Examples/Apps/Programs/Ownership.jet` reports its
+// written copy with the shared-IR tier label.
 run: fn() {
     source: "Ada@example.com"
     domain: source.after("@")
@@ -19,11 +19,10 @@ run: fn() {
     owned_domain: domain.copy()
     print("owned:{owned_domain}")
 
-    // Anti-pattern: this repeated owning push is intentionally visible to the
-    // cost view. Keep the `.copy()` boundary outside the loop when ownership is needed.
+    // An owning push never copies on its own, so each turn writes its copy,
+    // and the cost view reports it. Keep owning copies out of hot loops when
+    // a read view is enough.
     ^copies: [String]{}
-    loop _ in 0..<2 {
-        #Allow(Jet.HiddenCopyInLoop, "the example shows the anti-pattern the cost view reports: each turn materializes the view") copies.push(domain)
-    }
+    loop _ in 0..<2 { copies.push(domain.copy()) }
     print("reused:{copies.len()}")
 }

@@ -644,18 +644,13 @@ SemaReturnedViews: struct {
 // The view obligations of one value handed back as `checked`: a `return`, a
 // value tail, or one arm of a value `if` handed back whole.
 sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, checked: TExpr, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaReturnedViews {
-    // Classify the value, not the enclosing Result/Option rail.
-    returned_success: sema_stmt_return_success_type(program.registration_graph.interner, type_delta, checked.ty)
-    materialized_string_view: sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, returned_success, check.scopes)
-    // A slice of a local this function owns, a view binding of it or a slice
-    // call on it, would outlive that owner, handed back whole or as a field
-    // of a struct literal.
+    // A slice call on a local this function owns would outlive that owner,
+    // handed back whole or as a field of a struct literal.
     value_kind: ast_over_expr_kind(tables, check.tables_own, value)
-    if (materialized_string_view || value_kind == .MethodCall || value_kind == .StructLit) && sema_string_view_report_escapes(program.registration_graph.interner.names, tables, value, ^check) {
+    if (value_kind == .MethodCall || value_kind == .StructLit) && sema_string_view_report_escapes(program.registration_graph.interner.names, tables, value, ^check) {
         return SemaReturnedViews{valid: false, keeps_owner: true}
     }
-    // An owning materialization returns new storage, not the source window's
-    // provenance. A view return must instead prove its original owner. An
+    // A view return must prove its original owner. An
     // `Ok(view)` exit proves its success payload's owners. An `Err(..)` exit
     // proves the owners of the views its error value holds, as the whole
     // Result it is, and carries no view when the error type holds none. A
@@ -689,8 +684,8 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
         }
     }
     may_hold_view: sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, recorded_ty)
-    valid: materialized_string_view || failure_exit || sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, recorded_value, recorded_ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
-    SemaReturnedViews{valid: valid, keeps_owner: materialized_string_view || one_value_window}
+    valid: failure_exit || sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, recorded_value, recorded_ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
+    SemaReturnedViews{valid: valid, keeps_owner: one_value_window}
 }
 
 // One arm of a value `if` handed back whole (SemaCheckContext.returned_if_span):
@@ -1015,15 +1010,6 @@ sema_stmt_check_return_payload: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         checked: sema_check_expression(^type_delta, tables, value, call_type, program, environment, ^check) ?? return None
         line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
         return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, success, checked.span, line, ^check.diagnostics)
-    }
-    // A returned string view becomes an owned `String`.
-    if sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, success, check.scopes) {
-        if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
-            ident_view: ast_over_expr_ident(tables, check.tables_own, value)
-            name: ident_view.name
-            name_span: ident_view.span
-            return sema_string_view_materialize(^type_delta, tables, sema_name_text(program, check.context, name), name_span, success, program, environment, ^check)
-        }
     }
     sema_check_expression(^type_delta, tables, value, success, program, environment, ^check)
 }

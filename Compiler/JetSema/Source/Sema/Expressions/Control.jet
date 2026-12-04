@@ -2279,7 +2279,7 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
     sema_scope_rollback(^check.scopes, fallback_mark)
     fallback_path: sema_ownership_fork_path(check.state, fork)
     checked_route: route ?? {
-        sema_ownership_fork_drop(^check.state, fork, fallback_path.share_found, [SemaOwnershipShareSite]{})
+        sema_ownership_fork_drop(^check.state, fork)
         // A fallback that reported an error leaves the `??` the success
         // payload's type: the left side checked, so the binding it initializes
         // stays typed and its later reads report their own faults, and the
@@ -2297,14 +2297,14 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
     }
     if checked_route.reaches_merge {
         sema_ownership_fork_rollback(^check.state, fork)
-        joined: sema_ownership_path_join(check.state, fork, sema_ownership_fork_base(fork), fallback_path, true, check.state.share_found)
+        joined: sema_ownership_path_join(check.state, fork, sema_ownership_fork_base(fork), fallback_path, true)
         sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
         sema_ownership_fork_close(^check.state, fork)
     } else {
         // A diverging fallback still reads what it names: its references
         // survive the rollback, as a lambda body's do.
-        sema_ownership_fork_drop(^check.state, fork, fallback_path.share_found, [SemaOwnershipShareSite]{})
+        sema_ownership_fork_drop(^check.state, fork)
         sema_ownership_merge_references(^check.state, fallback_path.references)
     }
     // A statement recovery that goes on without reading `err` drops the
@@ -4161,8 +4161,7 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
     if !then_result.complete {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, then_mark)
-        found_sites: check.state.share_found
-        sema_ownership_fork_drop(^check.state, fork, found_sites, [SemaOwnershipShareSite]{})
+        sema_ownership_fork_drop(^check.state, fork)
         if quiet_then {
             loop check.diagnostics.len() > then_diagnostic_start { ^_: check.diagnostics.pop() }
         }
@@ -4196,8 +4195,7 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
         first: first_value ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             sema_scope_rollback(^check.scopes, then_mark)
-            found_sites: check.state.share_found
-            sema_ownership_fork_drop(^check.state, fork, found_sites, [SemaOwnershipShareSite]{})
+            sema_ownership_fork_drop(^check.state, fork)
             if quiet_then {
                 loop check.diagnostics.len() > then_diagnostic_start { ^_: check.diagnostics.pop() }
             }
@@ -4217,7 +4215,6 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
     }
     sema_scope_rollback(^check.scopes, then_mark)
     sema_ownership_fork_rollback(^check.state, fork)
-    then_found: if defer_then { deferred_then_state[0].share_found } else { then_path.share_found }
 
     loop check.context.refinement_guards.len() > guards_before_then { ^_: check.context.refinement_guards.pop() }
     else_mark: sema_scope_mark(^check.scopes)
@@ -4226,8 +4223,7 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
     if !else_result.complete {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, else_mark)
-        else_found: check.state.share_found
-        sema_ownership_fork_drop(^check.state, fork, then_found, else_found)
+        sema_ownership_fork_drop(^check.state, fork)
         return None
     }
     // Decision-table continuations retain a live optional sibling even when
@@ -4259,8 +4255,7 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
     else_checked: else_value_checked ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, else_mark)
-        else_found: check.state.share_found
-        sema_ownership_fork_drop(^check.state, fork, then_found, else_found)
+        sema_ownership_fork_drop(^check.state, fork)
         // Both arms are bare `None`: neither gives the other a type, so the
         // deferred then arm is its own E0308, not hidden by the else arm's.
         if defer_then && !defer_then_err && !quiet_then && sema_expression_bare_absent_arm(program.registration_graph.interner.names, tables, check.tables_own, else_value, true) {
@@ -4295,7 +4290,7 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
         deferred_checked ?? {
             sema_scope_leave(^deferred_then_scopes[0], ^deferred_then_state[0])
             sema_ownership_keep_mutations(^check.state, deferred_then_state[0])
-            sema_ownership_fork_drop(^check.state, fork, deferred_then_state[0].share_found, else_path.share_found)
+            sema_ownership_fork_drop(^check.state, fork)
             if quiet_then {
                 loop check.diagnostics.len() > deferred_diagnostic_start {
                     ^_: check.diagnostics.pop()
@@ -4330,13 +4325,10 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
         linear_moves.push(sema_linear_path_moves(check.state, else_path))
     }
     sema_linear_check_paths(^check, linear_moves)
-    joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge, check.state.share_found)
+    joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge)
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
     sema_ownership_fork_close(^check.state, fork)
-    // A share site found on an arm that leaves is still found.
-    loop site in then_path.share_found { sema_ownership_note_share_found(^check.state, site) }
-    loop site in else_path.share_found { sema_ownership_note_share_found(^check.state, site) }
     // The quiet then arm's type is not compared either: the level has no value.
     if quiet_then { return None }
     ^joined_then: then_checked
@@ -4415,7 +4407,7 @@ sema_expression_type_table_param: fn(tables: ASTTables, condition: ExprNode, pro
 // table's span; the whole chain is checked here as the statement table is
 // (sema_stmt_check_switch): each arm with `T` read as its type, then rebuilt
 // as the same IfExpr levels on TypeTest conditions the IR folds per instance.
-priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, arm_body: [StmtNode], arm_value: ExprNode, arm_span: Span, arm_return: TypeID, arm_expected: TypeID, fork: SemaOwnershipFork, mark: SemaScopeMark, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, reaching: ^[SemaOwnershipPath], arm_found: ^[SemaOwnershipShareSite], arm_bodies: ^[[TStmt]], arm_values: ^[TExpr]) -> Bool {
+priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, arm_body: [StmtNode], arm_value: ExprNode, arm_span: Span, arm_return: TypeID, arm_expected: TypeID, fork: SemaOwnershipFork, mark: SemaScopeMark, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, reaching: ^[SemaOwnershipPath], arm_bodies: ^[[TStmt]], arm_values: ^[TExpr]) -> Bool {
     branch_fork: sema_ownership_fork(^check.state)
     sema_scope_enter(^check.scopes, ^check.state, "if.arm@{arm_span.start}")
     ^body: sema_check_statements_before(^type_delta, tables, arm_body, Val(arm_value), arm_return, program, environment, ^check, mark.loop_depth)
@@ -4426,7 +4418,6 @@ priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tabl
     sema_ownership_fork_rollback(^check.state, branch_fork)
     sema_ownership_fork_close(^check.state, branch_fork)
     sema_scope_rollback(^check.scopes, mark)
-    loop site in path.share_found { arm_found.push(site) }
     checked: value ?? return false
     never: TYPE_ID_NEVER
     if !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arm_body) && checked.ty != never {
@@ -4439,7 +4430,7 @@ priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tabl
     true
 }
 
-priv sema_expression_type_table_walk: fn(type_delta: ^[InternerDelta], tables: ASTTables, param: String, names: [String], condition: ExprNode, then_body: [StmtNode], then_value: ExprNode, else_body: [StmtNode], else_value: ExprNode, span: Span, expected: TypeID, fork: SemaOwnershipFork, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, targets: ^[TypeID], tests: ^[TExpr], arm_bodies: ^[[TStmt]], arm_values: ^[TExpr], reaching: ^[SemaOwnershipPath], arm_found: ^[SemaOwnershipShareSite]) -> {no_else: Bool, complete: Bool} {
+priv sema_expression_type_table_walk: fn(type_delta: ^[InternerDelta], tables: ASTTables, param: String, names: [String], condition: ExprNode, then_body: [StmtNode], then_value: ExprNode, else_body: [StmtNode], else_value: ExprNode, span: Span, expected: TypeID, fork: SemaOwnershipFork, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, targets: ^[TypeID], tests: ^[TExpr], arm_bodies: ^[[TStmt]], arm_values: ^[TExpr], reaching: ^[SemaOwnershipPath]) -> {no_else: Bool, complete: Bool} {
     ^complete: true
     target: sema_stmt_type_switch_target(^type_delta, tables, check.tables_own, param, condition, targets, environment, program, check.scopes, ^check.diagnostics)
     if !type_is_none(target) {
@@ -4465,7 +4456,7 @@ priv sema_expression_type_table_walk: fn(type_delta: ^[InternerDelta], tables: A
         targets.push(arm_type)
         substituted_expected_id: if substituted_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
         substituted_return_id: if substituted_return == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-        arm_ok: sema_expression_type_table_check_arm(^type_delta, tables, then_body, then_value, ast_over_expr_span(tables, check.tables_own, condition), if substituted_return == .Val(_) { substituted_return_id } else { mark.return_type }, if substituted_expected == .Val(_) { substituted_expected_id } else { expected }, fork, mark, program, environment, ^check, ^reaching, ^arm_found, ^arm_bodies, ^arm_values)
+        arm_ok: sema_expression_type_table_check_arm(^type_delta, tables, then_body, then_value, ast_over_expr_span(tables, check.tables_own, condition), if substituted_return == .Val(_) { substituted_return_id } else { mark.return_type }, if substituted_expected == .Val(_) { substituted_expected_id } else { expected }, fork, mark, program, environment, ^check, ^reaching, ^arm_bodies, ^arm_values)
         if !arm_ok {
             complete = false
         }
@@ -4475,13 +4466,13 @@ priv sema_expression_type_table_walk: fn(type_delta: ^[InternerDelta], tables: A
     if else_body.len() == 0 {
         if ast_over_expr_kind(tables, check.tables_own, else_value) == .If && ast_over_expr_if(tables, check.tables_own, else_value).span == span {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            rest: sema_expression_type_table_walk(^type_delta, tables, param, names, ast_over_expr_if(tables, check.tables_own, else_value).cond, ast_view_owned(ast_over_expr_if(tables, check.tables_own, else_value).then_body), ast_over_expr_if(tables, check.tables_own, else_value).then_value, ast_view_owned(ast_over_expr_if(tables, check.tables_own, else_value).else_body), ast_over_expr_if(tables, check.tables_own, else_value).else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching, ^arm_found)
+            rest: sema_expression_type_table_walk(^type_delta, tables, param, names, ast_over_expr_if(tables, check.tables_own, else_value).cond, ast_view_owned(ast_over_expr_if(tables, check.tables_own, else_value).then_body), ast_over_expr_if(tables, check.tables_own, else_value).then_value, ast_view_owned(ast_over_expr_if(tables, check.tables_own, else_value).else_body), ast_over_expr_if(tables, check.tables_own, else_value).else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching)
             return {no_else: rest.no_else, complete: complete && rest.complete}
         }
         if ast_over_expr_kind(tables, check.tables_own, else_value) == .NoElse { return {no_else: true, complete: complete} }
     }
     mark: sema_scope_mark(^check.scopes)
-    if !sema_expression_type_table_check_arm(^type_delta, tables, else_body, else_value, span, mark.return_type, expected, fork, mark, program, environment, ^check, ^reaching, ^arm_found, ^arm_bodies, ^arm_values) {
+    if !sema_expression_type_table_check_arm(^type_delta, tables, else_body, else_value, span, mark.return_type, expected, fork, mark, program, environment, ^check, ^reaching, ^arm_bodies, ^arm_values) {
         complete = false
     }
     {no_else: false, complete: complete}
@@ -4494,22 +4485,19 @@ sema_expression_type_table: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     ^tests: [TExpr]{}
     ^arm_bodies: [[TStmt]]{}
     ^arm_values: [TExpr]{}
-    // The paths of the arms that reach the merge, and the share sites every
-    // arm found, in arm order.
+    // The paths of the arms that reach the merge, in arm order.
     ^reaching: [SemaOwnershipPath]{}
-    ^arm_found: [SemaOwnershipShareSite]{}
-    walk: sema_expression_type_table_walk(^type_delta, tables, param, names, condition, then_body, then_value, else_body, else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching, ^arm_found)
+    walk: sema_expression_type_table_walk(^type_delta, tables, param, names, condition, then_body, then_value, else_body, else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching)
     no_else: walk.no_else
     complete: walk.complete
     sema_ownership_fork_rollback(^check.state, fork)
     linear_moves: [loop path in reaching { sema_linear_path_moves(check.state, path) }]
     sema_linear_check_paths(^check, linear_moves)
     base: sema_ownership_fork_base(fork)
-    joined: if sema_ownership_paths_join(check.state, fork, ^reaching) == .Val(merged) { sema_ownership_path_join(check.state, fork, merged, merged, true, check.state.share_found) } else { sema_ownership_path_join(check.state, fork, base, base, false, check.state.share_found) }
+    joined: if sema_ownership_paths_join(check.state, fork, ^reaching) == .Val(merged) { sema_ownership_path_join(check.state, fork, merged, merged, true) } else { sema_ownership_path_join(check.state, fork, base, base, false) }
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
     sema_ownership_fork_close(^check.state, fork)
-    loop site in arm_found { sema_ownership_note_share_found(^check.state, site) }
     // Types are an open set, so a type table ends in `else`.
     if no_else {
         check.diagnostics.push(sema_error("E0003", span, "a type table needs an `else` arm", "types are an open set, so no list of type arms covers every `{param}`", "add `else -> {{ ... }}` after the last arm"))

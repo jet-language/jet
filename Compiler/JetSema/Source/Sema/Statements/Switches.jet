@@ -540,14 +540,12 @@ sema_stmt_check_unit_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables
         linear_moves.push(sema_linear_path_moves(check.state, else_path))
     }
     sema_linear_check_paths(^check, linear_moves)
-    joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge, check.state.share_found)
+    joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge)
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_fork_close(^check.state, fork)
     // Only paths that reach the merge count.
     if then_reaches_merge && !else_reaches_merge { check.state.uninit = then_path.uninit }
     if else_reaches_merge && !then_reaches_merge { check.state.uninit = else_path.uninit }
-    loop site in then_path.share_found { sema_ownership_note_share_found(^check.state, site) }
-    loop site in else_path.share_found { sema_ownership_note_share_found(^check.state, site) }
     if checked_condition == None || !then_result.complete || !else_result.complete {
         return SemaStatementResult{value: [TStmt]{}, complete: false}
     }
@@ -681,7 +679,6 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
     // The fallthrough state after the condition of the last arm that reaches
     // the merge.
     ^reach: SemaOwnershipFork?{None}
-    ^arm_found: [SemaOwnershipShareSite]{}
     ^complete: true
     // The paths of the arms that reach the merge.
     ^arm_paths: [SemaOwnershipPath]{}
@@ -807,7 +804,6 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
         falls_through: sema_stmt_tree_block_can_fall_through(branch.value)
         branches.push(branch)
         // An arm that leaves does not reach the merge.
-        loop site in branch_path.share_found { arm_found.push(site) }
         if falls_through {
             reach = Val(sema_ownership_state_fork(check.state))
             arm_paths.push(branch_path)
@@ -880,16 +876,14 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
     base: sema_ownership_fork_base(fork)
     arms_path: sema_ownership_paths_join(check.state, fork, ^arm_paths) ?? sema_ownership_fork_base(fork)
     joined: if {
-        has_branch && else_reaches_merge -> sema_ownership_path_join(check.state, fork, arms_path, else_path, true, fork.share_found)
-        has_branch -> sema_ownership_path_join(check.state, fork, arms_path, arms_path, true, fork.share_found)
-        else_reaches_merge -> sema_ownership_path_join(check.state, fork, else_path, else_path, true, fork.share_found)
-        else -> sema_ownership_path_join(check.state, fork, base, base, false, fork.share_found)
+        has_branch && else_reaches_merge -> sema_ownership_path_join(check.state, fork, arms_path, else_path, true)
+        has_branch -> sema_ownership_path_join(check.state, fork, arms_path, arms_path, true)
+        else_reaches_merge -> sema_ownership_path_join(check.state, fork, else_path, else_path, true)
+        else -> sema_ownership_path_join(check.state, fork, base, base, false)
     }
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
     sema_ownership_fork_close(^check.state, fork)
-    loop site in arm_found { sema_ownership_note_share_found(^check.state, site) }
-    loop site in else_path.share_found { sema_ownership_note_share_found(^check.state, site) }
     // Types are an open set, so a type table ends in `else`.
     if type_param != None && else_body == None {
         check.diagnostics.push(sema_error("E0003", span, "a type table needs an `else` arm", "types are an open set, so no list of type arms covers every `{type_param ?? ""}`", "add `else -> {{ ... }}` after the last arm"))

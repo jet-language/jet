@@ -87,7 +87,7 @@ Specialized state holders kept outside everyday first fixes (prefer a plain valu
 - [SharedTaskCrossing](Shared/SharedTaskCrossing.jet)
 - [SharedTransact](Shared/SharedTransact.jet)
 - [SharedWeakCycle](Shared/SharedWeakCycle.jet)
-- [ShareOnReuse](Shared/ShareOnReuse.jet) — An unmarked use gives a value away only when it is the name's last use.
+- [RetainedCopy](RetainedCopy.jet) — Every retained owned copy is written `.copy()`; a read call borrows and a last use moves.
 
 ## Unsafe
 

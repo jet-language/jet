@@ -15,7 +15,6 @@ use {
         Item,
         LocalObligationPoint,
         MARKER_SCALAR,
-        Marker,
         MarkerHook,
         NAME_CLOSE,
         NAME_SELF,
@@ -494,12 +493,11 @@ sema_function_check_generics: fn(type_delta: ^[InternerDelta], func: Func, envir
     SemaFunctionCheckGenerics{own: own_result.params, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
 }
 
-// The checks of one function (sema_function_check): again while share sites
-// are found or a use decides a changeable number name's type
-// (Expressions/NumberNames.jet), then its last pass's reports and facts are kept.
+// The checks of one function (sema_function_check): again while a use decides
+// a changeable number name's type (Expressions/NumberNames.jet), then its last
+// pass's reports and facts are kept.
 sema_function_check_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, owner_key: String, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], tables_own: ^^ASTTables?{None}) -> SemaFunctionResult {
     sema_comptime_body_work_count(environment.comptime_body_values, SemaComptimeBodyWorkOperation.FunctionsStarted)
-    ^share_known: [Span]{}
     ^number_known: [SemaNumberRetype]{}
     // Each pass's probe answers replace those an earlier pass gave again.
     ^eval_answers: [SemaEvalProbeAnswer]{}
@@ -521,15 +519,13 @@ sema_function_check_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         ^pass_call_facts: [SemaCallSiteFact]{}
         ^pass_comptime_requests: [SemaComptimeRequest]{}
         ^pass_name_references: [SemaNameReferenceFact]{}
-        ^share_found: [SemaOwnershipShareSite]{}
         ^number_found: [SemaNumberRetype]{}
         mark: sema_scope_mark(^module_scopes)
-        ^checked: sema_function_check_pass(type_delta, ^name_delta, tables, ^pass_own, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, share_known, ^share_found, number_known, ^number_found, ^pass_diagnostics, ^pass_call_facts, ^pass_comptime_requests, ^pass_name_references)
+        ^checked: sema_function_check_pass(type_delta, ^name_delta, tables, ^pass_own, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, number_known, ^number_found, ^pass_diagnostics, ^pass_call_facts, ^pass_comptime_requests, ^pass_name_references)
         sema_scope_rollback(^module_scopes, mark)
         loop answer in checked.eval_answers.move() { sema_eval_answer_put(^eval_answers, answer) }
-        shares: sema_function_accept_share_sites(^module_scopes.type_delta, ^share_known, share_found, environment, program)
         retypes: sema_expr_number_accept_retypes(^number_known, ^^number_found)
-        if !shares && !retypes {
+        if !retypes {
             graph: program.registration_graph
             func_name_text: if name_delta.len() > 0 { delta_name_text(graph.interner, name_delta[0], func.name) } else { sema_program_name_text(program, func.name) }
             instance: sema_name_instance_span(graph, environment.module_identity, func_name_text)
@@ -564,38 +560,17 @@ sema_function_check_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
 }
 
-// Keep each newly found share site whose value copies under the registry.
-// Returns whether the known set grew, which is when another check is due.
-sema_function_accept_share_sites: fn(type_delta: ^[InternerDelta], share_known: ^[Span], found: [SemaOwnershipShareSite], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    ^added: false
-    loop site in found {
-        ^known: false
-        loop span in share_known {
-            if span.start == site.span.start && span.end == site.span.end { known = true }
-        }
-        if known { skip }
-        facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
-        if !facts.accepted || facts.copyable || facts.materializes_view || facts.dynamic_loan {
-            skip
-        }
-        share_known.push(site.span)
-        added = true
-    }
-    added
-}
-
 // The function check reads the registration graph through the read-only
 // environment, so the graph is borrowed in place: binding it from the write
 // parameter `updated` copied the whole graph (every module's AST) once per
 // checked function, which made checking quadratic in program size.
-sema_function_apply_scope_policies: fn(tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, span: Span, markers: [Marker]) {
+sema_function_apply_scope_policies: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, span: Span) {
     graph: program.registration_graph
     // Snapshot: a lone program's check applies no module or function policy.
     if graph.mode == .Snapshot {
         return
     }
     sema_scope_apply_unit_policy_for_function(^scopes, graph, environment.module_identity, span)
-    sema_string_view_apply_copies_policy(tables, ^scopes, graph, environment.module_identity, markers)
 }
 
 sema_function_static_roots: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID) -> [SymbolID] {
@@ -746,7 +721,7 @@ sema_function_pass_rebind_kind: fn(table: Interner, caller_delta: [InternerDelta
     }
 }
 
-sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[InternerDelta], tables: ASTTables, initial_own: ^[ASTTables], func: Func, owner_key: String, raw_function_kind: TFuncKind, raw_protocol_return: Bool, updated: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, share_known: [Span], share_found: ^[SemaOwnershipShareSite], number_known: [SemaNumberRetype], number_found: ^[SemaNumberRetype], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
+sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[InternerDelta], tables: ASTTables, initial_own: ^[ASTTables], func: Func, owner_key: String, raw_function_kind: TFuncKind, raw_protocol_return: Bool, updated: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, number_known: [SemaNumberRetype], number_found: ^[SemaNumberRetype], diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     ^type_delta: [InternerDelta]{}
     function_kind: sema_function_pass_rebind_kind(program.registration_graph.interner, caller_delta, ^type_delta, raw_function_kind)
     diagnostics_start: diagnostics.len()
@@ -764,7 +739,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     // the context owns this pass's.
     function_generic_params: generics.own.copy()
     generic_params: generics.merged.copy()
-    sema_function_apply_scope_policies(tables, updated, program, ^scopes, func.span, func.markers)
+    sema_function_apply_scope_policies(updated, program, ^scopes, func.span)
     // A function a marker template of another module generated reads the
     // names that template wrote in the template's module; the caller's mark
     // drops those bindings after the pass.
@@ -785,7 +760,6 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     sema_body_check_swap_scopes(^check, ^scopes)
     check.state.fixed_length_write_params = updated.fixed_length_write_params
     check.state.denies_panic = sema_ownership_effects_deny_panic(func.declared_effects)
-    check.state.share_known = share_known
     roots_row: sema_scope_caller_row(updated, program.registration_graph)
     if roots_row >= 0 {
         if program.registration_graph.modules[roots_row].static_roots.len() > 0 {
@@ -1194,7 +1168,6 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         check.context.lost_tail_span = None
         check.context.value_tail_span = None
         check.context.fallback_tables = [Int]{}
-        loop site in check.state.share_found { share_found.push(site) }
         loop retype in check.context.number_retypes_found { number_found.push(retype) }
         if !statements.complete { complete = false }
         sema_sync_own_names(^check)

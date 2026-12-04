@@ -109,26 +109,19 @@ sema_expr_check_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // Chaining `.trim()`/`.after()`/`.before()` onto a string view reads it as
     // the borrowed text those methods take, and a builtin scalar read (`len`,
     // `is_empty`, `index_of`, …) reads it in place, so the view read is
-    // allowed. Any other method but the borrowed-text kernels (`starts_with`,
-    // `ends_with`, `contains`) reads the view through a `String` receiver, so
-    // it takes the default owning copy.
+    // allowed. Any other method reads the view through an owned `String`
+    // receiver, a copy that is written (sema_string_view_check_read).
     previous_string_view_read: check.context.allow_string_view_read
     exempt_view_receiver: sema_string_view_exempt_receiver(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, method, args.len(), check.scopes)
     if exempt_view_receiver { check.context.allow_string_view_read = true }
-    ^receiver_checked: TExpr?{None}
-    if !exempt_view_receiver && method != "starts_with" && method != "ends_with" && method != "contains" && sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, TYPE_ID_STRING, check.scopes) && ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
-        view_ident: ast_over_expr_ident(tables, check.tables_own, receiver)
-        receiver_checked = sema_string_view_materialize(^type_delta, tables, sema_name_text(program, check.context, view_ident.name), view_ident.span, type_none(), program, environment, ^check)
-    } else {
-        // `alloc` and `reset` on an allocator name run no owner read on it, or
-        // a live arena view would be E0220 before `reset` can invalidate it.
-        previous_root_read: check.context.suppress_partial_move_root_read
-        if sema_expr_allocator_view_receiver(^type_delta, tables, receiver, method, program, environment, check) || (SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT && (check.state.views.len() > 0 || check.state.loans.len() > 0) && sema_expr_receiver_has_method_footprint(^type_delta, tables, receiver, method, program, environment, check)) {
-            check.context.suppress_partial_move_root_read = true
-        }
-        receiver_checked = sema_check_expression(^type_delta, tables, receiver, type_none(), program, environment, ^check)
-        check.context.suppress_partial_move_root_read = previous_root_read
+    // `alloc` and `reset` on an allocator name run no owner read on it, or
+    // a live arena view would be E0220 before `reset` can invalidate it.
+    previous_root_read: check.context.suppress_partial_move_root_read
+    if sema_expr_allocator_view_receiver(^type_delta, tables, receiver, method, program, environment, check) || (SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT && (check.state.views.len() > 0 || check.state.loans.len() > 0) && sema_expr_receiver_has_method_footprint(^type_delta, tables, receiver, method, program, environment, check)) {
+        check.context.suppress_partial_move_root_read = true
     }
+    receiver_checked: sema_check_expression(^type_delta, tables, receiver, type_none(), program, environment, ^check)
+    check.context.suppress_partial_move_root_read = previous_root_read
     check.context.allow_string_view_read = previous_string_view_read
     check.scopes.ownership_call_depth -= 1
     receiver_value: receiver_checked ?? {
