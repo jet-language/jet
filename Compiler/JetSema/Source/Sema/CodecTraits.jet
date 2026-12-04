@@ -53,12 +53,21 @@ sema_wire_field_is_synthetic: fn(name: String) -> Bool {
     name == SEMA_WIRE_ORDER_FIELD || name == SEMA_WIRE_KNOWN_FIELD
 }
 
-sema_field_wire_skips: fn(ast_names: NameTable, tables: ASTTables, field: Field) -> Bool {
-    if sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) { return true }
+// A field `#Codable(.Skip)` marks.
+priv sema_field_wire_codable_skips: fn(tables: ASTTables, field: Field) -> Bool {
     cm: marker_find(field.serde_markers, NAME_MARKER_CODABLE) ?? return false
     marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_SKIP)
 }
 
+// A field the wire codec leaves out: a synthetic wire-order field, a
+// `#Codable(.Skip)` field, and a `#Secret` field, which only the storage
+// codec carries (sema_field_wire_drops).
+sema_field_wire_skips: fn(ast_names: NameTable, tables: ASTTables, field: Field) -> Bool {
+    if sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) { return true }
+    sema_field_wire_codable_skips(tables, field) || sema_field_wire_secret(field)
+}
+
+// A field whose type is `#Secret T`.
 sema_field_wire_secret: fn(field: Field) -> Bool {
     if field.ty == .Tagged(marker, _) {
         if marker == .User(name) { return name == "Secret" }
@@ -66,10 +75,14 @@ sema_field_wire_secret: fn(field: Field) -> Bool {
     false
 }
 
+// A field the codec leaves out: the storage codec (`stored`) keeps `#Secret`
+// fields and leaves out only synthetic and `#Codable(.Skip)` ones; the wire
+// codec leaves out every field sema_field_wire_skips names.
 sema_field_wire_drops: fn(ast_names: NameTable, tables: ASTTables, field: Field, stored: Bool) -> Bool {
-    if sema_field_wire_skips(ast_names, tables, field) { return true }
-    if !stored && sema_field_wire_secret(field) { return true }
-    false
+    if stored {
+        return sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) || sema_field_wire_codable_skips(tables, field)
+    }
+    sema_field_wire_skips(ast_names, tables, field)
 }
 
 sema_field_wire_flattens: fn(tables: ASTTables, field: Field) -> Bool {
