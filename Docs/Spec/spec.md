@@ -2445,9 +2445,11 @@ cleanup, without exposing a successful return value.
 If the first stop happens in an exit handler, the remaining handlers already
 registered before that stop are still owed cleanup, in registration order.
 Handlers registered after the stop do not run; their adopted captures are
-released inside stopped cleanup. A second panic during stopped cleanup is
-process-fatal: its own Stop report prints, no further cleanup runs, and the
-process exits 70.
+released inside stopped cleanup. A failure during stopped cleanup follows
+[the failing-cleanup law](#scope-cleanup-defer): it stops only that cleanup,
+the remaining cleanup still runs, the failure is reported under the first
+stop's report after `while cleaning up, this also failed:`, and the process
+exits 70.
 
 ### Handling and discarding failure values
 

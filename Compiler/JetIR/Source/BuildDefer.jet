@@ -687,17 +687,43 @@ ir_defer_run_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, spec: TDeferSpe
     loop b.bindings.len() > mark { _: b.bindings.pop() }
 }
 
-// Runs `b.defer_entries[row]` for a `.Block` or outer `Once` defer.
+// Runs `b.defer_entries[row]` for a `.Block` or outer `Once` defer, then
+// ends the untaken `Once` hand-over slots it registered first
+// (ir_defer_end_handovers).
 // `outcome_ok`: 1 = statically Ok, 0 = statically Err, -1 = check dynamic `dyn_ok` Bool slot.
 ir_defer_run_entry: fn(m: ^IRModule, b: ^IRBuilder, row: Int, outcome_ok: Int, dyn_ok: Int) {
     if row < 0 || row >= b.defer_entries.len() { return }
     close_slot: b.defer_entries[row].close_slot
-    if close_slot >= 0 { return ir_defer_run_close(^b, close_slot) }
+    if close_slot >= 0 { return ir_defer_run_close(^m, ^b, close_slot) }
     held: b.program
     if held == .Val(program) {
         decoded: ir_body_stmt(program, b, b.defer_entries[row].stmt)
         if decoded == .Defer(spec, body, _) { ir_defer_run_entry_as(^m, program, ^b, row, spec, body, outcome_ok, dyn_ok) }
+        ir_defer_end_handovers(^m, program, ^b, row)
     }
+}
+
+// Closes and drops each untaken `Once` hand-over slot whose earliest-registered
+// cleanup is `b.defer_entries[row]`. That cleanup runs last of the cleanups
+// over the handed-over local, so its slot ends right after it, in its target
+// scope's one reverse order, whether or not the cleanup ran; a cleanup that
+// took the value cleared the slot's live flag.
+ir_defer_end_handovers: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) {
+    stmt: b.defer_entries[row].stmt
+    loop hi in b.defer_entries[row].handover_rows {
+        h: b.handovers[hi]
+        if h.multi == .Once && h.stmt == stmt { ir_defer_end_once_slot(^m, p, ^b, h) }
+    }
+}
+
+// Closes and drops the value of the `Once` hand-over slot `h` if it still
+// holds one.
+ir_defer_end_once_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, h: IRHandoverSlot) {
+    if h.live_slot < 0 || h.val_slot < 0 { return }
+    ir_open_if(^b.f, h.live_slot, b.line)
+    ir_emit(^b.f, IROp.Const, h.live_slot, 0, -1, -1, b.line)
+    ir_defer_close_and_drop_slot(^m, p, ^b, h.val_slot, h.row)
+    ir_end(^b.f, b.line)
 }
 
 // Runs `b.defer_entries[row]`, the `#Defer` statement `spec` / `body`.
@@ -740,14 +766,35 @@ ir_defer_run_entry_as: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, s
 
 // Runs a `#Defer { close(x) }` entry: closes the variable in `slot` if it
 // still holds its value, then disarms it, so its binding's own close (or a
-// later exit's) closes it no second time.
-ir_defer_run_close: fn(b: ^IRBuilder, slot: Int) {
+// later exit's) closes it no second time. On the stop path the close runs
+// under the cleanup-failure guard (ir_defer_close_guard).
+ir_defer_run_close: fn(m: ^IRModule, b: ^IRBuilder, slot: Int) {
+    guard: ir_defer_close_guard(^m, ^b)
     ir_close_now(^b, slot)
+    ir_defer_close_unguard(^m, ^b, guard)
     ir_close_disarm(^b, slot)
 }
 
-// Drains `Bounded(n)` stack records, `Unbounded` linked-list records, untaken
-// Law C handover slots, and `#Undo` rollback records owned by `scope_idx`.
+// Opens the guard a `Close` run on the stop path runs under, as a `#Defer`
+// body does (ir_defer_run_body): the unwinding stop is masked, and a failure
+// inside the close stops only that close, reported after the unwinding
+// stop's report while the remaining cleanup still runs. The close emits no
+// stop point of its own, so the guard needs no exit block. -1 off the stop
+// path, where a failing close becomes the stop.
+ir_defer_close_guard: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
+    if !b.stopping { return -1 }
+    word_row: ir_word_row(^m)
+    ir_runtime(^m, ^b, "jet_rt_transaction_hook_enter", [Int]{}, word_row)
+}
+
+// Closes the guard `frame` ir_defer_close_guard opened, taking the close's
+// failure as a secondary one.
+ir_defer_close_unguard: fn(m: ^IRModule, b: ^IRBuilder, frame: Int) {
+    if frame >= 0 { _: ir_runtime(^m, ^b, "jet_rt_transaction_hook_leave", [Int]{frame}, -1) }
+}
+
+// Drains `Bounded(n)` stack records, `Unbounded` linked-list records, their
+// untaken Law C handover slots, and `#Undo` rollback records owned by `scope_idx`.
 ir_defer_drain_scope: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, outcome_ok: Int, dyn_ok: Int) {
     if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
     held: b.program
@@ -811,21 +858,17 @@ ir_defer_drain_scope: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, outcome_ok
         ir_undo_drain(^m, program, ^b, scope_idx, outcome_ok == 0)
     }
 
-    // 4. Drop/close any untaken Law C handover slots owned by this scope.
+    // 4. Drop/close any untaken loop-nested Law C handover slots owned by
+    // this scope, after the records that read them. A `Once` slot ends after
+    // its earliest-registered cleanup (ir_defer_end_handovers), else with
+    // the scope (ir_defer_end_untaken_once).
     if held == .Val(program) {
         ^ohi: meta.owned_handovers.len() - 1
         loop ohi >= 0 {
             h: b.handovers[meta.owned_handovers[ohi]]
             ohi -= 1
             if h.multi == {
-                .Once -> {
-                    if h.live_slot >= 0 && h.val_slot >= 0 {
-                        ir_open_if(^b.f, h.live_slot, b.line)
-                        ir_emit(^b.f, IROp.Const, h.live_slot, 0, -1, -1, b.line)
-                        ir_defer_close_and_drop_slot(^m, program, ^b, h.val_slot, h.row)
-                        ir_end(^b.f, b.line)
-                    }
-                }
+                .Once -> {}
                 .Bounded -> {
                     if h.arr_ptr >= 0 && h.arr_len >= 0 {
                         cnt: ir_temp(m, ^b, word_row)
@@ -931,12 +974,34 @@ ir_defer_run_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, entry_row: In
     }
 }
 
-// Closes (if `Close`) and drops an untaken handed-over value `slot` of type `row`.
+// Closes (if `Close`) and drops an untaken handed-over value `slot` of type
+// `row`; on the stop path its close runs under the cleanup-failure guard.
 ir_defer_close_and_drop_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int) {
     glue: ir_close_glue(^m, p, ^b, row, false, Span{start: 0, end: 0})
-    if glue >= 0 { ir_close_call(^b, glue, slot) }
+    if glue >= 0 {
+        guard: ir_defer_close_guard(^m, ^b)
+        ir_close_call(^b, glue, slot)
+        ir_defer_close_unguard(^m, ^b, guard)
+    }
     if m.types[row].drop.id != U32{0} {
         ir_emit(^b.f, IROp.Drop, -1, slot, -1, -1, b.line)
+    }
+}
+
+// Ends each `Once` hand-over slot of scope `scope_idx` that still holds a
+// value as the scope ends, after all of its cleanup: one whose cleanups
+// never ran on this path (ir_defer_end_handovers ends the others).
+ir_defer_end_untaken_once: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int) {
+    if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
+    held: b.program
+    if held == .Val(program) {
+        owned: b.scope_meta[scope_idx].owned_handovers
+        ^index: owned.len() - 1
+        loop index >= 0 {
+            h: b.handovers[owned[index]]
+            index -= 1
+            if h.multi == .Once { ir_defer_end_once_slot(^m, program, ^b, h) }
+        }
     }
 }
 
@@ -968,7 +1033,9 @@ ir_drop_bindings_outcome: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, top: Int, o
             close_at: ir_close_index(b, binding.slot)
             if close_at >= 0 && !ir_binding_is_alias(b, current) {
                 b.cleanup_skips.push(IRCleanupSkip{from: current, to: b.bindings.len()})
+                guard: ir_defer_close_guard(^m, ^b)
                 ir_close_now(^b, binding.slot)
+                ir_defer_close_unguard(^m, ^b, guard)
                 _: b.cleanup_skips.pop()
             }
         }
@@ -991,6 +1058,7 @@ ir_scope_close_outcome: fn(m: ^IRModule, b: ^IRBuilder, outcome_ok: Int) {
     // bounded/unbounded stacks, then bindings in `[mark..)` in reverse order.
     ir_defer_drain_scope(^m, ^b, scope_idx, outcome_ok, -1)
     ir_scope_run_anchored_once(^m, ^b, scope_idx, mark, b.bindings.len(), outcome_ok, -1)
+    ir_defer_end_untaken_once(^m, ^b, scope_idx)
     // If this scope is closing into a parent scope, promote any outer `Once`
     // defers anchored at this child scope's boundary into the parent's `bindings`
     // so they interleave strictly LIFO with subsequent parent statements!
@@ -1091,6 +1159,7 @@ ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int,
         s_dyn: if meta_kind == .Fn { fn_dyn_ok } else { -1 }
         ir_defer_drain_scope(^m, ^b, si, s_outcome, s_dyn)
         ir_scope_run_anchored_once(^m, ^b, si, scope_mark, cur_top, s_outcome, s_dyn)
+        ir_defer_end_untaken_once(^m, ^b, si)
         if meta_kind != .Transact && tx_index >= 0 && tx_index < left.len() && !left[tx_index] {
             open_s: b.transactions.move()
             b.transactions = [IRTxFrame]{}

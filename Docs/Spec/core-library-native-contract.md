@@ -79,16 +79,18 @@ token restores the control's scope flags for nesting) plus Shield. The first
 owned Stop stays in the control slot, while Check/Propagate delivery of it is
 masked even inside deferred thunks and resource closes. Cancellation and
 deadlines do not interrupt those
-closes. A new panic during cleanup with a pending Stop is process-fatal, as is
-a panic during unwinding: its own Stop report goes to stderr, no further
-cleanup runs, and the process exits 70. No additional TLS state
+closes. A new failure during cleanup with a pending Stop follows the
+failing-cleanup law (spec.md, Scope cleanup): it stops only that cleanup, the
+remaining cleanup still runs, its report follows the first Stop's report after
+`while cleaning up, this also failed:`, and the process exits 70. No additional TLS state
 or specialized plain cleanup call graph is introduced.
 Gated rows prove these rules on every tier:
 - the goldens `Tests/Run/Ownership/ReleaseDeferPanic.jet` and `ReleaseDeferLifo.jet` and
   the case `resource_close/cleanup_runs_once_in_lifo_order_on_all_scope_exits`
   prove that the registered closes run once, in LIFO order, on every exit;
 - the golden `Tests/Run/Ownership/ReleaseDeferClosePanic.jet` proves that a panic
-  inside a close is process-fatal;
+  inside a close under a pending Stop is reported under the first one while the
+  remaining closes still run;
 - the case `task_control_tiers/a_cancel_at_cleanup_entry_waits_out_the_close_on_every_tier`
   proves that a cancel arriving at cleanup entry waits until the close
   finishes, then stops the task at its next wait.

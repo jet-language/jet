@@ -1,0 +1,57 @@
+# The cleanup goldens under Tests/Run/Ownership and
+# Tests/Run/FailureFoundation run on O0, O1 and O2 through the golden
+# profile; this case runs each on the web build with the same stdout, exit 70
+# for a stop, and the same reports: a cleanup that panics on a normal exit
+# becomes the stop, later failing cleanups and failing closes are reported
+# under the first stop while the remaining cleanup runs, an inner cleanup's
+# panic rolls back the outer `#Transact`, and a handed-over value is closed
+# after the cleanups that read it.
+requires: tool:node
+env: NO_COLOR=1
+copy: {root}/Tests/Run/Ownership/DeferPanicOnNormalExit.jet normal_exit.jet
+copy: {root}/Tests/Run/Ownership/DeferPanicTwiceUnderStop.jet twice.jet
+copy: {root}/Tests/Run/FailureFoundation/TransactInnerCleanupPanic.jet transact.jet
+copy: {root}/Tests/Run/Ownership/ReleaseDeferClosePanic.jet defer_close.jet
+copy: {root}/Tests/Run/Ownership/ReleaseImplicitClosePanic.jet implicit_close.jet
+copy: {root}/Tests/Run/Ownership/DeferHandoverLoop.jet handover_loop.jet
+copy: {root}/Tests/Run/Ownership/DeferHandoverBlock.jet handover_block.jet
+step: jet build --target web normal_exit.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 70
+stdout: = ../../../Tests/Run/Ownership/DeferPanicOnNormalExit.out
+stderr.filter(~ "Stop: Jet." "while cleaning up"): = "Stop: Jet.Panic: `panic: cleanup`"
+step: jet build --target web twice.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 70
+stdout: = ../../../Tests/Run/Ownership/DeferPanicTwiceUnderStop.out
+stderr.filter(~ "Stop: Jet." "while cleaning up"): = "Stop: Jet.Panic: `panic: primary`\nwhile cleaning up, this also failed:\nStop: Jet.Panic: `panic: later cleanup failed`\nwhile cleaning up, this also failed:\nStop: Jet.Panic: `panic: earlier cleanup failed`"
+step: jet build --target web transact.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 70
+stdout: = ../../../Tests/Run/FailureFoundation/TransactInnerCleanupPanic.out
+stderr.filter(~ "Stop: Jet." "while cleaning up"): = "Stop: Jet.Panic: `panic: inner cleanup failed`"
+step: jet build --target web defer_close.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 70
+stdout: = ../../../Tests/Run/Ownership/ReleaseDeferClosePanic.out
+stderr.filter(~ "Stop: Jet." "while cleaning up"): = "Stop: Jet.Panic: `panic: stop`\nwhile cleaning up, this also failed:\nStop: Jet.Panic: `panic: close stop`"
+step: jet build --target web implicit_close.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 70
+stdout: = ../../../Tests/Run/Ownership/ReleaseImplicitClosePanic.out
+stderr.filter(~ "Stop: Jet." "while cleaning up"): = "Stop: Jet.Panic: `panic: stop`\nwhile cleaning up, this also failed:\nStop: Jet.Panic: `panic: close stop`"
+step: jet build --target web handover_loop.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 0
+stdout: = ../../../Tests/Run/Ownership/DeferHandoverLoop.out
+step: jet build --target web handover_block.jet
+exit: 0
+step: node .jet/build/app.js
+exit: 0
+stdout: = ../../../Tests/Run/Ownership/DeferHandoverBlock.out
