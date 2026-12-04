@@ -1,0 +1,137 @@
+// `mapped.kind()` on each path `files.map` takes; the file system the file
+// lives on picks it. `clone DIR` maps files in a directory whose file system
+// clones (btrfs, xfs): every map is a Clone, even while another process holds
+// the file open for writing. `held DIR` maps files where no clone is possible
+// (ext4, tmpfs): a map holds the file with a read lease and becomes a Copy
+// when a writer breaks it, and a file another process holds open for writing
+// is copied at map time. `direct FILE` maps a file on a file system that
+// cannot be written at all (squashfs, erofs), which is mapped directly and
+// reports Held. In every mode another process's writes and truncation never
+// reach the bytes the map shows.
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+PAGE: 4096
+
+kind_label: fn(kind: files.MapKind) -> String {
+    if kind == {
+        .Clone -> "Clone"
+        .Held -> "Held"
+        .Copy -> "Copy"
+    }
+}
+
+two_pages: fn(a: U8, b: U8) -> [U8] {
+    ^bytes: [U8]{}
+    loop _ in 0..<PAGE { bytes.push(a) }
+    loop _ in 0..<PAGE { bytes.push(b) }
+    bytes
+}
+
+sample: fn(view: View<U8>) -> String { "{view[0]},{view[PAGE]},{view[PAGE * 2 - 1]}" }
+
+same_bytes: fn(view: View<U8>, bytes: [U8]) -> Bool {
+    if view.len() != bytes.len() { return false }
+    loop (index, byte) in bytes {
+        if view[index] != byte { return false }
+    }
+    true
+}
+
+run: fn() {
+    args: process.args()
+    if args.len() != 2 { panic("usage: main.jet clone|held DIR, or main.jet direct FILE") }
+    mode: args[0]
+    target: args[1]
+
+    if mode == "direct" {
+        mapped: files.map(target)!
+        whole: mapped.window_len(0, mapped.len()) !! panic("direct window")
+        print("direct map: {kind_label(mapped.kind())}")
+        print("direct bytes match the file: {same_bytes(whole, files.read_bytes(target)!)}")
+        refused: process.call(
+            process.cmd(["sh", "-c", "exec 2>/dev/null; printf Z | dd of=\"$1\" conv=notrunc status=none", "sh", target]),
+        )!
+        print("outside writer refused: {refused != 0}")
+        print("direct map after the writer: {kind_label(mapped.kind())}")
+        return
+    }
+    if mode != "clone" && mode != "held" { panic("mode {mode} is not clone, held or direct") }
+
+    // 1. Another process overwrites the mapped file in place, truncates it to
+    //    nothing and writes five bytes.
+    path: files.join(target, "jet-map-kind-stable.bin")
+    files.write_bytes(path, two_pages(U8{65}, U8{66}))!
+    mapped: files.map(path)!
+    whole: mapped.window_len(0, PAGE * 2) !! panic("stable window")
+    print("map: {kind_label(mapped.kind())} {sample(whole)}")
+    wrote: process.call(
+        process.cmd(
+            [
+                "sh",
+                "-c",
+                "printf ZZZZ | dd of=\"$1\" conv=notrunc status=none && : > \"$1\" && printf short > \"$1\"",
+                "sh",
+                path,
+            ],
+        ),
+    )!
+    print("writer status: {wrote}")
+    print("file length now: {files.read_bytes(path)!.len()}")
+    print("map after the writer: {kind_label(mapped.kind())} {sample(whole)} len={mapped.len()}")
+
+    // 2. Another process holds the file open for writing when it is mapped,
+    //    then writes and truncates it.
+    busy_path: files.join(target, "jet-map-kind-busy.bin")
+    ready_path: files.join(target, "jet-map-kind-ready")
+    go_path: files.join(target, "jet-map-kind-go")
+    files.remove(ready_path) !! {
+
+    }
+    files.remove(go_path) !! {
+
+    }
+    files.write_bytes(busy_path, two_pages(U8{70}, U8{71}))!
+    busy_for_task: busy_path.copy()
+    ready_for_task: ready_path.copy()
+    go_for_task: go_path.copy()
+    holder: task {
+        process.call(
+            process.cmd(
+                [
+                    "sh",
+                    "-c",
+                    "exec 3<>\"$1\"; printf ok > \"$2\"; while [ ! -f \"$3\" ]; do sleep 0.01; done; printf XXXX >&3; : > \"$1\"; exec 3>&-",
+                    "sh",
+                    busy_for_task,
+                    ready_for_task,
+                    go_for_task,
+                ],
+            ),
+        )!
+    }
+    loop !files.exists(ready_path) { time.sleep(5ms) }
+    busy: files.map(busy_path)!
+    busy_whole: busy.window_len(0, PAGE * 2) !! panic("busy window")
+    print("map while a writer holds the file: {kind_label(busy.kind())} {sample(busy_whole)}")
+    files.write(go_path, "go")!
+    holder_status: holder.join() !! panic("join")
+    print("holder status: {holder_status}")
+    print("busy file length now: {files.read_bytes(busy_path)!.len()}")
+    print("busy map after the writer: {kind_label(busy.kind())} {sample(busy_whole)}")
+
+    // 3. An empty file has no bytes to keep.
+    empty_path: files.join(target, "jet-map-kind-empty.bin")
+    files.write(empty_path, "")!
+    empty: files.map(empty_path)!
+    print("empty map: {kind_label(empty.kind())}")
+
+    loop leftover in [path, busy_path, ready_path, go_path, empty_path] {
+        files.remove(leftover) !! {
+
+        }
+    }
+}

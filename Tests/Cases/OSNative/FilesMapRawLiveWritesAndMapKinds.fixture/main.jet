@@ -1,11 +1,11 @@
 // Contrasts `#Unsafe files.map_raw` (direct live MAP_SHARED mapping) against
 // safe `files.map` (isolated against external writes and truncation), and
-// prints `mapped.kind()` across Held -> Copy lease break, immediate Copy,
-// empty Copy, and optional Clone when `JET_MAP_CLONE_DIR` is provided.
+// prints `mapped.kind()` across Held -> Copy lease break, immediate Copy and
+// empty Copy. The Clone and direct paths have their own cases
+// (a_mapped_file_on_*), which name the file system they need.
 use {
     files: core.files
     process: core.process
-    sys: core.sys
     time: core.time
 }
 
@@ -112,24 +112,4 @@ run: fn() {
     files.write(empty_path, "")!
     empty_map: files.map(empty_path)!
     print("empty kind: {kind_label(empty_map.kind())}")
-
-    // 4. Optional Clone verification when JET_MAP_CLONE_DIR points to a
-    //    reflink-capable filesystem (e.g. btrfs, xfs, APFS, ReFS).
-    if sys.get("JET_MAP_CLONE_DIR") == {
-        .Val(clone_dir) -> {
-            if clone_dir != "" {
-                clone_path: files.join(clone_dir, "jet-map-clone-probe.bin")
-                files.write_bytes(clone_path, make_two_pages(U8{88}, U8{89}))!
-                clone_map: files.map(clone_path)!
-                clone_view: clone_map.window_len(0, PAGE * 2) !! panic("clone window")
-                print("clone_dir kind before: {kind_label(clone_map.kind())}")
-                _: process.call(process.cmd(["sh", "-c", ": > \"$1\"", "sh", clone_path]))!
-                print("clone_dir kind after: {kind_label(clone_map.kind())} bytes={clone_view[0]},{clone_view[PAGE]}")
-                files.remove(clone_path) !! {
-
-                }
-            } else { print("clone_dir: skipped") }
-        }
-        .None -> print("clone_dir: skipped")
-    }
 }

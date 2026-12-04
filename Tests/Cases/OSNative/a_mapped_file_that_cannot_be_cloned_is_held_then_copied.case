@@ -1,0 +1,23 @@
+# Where the file system cannot clone (ext4, tmpfs) `files.map` holds the file
+# with a read lease and reports Held; another process's write breaks the lease,
+# the map copies the bytes it showed, and it reports Copy. A file another
+# process holds open for writing takes no lease and is copied at map time
+# (Copy), and an empty file reports Copy. The borrowed bytes never change, on
+# O0, O1 and O2. The case's own temp directory holds the files.
+fixture: AMappedFileReportsHowItKeepsItsBytes.fixture
+requires: os-name:linux
+requires: tool:sh
+requires: tool:dd
+requires: probe sh -c 'd=$TMPDIR; while [ ! -e "$d" ]; do d=${d%/*}; done; case "$(stat -f -c %T "$d")" in btrfs|xfs) exit 1;; esac' # the case's temp directory cannot clone
+requires: probe grep -qx 1 /proc/sys/fs/leases-enable # the kernel grants read leases
+step: jet fmt --check main.jet
+exit: 0
+step o0: jet run -A -O0 main.jet held {env:TMPDIR}
+exit: 0
+stdout: = a_mapped_file_that_cannot_be_cloned_is_held_then_copied.out
+step o1: jet run -A -O1 main.jet held {env:TMPDIR}
+exit: 0
+stdout: == o0
+step o2: jet run -A -O2 main.jet held {env:TMPDIR}
+exit: 0
+stdout: == o0
