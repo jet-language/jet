@@ -495,7 +495,7 @@ sema_stmt_tree_expr_touches_shared: fn(type_delta: [InternerDelta], value: TExpr
         .FnValue(kind) -> {
             if kind == {
                 .NamedFn(_, _) -> return false
-                .Policy(_, _, _, _, _, _) | .Call(_, _) | .Send(_) -> {}
+                .Call(_, _) | .Send(_) -> {}
             }
         }
         .HostCall(call) -> {
@@ -686,7 +686,7 @@ sema_stmt_row_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgr
         .FnValue(kind) -> {
             if kind == {
                 .NamedFn(_, _) -> return false
-                .Policy(_, _, _, _, _, _) | .Call(_, _) | .Send(_) -> {}
+                .Call(_, _) | .Send(_) -> {}
             }
         }
         .HostCall(call) -> {
@@ -1025,7 +1025,13 @@ sema_body_exit_leaves: fn(context: SemaCheckContext, scopes: SemaScopeTable, wor
         }
     }
     if scopes.sealed_body == .Val(sealed) {
-        if sema_body_frame_left(scopes, word, label, sealed.loop_depth, sealed.labels) {
+        // A marked value block has no loop of its own around it, so a bare
+        // `break` or `skip` outside its own loops would leave it too.
+        if sealed.value_block && (sema_body_frame_left(scopes, word, label, sealed.loop_depth, sealed.labels) || (label == None && scopes.loop_depth == 0)) {
+            diagnostics.push(sema_error("E0983", span, "`{word}` can't leave the `{sealed.construct}` block", "A marked value block is the body the marker's `wrap` runs, maybe more than once, so a jump out of it would leave `wrap` midway; failures (`?`, `!`) still pass to `wrap`, which decides what to do with them.", "Give the block a value and choose the exit after it, or move the `{word}` outside the block."))
+            return true
+        }
+        if !sealed.value_block && sema_body_frame_left(scopes, word, label, sealed.loop_depth, sealed.labels) {
             diagnostics.push(sema_body_sealed_error("`{word}`", sealed.construct, span))
             return true
         }
@@ -1068,8 +1074,11 @@ sema_body_propagates: fn(context: SemaCheckContext, scopes: SemaScopeTable, span
         }
     }
     if scopes.sealed_body == .Val(sealed) {
-        diagnostics.push(sema_body_sealed_error("a failure", sealed.construct, span))
-        return true
+        // A marked value block's failure passes to the wrap that runs it.
+        if !sealed.value_block {
+            diagnostics.push(sema_body_sealed_error("a failure", sealed.construct, span))
+            return true
+        }
     }
     if context.defer_frame == .None { return false }
     diagnostics.push(sema_error("E0512", span, "A failure can't pass out of a `#Defer` body", "A `#Defer` body runs as its target scope ends, after that scope's own exit was chosen, so a failure can't leave through it.", "Handle the failure inside the body, with `!!`, such as `restore(path) !! print(\"restore failed\")`."))

@@ -3,6 +3,7 @@ use {
     url: core.net.url
     http: core.http
     core.http.[HTTPRequest]
+    core.prelude.[Transient]
     rt: jet.runtime.net
 }
 
@@ -46,6 +47,18 @@ WsError: enum {
                 .UnsupportedTarget -> "WebSocket unsupported on target"
                 .MessageTooLarge(limit) -> "WebSocket message exceeded limit of {limit} bytes"
                 .IO(operation) -> "WebSocket I/O error: {operation}"
+            }
+        }
+    }
+
+    // Only an expired wait may clear. `IO` carries every write-side failure,
+    // resets included, and `Closed` folds a reset into a local close, so
+    // neither can say the failure may clear.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Timeout -> true
+                .InvalidURL | .InvalidHandshake | .Protocol | .Closed | .Canceled | .UnsupportedTarget | .MessageTooLarge(_) | .IO(_) -> false
             }
         }
     }
@@ -184,4 +197,16 @@ priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
         out.push(raw[i])
         i += 1
     }
+}
+
+#Test("WsError is transient only when timed out") {
+    assert(WsError.Timeout.transient())
+    assert(!WsError.InvalidURL.transient())
+    assert(!WsError.InvalidHandshake.transient())
+    assert(!WsError.Protocol.transient())
+    assert(!WsError.Closed.transient())
+    assert(!WsError.Canceled.transient())
+    assert(!WsError.UnsupportedTarget.transient())
+    assert(!WsError.MessageTooLarge{limit: 4}.transient())
+    assert(!WsError.IO{operation: "write"}.transient())
 }

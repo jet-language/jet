@@ -10,6 +10,7 @@ use {
         BinOp,
         BodyHandleOp,
         Call,
+        LambdaParam,
         CallArg,
         CopyFact,
         Diagnostic,
@@ -2207,7 +2208,6 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
     ^abi: SemaRegistrationCallableABI?{None}
     ^callee_facts: SemaContractCalleeFacts?{None}
     ^callee_facts_resolved: false
-    ^has_markers: true
     graph: program.registration_graph
     if sema_registration_callable_row_of(graph, candidate.symbol.id) == .Val(row) {
         callee_facts_resolved = true
@@ -2215,21 +2215,17 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
             .Function(module_index, index) -> {
                 abi = Val(graph.modules[module_index].functions[index].abi)
                 callee_facts = sema_contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].functions[index].declaration)
-                has_markers = graph.modules[module_index].functions[index].declaration.markers.len() > 0
             }
             .NominalMethod(module_index, owner, index) -> {
                 abi = Val(graph.modules[module_index].nominals[owner].methods[index].abi)
                 callee_facts = sema_contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration)
-                has_markers = graph.modules[module_index].nominals[owner].methods[index].declaration.markers.len() > 0
             }
             .ImplMethod(module_index, owner, index) -> {
                 abi = Val(graph.modules[module_index].impls[owner].methods[index].abi)
                 callee_facts = sema_contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration)
-                has_markers = graph.modules[module_index].impls[owner].methods[index].declaration.markers.len() > 0
             }
             .Foreign(module_index, index) -> {
                 abi = Val(graph.modules[module_index].foreign_functions[index].abi)
-                has_markers = false
             }
         }
     } else { abi = sema_call_direct_target_abi(candidate, program, environment, check) }
@@ -2276,18 +2272,8 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
         contract_bindings = checked_contract.bindings
         contract_nodes = checked_contract.contracts
     }
-    ^policy_value: TExpr?{None}
-    if has_markers {
-        policy_diagnostic_count: check.diagnostics.len()
-        policy_value = sema_policy_direct_value(^type_delta, tables, candidate, call.name_span, program, environment, ^check)
-        if sema_has_error_since(check.diagnostics, policy_diagnostic_count) { return None }
-    }
-    call_value: if policy_value == .Val(callee) {
-        sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.IndirectCall{callee: callee, type_args: candidate.type_args, args: lowered, signature: candidate.signature}, call.name_span)
-    } else {
-        callee: sema_call_callee_decl(program, candidate.symbol.id, call.name_span, ^check.diagnostics) ?? return None
-        sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: candidate.type_args, args: lowered}, call.name_span)
-    }
+    callee: sema_call_callee_decl(program, candidate.symbol.id, call.name_span, ^check.diagnostics) ?? return None
+    call_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: candidate.type_args, args: lowered}, call.name_span)
     contracted: if {
         contract_nodes.len() > 0 || contract_bindings.len() > 0 -> {
             ^wrapped: contract_bindings
@@ -2432,7 +2418,7 @@ sema_call_check_direct_target_owned: fn(type_delta: ^[InternerDelta], tables: AS
 
 // The direct-call forms ahead of ordinary name resolution, taken first by
 // sema_expr_check_direct_call. `measurement(value, uncertainty:)` and
-// `apply(policy..., f)` apply only unshadowed.
+// `apply(Marker(args)..., f)` apply only unshadowed.
 sema_call_try_direct_forms: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if sema_name_is(program, check.context, call.name, "measurement") && sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, call.name)) == None {
         labeled: call.args.len() == 2 && call.args[0].label == None && (if call.args[1].label == {
@@ -2457,7 +2443,43 @@ sema_call_try_direct_forms: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         value: sema_expression_measurement_source_call(^type_delta, "MeasurementNew", values, result, call.name_span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
         return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
-    sema_policy_try_apply(^type_delta, tables, call, expected, program, environment, ^check)
+    sema_call_try_apply(^type_delta, tables, call, expected, program, environment, ^check)
+}
+
+// `apply(A(args), …, f)`: the function value that runs each named wrap
+// marker's `wrap` around every call of `f` (sema_marker_rules_apply_value),
+// checked as the lambda it lowers to. `f` may be any function value; its
+// parameters and result give the lambda's. A call with fewer than two
+// arguments is no wrap application and resolves `apply` as any name.
+sema_call_try_apply: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    if call.args.len() < 2 || !sema_name_is(program, check.context, call.name, "apply") || !sema_call_gate_is_unshadowed(sema_name_text(program, check.context, call.name), check.scopes) {
+        return SemaDirectSpecialCheck{handled: false, value: None}
+    }
+    graph: program.registration_graph
+    applications: sema_marker_rules_apply_operands(^type_delta, graph, environment.module_identity, tables, check.tables_own, call, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    operand: call.args[call.args.len() - 1]
+    operand_ty: sema_expr_probe_type(^type_delta, tables, operand.expr, false, program, environment, ^check)
+    ^params: [LambdaParam]{}
+    ^result: Type?{None}
+    if types_view(graph.interner, type_delta, operand_ty) == .Fn(fn_params, fn_ret, _, _, _, _) {
+        loop (index, param) in fn_params {
+            // Each parameter takes its own one-character span from `f`'s
+            // start, apart from the others' and the call's, since checked
+            // values file by span.
+            name_span: Span{start: operand.span.start + index, end: operand.span.start + index + 1}
+            params.push(LambdaParam{name: sema_intern_name(program, ^check.context, "__jet_apply_{index}"), name_span: name_span, ty: Val(types_syntax(graph.interner, type_delta, param)), ty_span: None, convention: AccessConvention.Read})
+        }
+        if !type_is_none(fn_ret) { result = Val(types_syntax(graph.interner, type_delta, fn_ret)) }
+    } else {
+        check.diagnostics.push(sema_error("E0104", operand.span, "`apply` needs a function value last", "`apply(Name(args), …, f)` wraps every call of the function value `f`", "pass a function or a function value after the wrap markers, as in `apply(Audit(\"load\"), load_user)`"))
+        return SemaDirectSpecialCheck{handled: true, value: None}
+    }
+    wrap_name: sema_intern_name(program, ^check.context, "wrap")
+    // The fresh parameter names live in the check's name delta; the
+    // generated tree reads them through the own tables.
+    sema_sync_own_names_from_context(^check.tables_own, check.context)
+    value: sema_marker_rules_apply_value(^check.tables_own, applications, wrap_name, operand.expr, ^^params, ^^result, call.name_span)
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, value, expected, program, environment, ^check)}
 }
 
 sema_call_check_freeze: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {

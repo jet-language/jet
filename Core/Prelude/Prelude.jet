@@ -292,6 +292,23 @@ KeyPath: struct<T, V> {
     }
 }
 
+// Whether a failure may clear if the same request is made again unchanged.
+// `transient()` is true only when the failure names a condition outside the
+// program that the library knows may clear without any change to the
+// request, and the failure is not a cancellation, a resource-limit stop, or
+// an outcome the library knows is ambiguous: an exchange cut off after its
+// bytes may have reached the peer (a broken or reset connection), or a case
+// named so. A wait that expired or a connection that was refused is true. A
+// local closed handle, a free-text case that groups failures from both sides
+// of that line, and any deterministic failure are false. It says nothing
+// about whether a request is safe to send twice, or about the time left: a
+// retry marker reads it through this trait, and its own count and the
+// caller's deadline bound the attempts. `Err` reads the answer its source
+// error gave when `?` or `!` lifted it; an `Err` written by hand reads false.
+Transient: trait {
+    transient: fn(self) -[]> Bool,
+}
+
 // A send the channel refused: its receiving end is gone, or the sending task
 // was canceled while it waited. `value` is the payload, handed back unsent,
 // so `tx.send(job) ?? retry(err.value)` keeps the job. A program never has to
@@ -307,6 +324,11 @@ SendError: struct<T> {
 
     impl Debug {
         debug: fn(self) -> String { "send on a closed channel" }
+    }
+
+    // A closed channel stays closed.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
@@ -334,6 +356,11 @@ SendRefused: enum<T> {
                 .Closed(_) -> "send on a closed channel"
             }
         }
+    }
+
+    // Backpressure and a closed channel: the caller decides.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
@@ -373,6 +400,11 @@ Refused: struct<T> {
             }
         }
     }
+
+    // A full or spent store is a resource stop: the caller decides.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
+    }
 }
 
 // How a task's join fails: the task was canceled, ran past its deadline, or
@@ -406,6 +438,12 @@ TaskFailure: enum {
             }
         }
     }
+
+    // A cancellation, a blown deadline or a panic: trying again past them
+    // would break the caller's budget or repeat a bug.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
+    }
 }
 
 // Why a text did not parse as a number: `Int.parse`, `Float.parse`,
@@ -424,6 +462,11 @@ ParseError: struct {
 
     impl Debug {
         debug: fn(self) -> String { self.message.copy() }
+    }
+
+    // The same text never parses on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
@@ -529,12 +572,28 @@ impl IOError.Debug {
     }
 }
 
+// Only a wait that expired may clear. `Closed` covers both a local closed
+// handle and an exchange cut off mid-way (a broken pipe), so it is false; a
+// cancellation and a resource-limit stop are never transient.
+impl IOError.Transient {
+    transient: fn(self) -[]> Bool {
+        if self == {
+            .TimedOut(_) -> true
+            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
+        }
+    }
+}
+
 impl RangeError.Display {
     display: fn(self) -> String { "Value out of range." }
 }
 
 impl RangeError.Debug {
     debug: fn(self) -> String { self.reason.copy() }
+}
+
+impl RangeError.Transient {
+    transient: fn(self) -[]> Bool { false }
 }
 
 impl TextError.Display {
@@ -545,12 +604,20 @@ impl TextError.Debug {
     debug: fn(self) -> String { self.message.copy() }
 }
 
+impl TextError.Transient {
+    transient: fn(self) -[]> Bool { false }
+}
+
 impl UTF8Error.Display {
     display: fn(self) -> String { "Invalid UTF-8 text." }
 }
 
 impl UTF8Error.Debug {
     debug: fn(self) -> String { self.message.copy() }
+}
+
+impl UTF8Error.Transient {
+    transient: fn(self) -[]> Bool { false }
 }
 
 // A byte range `[start, end)` relative to a DSL literal's raw body.
@@ -771,7 +838,7 @@ ExpandItemsResult: struct {
 // `expand_data(self)` bound directly as structured comptime data.
 ExpandItems: trait {
     Data: type,
-    expand_items: fn(self, name: String) -[]> ExpandItemsResult,
+    expand_items: fn(self, name: String) -[Meta.Generate]> ExpandItemsResult,
     expand_data: fn(self) -[]> Data,
 }
 
@@ -1016,7 +1083,9 @@ Marker: trait {
 }
 
 // A place a marker is written. `TypeUse` is a type where it is used, which a
-// value tag marks (`#CardNumber String`).
+// value tag marks (`#CardNumber String`). `Expression` is one value, in front
+// of it (`#Retry(3) fetch()`), and the value block a marker opens
+// (`#Retry(3) { … }`).
 Site: enum {
     Package,
     File,
@@ -1035,14 +1104,11 @@ Site: enum {
     Variant,
     Parameter,
     Test,
-    Operation,
-    Text,
+    // A match arm, in front of it (`#Through 1 -> { a() }`).
     Arm,
     TypeUse,
     FunctionType,
 }
-
-// A match arm, in front of it (`#Through 1 -> { a() }`).
 
 // How an inner marker setting meets the one it inherits: it applies only
 // where written, replaces the outer one, merges with it, or may only tighten it.

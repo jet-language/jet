@@ -7,8 +7,6 @@ use jet_foundation.[
     Binding,
     CallArg,
     CallContractRow,
-    CallablePolicy,
-    CallablePolicyChain,
     Diagnostic,
     DiagnosticFixApplicability,
     EffectRowEntry,
@@ -2533,15 +2531,6 @@ sema_expression_lambda_collect_tree_fn_value: fn(kind: TFnValueKind, frame: Int,
                 sema_expression_lambda_collect_tree_expr(argument.value, frame, ^scopes, ^keys)
             }
         }
-        .Policy(_, args, _, _, captures, callee) -> {
-            loop argument in args {
-                sema_expression_lambda_collect_tree_expr(argument.value, frame, ^scopes, ^keys)
-            }
-            loop capture in captures {
-                sema_expression_lambda_collect_tree_capture_local(capture.local, frame, scopes, ^keys)
-            }
-            sema_expression_lambda_collect_tree_expr(callee, frame, ^scopes, ^keys)
-        }
         .Send(value) -> sema_expression_lambda_collect_tree_expr(value, frame, ^scopes, ^keys)
     }
 }
@@ -3874,8 +3863,9 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
         if check.scopes.deep_check == .Val(deep) {
             check.scopes.deep_check = Val(SemaDeepFrame{loop_depth: 0, labels: deep.labels, bindings: deep.bindings, exits: false})
         }
-        // A lambda made in a sealed body leaves only itself.
-        check.scopes.sealed_body = None
+        // A lambda made in a sealed body leaves only itself; a marked value
+        // block is its own sealed body for jumps.
+        check.scopes.sealed_body = if lambda_work.meta.value_block == .Val(marker) { Val(SemaSealedFrame{construct: "#{marker}(…) {{ … }}", loop_depth: 0, labels: check.scopes.loop_labels.len(), value_block: true}) } else { None }
     }
 
     first_reference: lambda_state.references.len()
@@ -4595,7 +4585,6 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             variadic: [loop _ in param_conventions { false }],
             // copy: the TLambda below keeps `param_conventions` for the lowered parameters.
             conventions: param_conventions.copy(),
-            policies: CallablePolicyChain{policies: [CallablePolicy]{}},
         })
     }
     ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }

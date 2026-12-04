@@ -1,0 +1,130 @@
+package: {
+    name: "core.retry"
+    version: "0.0.1"
+    edition: "2026"
+    description: "The `#Retry` wrap marker: call again while the failure is transient."
+    license: "MIT"
+    outputs: {
+        retry: .Library{ entry: retry }
+    }
+}
+
+use {
+    core: core
+    core.prelude.[Transient]
+    time: core.time
+}
+
+// `#Retry(attempts: 3, backoff: 100ms)` on a function, method, block or
+// expression calls the marked code again while its failure says it may clear
+// (`Transient`), waiting `backoff` before the second call and twice as long
+// before each later one, never longer than `max_backoff`. `attempts` counts
+// calls, the first included; below 1 it counts as 1. A failure that is not
+// transient, or the last attempt's failure, is the result as it was. A failure
+// type without `Transient` is refused where the marker is written, so code
+// whose failure can't say whether it clears is never re-run.
+//
+// The waits are `Time.Wait`, so the marked code's written effect row names
+// it; the marked code's own effects pass through. A marked block is a value
+// block: it yields its last line, and `return`, `break` and `skip` can't
+// leave it.
+Retry: struct {
+    attempts: Int{3},
+    backoff: Duration{100ms},
+    max_backoff: Duration{10s},
+
+    impl Marker {
+        sites: [.Function, .Method, .Block, .Expression],
+
+        wrap: fn<R, F: Transient>(self, call: fn() -> R F!) -[Time.Wait]> R F! {
+            retry_run(self, call)!
+        }
+    }
+}
+
+// The loop `#Retry` lowers to, callable directly with a policy value.
+retry_run: fn<R, F: Transient>(policy: Retry, call: fn() -> R F!) -[Time.Wait]> R F! {
+    ^attempt: 1
+    ^delay: policy.backoff
+    loop {
+        value: call() !! {
+            if attempt >= policy.attempts || !err.transient() { return Err(err) }
+            time.sleep(delay)
+            delay = if delay.ns > policy.max_backoff.ns /% 2 { policy.max_backoff } else { Duration{ns: delay.ns * 2} }
+            attempt += 1
+            skip
+        }
+        return Ok(value)
+    }
+}
+
+#Error
+priv Flaky: enum {
+    Busy,
+    Gone,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Busy -> "busy"
+                .Gone -> "gone"
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.display() }
+    }
+
+    impl Transient {
+        transient: fn(self) -[]> Bool { self == .Busy }
+    }
+}
+
+priv count_call: fn(counter: Shared<Int>) -> Int {
+    ^guard: counter.guard_edit()
+    guard.value += 1
+    guard.value
+}
+
+priv calls_seen: fn(counter: Shared<Int>) -> Int {
+    guard: counter.guard_read()
+    guard.value
+}
+
+#Test("retry_run calls again while the failure is transient") {
+    calls: Shared{0}
+    got: retry_run(Retry{backoff: 1ms}, fn() -> Int Flaky! {
+        n: count_call(calls)
+        if n < 3 { return Err(Flaky.Busy) }
+        Ok(n)
+    }) !! panic("a third call succeeds")
+    assert_eq(got, 3)
+    assert_eq(calls_seen(calls), 3)
+}
+
+#Test("retry_run stops at a failure that is not transient") {
+    calls: Shared{0}
+    retry_run(Retry{backoff: 1ms}, fn() -> Int Flaky! {
+        _: count_call(calls)
+        Err(Flaky.Gone)
+    }) !! {
+        assert(err == .Gone)
+        assert_eq(calls_seen(calls), 1)
+        return
+    }
+    panic("a failure that is not transient is the result")
+}
+
+#Test("retry_run stops after its attempts") {
+    calls: Shared{0}
+    retry_run(Retry{attempts: 2, backoff: 1ms}, fn() -> Int Flaky! {
+        _: count_call(calls)
+        Err(Flaky.Busy)
+    }) !! {
+        assert(err == .Busy)
+        assert_eq(calls_seen(calls), 2)
+        return
+    }
+    panic("the last attempt's failure is the result")
+}

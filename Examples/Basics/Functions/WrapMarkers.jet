@@ -1,0 +1,64 @@
+// A wrap marker runs its `wrap` around every entry to what it marks. The
+// compiler lowers `#Audit("users.load")` into the marked body as
+// `Audit{topic: "users.load"}.wrap(fn() -> String { … })`; markers written
+// first wrap outermost. `apply(Audit(…), f)` wraps a function value the same
+// way, and applying to a wrapped value keeps its wraps inside the new ones.
+// A marked value `#Audit("value") load_name()` wraps just that value, and a
+// marked value block `#Audit("block") { … }` wraps the block, whose last
+// value is the wrap's `call()`. `jet expand` on this file prints each
+// lowered body.
+Audit: struct {
+    topic: String,
+    prefix: String{"audit"},
+
+    impl Marker {
+        sites: [.Function, .Expression],
+        repeatable: true,
+
+        wrap: fn(self, call: fn() -> String) -> String { "{self.prefix}:{self.topic}:{call()}" }
+    }
+}
+
+Tagged: struct {
+    label: String,
+
+    impl Marker {
+        sites: [.Function],
+
+        wrap: fn(self, call: fn() -> String) -> String { "{self.label}:{call()}" }
+    }
+}
+
+#Audit("users.load") audited_load: fn() -> String { "ok" }
+
+#[Audit("outer"), Audit("inner")]
+layered_load: fn() -> String { "ok" }
+
+load_name: fn() -> String { "ok" }
+
+load_user: fn(id: Int) -> String { "{id}" }
+
+// A wrap keeps the marked function's signature, defaults included.
+#Tagged("named") load_named: fn(id: Int, label: String{"user"}) -> String { "{label}:{id}" }
+
+run: fn() {
+    print(audited_load())
+    audited: apply(Audit("users.load"), load_name)
+    print(audited())
+    print(layered_load())
+    print(load_name())
+    tagged: apply(Tagged("user"), load_user)
+    print(tagged(6))
+    print(tagged(7))
+    print(tagged(8))
+    stacked: apply(Audit("outer"), audited)
+    print(stacked())
+    print(load_named(9))
+    print(load_named(10, label: "admin"))
+    print(#Audit("value") load_name())
+    block: #Audit("block") {
+        first: load_user(4)
+        "{first}+"
+    }
+    print(block)
+}

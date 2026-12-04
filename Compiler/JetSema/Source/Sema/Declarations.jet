@@ -3,25 +3,19 @@
 // Type, rather than reconstructing it at call sites.
 use jet_foundation.[
     ast_over_name_text,
-    NAME_MARKER_POLICY,
     NAME_RUN,
     name_empty,
     ASTTables,
     AccessConvention,
-    Call,
     CallContractRow,
     CallLabel,
-    CallablePolicy,
-    CallablePolicyChain,
     EffectRowEntry,
     Func,
     FunctionCallMetadata,
     FunctionDefaultRef,
     Item,
-    MARKER_POLICY,
     ModuleID,
     ParamZone,
-    StrPart,
     Type,
     failure_contract_effective_type,
     failure_contract_from_return_type,
@@ -30,17 +24,7 @@ use jet_foundation.[
     type_is_failure_inferred_mark,
     type_with_effective_parameter_fn_return,
     ViewProvenanceMap,
-    ExprNode,
-    ast_over_expr_bool,
-    ast_over_expr_call,
-    ast_over_expr_char,
-    ast_over_expr_field,
-    ast_over_expr_float,
-    ast_over_expr_ident,
-    ast_over_expr_int,
-    ast_over_expr_kind,
     ast_over_expr_span,
-    ast_over_expr_str,
     TYPE_ID_UNIT,
     TypeID,
     Interner,
@@ -58,7 +42,6 @@ use jet_foundation.[
     types_syntax,
     types_view,
     ast_name_text,
-    ast_view_owned,
 ]
 
 sema_effective_return_type: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TypeID {
@@ -169,61 +152,6 @@ sema_guest_export_value_type: fn(type_table: Interner, type_delta: [InternerDelt
     value
 }
 
-sema_callable_policy_string_text: fn(ast_names: NameTable, parts: [StrPart]) -> String {
-    if parts.len() != 1 { return "<string>" }
-    if parts[0] == {
-        .Lit(text) -> "\"{ast_name_text(ast_names, text)}\""
-        .Interp(_, _) | .Byte(_) -> "<string>"
-    }
-}
-
-sema_callable_policy_call_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, call: Call) -> String {
-    args: [loop argument_index in 0..<call.args.len() { sema_callable_policy_argument_text(ast_names, tables, own, call.args[argument_index].expr) }]
-    "{ast_over_name_text(ast_names, own, call.name)}({args.join(", ")})"
-}
-
-sema_callable_policy_argument_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, expr) == {
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Str -> sema_callable_policy_string_text(ast_names, ast_view_owned(ast_over_expr_str(tables, own, expr).parts))
-        .Int -> {
-            int_view: ast_over_expr_int(tables, own, expr)
-            if int_view.raw != name_empty() { ast_over_name_text(ast_names, own, int_view.raw) } else { "{int_view.value}" }
-        }
-        .Float -> {
-            float_view: ast_over_expr_float(tables, own, expr)
-            if float_view.raw != name_empty() { ast_over_name_text(ast_names, own, float_view.raw) } else { "{float_view.value}" }
-        }
-        .Bool -> "{ast_over_expr_bool(tables, own, expr).value}"
-        .Char -> "'{ast_over_name_text(ast_names, own, ast_over_expr_char(tables, own, expr).value)}'"
-        .Ident -> ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expr).name)
-        .Field -> {
-            field_view: ast_over_expr_field(tables, own, expr)
-            "{sema_callable_policy_argument_text(ast_names, tables, own, field_view.base)}.{ast_over_name_text(ast_names, own, field_view.member)}"
-        }
-        .Call -> sema_callable_policy_call_text(ast_names, tables, own, ast_over_expr_call(tables, own, expr).call)
-        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "<expression>"
-    }
-}
-
-sema_callable_policies: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, func: Func) -> CallablePolicyChain {
-    ^policies: [CallablePolicy]{}
-    loop marker in func.markers {
-        if marker.name == NAME_MARKER_POLICY {
-            loop argument in marker.args {
-                if argument == .Expr(value) {
-                    if ast_over_expr_kind(tables, own, value) == .Call {
-                        call: ast_over_expr_call(tables, own, value).call
-                        arguments: [loop call_argument in call.args { sema_callable_policy_argument_text(ast_names, tables, own, call_argument.expr) }]
-                        policies.push(CallablePolicy{name: ast_over_name_text(ast_names, own, call.name), arguments: arguments})
-                    }
-                }
-            }
-        }
-    }
-    CallablePolicyChain{policies: policies}
-}
-
 sema_function_param_types: fn(type_table: Interner, type_delta: ^[InternerDelta], func: Func) -> [TypeID] {
     ^params: [TypeID]{}
     loop parameter_index in 0..<func.params.len() {
@@ -279,7 +207,6 @@ sema_function_call_metadata: fn(ast_names: NameTable, tables: ASTTables, own: AS
         defaults: defaults,
         variadic: variadic,
         conventions: conventions,
-        policies: sema_callable_policies(ast_names, tables, own, func),
     }
 }
 

@@ -16,8 +16,6 @@ use {
         CORE_BUILTINS_MODULE,
         CORE_SOURCE_OWNED_ROWS,
         CallContractRow,
-        CallablePolicy,
-        CallablePolicyChain,
         CompilerThreads,
         ConstDef,
         DeclID,
@@ -98,7 +96,6 @@ use {
         UnitFamilyDef,
         UnitRatio,
         UnitScaleProvenance,
-        UserPolicyDecl,
         Variant,
         VariantPayload,
         ast_comptime_generated_path,
@@ -1025,6 +1022,9 @@ SemaBuildFacts: struct {
     polymorph_depth: Int{64},
     // Additional per-build target CPU features (`cpu_features` build option).
     cpu_features: [String]{[String]{}},
+    // The `Meta.*` rungs the manifest denies, which refuse marker
+    // applications (sema_user_marker_charge).
+    meta_denials: [SemaMetaDenial]{[SemaMetaDenial]{}},
 }
 
 // One declared setting: its type as written (`Bool`, `Int`, `Char`,
@@ -1810,7 +1810,6 @@ sema_registration_extern_signature: fn(type_table: Interner, type_delta: ^[Inter
         defaults: defaults,
         variadic: variadic,
         conventions: conventions,
-        policies: CallablePolicyChain{policies: [CallablePolicy]{}},
     }
     return_type_id: if function.return_type == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() }
     ret: if owner == SemaRegistrationForeignOwner.CModule { (if function.return_type == .Val(.Result(_, _)) { sema_effective_return_type(type_table, ^type_delta, return_type_id) } else { types_make(type_table, ^type_delta, TypeView.Result{ok: type_or(return_type_id, TYPE_ID_UNIT), err: TYPE_ID_NEVER}) }) } else { sema_effective_return_type(type_table, ^type_delta, return_type_id) }
@@ -2950,7 +2949,7 @@ sema_registration_trait_method_signature: fn(type_table: Interner, type_delta: ^
         else -> None
     }
     param_contract: if has_contract { Val(contract) } else { None }
-    metadata: Val(FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions, policies: CallablePolicyChain{policies: [CallablePolicy]{}}})
+    metadata: Val(FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions})
     params_id: [loop each_type in params { types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, each_type)) }]
     ret_raw_id: if method.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
     ret_prov: sema_signature_view_provenance(type_table, type_delta, method.return_view_provenance, method.declared_return_view_provenance, ret_raw_id)
@@ -2968,7 +2967,7 @@ sema_registration_trait_method: fn(type_table: Interner, type_delta: ^[InternerD
     // trait-bound and trait-object method calls alike.
     signature: sema_registration_trait_method_signature(type_table, ^type_delta, ast_names, tables, method, sema_raw_protocol_trait(Val(owner.name)), key, fallback_source_file, fallback_source_origin, source_segments)
     ^parameters: [SemaRegistrationParameter]{}
-    metadata: sema_registration_signature_metadata(type_table, type_delta, signature) ?? FunctionCallMetadata{names: [String]{}, defaults: [FunctionDefaultRef?]{}, variadic: [Bool]{}, conventions: [AccessConvention]{}, policies: CallablePolicyChain{policies: [CallablePolicy]{}}}
+    metadata: sema_registration_signature_metadata(type_table, type_delta, signature) ?? FunctionCallMetadata{names: [String]{}, defaults: [FunctionDefaultRef?]{}, variadic: [Bool]{}, conventions: [AccessConvention]{}}
     loop (index, parameter) in method.params {
         ty: type_with_effective_parameter_fn_return(parameter.ty)
         ty_id: types_intern_syntax(type_table, ^type_delta, ty)
@@ -4327,11 +4326,10 @@ sema_registration_foreign_handle_close_key: fn(ast_names: NameTable, module_row:
 // `module_text` is the input's identity text, which its symbol keys spell;
 // `symbols` holds the module's reserved range, which mints them. `templates` are
 // the generic-module templates the module imports; its own templates come from
-// its program. `policies` are its package's checked user policy declarations.
-// `settings` are its package's declared settings (sema_build_facts_settings_at),
+// its program. `settings` are its package's declared settings (sema_build_facts_settings_at),
 // which module arguments may read. `codecs` are the codecs the graph gives the
 // types its declarations hold (sema_derive_foreign_codecs).
-sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleImport], policies: SemaPackagePolicies, settings: [SemaBuildSetting], codecs: SemaCodecNames, reported: ^[Diagnostic]) -> SemaRegistrationModule {
+sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleImport], settings: [SemaBuildSetting], codecs: SemaCodecNames, reported: ^[Diagnostic]) -> SemaRegistrationModule {
     ^diagnostics: [Diagnostic]{}
     ^owned: input.move()
     ^module_row: SemaRegistrationModule{
@@ -4429,7 +4427,6 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     module_row.inline_bindings = sema_inline_modules_lower(^ast_names, ^module_row.program, ^diagnostics)
     // Trait-bounded variadics become one closed function per called arity.
     sema_variadic_bounds_expand(type_table, ^type_delta, ^ast_names, ^module_row.program)
-    sema_policy_materialize(type_table, ^type_delta, ^ast_names, ^module_row.program, policies.declarations, policies.tables, module_text_value, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics)
     // Every `#Allow` names its reason (L3103) and never `allow_reason`
     // (E0355), as check_program does for one file.
     sema_marker_rules_validate_allow(ast_names, module_row.program, ^diagnostics)
@@ -4845,7 +4842,6 @@ SemaRegistrationPrepareJob: struct {
     // into.
     symbols: SymbolKeys,
     templates: [SemaGenericModuleImport],
-    policy_index: Int{-1},
     settings: [SemaBuildSetting],
     codecs: SemaCodecNames,
 }
@@ -4859,17 +4855,16 @@ SemaRegistrationPreparedRow: struct {
     type_delta: InternerDelta?{None},
 }
 
-sema_registration_prepare_job: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], empty_policies: SemaPackagePolicies, job: ^^SemaRegistrationPrepareJob) -> SemaRegistrationPreparedRow {
+sema_registration_prepare_job: fn(type_table: Interner, ast_names: ^NameTable, job: ^^SemaRegistrationPrepareJob) -> SemaRegistrationPreparedRow {
     owned: job.move()
     input: owned.input.move()
     ^symbols: symbol_table_open(owned.symbols.move())
     templates: owned.templates.move()
-    policies: if owned.policy_index >= 0 && owned.policy_index < package_policies.len() { package_policies[owned.policy_index] } else { empty_policies }
     settings: owned.settings.move()
     codecs: owned.codecs.move()
     ^diagnostics: [Diagnostic]{}
     ^job_delta: [InternerDelta]{}
-    ^module_row: sema_registration_prepare_module_row(type_table, ^job_delta, ^ast_names, input, owned.module_text, ^symbols, templates, policies, settings, codecs, ^diagnostics)
+    ^module_row: sema_registration_prepare_module_row(type_table, ^job_delta, ^ast_names, input, owned.module_text, ^symbols, templates, settings, codecs, ^diagnostics)
     if !module_is_core(module_row.module_identity) && module_row.package_identity != "jet:canonical-prelude" && module_row.package_identity != JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
         sema_footprint_populate_module(type_table, ^job_delta, ast_names, ^module_row)
     }
@@ -4956,19 +4951,18 @@ sema_registration_symbol_weight: fn(input: SemaRegistrationModuleInput, template
 // source so far, and each thread prepares its own; each row lands at its
 // job's position, so the rows and their diagnostics are the same for any
 // thread count.
-sema_registration_prepare_rows: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], jobs: ^^[SemaRegistrationPrepareJob], _threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
-    empty_policies: SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()}
+sema_registration_prepare_rows: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], _threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
     ^owned: jobs.move()
     ^rows: [SemaRegistrationPreparedRow]{}
     owned.reverse()
     loop owned.len() > 0 {
         job: owned.pop() ?? break
-        rows.push(sema_registration_prepare_job(type_table, ^ast_names, package_policies, empty_policies, job))
+        rows.push(sema_registration_prepare_job(type_table, ^ast_names, job))
     }
     rows
 }
 
-sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
+sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
     ^owned: jobs.move()
     ^weights: [Int]{}
     ^work: 0
@@ -5006,7 +5000,7 @@ sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^Name
     }
     ^slots: [SemaRegistrationPreparedRow?]{}
     loop _ in 0..<weights.len() { slots.push(None) }
-    sema_registration_preparers(type_table, ^ast_names, package_policies, ^parts, ^slots)!
+    sema_registration_preparers(type_table, ^ast_names, ^parts, ^slots)!
     slots.reverse()
     loop slots.len() > 0 {
         slot: slots.pop() ?? break
@@ -5031,23 +5025,22 @@ SemaRegistrationPreparedSlot: struct {
 // Prepares the dealt jobs of `parts`, one part per thread: each part but
 // the last on its own compiler thread, the last on this one, and moves every
 // prepared row into its job's slot of `slots`.
-sema_registration_preparers: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
+sema_registration_preparers: fn(type_table: Interner, ast_names: ^NameTable, parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
     loop parts.len() > 0 {
         part: parts.pop() ?? break
-        ^prepared: sema_registration_prepare_part(type_table, ^ast_names, package_policies, ^^part)
+        ^prepared: sema_registration_prepare_part(type_table, ^ast_names, ^^part)
         sema_registration_prepared_place(^prepared, ^slots)
     }
 }
 
 // One thread: prepares its dealt jobs.
-sema_registration_prepare_part: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPreparedSlot] {
-    empty_policies: SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()}
+sema_registration_prepare_part: fn(type_table: Interner, ast_names: ^NameTable, claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPreparedSlot] {
     ^owned: claims.move()
     ^prepared: [SemaRegistrationPreparedSlot]{}
     loop owned.len() > 0 {
         claim: owned.pop() ?? break
         position: claim.position
-        row: sema_registration_prepare_job(type_table, ^ast_names, package_policies, empty_policies, claim.job.move())
+        row: sema_registration_prepare_job(type_table, ^ast_names, claim.job.move())
         prepared.push(SemaRegistrationPreparedSlot{position: position, row: row.move()})
     }
     prepared
@@ -6270,27 +6263,11 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     ^module_rows: [Int]{}
     loop _ in 0..<module_count(table) { module_rows.push(-1) }
     generic_module_index: sema_generic_modules_index(prepared_inputs, edges)
-    // User policies are package-scoped, so every module
-    // of a package materializes the same checked declarations. Policies and
-    // imported templates are read off every input in place first: the loop
+    // Imported templates are read off every input in place first: the loop
     // below consumes the inputs, and a template module may precede its
     // importer.
-    // Each package identity in `policy_packages`, its policies at its id once
-    // `policy_ready` marks them read.
-    ^policy_packages: name_table_sized(16)
-    ^package_policies: [SemaPackagePolicies]{}
-    ^policy_ready: [Bool]{}
     ^imported_templates: [[SemaGenericModuleImport]]{}
     loop index in 0..<prepared_inputs.len() {
-        policy_id: name_index(name_intern(^policy_packages, prepared_inputs[index].package_identity))
-        loop package_policies.len() <= policy_id {
-            package_policies.push(SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()})
-            policy_ready.push(false)
-        }
-        if !policy_ready[policy_id] {
-            package_policies[policy_id] = sema_policy_package_declarations(ast_names, prepared_inputs, prepared_inputs[index].package_identity, ^diagnostics)
-            policy_ready[policy_id] = true
-        }
         imported_templates.push(sema_generic_modules_imported(ast_names, prepared_inputs, edges, generic_module_index, prepared_inputs[index].module_identity, table))
     }
     // Each dependency's row of `build_facts.package_settings`, by a
@@ -6339,8 +6316,6 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         input: prepared_inputs.pop() ?? break
         templates: imported_templates.pop() ?? break
         module_codecs: codecs.pop() ?? break
-        // Every input's package identity was interned above.
-        policy_index: if name_find(policy_packages, input.package_identity) == .Val(policy_name) { name_index(policy_name) } else { -1 }
         input_text: module_text(table, input.module_identity)
         settings_row: if name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[name_index(found)] } else { -1 }
         settings: sema_build_facts_settings_at(build_facts, settings_row)
@@ -6349,9 +6324,9 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         ^symbols: symbol_keys(symbols_cursor, bound)
         symbols_cursor += bound
         symbols.module_identity = input.module_identity
-        jobs.push(SemaRegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), policy_index: policy_index, settings: settings, codecs: module_codecs.move()})
+        jobs.push(SemaRegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), settings: settings, codecs: module_codecs.move()})
     }
-    ^prepared: sema_registration_prepare_rows(graph_interner, ^ast_names, package_policies, jobs, threads)!
+    ^prepared: sema_registration_prepare_rows(graph_interner, ^ast_names, jobs, threads)!
     graph_interner.names = ast_names.move()
     // Each prepared row moves out (front to back) into its module row, after
     // its diagnostics, as one module after another reported them.

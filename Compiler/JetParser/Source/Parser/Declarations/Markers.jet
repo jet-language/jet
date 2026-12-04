@@ -137,13 +137,17 @@ parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
             parser_parse_marker_row(^state, ^value, ^declaration)
             skip
         }
+        if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "wrap" {
+            parser_parse_marker_wrap(^state, ^value, ^declaration)
+            skip
+        }
         if token.kind == TOKEN_KW_FN {
             span: parser_parse_marker_expand(^state, ^declaration)
             if expand_span == None { expand_span = Val(span) }
             skip
         }
         found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn` or `row: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule and the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
+        parser_add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn`, `row: fn` or `wrap: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule, the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls and the `wrap: fn(self, call: fn() -> R) -> R` that runs around the marked body", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
         break
     }
     parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Marker` body")
@@ -226,6 +230,39 @@ parser_parse_marker_row: fn(state: ^JetParserState, value: ^StructDef, declarati
     }
     method.marker_check = true
     declaration.pairs = Val(method.name_span)
+    value.methods.push(method)
+}
+
+// `wrap: fn(self, call: fn() -> R) -> R { … }`: the code the marker runs
+// around each body it marks. The compiler lowers a marked body into
+// `Marker{args}.wrap(fn() -> R { body })` (sema_marker_rules_wrap_call), so
+// `call` is the original body as a closure, which `wrap` may call once, many
+// times or not at all. The member may be generic (`fn<R, F: Transient>(self,
+// call: fn() -> R F!) -> R F!`) and may write an effect row: the body's
+// effects and failures pass through `wrap` unchanged. It is the marker
+// struct's method `wrap`, so the lowered call resolves as an inherent method
+// (Func.marker_check keeps it out of the `Marker` trait's members). The
+// formatter prints it as written (jfmt_fmt_marker_check).
+parser_parse_marker_wrap: fn(state: ^JetParserState, value: ^StructDef, declaration: ^MarkerDecl) {
+    ^method: parser_parse_type_method(^state)
+    signature: Span{start: method.span.start, end: method.name_span.end}
+    ^shaped: method.params.len() == 2 && method.return_type != None && !method.is_comptime
+    if shaped {
+        shaped = parser_marker_rule_param(method.params[0], NAME_SELF, None) && parser_marker_rule_param(method.params[1], name_empty(), None)
+    }
+    if shaped {
+        shaped = if method.params[1].ty == .Fn(params, ret, _, _, _, _) { params.len() == 0 && ret == method.return_type } else { false }
+    }
+    if !shaped {
+        parser_add_error_code(^state, "E0980", signature, "`wrap: fn` doesn't match the `Marker` contract", "a wrap reads its own value and takes the marked body as a closure with no parameters, and gives back what the body gives", "write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`")
+        return
+    }
+    if declaration.wrap != None {
+        parser_add_error_code(^state, "E0105", method.name_span, "`wrap: fn` is defined twice in `impl Marker`", "`impl Marker` holds one wrap", "remove one of the definitions")
+        return
+    }
+    method.marker_check = true
+    declaration.wrap = Val(method.name_span)
     value.methods.push(method)
 }
 

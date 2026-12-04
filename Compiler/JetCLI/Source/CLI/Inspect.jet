@@ -473,6 +473,8 @@ JetCLIInspectJob: struct {
     // A bare or directory scope (a project check, `CheckScope.Project`) rather
     // than an explicitly named file.
     project: Bool,
+    // `jet expand --marker NAME`: the one marker the source lens shows.
+    marker: String?{None},
     // The `jet inspect impact` transitive walk limit (`--depth N`).
     depth: Int{3},
     // `provenance`: the manifest root whose `.jet/lock` the report reads.
@@ -1961,8 +1963,9 @@ jet_cli_inspect_check_text: fn(source: String, elapsed_ms: Int, diagnostics: Int
     out
 }
 
-jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result: JetDriverCompileResult, json: Bool) -> [JetCLIExpandFact] {
+jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result: JetDriverCompileResult, json: Bool, marker: String?) -> [JetCLIExpandFact] {
     if selection == {
+        "source" -> jet_cli_expand_source_lens(result.doc_modules, marker)
         "inline" -> jet_cli_expand_inline(result.doc_modules, json)
         "effects" -> jet_cli_expand_effects(index)
         "derive" -> jet_cli_expand_derive(index, result.doc_modules)
@@ -1983,7 +1986,7 @@ jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result
 jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult, diagnostics: Int, elapsed_ms: Int) -> JetDriverVerbOutput {
     index: jet_cli_checked_semindex(result)
     if job.subject == .Val(selection) {
-        facts: jet_cli_inspect_expand_lens_facts(selection, index, result, job.json)
+        facts: jet_cli_inspect_expand_lens_facts(selection, index, result, job.json, job.marker)
         ^lens: JET_CLI_EXPAND_LENSES[0]
         loop spec in JET_CLI_EXPAND_LENSES {
             if spec.name == selection { lens = spec }
@@ -1995,10 +1998,10 @@ jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompil
         return JetDriverVerbOutput{stdout: jet_cli_expand_text(index, lens, facts, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     if job.json {
-        values: [loop spec in JET_CLI_EXPAND_LENSES { jet_cli_expand_lens_value(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, true)) }]
+        values: [loop spec in JET_CLI_EXPAND_LENSES { jet_cli_expand_lens_value(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, true, None)) }]
         return JetDriverVerbOutput{stdout: jet_cli_expand_json(index, "all", values, jet_cli_inspect_check_value(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    sections: [loop spec in JET_CLI_EXPAND_LENSES { jet_cli_expand_lens_section_text(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, false)) }]
+    sections: [loop spec in JET_CLI_EXPAND_LENSES { jet_cli_expand_lens_section_text(spec, jet_cli_inspect_expand_lens_facts(spec.name, index, result, false, None)) }]
     JetDriverVerbOutput{stdout: jet_cli_expand_all_text(index, sections, jet_cli_inspect_check_text(job.file, elapsed_ms, diagnostics, JET_BUILD_DEFAULT_PROFILE)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 

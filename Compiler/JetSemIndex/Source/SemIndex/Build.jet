@@ -21,7 +21,6 @@ use {
         BindPattern,
         Binding,
         CallArg,
-        CallablePolicy,
         ModuleDef,
         DeriveBodyItem,
         EffectRowEntry,
@@ -327,7 +326,7 @@ semindex_member: fn(ctx: SemWalk, owner: String, name: String, identity: String,
 }
 
 // ---------------------------------------------------------------------------
-// Callable facts (`fn_signature`, `parameter_defaults`, `callable_policies`,
+// Callable facts (`fn_signature`, `parameter_defaults`,
 // `callable_kind`, `function_parameter_parts`).
 
 semindex_source_text: fn(source: String, span: Span) -> String {
@@ -384,75 +383,6 @@ semindex_receiver_access: fn(ast_names: NameTable, params: [Param]) -> AccessCon
     None
 }
 
-// sema `sema_callable_policy_argument_text`: the written spelling of one
-// `#Policy` argument.
-semindex_policy_argument: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String {
-    if ast_expr_kind(tables, expr) == {
-        .Ident -> {
-            ident_view: ast_expr_ident(tables, expr)
-            ast_name_text(ast_names, ident_view.name)
-        }
-        .Int -> {
-            int_view: ast_expr_int(tables, expr)
-            value: int_view.value
-            raw: int_view.raw
-            if raw != name_empty() { ast_name_text(ast_names, raw) } else { "{value}" }
-        }
-        .Bool -> {
-            bool_view: ast_expr_bool(tables, expr)
-            value: bool_view.value
-            if value { "true" } else { "false" }
-        }
-        .Str -> {
-            str_view: ast_expr_str(tables, expr)
-            parts: str_view.parts
-            ^text: ""
-            loop part in parts {
-                if part == .Lit(value) { text = "{text}{ast_name_text(ast_names, value)}" }
-            }
-            "\"{text}\""
-        }
-        .Field -> {
-            field_view: ast_expr_field(tables, expr)
-            base: field_view.base
-            member: field_view.member
-            "{semindex_policy_argument(ast_names, tables, base)}.{ast_name_text(ast_names, member)}"
-        }
-        .Call -> {
-            call_view: ast_expr_call(tables, expr)
-            call: call_view.call
-            arguments: [loop argument in call.args { semindex_policy_argument(ast_names, tables, argument.expr) }]
-            "{ast_name_text(ast_names, call.name)}({arguments.join(", ")})"
-        }
-        .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "<expression>"
-    }
-}
-
-// `callable_policies`: the `#Policy(...)` chain on a function.
-semindex_callable_policies: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> [CallablePolicy] {
-    ^policies: [CallablePolicy]{}
-    loop marker in markers {
-        if ast_name_text(ast_names, marker.name) != "Policy" { skip }
-        loop argument in marker.args {
-            if argument == .Expr(value) {
-                if ast_expr_kind(tables, value) == .Call {
-                    call_view: ast_expr_call(tables, value)
-                    call: call_view.call
-                    arguments: [loop call_argument in call.args { semindex_policy_argument(ast_names, tables, call_argument.expr) }]
-                    policies.push(CallablePolicy{name: ast_name_text(ast_names, call.name), arguments: arguments})
-                }
-            }
-        }
-        break
-    }
-    policies
-}
-
-// `CallablePolicy.display`.
-semindex_policy_display: fn(policy: CallablePolicy) -> String {
-    "{policy.name}({policy.arguments.join(", ")})"
-}
-
 semindex_callable_kind: fn(ast_names: NameTable, tables: ASTTables, function: Func, source: String) -> SemKind {
     generic_names: [loop parameter in function.type_params { ast_name_text(ast_names, parameter.name) }]
     SemKind.Function{
@@ -464,7 +394,6 @@ semindex_callable_kind: fn(ast_names: NameTable, tables: ASTTables, function: Fu
             failure_unavailable: None,
             foreign_boundary: function.inline_foreign != None,
             effects: function.declared_effects,
-            policies: semindex_callable_policies(ast_names, tables, function.markers),
             generic_parameters: Val(generic_names),
             generic_unavailable: None,
             receiver: semindex_receiver_access(ast_names, function.params),
@@ -544,10 +473,6 @@ semindex_fn_signature: fn(name: String, callable: SemCallable, view_provenance: 
                 signature = "{signature} ; view_sources = {sema_compiler_index_view_map(view_provenance)}"
             }
         }
-    }
-    if callable.policies.len() > 0 {
-        names: [loop policy in callable.policies { semindex_policy_display(policy) }]
-        signature = "{signature} ; policies=[{names.join(", ")}]"
     }
     signature
 }
@@ -1447,7 +1372,6 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                                 failure_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern Jet boundary has no checked failure contract"}),
                                 foreign_boundary: true,
                                 effects: None,
-                                policies: [CallablePolicy]{},
                                 generic_parameters: None,
                                 generic_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern declarations expose no generic parameter facts"}),
                             },
@@ -1520,7 +1444,6 @@ semindex_trait_callable: fn(ast_names: NameTable, tables: ASTTables, sig: TraitM
         failure_unavailable: None,
         foreign_boundary: false,
         effects: sig.declared_effects,
-        policies: [CallablePolicy]{},
         generic_parameters: Val([String]{}),
         generic_unavailable: None,
         receiver: semindex_receiver_access(ast_names, sig.params),

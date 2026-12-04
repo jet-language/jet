@@ -2335,6 +2335,10 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             if ast_over_expr_kind(tables, own, callee) == .Lambda {
                 lambda_view_2: ast_over_expr_lambda(tables, own, callee)
                 lambda: lambda_view_2.lambda.move()
+                if lambda.meta.value_block != None {
+                    jfmt_fmt_lambda_body(tables, own, ^f, lambda)
+                    return
+                }
                 if lambda.meta.collecting_loop {
                     jfmt_write(^f, "[")
                     jfmt_fmt_collecting_loop(tables, own, ^f, lambda, None)
@@ -2472,6 +2476,13 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             node: paren_view.id
             if node == AST_NODE_GENERATED {
                 jfmt_fmt_expr(tables, own, ^f, inner, prec)
+                return
+            }
+            // The node holding a marked value `#M(args) value` prints its
+            // marker; a value block prints its own ` {{ … }}`.
+            if jfmt_fmt_expression_rule(tables, own, ^f, span) {
+                if !jfmt_is_value_block(tables, own, inner) { jfmt_write(^f, " ") }
+                jfmt_fmt_expr(tables, own, ^f, inner, JFMT_PREC_POSTFIX)
                 return
             }
             if f.drop_grouping && jfmt_grouping_is_redundant(tables, own, f, inner, span, prec) {
@@ -2943,6 +2954,20 @@ jfmt_fmt_lambda: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: Lambd
         jfmt_write(^f, if lambda.effects == None { " -> " } else { " " })
         jfmt_fmt_type(^f, ret)
     }
+    jfmt_fmt_lambda_body(tables, own, ^f, lambda)
+}
+
+// Whether `expr` is a marked value block `#M(args) {{ … }}`'s call of its
+// block (LambdaMeta.value_block).
+jfmt_is_value_block: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) != .CallValue { return false }
+    callee: ast_over_expr_call_value(tables, own, expr).callee
+    if ast_over_expr_kind(tables, own, callee) != .Lambda { return false }
+    ast_over_expr_lambda(tables, own, callee).lambda.meta.value_block != None
+}
+
+// A lambda's body block, after a space: ` {{ … }}`.
+jfmt_fmt_lambda_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: Lambda) {
     statements: if lambda.body == .Block(body) { body } else { [StmtNode]{} }
     // A one-line empty body stays `{{}}`, as a function's does: `fn(value) {{}}`.
     // Opened onto two lines it would turn the call or literal holding it

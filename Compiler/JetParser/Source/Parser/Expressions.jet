@@ -1364,7 +1364,10 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
     }
     // One marker read at expression position: the marker name is read first,
     // then classified. Any name without its own value meaning is a declared tag
-    // applied to the value after it.
+    // applied to the value after it. `#[A, B] value` is `#A #B value`.
+    if kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_LBRACKET {
+        parser_flatten_marker_list(^state)
+    }
     if kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT {
         return parser_parse_marker_value(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     }
@@ -1484,19 +1487,26 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
 }
 
 // `#Name value` at expression position. `#Todo` is a typed goal; `#Meta` and
-// the statement switches carry no value. Sema validates the tag.
+// the statement switches carry no value. A path segment joins the name only
+// when its `.` touches it, so `#M .Red` marks the enum value `.Red`; a `(`
+// that touches the name opens the marker's arguments, so `#M(x) y` applies
+// M with `x` to `y` and `#M (x)` applies M to `(x)`. The marked value is one
+// prefix operand (parser_parse_marker_operand), so `#M a + b` is
+// `(#M a) + b`. A bare name is the value tag sema validates; a marker with
+// arguments is an Expression-site application whose target is the marked
+// value, markers included.
 parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
     hash: parser_bump(^state)
     first: parser_bump(^state)
     ^name: parser_value(state, first)
     ^name_end: first.span.end
-    loop parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
+    loop parser_current_kind(^state) == TOKEN_DOT && parser_current(^state).span.start == name_end && parser_kind_at(^state, 1) == TOKEN_IDENT {
         parser_bump(^state)
         segment: parser_bump(^state)
         name = "{name}.{parser_value(state, segment)}"
         name_end = segment.span.end
     }
-    head_span: Span{start: hash.span.start, end: name_end}
+    ^head_span: Span{start: hash.span.start, end: name_end}
     if name == {
         "Meta" -> {
             parser_add_fatal_code(^state, "E0349", head_span, "`#Meta` attaches to a binding or function", "`#Meta` is a tooling fact about a named source item; expressions do not carry it", "move `#Meta(...)` before a binding or function, or remove it")
@@ -1519,26 +1529,80 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
         }
         else -> {}
     }
+    ^args: ParsedMarkerArgs{args: [MarkerCallArg]{}, labels: [CallLabel?]{}}
+    ^applied: false
+    if parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name_end {
+        open: parser_current(^state).span
+        args = parser_parse_marker_args(^state, name)
+        close: parser_lookahead(^state, -1).span
+        if args.args.len() == 0 {
+            parser_check_empty_marker_parens(^state, name, Span{start: open.start, end: close.end})
+        }
+        head_span = Span{start: hash.span.start, end: close.end}
+        applied = true
+    }
+    marker: Marker{name: parser_intern(^state, name), negated: false, name_span: Span{start: first.span.start, end: name_end}, args: args.args.move(), arg_labels: args.labels.move(), span: head_span, ct: None, required: args.required.move()}
     // A marker with no value after it is no tag application: an unregistered
-    // name applies to the expression site, where sema reports it from the shared
-    // applied-rule vocabulary (E0927) like every other unknown marker.
-    if !parser_starts_expression(parser_current_kind(^state)) && !marker_registered(name) {
-        marker: Marker{name: parser_intern(^state, name), negated: false, name_span: Span{start: first.span.start, end: name_end}, args: [], arg_labels: [], span: head_span, ct: None}
-        state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(head_span), site: Val(RuleSite.Expression)})
+    // name, or one given arguments, applies to the expression site, where sema
+    // reports it from the shared applied-rule vocabulary (E0927) like every
+    // other unknown or misplaced marker.
+    if !parser_starts_expression(parser_current_kind(^state)) && parser_current_kind(^state) != TOKEN_KW_FN && (applied || !marker_registered(name)) {
+        state.statement_rules.push(AppliedRuleApplication{marker: marker.move(), target: Val(head_span), site: Val(RuleSite.Expression)})
         unit_id_4: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], head_span, unit_id_4), span: head_span}
     }
-    named: parser_current_kind(^state) == TOKEN_IDENT
-    ^inner: parser_parse_prefix(^state, depth + 1, allow_struct_lit, stop_before_comparison)
-    // A bare name's call or member call is read with the name, so
-    // `#Checked Die.from_int(1)` tags the call's value.
-    if named && ast_expr_kind(state.ast[0], inner.expr) == .Ident {
-        inner = parser_parse_postfix(^state, inner, depth + 1, allow_struct_lit, true)
+    // `#M(args) { … }` is a value-giving marker block: its braces read as a
+    // callable's value body, run where they stand, and the block's last line
+    // is the marked value.
+    inner: if {
+        applied && allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE -> parser_parse_marker_value_block(^state, name)
+        else -> parser_parse_marker_operand(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     }
     span: parser_cover(head_span, inner.span)
+    // The marked value is held in a grouping node spanned like the
+    // application's target, so sema finds exactly the value a wrap marker
+    // wraps, and the formatter prints the marker before it.
+    if applied {
+        state.statement_rules.push(AppliedRuleApplication{marker: marker.move(), target: Val(span), site: Val(RuleSite.Expression)})
+        marked_id: parser_node_id(^state)
+        return ParsedExpr{expr: ast_add_expr_paren(^state.ast[0], inner.expr.move(), span, marked_id), span: span}
+    }
     tainted_id: parser_node_id(^state)
-    tag_name: parser_intern(^state, name)
-    ParsedExpr{expr: ast_add_expr_tainted(^state.ast[0], inner.expr.move(), tag_name, span, tainted_id), span: span}
+    ParsedExpr{expr: ast_add_expr_tainted(^state.ast[0], inner.expr.move(), marker.name, span, tainted_id), span: span}
+}
+
+// The value a marker marks: one prefix operand. A bare name's call or member
+// call is read with the name, so `#Checked Die.from_int(1)` marks the call's
+// value while `#Reviewed holder.value.len()` marks `holder.value`.
+priv parser_parse_marker_operand: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
+    named: parser_current_kind(^state) == TOKEN_IDENT
+    prefix: parser_parse_prefix(^state, depth + 1, allow_struct_lit, stop_before_comparison)
+    if named && ast_expr_kind(state.ast[0], prefix.expr) == .Ident {
+        return parser_parse_postfix(^state, prefix, depth + 1, allow_struct_lit, true)
+    }
+    prefix
+}
+
+// The braces after `#M(args)` in value position: a callable value body (a
+// record when its members read as one, parser_parse_callable_body) that runs
+// in place, as a lambda called with no arguments, so the block's last line is
+// its value.
+priv parser_parse_marker_value_block: fn(state: ^JetParserState, marker: String) -> ParsedExpr {
+    block: parser_parse_callable_body(^state, true, false)
+    ^meta: ast_empty_lambda_meta()
+    meta.value_block = Val(marker)
+    lambda: Lambda{
+        take_names: [NamedSpan]{},
+        params: [LambdaParam]{},
+        effects: None,
+        body: LambdaBody.Block{body: block.statements.move()},
+        span: block.span,
+        meta: meta,
+    }
+    lambda_id: parser_node_id(^state)
+    callee: ast_add_expr_lambda(^state.ast[0], lambda, lambda_id)
+    call_value_id: parser_node_id(^state)
+    ParsedExpr{expr: ast_add_expr_call_value(^state.ast[0], callee, [CallArg]{}, block.span, call_value_id), span: block.span}
 }
 
 // Quoted text as a value. Text that starts a typed literal's body takes the

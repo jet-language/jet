@@ -3185,8 +3185,9 @@ jfmt_rule_at: fn(application: AppliedRuleApplication, site: RuleSite) -> Bool {
     false
 }
 
-// The unregistered marker a value position held (the parser keeps a `()` in
-// its place); false when `span` is an ordinary `()`.
+// Prints `#M(args)` for the marker applied to the value spanned `span`: the
+// grouping node of a marked value, or the `()` the parser keeps for a marker
+// with no value. False when no marker is applied there.
 jfmt_fmt_expression_rule: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, span: Span) -> Bool {
     loop application in f.inline_rules {
         if application.target == .Val(target) {
@@ -3292,27 +3293,13 @@ jfmt_format_program_with: fn(tables: ASTTables, f: ^JetFmt, prog: Program) -> St
         jfmt_newline(^f)
         jfmt_emit_trailing(^f, policy_span.end)
     }
-    // Loose statements and user settings interleave with items by position.
+    // Loose statements interleave with items by position.
     ^item_i: 0
     ^stmt_i: 0
-    ^policy_i: 0
     ^previous_was_script: false
-    loop item_i < prog.items.len() || stmt_i < prog.script_body.len() || policy_i < prog.user_policy_declarations.len() {
+    loop item_i < prog.items.len() || stmt_i < prog.script_body.len() {
         item_start: if item_i < prog.items.len() { jfmt_item_span_start(f, prog.items[item_i]) } else { -1 }
         stmt_start: if stmt_i < prog.script_body.len() { jfmt_stmt_span(tables, tables, prog.script_body[stmt_i]).start } else { -1 }
-        if policy_i < prog.user_policy_declarations.len() {
-            declaration: prog.user_policy_declarations[policy_i]
-            if (item_start < 0 || declaration.span.start < item_start) && (stmt_start < 0 || declaration.span.start < stmt_start) {
-                if !first { jfmt_blank_line_between_items(^f) }
-                first = false
-                jfmt_emit_leading(^f, declaration.span.start)
-                jfmt_fmt_user_policy_decl(^f, declaration)
-                jfmt_emit_trailing(^f, declaration.span.end)
-                policy_i += 1
-                previous_was_script = false
-                skip
-            }
-        }
         emit_stmt: if {
             stmt_start < 0 -> false
             item_start < 0 -> true

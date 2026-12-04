@@ -1,7 +1,5 @@
 // A `#Policy(...)` line that ends at its closing parenthesis is a file-scoped
-// source policy. Its arguments become the module's policy declarations; a
-// callable policy (`#Policy(retry(3))`) stays a marker on the declaration that
-// follows it.
+// source policy. Its arguments become the module's policy declarations.
 use {
     jet_foundation.[
         MARKER_RUNTIME,
@@ -19,8 +17,6 @@ use {
         StmtNode,
         ast_expr_enum_lit,
         ast_expr_kind,
-        ASTTables,
-        ast_expr_call,
         ast_add_stmt_policy,
         name_empty,
         NAME_GATE_ONLY,
@@ -45,10 +41,6 @@ parser_policy_file_decl_ahead: fn(state: ^JetParserState) -> Bool {
     name: parser_lookahead(^state, 1)
     if name.kind != TOKEN_IDENT || parser_value(state, name) != "Policy" { return false }
     if parser_kind_at(^state, 2) != TOKEN_LPAREN { return false }
-    // A callable policy starts with a policy call.
-    if parser_kind_at(^state, 3) == TOKEN_IDENT && parser_kind_at(^state, 4) == TOKEN_LPAREN {
-        return false
-    }
     ^offset: 2
     ^depth: 0
     loop parser_kind_at(^state, offset) != TOKEN_EOF {
@@ -129,19 +121,6 @@ parser_unsafe_obligation_policy: fn(state: ^JetParserState, marker: Marker, scop
         return Val(PolicyDeclaration{key: PolicyKey.Unsafe, value: value, scope: scope, span: marker.span, target: Val(target), source: "<source>"})
     }
     None
-}
-
-// Every argument is a policy call (`retry(3)`) whose own arguments are plain
-// positional values.
-parser_callable_policy_marker: fn(tables: ASTTables, marker: Marker) -> Bool {
-    loop index in 0..<marker.args.len() {
-        expr: parser_marker_expression(marker, index) ?? return false
-        if ast_expr_kind(tables, expr) != .Call { return false }
-        loop argument in ast_expr_call(tables, expr).call.args {
-            if argument.label != None || argument.spread { return false }
-        }
-    }
-    true
 }
 
 // One declaration per argument, or None after reporting the first refusal.

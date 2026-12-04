@@ -1,30 +1,13 @@
-// Production Source contracts for the recovered policy and guest boundaries.
+// Production Source contracts for the recovered wrap-marker and guest boundaries.
 use {
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[DIAGNOSTIC_ERROR, FnBody, Span, Type, body_node, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table]
+    jet_foundation.[DIAGNOSTIC_ERROR, FnBody, Span, Type, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table]
     jet_parser.[parse_source]
     jet_sema.[SemaBuildFacts, SemaComptimeFunctionResult, SemaComptimeItemValue, SemaForeignProviderInput, SemaRegistrationForeignHandleFacts, SemaRegistrationHostHooks, SemaRegistrationImportEdge, SemaRegistrationModuleInput, SemaRegistrationPackagePolicy, SemaSourceOrigin, SemaSourceSegment, SemaUnitConversion, sema_collect_comptime_declarations, sema_finalize_registration_graph, sema_guest_export_value_type, sema_registration_prepare_graph]
 }
 
 bd_require: fn(ok: Bool, message: String) {
     if !ok { panic("recovered Source contract: {message}") }
-}
-
-// The call `function` returns: `direct` fails by the implicit default, so the
-// checker wraps its value as `Ok(value)` and propagates the call's failure
-// (`TryWithContext`).
-bd_returned: fn(function: FnBody) -> Int {
-    loop statement in function.body {
-        if function.tree.stmts[statement] == .Return(value, _) {
-            ^returned: value ?? panic("missing returned policy value")
-            if body_node(function.tree, returned).kind == .Ok(inner) { returned = inner }
-            if body_node(function.tree, returned).kind == .TryWithContext(inner, _, _, _, _, _) {
-                returned = inner
-            }
-            return returned
-        }
-    }
-    panic("missing policy return")
 }
 
 // The checked functions of `source` as the module `policy_fixture.main`,
@@ -61,23 +44,27 @@ bd_checked: fn(source: ^^String) -> [FnBody] {
     panic("the checked graph has no policy_fixture.main module")
 }
 
-bd_policy: fn() {
-    functions: bd_checked("policy audit(topic: String{{\"users\"}}) {{ wrap(call) {{ return call() }} }}\n#Policy(audit()) value: fn() -> Int {{ 7 }}\ndirect: fn() -> Int {{ value() }}\nselected: fn() -> Int {{ chosen: apply(audit(), value)\n chosen() }}\nbare: fn() -> Int {{ chosen: apply(value)\n chosen() }}\n")
-    ^saw_direct: false
-    ^saw_wrapper: false
+// A wrap marker's `wrap` is lowered into the body it marks, and `apply`
+// lowers to a function value whose body calls it: both checked bodies call
+// the marker value's `wrap` method.
+bd_wrap: fn() {
+    functions: bd_checked("Audit: struct {{\n    topic: String,\n\n    impl Marker {{\n        sites: [.Function],\n        wrap: fn(self, call: fn() -> Int) -> Int {{ call() + 1 }}\n    }}\n}}\n\n#Audit(\"users\")\nvalue: fn() -> Int {{ 7 }}\n\nplain: fn() -> Int {{ 7 }}\n\nselected: fn() -> Int {{\n    chosen: apply(Audit(\"users\"), plain)\n    chosen()\n}}\n")
+    ^saw_value: false
+    ^saw_selected: false
     loop function in functions {
-        if function.name == "__jet_policy_audit_value" { saw_wrapper = true }
-        if function.name == "direct" {
-            returned: body_node(function.tree, bd_returned(function))
-            bd_require(if returned.kind == .IndirectCall(callee, _, _, _) { if body_node(function.tree, callee).kind == .FnValue(kind) { if kind == .Policy(_, arguments, _, _, _, _) { arguments.len() == 1 } else { false } } else { false } } else { false }, "direct #Policy call uses its checked wrapper and default")
-            saw_direct = true
+        ^calls_wrap: false
+        loop node in function.tree.nodes {
+            if node.kind == .MethodCall(_, _, _, _) { calls_wrap = true }
         }
+        if function.name == "value" { saw_value = calls_wrap }
+        if function.name == "selected" { saw_selected = calls_wrap }
     }
-    bd_require(saw_direct && saw_wrapper, "direct callable and generated wrapper are both checked")
+    bd_require(saw_value, "a wrap marker's wrap runs inside the body it marks")
+    bd_require(saw_selected, "apply lowers to a function value that calls the wrap")
 }
 
 run: fn() Never! {
-    bd_policy()
+    bd_wrap()
     scalar: sema_guest_export_value_type(Val(Type.Result{ok: Type.Int, err: Type.Never}))
     bd_require(scalar == Val(Type.Int), "guest inferred infallible scalar is one value")
     fallible: Type.Result{ok: Type.Int, err: Type.String}

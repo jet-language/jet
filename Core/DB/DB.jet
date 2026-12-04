@@ -11,6 +11,7 @@ package: {
 
 use {
     core: core
+    core.prelude.[Transient]
     // core.db is plain Core source over the Jet SQLite engine: the private
     // driver below holds the only engine connection, and connections,
     // scopes, row policies, pools and migrations are ordinary Jet values.
@@ -198,10 +199,27 @@ DBError: enum {
     impl Debug {
         debug: fn(self) -> String { self.message() }
     }
+
+    // `Failed` carries the engine's text, which can't tell a busy or locked
+    // database from a failure that stays; `Exists` and `Denied` stay as
+    // long as the data does. None may clear.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Failed(_) | .Exists | .Denied -> false
+            }
+        }
+    }
 }
 
 impl Err.From(DBError) {
     from: fn(error: DBError) -> Err { Err(error.message()) }
+}
+
+#Test("DBError is never transient") {
+    assert(!DBError.Failed("database is locked").transient())
+    assert(!DBError.Exists.transient())
+    assert(!DBError.Denied.transient())
 }
 
 row_value: fn(row: [String:DBValue], column: String) -> DBValue DBError! {

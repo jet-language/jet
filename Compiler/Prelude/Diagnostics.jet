@@ -9351,7 +9351,7 @@ ExpertEffectNotHeld: struct {
         meaning: "A function uses an expert effect its package doesn't hold",
 
         what: fn(self) -> String {
-            "A function uses an expert effect, such as `Meta.Code.Rewrite`, that its package doesn't hold"
+            "A function uses an expert effect, such as `Meta.Rewrite`, that its package doesn't hold"
         }
 
         why: fn(self) -> String {
@@ -13565,6 +13565,106 @@ InvalidImageFrom: struct {
     }
 }
 
+WrapMarkerSetting: struct {
+    impl Diagnostic {
+        code: "E0978",
+        safety_class: .Soundness,
+        safety_reason: "A wrap runs around the one body its marker is written on, so a site without a body, an inherited or merged writing, or a jump leaving the wrapped body would run the wrap around code it never saw.",
+        expert_path: "none: a wrap marker lists only body sites and keeps its jumps sealed",
+        stage: [.Sema],
+        meaning: "A marker with a `wrap` member lists a site without a body, or an inheriting or jump setting",
+        detail: true,
+
+        what: fn(self) -> String { "`Audit` has a `wrap` member, so it can't sit on `.Module`" }
+
+        why: fn(self) -> String {
+            "A wrap runs around the one body its marker is written on: it sits only on code with a body (a function, a method, a block or an expression), applies only where it is written, and no jump may leave the body it wraps."
+        }
+
+        fix: fn(self) -> String { "List only `.Function`, `.Method`, `.Block` and `.Expression` in `sites`, and drop `inherits`, `resolution`, `scopes` and a non-sealed `jumps`." }
+    }
+}
+
+WrapMarkerBodiless: struct {
+    impl Diagnostic {
+        code: "E0979",
+        safety_class: .Soundness,
+        safety_reason: "A wrap runs around the body of what it marks, so a trait method or a foreign function, which has no body of its own here, would be called unwrapped.",
+        expert_path: "none: the wrap marker goes on the functions that implement or call it",
+        stage: [.Sema],
+        meaning: "A wrap marker is written on a declaration without a body",
+        detail: true,
+
+        what: fn(self) -> String { "`#Audit` can't wrap `load`: it is a trait method" }
+
+        why: fn(self) -> String {
+            "A wrap marker's `wrap` runs around the body of what it marks, on every entry, so it needs a body of the marked declaration's own."
+        }
+
+        fix: fn(self) -> String { "Move the marker to the functions that implement or call `load`." }
+    }
+}
+
+WrapMemberShape: struct {
+    impl Diagnostic {
+        code: "E0980",
+        safety_class: .Soundness,
+        safety_reason: "The compiler lowers a marked body into a call of `wrap` with the body as a closure, so a `wrap` of any other shape could not take the body or give back its result.",
+        expert_path: "none: `wrap` takes `self` and the body closure and returns the body's result",
+        stage: [.Parse],
+        meaning: "A marker's `wrap` member doesn't match the `Marker` contract",
+        detail: true,
+
+        what: fn(self) -> String { "`wrap: fn` doesn't match the `Marker` contract" }
+
+        why: fn(self) -> String {
+            "A wrap reads its own value and takes the marked body as a closure with no parameters, and gives back what the body gives."
+        }
+
+        fix: fn(self) -> String { "Write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`." }
+    }
+}
+
+ApplyNeedsWrapMarker: struct {
+    impl Diagnostic {
+        code: "E0982",
+        safety_class: .Soundness,
+        safety_reason: "`apply` builds a function value that runs each named marker's `wrap` around every call, so a name with no `wrap` would leave the value running code nobody declared.",
+        expert_path: "none: `apply` names only markers whose `impl Marker` has a `wrap` member",
+        stage: [.Sema],
+        meaning: "`apply` names something that is not a wrap marker",
+        detail: true,
+
+        what: fn(self) -> String { "`apply` takes wrap markers before its function, and `Tagged` is not one" }
+
+        why: fn(self) -> String {
+            "`apply(Name(args), …, f)` runs each named marker's `wrap` around every call of `f`; a name that is no marker, or a marker without a `wrap` member, has nothing to run."
+        }
+
+        fix: fn(self) -> String { "Name a marker whose `impl Marker` has `wrap: fn(self, call: fn() -> R) -> R`, or call `f` directly." }
+    }
+}
+
+MarkedValueBlockJump: struct {
+    impl Diagnostic {
+        code: "E0983",
+        safety_class: .Soundness,
+        safety_reason: "A marked value block runs as the body the marker's `wrap` calls, so a `return`, `break` or `skip` in it would leave the wrap instead of the code around it.",
+        expert_path: "none: choose the exit after the marked block, from its value",
+        stage: [.Sema],
+        meaning: "A jump tries to leave a marked value block",
+        detail: true,
+
+        what: fn(self) -> String { "`return` can't leave the `#Retry(…) {{ … }}` block" }
+
+        why: fn(self) -> String {
+            "A marked value block is the body the marker's `wrap` runs, maybe more than once, so a jump out of it would leave `wrap` midway; failures (`?`, `!`) still pass to `wrap`, which decides what to do with them."
+        }
+
+        fix: fn(self) -> String { "Give the block a value and choose the exit after it, or move the `return` outside the block." }
+    }
+}
+
 UnknownCoreModule: struct {
     impl Diagnostic {
         code: "E1001",
@@ -15831,7 +15931,7 @@ DependencyAuthorityExceeded: struct {
         safety_reason: "The dependency's grant line is its whole authority, so an effect outside it would run with no grant.",
         expert_path: "none: the effect is added to the dependency's grant line",
         stage: [.Jet],
-        meaning: "A transitive dependency uses an effect outside its limit: its `authority.grants` line when it has one, else the `package.jet` `authority` budget (Panic names the stop site)",
+        meaning: "A dependency uses an effect outside its limit: its `authority.grants` line when it has one, else the `package.jet` `authority` budget (Panic names the stop site); a marker application charges its `Meta` rung to the package declaring the marker",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Grant the required effect or change the source to stay within the declared authority.",
@@ -15841,11 +15941,11 @@ DependencyAuthorityExceeded: struct {
         }
 
         why: fn(self) -> String {
-            "An `authority` budget fails the build when any dependency reaches an effect outside its limit; a dependency's grant line is its whole limit, in place of `allow`. The report names the call path, and a denied `Panic` row names the stop site."
+            "An `authority` budget fails the build when any dependency reaches an effect outside its limit; a dependency's grant line is its whole limit, in place of `allow`. A marker application charges its role (`Meta.Note`, `Meta.Check`, `Meta.Generate` or `Meta.Wrap`) to the package declaring the marker, and a `deny` on the root package refuses it. The report names the call path, and a denied `Panic` row names the stop site."
         }
 
         fix: fn(self) -> String {
-            "For an ordinary effect, add `{self.effect_name}` to `{self.dep}`'s line in `authority.grants` (or to `authority.allow` when it has no line), or keep a version that stays inside it; for deny-only `Panic`, return a fallible result or add facts/`#Pre`/refinement proof."
+            "For an ordinary effect, add `{self.effect_name}` to `{self.dep}`'s line in `authority.grants` (or to `authority.allow` when it has no line), or keep a version that stays inside it; for a denied `Meta` rung, drop the `deny` row or stop using the marker; for deny-only `Panic`, return a fallible result or add facts/`#Pre`/refinement proof."
         }
     }
 }

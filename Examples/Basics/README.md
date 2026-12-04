@@ -53,7 +53,6 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 
 ## Functions
 
-- [CallablePolicies](Functions/CallablePolicies.jet) — Declaration defaults and apply(...) replacements keep the same checked callable signature.
 - [Callbacks](Functions/Callbacks.jet)
 - [ClosureCaptureWrites](Functions/ClosureCaptureWrites.jet)
 - [Closures](Functions/Closures.jet)
@@ -69,3 +68,4 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [StructAsFn](Functions/StructAsFn.jet) — Parentheses call functions and lambdas only.
 - [TrailingBlock](Functions/TrailingBlock.jet) — Pass a multiline code block as a function argument with `fn() { … }`.
 - [VariadicsSpread](Functions/VariadicsSpread.jet) — Variadic parameters, call spread, and list spread.
+- [WrapMarkers](Functions/WrapMarkers.jet) — A marker's `wrap` member runs around every call of the function it marks, and `apply(Marker(args), f)` wraps a function value.

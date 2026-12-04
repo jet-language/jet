@@ -84,6 +84,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [RecoveryBranches](Errors/RecoveryBranches.jet) — A `!!` recovery is a branch: as a value its route gives the success type or leaves, as a statement line it runs for its effect; a failing format selector takes a call's marks.
 - [ResultTable](Errors/ResultTable.jet) — A result's outcomes are handled by the ordinary pattern table, `if value == { … }`, with one arm per case; a one-line table separates its arms with commas.
 - [Transact](Errors/Transact.jet)
+- [TransientRetry](Errors/TransientRetry.jet) — `Transient` names the failures worth retrying; `#Retry` from `core.retry` calls the marked code again only while its failure is transient.
 - [TwoAudienceErrors](Errors/TwoAudienceErrors.jet) — Two-audience errors via `Display` / `Debug`: callers receive `public()` while operators receive `detail()` with full diagnostics and cause chains across `Err`, Core errors, CLI, job reports, and MCP tool results.
 - [TypedErrorFamilies](Errors/TypedErrorFamilies.jet)
 - [UnionErrorContract](Errors/UnionErrorContract.jet) — A whole-union error contract `T (E1 | E2)!` lets one callable fail with any listed error domain.

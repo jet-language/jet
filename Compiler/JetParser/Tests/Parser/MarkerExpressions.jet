@@ -1,0 +1,175 @@
+// Markers at the Expression site: `#M(args) value`, `#[A, B] value` and
+// `#M(args) { … }`. Arguments attach only when `(` touches the name, the
+// marked value is one prefix operand, and a marker with arguments is an
+// Expression-site application whose target is the marked value.
+use {
+    jet_foundation.[AppliedRuleApplication, ExprNode, ParseResult, RuleSite, Span, ast_expr_binary, ast_expr_call_value, ast_expr_kind, ast_expr_paren, ast_expr_list_lit, ast_expr_tainted, ast_name_text, ast_stmt_kind, ast_stmt_val]
+    jet_parser.[parse_source]
+}
+
+marked_parse: fn(source: String) -> ParseResult {
+    parsed: parse_source(source.bytes())
+    loop diagnostic in parsed.diagnostics {
+        assert(diagnostic.severity != 1, "unexpected {diagnostic.code}: {diagnostic.what}")
+    }
+    parsed
+}
+
+// The value bound by the first binding in `run`.
+marked_init: fn(parsed: ParseResult) -> ExprNode {
+    loop item in parsed.program.items {
+        if item == .Func(function) && ast_name_text(parsed.names, function.name) == "run" {
+            loop statement in function.body {
+                if ast_stmt_kind(parsed.program.tables, statement) == .Val { return ast_stmt_val(parsed.program.tables, statement).binding.init }
+            }
+        }
+    }
+    panic("expected a binding in `run`")
+}
+
+// The targets of the Expression-site applications of the marker `name`, in
+// source order.
+marked_targets: fn(parsed: ParseResult, name: String) -> [Span] {
+    ^found: [Span]{}
+    loop application in parsed.program.applied_rules {
+        if ast_name_text(parsed.names, application.marker.name) == name && marked_at_expression(application) { found.push(marked_target(application)) }
+    }
+    found
+}
+
+// The argument count, or with `labels` the label count, of the one
+// Expression-site application of the marker `name`.
+marked_arguments: fn(parsed: ParseResult, name: String, labels: Bool) -> Int {
+    loop application in parsed.program.applied_rules {
+        if ast_name_text(parsed.names, application.marker.name) == name && marked_at_expression(application) {
+            return if labels { application.marker.arg_labels.len() } else { application.marker.args.len() }
+        }
+    }
+    panic("expected an Expression application of `{name}`")
+}
+
+// The value a marker with arguments marks: the grouping node the parser
+// holds it in, which sema's wrap lowering rewrites.
+marked_value: fn(parsed: ParseResult, node: ExprNode) -> ExprNode {
+    assert(ast_expr_kind(parsed.program.tables, node) == .Paren, "a marked value is held in a grouping node")
+    ast_expr_paren(parsed.program.tables, node).value
+}
+
+marked_at_expression: fn(application: AppliedRuleApplication) -> Bool {
+    if application.site == .Val(site) { return site == RuleSite.Expression }
+    false
+}
+
+marked_target: fn(application: AppliedRuleApplication) -> Span {
+    application.target ?? panic("an Expression application targets its marked value")
+}
+
+marked_at: fn(source: String, needle: String) -> Int {
+    source.find(needle) ?? panic("expected `{needle}` in source")
+}
+
+#Test("marker_arguments_touch_the_name_and_mark_the_value") {
+    source: `run: fn() { x: #Retry(3) fetch(url) }`
+    p: marked_parse(source)
+    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Call, "the marked value is the call itself")
+    targets: marked_targets(p, "Retry")
+    assert_eq(targets.len(), 1)
+    assert_eq(marked_arguments(p, "Retry", false), 1)
+    target: targets[0]
+    assert_eq(target.start, marked_at(source, "#Retry"))
+    assert_eq(target.end, marked_at(source, "url)") + 4)
+}
+
+#Test("a_spaced_paren_is_the_operand_not_arguments") {
+    p: marked_parse(`run: fn() { x: #Reviewed (a) }`)
+    init: marked_init(p)
+    assert(ast_expr_kind(p.program.tables, init) == .Tainted, "a bare marker tags its value")
+    tagged: ast_expr_tainted(p.program.tables, init)
+    assert_eq(ast_name_text(p.names, tagged.tag), "Reviewed")
+    assert(ast_expr_kind(p.program.tables, tagged.value) == .Paren, "`(a)` is the operand")
+    assert_eq(marked_targets(p, "Reviewed").len(), 0)
+}
+
+#Test("a_spaced_path_segment_is_the_operand") {
+    p: marked_parse(`run: fn() { x: #Reviewed .Red }`)
+    tagged: ast_expr_tainted(p.program.tables, marked_init(p))
+    assert_eq(ast_name_text(p.names, tagged.tag), "Reviewed")
+    assert(ast_expr_kind(p.program.tables, tagged.value) == .EnumLit)
+}
+
+#Test("a_marker_binds_tighter_than_a_binary_operator") {
+    source: `run: fn() { x: #Retry(3) a + b }`
+    p: marked_parse(source)
+    init: marked_init(p)
+    assert(ast_expr_kind(p.program.tables, init) == .Binary, "`#M a + b` is `(#M a) + b`")
+    assert(ast_expr_kind(p.program.tables, marked_value(p, ast_expr_binary(p.program.tables, init).left)) == .Ident)
+    targets: marked_targets(p, "Retry")
+    assert_eq(targets.len(), 1)
+    assert_eq(targets[0].end, marked_at(source, " + b"))
+}
+
+#Test("a_marker_list_is_the_markers_in_order") {
+    source: `run: fn() { x: #[Deadline(2s), Retry(3)] fetch() }`
+    p: marked_parse(source)
+    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_value(p, marked_init(p)))) == .Call, "each marker holds the next")
+    deadline: marked_targets(p, "Deadline")
+    retry: marked_targets(p, "Retry")
+    assert_eq(deadline.len(), 1)
+    assert_eq(retry.len(), 1)
+    outer: deadline[0]
+    inner: retry[0]
+    assert(outer.start < inner.start && outer.end == inner.end, "the first marker is outermost")
+    assert_eq(outer.start, marked_at(source, "#["))
+}
+
+#Test("a_marker_block_is_a_value_body_run_in_place") {
+    p: marked_parse("run: fn() {{\n    x: #Retry(attempts: 2) {{\n        y: fetch()\n        y + 1\n    }}\n}}\n")
+    init: marked_value(p, marked_init(p))
+    assert(ast_expr_kind(p.program.tables, init) == .CallValue, "the block runs where it stands")
+    call: ast_expr_call_value(p.program.tables, init)
+    assert_eq(call.args.len(), 0)
+    assert(ast_expr_kind(p.program.tables, call.callee) == .Lambda)
+    assert_eq(marked_targets(p, "Retry").len(), 1)
+    assert_eq(marked_arguments(p, "Retry", true), 1)
+}
+
+#Test("a_bare_marker_keeps_the_value_tag") {
+    p: marked_parse(`run: fn() { x: #Reviewed fetch(url) }`)
+    init: marked_init(p)
+    assert(ast_expr_kind(p.program.tables, init) == .Tainted)
+    assert(ast_expr_kind(p.program.tables, ast_expr_tainted(p.program.tables, init).value) == .Call)
+}
+
+// A bare name's member call is read with the name, so a marker before
+// `a.b.c()` marks `a.b`; `!` after the call is outside the marked value.
+#Test("the_operand_is_one_name_call_or_member_call") {
+    tail: marked_parse(`run: fn() { x: #Reviewed holder.value.len() }`)
+    init: marked_init(tail)
+    assert(ast_expr_kind(tail.program.tables, init) == .MethodCall, "the outer call is outside the tag")
+    source: `run: fn() { x: #Retry(3) client.get(url)! }`
+    p: marked_parse(source)
+    targets: marked_targets(p, "Retry")
+    assert_eq(targets.len(), 1)
+    assert_eq(targets[0].end, marked_at(source, "!"))
+}
+
+#Test("a_lambda_is_a_marked_operand") {
+    source: `run: fn() { x: #Retry(3) fn() -> Int { 1 } }`
+    p: marked_parse(source)
+    assert(ast_expr_kind(p.program.tables, marked_value(p, marked_init(p))) == .Lambda)
+    targets: marked_targets(p, "Retry")
+    assert_eq(targets.len(), 1)
+    assert_eq(targets[0].end, marked_at(source, "1 }}") + 3)
+}
+
+#Test("value_free_markers_keep_their_meaning") {
+    todo: marked_parse(`run: fn() { x: [#Todo] }`)
+    goals: ast_expr_list_lit(todo.program.tables, marked_init(todo))
+    assert(ast_expr_kind(todo.program.tables, goals.elements[0]) == .Todo)
+    switched: parse_source(`run: fn() { x: #On(.Deep) 1 }`.bytes())
+    ^switch_refused: false
+    loop diagnostic in switched.diagnostics {
+        if diagnostic.code == "E0343" { switch_refused = true }
+    }
+    assert(switch_refused, "`#On` gives no value")
+}

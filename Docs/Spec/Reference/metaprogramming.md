@@ -1063,6 +1063,69 @@ Taint: struct {
 }
 ```
 
+## Wrap markers
+
+A marker whose `impl Marker` block holds a `wrap` member runs code around
+each entry to what it marks:
+
+```jet
+Audit: struct {
+    topic: String,
+
+    impl Marker {
+        sites: [.Function, .Expression],
+        wrap: fn(self, call: fn() -> String) -> String { "{self.topic}:{call()}" }
+    }
+}
+
+#Audit("users.load")
+load: fn() -> String { "ok" }
+```
+
+`wrap` takes the marker's value and the marked body as a closure with no
+parameters, and returns what the body returns; it may be generic over the
+body's result and failure (`wrap: fn<R, F: Transient>(self, call: fn() -> R
+F!) -[Time.Wait]> R F!`). Any other shape is E0980, and a second `wrap` is
+E0105. The compiler lowers the marker into the target, so
+`load` is checked and built as `load: fn() -> String { Audit{topic:
+"users.load"}.wrap(fn() -> String { "ok" }) }`: every entry runs the wrap (a
+direct call, a method value, recursion), the function keeps its labels,
+defaults, effects and failures, and the wrap may call `call` once, many times
+or not at all. Markers wrap outer to inner in written order, and a group's
+wrap members wrap where the group is written, in its order.
+
+A wrap marker lists only sites with a body: `.Function`, `.Method`, `.Block`
+and `.Expression`. Another site, or an `inherits` or `jumps` setting, is
+E0978, and a wrap marker on a declaration with no body, such as a trait
+method, is E0979. At `.Expression`, `#Audit("value") load()` wraps that one
+value, and a marked value block `#Audit("block") { … }` wraps the block, whose
+last value is what `call()` returns. When `call` is fallible (`fn() -> R
+F!`), a marked fallible value such as `#Retry.Retry(…) load(id)` passes its
+failure to `call`, as if written `load(id)!` inside it, and the marked value
+is the wrap's result, failure included. A failure in the block passes to the
+wrap, which decides what to do with it; a `return`, or a `break` or `skip`
+that would leave the block, is E0983, since it would leave the wrap midway.
+
+`apply(Audit("users.load"), load)` wraps a function value the same way,
+outermost first; applying to a value that is already wrapped keeps its wraps
+inside the new ones. A name in `apply` that is no wrap marker is E0982.
+`jet expand --lens source FILE` prints each lowered body, and `--marker
+Audit` keeps what one marker made
+([`WrapMarkers.jet`](../../../Examples/Basics/Functions/WrapMarkers.jet)).
+
+Core's `Retry` marker (core.retry, written through its import as
+`#Retry.Retry(attempts: n, backoff: d)`) is a wrap marker: it calls the
+marked value again while its failure's `Transient.transient()` says the
+failure may clear, waiting `d` and doubling the wait before each later call
+([`TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet)).
+
+Each application of a package marker is charged one marker role against the
+package that declares the marker: `Meta.Wrap` for a wrap, `Meta.Generate`
+for an `expand` template that may write code and `Meta.Check` for one
+written `-[]>`. The role rungs are deny-only: no grant has to name one, and
+a root `authority.deny` that names one, or the declaring package's grant
+line denying it, refuses the application with E1220.
+
 ## The metadata contract
 
 The owner-controlled lexical ledger names these ratified fact roots
@@ -1196,10 +1259,10 @@ program, and its original text is withdrawn from its file. A line `#{f.body}`
 in the block, written with the name the call gives `f`, pastes the original
 body there, so a rewrite can wrap it. Rewrites of one function compose in the
 order they run: a later rewrite's paste is the body the earlier ones made, so
-the last rewrite registered is the outermost. It uses `Meta.Code.Rewrite`,
-which a row denies with `-[!Meta.Code.Rewrite]>`.
-`Meta.Code` and its leaves `Meta.Code.Raw`, `Meta.Code.Types` and
-`Meta.Code.Rewrite` are expert effects: no package holds one by default, and
+the last rewrite registered is the outermost. It uses `Meta.Rewrite`,
+which a row denies with `-[!Meta.Rewrite]>`.
+`Meta.Code`, its leaves `Meta.Code.Raw` and `Meta.Code.Types`, and
+`Meta.Rewrite` are expert effects: no package holds one by default, and
 holding `Meta` holds none of them. The main package holds one by naming it,
 or `Meta.Code`, in its `authority.allow` row, and a dependency holds one only
 through the main package's `authority.grants` line for it; a function that
@@ -1228,7 +1291,7 @@ The authority and the consent a build grants freeze when `build` returns:
 every later call on its `Build` or `Compiler` values is refused, so the
 actions and compiles after it read the frozen state. A module a `Compiler`
 value made records both: its `authority`, the Meta effect its call performed
-(`Meta.Generate` for `meta.add`, `Meta.Code.Rewrite` for `meta.rewrite_body`), and
+(`Meta.Generate` for `meta.add`, `Meta.Rewrite` for `meta.rewrite_body`), and
 its `consent`, the dependency a `meta.allow_rewrite` line allowed (null for
 the root's own code). Both appear in its provenance, and both are inputs of
 its check node, so a change to either is a new identity for that module and
@@ -1255,7 +1318,7 @@ is `None`; a marker's `check` rule hears all three. The watched name is a functi
 elsewhere is another callee, and any other name is refused (E0104). Watching
 only reads, so it needs no Meta effect, and the build refuses a value whose
 build has returned. A handler that rewrites a heard function `f` uses
-`Meta.Code.Rewrite` like any other caller; `f.package` is the identity of the
+`Meta.Rewrite` like any other caller; `f.package` is the identity of the
 package that declares it.
 `meta.stages()` lists the moments the build's checked program reached before
 its build ran, each a `compiler.Event` (so the program writes `use

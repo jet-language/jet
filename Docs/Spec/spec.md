@@ -218,7 +218,16 @@ vocabulary](vocabulary.md).
   `companion` are declaration syntax, not constants, and a group implements
   no `Marker`. The template
   is `expand: fn(self, target: Target) { … }`. A trailing list field
-  takes its items as separate arguments at the use site.
+  takes its items as separate arguments at the use site. A
+  `wrap: fn(self, call: fn() -> R) -> R` member makes a wrap marker: the
+  compiler lowers it into each function, method, value or value block it marks as
+  `M{…}.wrap(fn() { body })`, written markers outermost first, and
+  `apply(M(…), f)` wraps a function value the same way (E0978-E0980, E0982,
+  E0983; [Wrap markers](Reference/metaprogramming.md#wrap-markers),
+  Examples/Basics/Functions/WrapMarkers.jet). Each application of a package
+  marker charges its role, `Meta.Wrap`, `Meta.Generate` or `Meta.Check`, to
+  the package declaring it; the roles are deny-only, and a denial refuses
+  the application (E1220).
   The block may also hold the marker's call rule,
   `check: fn(self, call: CompilerCall) { … }`. While the
   compiler checks a program it runs the rule at each call of a function or

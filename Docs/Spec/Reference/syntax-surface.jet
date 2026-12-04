@@ -122,18 +122,23 @@ spread_values: fn() {
 // not part of the call grammar, so `user.[name, email]` is not a call over several arguments.
 member_spread: fn(user: User) -> [String] { user.[name, email] }
 
-// D-CALLPOLICY1=E / D-STRUCT-POLICY1=A: typed callable policies preserve the
-// wrapped function's labels, defaults, zones, effects, errors, variadics, and
-// returned-view contract. `apply` selects or replaces the declared chain.
-policy audit(topic: String, prefix: String{"audit"}) {
-    wrap(call) {
-        return "{prefix}:{topic}:{call()}"
+// A wrap marker runs its `wrap` around each entry to what it marks; the
+// wrapped function keeps its labels, defaults, effects and errors. `apply`
+// wraps a function value, and `#Audit(…) value` wraps one value.
+Audit: struct {
+    topic: String,
+    prefix: String{"audit"},
+
+    impl Marker {
+        sites: [.Function, .Expression],
+        wrap: fn(self, call: fn() -> String) -> String { "{self.prefix}:{self.topic}:{call()}" }
     }
 }
-#Policy(audit("users.load")) audited_load: fn() String -> "ok"
-use_policy: fn() {
-    selected: apply(audit("users.load"), audited_load)
-    selected()
+#Audit("users.load") audited_load: fn() -> String { "ok" }
+use_wrap: fn() -> String {
+    audited: apply(Audit("users.load"), audited_load)
+    audited()
+    #Audit("inline") audited_load()
 }
 
 // S83 / D-CHOOSE-HEADS1=A: multi-head functions use one exhaustive enum table.
@@ -455,7 +460,7 @@ typed_head_bodies: fn() {
 // argument the use site writes.
 Selector: struct {
     impl Marker {
-        sites: [.Text],
+        sites: [.Expression],
         repeatable: true
     }
 }

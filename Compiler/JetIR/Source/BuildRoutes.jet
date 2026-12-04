@@ -2291,56 +2291,6 @@ ir_fn_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, kind: Bod
             callee_ty: ir_ty(^m, p, b, callee)
             return ir_indirect_call(^m, p, ^b, callee, args, callee_ty, span)
         }
-        .Policy(fn_type, policy_args, _, wrapper, captures, callee) -> {
-            wrapper_decl: wrapper ?? return ir_fail_slot(^b, span, "callable policy function value without a wrapper")
-            wrapper_row: ir_decl_row(p, wrapper_decl)
-            if wrapper_row < 0 {
-                return ir_fail_slot(^b, span, "callable policy wrapper (declaration {decl_id_index(wrapper_decl)}) is outside the checked program")
-            }
-            ^params: [Type]{}
-            ^returned: Type?{None}
-            policy_ty: ir_fact(^m, p, ^b, fn_type, span)
-            if ir_failed(b) { return -1 }
-            if ir_type_view(m, p, ir_untag(m, p, policy_ty)) == .Fn(fn_params, fn_ret, _, _, _, _) {
-                params = [loop each_type in fn_params { ir_tid_syntax(m, p, each_type) }]
-                returned = if type_is_none(fn_ret) { Type?{None} } else { Val(ir_tid_syntax(m, p, fn_ret)) }
-            } else { return ir_fail_slot(^b, span, "callable policy without a function type") }
-            ^args: policy_args
-            args.push(ir_policy_arg(callee, true))
-            ^names: [String]{}
-            loop (index, param) in params {
-                name: "policy_arg_{index}"
-                param_id: ir_intern_tid(^m, p, param)
-                copy_id: ir_intern_tid(^m, p, param.copy())
-                local: ir_node(^m, p, ^b, param_id, NodeKind.Local{local: checked_generated_local(name, span, copy_id)}, span)
-                args.push(ir_policy_arg(local, true))
-                names.push(name)
-            }
-            result_id: if returned == .Val(rt) { ir_intern_tid(^m, p, rt) } else { TYPE_ID_UNIT }
-            body: ir_node(^m, p, ^b, result_id, NodeKind.Call{callee: wrapper_decl, type_args: [TypeID]{}, args: args}, span)
-            lambda: BodyLambda{
-                executable: BodyLambdaBody.Expr{value: body},
-                source_span: span,
-                frame_schedule: None,
-                frame_schedule_derivation: None,
-                capture_facts: TCaptureFacts{escapes: false, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
-                failure_carrier: TFailureCarrier.Infallible,
-                effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{p.functions[wrapper_row].key}, maximal: false, direct_spans: [TEffectSpan]{}},
-                host_param_conventions: None,
-                source_params: names,
-                source_param_symbols: [SymbolID]{},
-                param_types: [loop each_type in params { ir_intern_tid(^m, p, each_type) }],
-                ret: result_id,
-                is_move: true,
-                boxed: false,
-                rc: false,
-                captures: captures,
-                materialized_captures: [String]{},
-                frozen_captures: [String]{},
-                uses_stack_sentry: false,
-            }
-            return ir_lambda(^m, p, ^b, ty, lambda, span)
-        }
         .Send(value) -> {
             if ir_body_node(p, b, value).kind == {
                 .Lambda(lambda) -> return ir_lambda(^m, p, ^b, ty, lambda, span)
@@ -2350,10 +2300,6 @@ ir_fn_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, kind: Bod
             return ir_expr(^m, p, ^b, value)
         }
     }
-}
-
-ir_policy_arg: fn(value: Int, borrow: Bool) -> BodyCallArg {
-    BodyCallArg{value: value, template_items: [SymbolID]{}, borrow: borrow, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
 }
 
 // Whether a function value of type row `have` stands where row `row` is

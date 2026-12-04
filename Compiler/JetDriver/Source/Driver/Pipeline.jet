@@ -6,6 +6,7 @@ use {
         JET_CANONICAL_EFFECT_PACKAGE_IDENTITY,
         SemaBuildFacts,
         SemaBuildSetting,
+        SemaMetaDenial,
         SemaCheckedForeignFunction,
         SemaDSLEvaluation,
         SemaComptimeAvailableConstants,
@@ -287,7 +288,6 @@ use {
         Program,
         FencedStatement,
         PolicyDeclaration,
-        UserPolicyDecl,
         AppliedRuleApplication,
         ASTTables,
         AST_EMPTY_CALL_ARG_FLAGS,
@@ -1692,11 +1692,21 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
     ^package_marker_tables: [ASTTables]{}
     ^package_manifest: ""
     ^purposes: [String]{}
+    ^meta_denials: [SemaMetaDenial]{}
     loop package in load.packages {
         if package.identity != load.package_identity {
             package_settings.push(SemaPackageSettings{package_identity: package.identity, settings: jet_driver_build_settings(load, package, request)})
             skip
         }
+        // The root's `authority.deny` rows naming `Meta` or a rung under it
+        // refuse that rung for every marker the build applies.
+        ^denied: [String]{}
+        if package.authority_deny == .Val(deny_rows) {
+            loop row in deny_rows {
+                if row == "Meta" || row.starts_with("Meta.") { denied.push("{row}") }
+            }
+        }
+        if denied.len() > 0 { meta_denials.push(SemaMetaDenial{package_identity: "", deny: denied.move()}) }
         package_name = package.name
         package_version = package.version ?? ""
         settings = jet_driver_build_settings(load, package, request)
@@ -1746,6 +1756,7 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
         type_info: request.type_info,
         polymorph_depth: request.polymorph_depth,
         cpu_features: request.cpu_features,
+        meta_denials: meta_denials.move(),
     }
 }
 
@@ -7633,7 +7644,6 @@ priv jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetD
             default_target: None,
             html_path: None,
             policy_declarations: [PolicyDeclaration]{},
-            user_policy_declarations: [UserPolicyDecl]{},
             applied_rules: [AppliedRuleApplication]{},
             rule_facts: [AppliedRuleApplication]{},
             tables: tables.move(),
@@ -10286,8 +10296,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 if site_keys[callee] != "" { kept_edges.push("{site_keys[callee]}") }
             }
             loop edge_idx in extra_edges[index] {
-                text: if edge_idx >= 0 { function.effects.call_edges[edge_idx] } else { function.effects.value_edges[-(edge_idx + 1)] }
-                kept_edges.push("{text}")
+                if edge_idx >= 0 { kept_edges.push("{function.effects.call_edges[edge_idx]}") } else { kept_edges.push("{function.effects.value_edges[-(edge_idx + 1)]}") }
             }
             direct_rows: [loop eff in function.effects.direct { "{eff}" }]
             pass_rows: [loop pos in function.effects.pass_through_positions { "{pos}" }]

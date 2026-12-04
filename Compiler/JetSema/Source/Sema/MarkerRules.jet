@@ -10,8 +10,34 @@ use {
         Name,
         name_empty,
         AppliedRuleApplication,
+        AccessConvention,
+        AST_EMPTY_CALL_ARG_FLAGS,
+        AST_NODE_GENERATED,
         CallArg,
         Call,
+        CallLabel,
+        Lambda,
+        LambdaBody,
+        LambdaParam,
+        MARKER_ALLOW,
+        MARKER_CONTEXT_KEY,
+        MARKER_HTML,
+        MARKER_NO_PRELUDE,
+        MARKER_STEP_LIMIT,
+        MarkerCallArg,
+        ModuleID,
+        NAME_MARKER_TARGET,
+        NamedSpan,
+        ExprField,
+        ast_add_expr_bool,
+        ast_add_expr_call_value,
+        ast_add_expr_ident,
+        ast_add_expr_lambda,
+        ast_add_expr_list_lit,
+        ast_add_expr_method_call,
+        ast_add_expr_struct_lit,
+        ast_add_stmt_expr,
+        ast_empty_lambda_meta,
         Diagnostic,
         Func,
         Item,
@@ -268,8 +294,6 @@ MARKER_RULE_SITES: [MarkerRuleSiteRow]{
     {site: RuleSite.Variant, name: "Variant"},
     {site: RuleSite.Parameter, name: "Parameter"},
     {site: RuleSite.Test, name: "Test"},
-    {site: RuleSite.Operation, name: "Operation"},
-    {site: RuleSite.Text, name: "Text"},
     {site: RuleSite.Arm, name: "Arm"},
     {site: RuleSite.TypeUse, name: "TypeUse"},
     {site: RuleSite.FunctionType, name: "FunctionType"},
@@ -483,8 +507,12 @@ sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDe
         companion_site: companion.site,
         inherits: inherits,
         resolution: resolution,
-        jumps: jumps,
+        // A wrap's body is a closure, so no jump may leave it, whatever the
+        // trait's default (sema_marker_rules_wrap_declaration_check refuses
+        // another written value).
+        jumps: if declaration.wrap != None { "Sealed" } else { jumps },
         purpose: marker_source_doc_at(source.bytes(), declaration.name_span.start),
+        roles: sema_marker_rules_roles(declaration),
     })
 }
 
@@ -1636,13 +1664,13 @@ sema_marker_rules_note_meta_field: fn(tables: ASTTables, own: ASTTables, name: S
     diagnostics.push(sema_error("E0347", value_span, "`#Meta` category needs plain quoted text", why, "write a string literal, e.g. `category: \"Movement\"`"))
 }
 
-sema_marker_rules_declared_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, rule: SemaScopeMembersMarkerRule) -> {signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID} {
+sema_marker_rules_declared_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, declared_params: [MarkerDeclParam]) -> {signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID} {
     ^params: [TAppliedRuleParameter]{}
     ^expected_types: [Type?]{}
     ^variadic: TAppliedRuleArgKind?{None}
     ^variadic_source_type: String?{None}
     ^variadic_expected_type: Type?{None}
-    loop parameter in rule.params {
+    loop parameter in declared_params {
         if ast_name_text(ast_names, parameter.name).starts_with("$") { skip }
         source_type: sema_marker_rules_type_name_for_parameter(parameter) ?? "Value"
         kind: sema_marker_rules_parameter_kind(type_table, ^type_delta, parameter)
@@ -2225,7 +2253,7 @@ sema_marker_rules_user_argument_error: fn(type_table: Interner, type_delta: ^[In
         if marker.args.len() == 0 && marker.span.end <= marker.name_span.end { return None }
         return Val(sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{ast_name_text(ast_names, marker.name)}` is a marker group and takes no arguments", "a group names a fixed stack of markers; it has no parameters for arguments to bind", "write `#{ast_name_text(ast_names, marker.name)}` without parentheses"))
     }
-    declared: sema_marker_rules_declared_signature(type_table, ^type_delta, ast_names, rule)
+    declared: sema_marker_rules_declared_signature(type_table, ^type_delta, ast_names, rule.params)
     bindings: sema_marker_rules_marker_signature_bindings(ast_names, tables, tables, marker, declared.signature, Val(registry.format_names)) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
     loop binding in bindings {
         argument: sema_marker_rules_marker_expression(marker, binding.source_index) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
@@ -2333,7 +2361,7 @@ sema_marker_rules_validate_arguments: fn(type_delta: ^[InternerDelta], tables: A
         user_index: sema_marker_rules_user_rule_index(program.registration_graph.interner.names, registry, marker)
         if user_index != None {
             rule: registry.marker_rules[user_index]
-            signature: sema_marker_rules_declared_signature(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, rule)
+            signature: sema_marker_rules_declared_signature(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, rule.params)
             sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
             sema_marker_rules_validate_argument_signature(^type_delta, tables, marker, signature.signature, signature.expected_types, signature.variadic_expected_type, true, false, registry, program, environment, ^check, values, ^result.argument_facts, ^result.comptime_sources, ^result.comptime_requests)
             sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
@@ -2975,4 +3003,332 @@ sema_check_memoized_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
     if sema_expression_zip_is_iter(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, declared_return_id, environment.module_identity, generic_params)) {
         diagnostics.push(sema_error("E0940", marker.span, "`#Memo` cannot cache a lazy `Iter` result", "a lazy iterator carries live computation state instead of one completed result", "materialize the iterator before returning from the memoized function"))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Marker roles. What a marker's `impl Marker` declares gives its roles, read
+// here once: the rungs of Core/Compiler/Meta.jet that each application is
+// charged against the package declaring the marker
+// (sema_user_marker_charge), and that `jet expand --marker` names. A marker
+// with no rule only tags its target; a `check:` rule or a template written
+// `-[]>` reads the program; a template that may write code generates; a
+// `wrap` member runs around the body it marks. A group has no role of its
+// own: each member is charged as written.
+sema_marker_rules_roles: fn(declaration: MarkerDecl) -> [String] {
+    ^roles: [String]{}
+    if declaration.group != None { return roles }
+    if declaration.body == None && declaration.check == None && declaration.wrap == None {
+        roles.push(META_NOTE)
+        return roles
+    }
+    generates: declaration.body != None && sema_user_rule_row_generates(declaration.row)
+    if declaration.check != None || (declaration.body != None && !generates) { roles.push(META_CHECK) }
+    if generates { roles.push(META_GENERATE) }
+    if declaration.wrap != None { roles.push(META_WRAP) }
+    roles
+}
+
+// The sites a wrap marker may list: code with a body its `wrap` runs around.
+WRAP_MARKER_SITES: [String]{"Function", "Method", "Block", "Expression"}
+
+// A marker with a `wrap` member runs it around the one body it is written
+// on, so it lists only sites with a body, applies only where written (no
+// `inherits`, `resolution` or `scopes`), and its body is Sealed: the body is
+// the closure `wrap` calls, which no jump may leave.
+sema_marker_rules_wrap_declaration_check: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl, diagnostics: ^[Diagnostic]) {
+    if declaration.wrap == None { return }
+    name: ast_name_text(ast_names, declaration.name)
+    loop parameter in declaration.params {
+        setting: ast_name_text(ast_names, parameter.name)
+        if setting == "$sites" {
+            sites: sema_marker_rules_metadata_names(ast_names, tables, declaration, "$sites", true) ?? skip
+            loop site in sites {
+                if WRAP_MARKER_SITES.contains(site) { skip }
+                diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "list `.{site}` in `sites`"))
+            }
+            skip
+        }
+        if setting == "$inherits" {
+            inherits: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$inherits") ?? skip
+            if inherits { diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `inherits: true`")) }
+            skip
+        }
+        if setting == "$resolution" || setting == "$scopes" {
+            key: setting.slice(1, setting.len())
+            diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `{key}`"))
+            skip
+        }
+        if setting == "$jumps" {
+            jumps: sema_marker_rules_jumps(ast_names, tables, declaration) ?? skip
+            if jumps != "Sealed" { diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `jumps: .{jumps}`")) }
+        }
+    }
+}
+
+sema_marker_rules_wrap_setting_error: fn(name: String, span: Span, what: String) -> Diagnostic {
+    sema_error("E0978", span, "`{name}` has a `wrap` member, so it can't {what}", "a wrap runs around the one body its marker is written on: it sits only on code with a body (a function, a method, a block or an expression), applies only where it is written, and no jump may leave the body it wraps", "list only `.Function`, `.Method`, `.Block` and `.Expression` in `sites`, and remove `inherits`, `resolution`, `scopes` and any `jumps` other than `.Sealed`")
+}
+
+// A wrap marker on a declaration with no body of its own to wrap: a trait
+// method or a foreign function. `kind` says which, and why.
+sema_marker_rules_wrap_bodiless_error: fn(marker: String, target: String, kind: String, span: Span) -> Diagnostic {
+    sema_error("E0979", span, "`#{marker}` can't wrap `{target}`: it is {kind}", "a wrap marker's `wrap` runs around the body of what it marks, on every entry, so it needs a body of the marked declaration's own", "move `#{marker}` to the functions that implement or call `{target}`")
+}
+
+// One field of a wrap marker's value: the argument written for it, `true`
+// for a bare word naming a Bool field (`#Trace(verbose)`), or a list of the
+// remaining arguments for the last list field.
+SemaMarkerWrapField: struct {
+    name: Name,
+    values: [ExprNode],
+    flag: Bool,
+    list: Bool,
+}
+
+// One wrap marker applied to one body: the marker struct's value
+// `type_name{fields}`, whose `wrap` the lowered body calls. The argument
+// nodes live in the tables the application is lowered into; `import_ns` is
+// the module a dotted marker name (`#lib.Audit`) reaches through.
+SemaMarkerWrapApplication: struct {
+    marker: String,
+    type_name: Name,
+    import_ns: Name,
+    span: Span,
+    fields: [SemaMarkerWrapField],
+    declaring_module: ModuleID,
+    // Whether the wrap's `call` returns a failure contract (`call: fn() ->
+    // R F!`): a marked value then runs as `value!` inside the closure, so
+    // its failure passes up to `wrap`.
+    fails: Bool{false},
+}
+
+// The fields of `marker`'s value, bound through the same signature binder
+// every `#Name(args)` use is checked with (sema_marker_rules_declared_signature,
+// sema_marker_rules_marker_signature_bindings). None when the arguments do
+// not bind; `sema_marker_rules_signature_error` reports that.
+sema_marker_rules_wrap_application: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, declaration: MarkerDecl, declaring_module: ModuleID) -> SemaMarkerWrapApplication? {
+    signature: sema_marker_rules_wrap_signature(type_table, ^type_delta, ast_names, declaration)
+    bindings: sema_marker_rules_marker_signature_bindings(ast_names, tables, own, marker, signature, None) ?? return None
+    ^fields: [SemaMarkerWrapField]{}
+    ^rest: [ExprNode]{}
+    loop binding in bindings {
+        argument: sema_marker_rules_marker_expression(marker, binding.source_index) ?? return None
+        if binding.parameter_index == {
+            .Val(index) -> {
+                field: sema_marker_rules_wrap_field_name(ast_names, declaration, signature.params[index].name) ?? return None
+                flag: signature.params[index].kind == TAppliedRuleArgKind.Bool && sema_marker_rules_bare_flag(ast_names, tables, own, argument, Val(index), signature)
+                fields.push(SemaMarkerWrapField{name: field, values: [ExprNode]{argument}, flag: flag, list: false})
+            }
+            .None -> rest.push(argument)
+        }
+    }
+    loop parameter in declaration.params {
+        if !parameter.variadic { skip }
+        fields.push(SemaMarkerWrapField{name: parameter.name, values: rest, flag: false, list: true})
+        break
+    }
+    Val(SemaMarkerWrapApplication{
+        marker: ast_over_name_text(ast_names, own, marker.name),
+        type_name: marker.name,
+        import_ns: name_empty(),
+        span: marker.span,
+        fields: fields,
+        declaring_module: declaring_module,
+    })
+}
+
+sema_marker_rules_wrap_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, declaration: MarkerDecl) -> TAppliedRuleSignature {
+    sema_marker_rules_declared_signature(type_table, ^type_delta, ast_names, declaration.params).signature
+}
+
+sema_marker_rules_wrap_field_name: fn(ast_names: NameTable, declaration: MarkerDecl, text: String) -> Name? {
+    loop parameter in declaration.params {
+        if ast_name_text(ast_names, parameter.name) == text { return Val(parameter.name) }
+    }
+    None
+}
+
+// `type_name{fields}.wrap(fn() -> result { body })`: one wrap around `body`,
+// whose `call` is the body as a closure that runs once per `call()`. With no
+// `result` the closure's result is its body's.
+sema_marker_rules_wrap_call: fn(tables: ^ASTTables, application: SemaMarkerWrapApplication, wrap_name: Name, body: ^^[StmtNode], result: ^^Type?, span: Span) -> ExprNode {
+    ^fields: [ExprField]{}
+    loop field in application.fields {
+        value: if {
+            field.flag -> ast_add_expr_bool(^tables, true, application.span, AST_NODE_GENERATED)
+            field.list -> {
+                // The literal takes a list of its own: the application keeps
+                // its values for the next site it wraps.
+                ^elements: [ExprNode]{}
+                loop element in field.values { elements.push(element) }
+                ast_add_expr_list_lit(^tables, ^^elements, application.span, AST_NODE_GENERATED)
+            }
+            else -> field.values[0]
+        }
+        fields.push(ExprField{name: field.name, name_span: application.span, value: value})
+    }
+    receiver: ast_add_expr_struct_lit(^tables, application.type_name, [Type]{}, application.import_ns, name_empty(), ^^fields, false, application.span, AST_NODE_GENERATED)
+    thunk: ast_add_expr_lambda(^tables, Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: body.move()}, span: span, meta: ast_empty_lambda_meta(), result: result.move()}, AST_NODE_GENERATED)
+    ast_add_expr_method_call(^tables, receiver, wrap_name, application.span, [Type]{}, [Type]{}, [CallArg]{CallArg{convention: AccessConvention.Read, expr: thunk, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}, AST_NODE_GENERATED)
+}
+
+// `body` run inside each of `applications`' wraps, the first written
+// outermost: `#A #B fn f() { body }` is `A{…}.wrap(fn() { B{…}.wrap(fn() {
+// body }) })`, so A sees B's result and every entry runs both. The innermost
+// closure declares `result`; each outer one's result is the wrap it holds.
+sema_marker_rules_wrap_body: fn(tables: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, body: ^^[StmtNode], result: ^^Type?, span: Span) -> [StmtNode] {
+    ^inner: body.move()
+    ^declared: result.move()
+    ^index: applications.len()
+    loop index > 0 {
+        index -= 1
+        call: sema_marker_rules_wrap_call(^tables, applications[index], wrap_name, ^^inner, ^^declared, span)
+        inner = [StmtNode]{ast_add_stmt_expr(^tables, call)}
+        declared = None
+    }
+    inner
+}
+
+// `apply(A(args), …, f)`: the function value `fn(p…) -> R { A{…}.wrap(fn()
+// -> R { … f(p…) … }) }`, which runs each named wrap around every call of
+// `f`, outer to inner in written order. `params` are fresh parameters of
+// `f`'s type, `result` its declared result. `apply` stacks: wrapping an
+// already wrapped `f` keeps its own wraps inside the new ones.
+sema_marker_rules_apply_value: fn(own: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, operand: ExprNode, params: ^^[LambdaParam], result: ^^Type?, span: Span) -> ExprNode {
+    // Each argument reads its parameter at the parameter's own span, apart
+    // from the call's: the body check files a checked value by its span.
+    arguments: [loop parameter in params { CallArg{convention: AccessConvention.Read, expr: ast_add_expr_ident(^own, parameter.name, parameter.name_span, AST_NODE_GENERATED), span: parameter.name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false} }]
+    call: ast_add_expr_call_value(^own, operand, ^^arguments, span, AST_NODE_GENERATED)
+    body: [StmtNode]{ast_add_stmt_expr(^own, call)}
+    // The function value declares `result`; the wraps inside it return
+    // what `f` does.
+    inner_result: Type?{None}
+    wrapped: sema_marker_rules_wrap_body(^own, applications, wrap_name, ^^body, ^^inner_result, span)
+    ast_add_expr_lambda(^own, Lambda{take_names: [NamedSpan]{}, params: params.move(), effects: None, body: LambdaBody.Block{body: wrapped}, span: span, meta: ast_empty_lambda_meta(), result: result.move()}, AST_NODE_GENERATED)
+}
+
+// The wrap applications `apply(A(args), …, f)` names before its function,
+// each resolved as `#A(args)` would be at the call and charged `Meta.Wrap`
+// against its declaring package. None after reporting an operand that is
+// not a wrap marker use or does not bind; a call with fewer than two
+// arguments is no wrap application at all.
+sema_marker_rules_apply_operands: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, tables: ASTTables, own: ASTTables, call: Call, diagnostics: ^[Diagnostic]) -> [SemaMarkerWrapApplication]? {
+    if call.args.len() < 2 { return None }
+    ^applications: [SemaMarkerWrapApplication]{}
+    loop index in 0..<call.args.len() - 1 {
+        argument: call.args[index]
+        marker: sema_marker_rules_apply_marker(tables, own, argument) ?? {
+            diagnostics.push(sema_marker_rules_apply_operand_error(sema_marker_rules_apply_operand_text(graph.interner.names, tables, own, argument), argument.span))
+            return None
+        }
+        written: ast_over_name_text(graph.interner.names, own, marker.name)
+        resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
+        declaration: resolved.declaration ?? {
+            diagnostics.push(sema_marker_rules_apply_operand_error(written, argument.span))
+            return None
+        }
+        if declaration.wrap == None {
+            diagnostics.push(sema_marker_rules_apply_operand_error(written, argument.span))
+            return None
+        }
+        declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
+        if !sema_user_marker_charge(graph, declaring_index, META_WRAP, written, marker.name_span, ^diagnostics) { return None }
+        application: sema_marker_rules_wrap_application(graph.interner, ^type_delta, graph.interner.names, tables, own, marker, declaration, resolved.declaring_module_identity) ?? {
+            signature: sema_marker_rules_wrap_signature(graph.interner, ^type_delta, graph.interner.names, declaration)
+            diagnostics.push(sema_marker_rules_signature_error(graph.interner.names, marker, signature, true))
+            return None
+        }
+        applications.push(application)
+    }
+    Val(applications)
+}
+
+// `A(args)` or a bare `A` before `apply`'s function, read as the marker use
+// `#A(args)` written at the same place.
+sema_marker_rules_apply_marker: fn(tables: ASTTables, own: ASTTables, argument: CallArg) -> Marker? {
+    if argument.label != None || argument.spread { return None }
+    kind: ast_over_expr_kind(tables, own, argument.expr)
+    if kind == .Ident {
+        ident: ast_over_expr_ident(tables, own, argument.expr)
+        return Val(Marker{name: ident.name, negated: false, name_span: argument.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: argument.span, ct: None})
+    }
+    if kind != .Call { return None }
+    written: ast_over_expr_call(tables, own, argument.expr).call
+    Val(Marker{
+        name: written.name,
+        negated: false,
+        name_span: written.name_span,
+        args: [loop each in written.args { MarkerCallArg.Expr{value: each.expr} }],
+        arg_labels: [loop each in written.args { each.label }],
+        span: argument.span,
+        ct: None,
+    })
+}
+
+sema_marker_rules_apply_operand_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: CallArg) -> String {
+    if ast_over_expr_kind(tables, own, argument.expr) == .Ident { return ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, argument.expr).name) }
+    if ast_over_expr_kind(tables, own, argument.expr) == .Call { return ast_over_name_text(ast_names, own, ast_over_expr_call(tables, own, argument.expr).call.name) }
+    "this argument"
+}
+
+sema_marker_rules_apply_operand_error: fn(written: String, span: Span) -> Diagnostic {
+    sema_error("E0982", span, "`apply` takes wrap markers before its function, and `{written}` is not one", "`apply(Name(args), …, f)` runs each named marker's `wrap` around every call of `f`; a name that is no marker, or a marker without a `wrap` member, has nothing to run", "name a marker whose `impl Marker` has `wrap: fn(self, call: fn() -> R F!) -> R F!`, or call `f` directly")
+}
+
+// ---------------------------------------------------------------------------
+// Applied-rule routes. A marked block or switched statement
+// (parser_parse_marked_statement) is also its own statement form (Unsafe,
+// Live, Context, ScopeMember, ...), which the statement checker checks or
+// refuses, and a marked arm (`#Through`, parser_parse_arm_through) is its
+// switch's own arm form; any other Jet-registered applied rule without a
+// check route is one the checker does not support.
+sema_marker_rules_has_unsupported_applications: fn(ast_names: NameTable, program: Program) -> Bool {
+    loop application in program.applied_rules {
+        if sema_marker_rules_application_unsupported(ast_names, application, false) { return true }
+    }
+    loop application in program.rule_facts {
+        if sema_marker_rules_application_unsupported(ast_names, application, true) { return true }
+    }
+    false
+}
+
+// Whether the checker has no route for `application`, one of a program's
+// `applied_rules` or, with `fact`, its `rule_facts` (sema_marker_module_check
+// reports each one, in source order). A source-declared marker (`Name:
+// struct { impl Marker { sites: [...] } }`, bound to its declaring module)
+// has its route: it means only what its declaration states, the vocabulary
+// and site checks judge where it is written, and its consumer reads it from
+// the program (a `#Web.ColumnOf` parameter, sema_web_param_marker).
+sema_marker_rules_application_unsupported: fn(ast_names: NameTable, application: AppliedRuleApplication, fact: Bool) -> Bool {
+    if fact {
+        // A file `#Target`, `#NoPrelude` or `#HTML(page)` is lowered by the
+        // parser into the Program's target fields, its no_prelude flag or its
+        // html_path (the web output's companion page), which are checked on
+        // their own.
+        if application.site == .Val(site) && site == RuleSite.File && (application.marker.name == NAME_MARKER_TARGET || ast_name_text(ast_names, application.marker.name) == MARKER_NO_PRELUDE || ast_name_text(ast_names, application.marker.name) == MARKER_HTML) {
+            return false
+        }
+        // An error conversion's markers stay its impl's markers after the
+        // conversion became its routine (sema_error_conversion_items), and are
+        // checked as every impl's markers are.
+        if application.site == .Val(site) && site == RuleSite.Impl { return false }
+    }
+    if sema_marker_rules_statement_form(ast_names, application) || application.marker.declaration_module != None {
+        return false
+    }
+    ast_name_text(ast_names, application.marker.name) != MARKER_ALLOW
+}
+
+// A module binding's `#ContextKey` and `#StepLimit(n)` are the binding's own
+// forms too: the binding carries each as its marker, and the context-key
+// check (sema_context_key_declared) and the binding's compile-time step limit
+// (sema_comptime_step_limit) read it there.
+sema_marker_rules_statement_form: fn(ast_names: NameTable, application: AppliedRuleApplication) -> Bool {
+    if application.site == .Val(site) {
+        if site == RuleSite.Declaration {
+            return ast_name_text(ast_names, application.marker.name) == MARKER_CONTEXT_KEY || ast_name_text(ast_names, application.marker.name) == MARKER_STEP_LIMIT
+        }
+        return site == RuleSite.Block || site == RuleSite.Statement || site == RuleSite.Arm
+    }
+    false
 }

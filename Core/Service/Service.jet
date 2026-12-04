@@ -23,7 +23,7 @@ use {
     service_sys_rt: jet.runtime.sys
     service_time_rt: jet.runtime.time
     record_syntax: __core_service_syntax_record
-    core.prelude.[TaskFailure]
+    core.prelude.[TaskFailure, Transient]
 }
 
 // Ordinary source values: construction, matching, equality and ownership use
@@ -74,6 +74,19 @@ ServiceError: enum {
             }
         }
     }
+
+    // Only a partition, a peer known to be out of reach, may clear.
+    // `Unavailable` carries any I/O failure's text, permission failures
+    // included, so it can't say the failure may clear; `Ambiguous` may have
+    // been delivered, and `Full` is backpressure the caller decides on.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Partitioned(_) -> true
+                .Full(_) | .Ambiguous(_) | .Unknown(_) | .NotStarted(_) | .Policy(_) | .Unavailable(_) | .Revoked(_) | .Stale(_) | .Expired(_) -> false
+            }
+        }
+    }
 }
 
 /// A service send or call refusal carrying the `reason` and, when refused
@@ -92,6 +105,26 @@ Refused: struct<Q> {
     impl Debug {
         debug: fn(self) -> String { self.reason.debug() }
     }
+
+    // A refusal is as transient as its reason.
+    impl Transient {
+        transient: fn(self) -[]> Bool { self.reason.transient() }
+    }
+}
+
+#Test("ServiceError is transient only when partitioned") {
+    assert(ServiceError.Partitioned("peer unreachable").transient())
+    assert(!ServiceError.Full("x").transient())
+    assert(!ServiceError.Ambiguous("x").transient())
+    assert(!ServiceError.Unknown("x").transient())
+    assert(!ServiceError.NotStarted("x").transient())
+    assert(!ServiceError.Policy("x").transient())
+    assert(!ServiceError.Unavailable("x").transient())
+    assert(!ServiceError.Revoked("x").transient())
+    assert(!ServiceError.Stale("x").transient())
+    assert(!ServiceError.Expired("x").transient())
+    assert(Refused<Int>{reason: .Partitioned("x"), value: Val(1)}.transient())
+    assert(!Refused<Int>{reason: .Full("x"), value: None}.transient())
 }
 
 // Two-audience MCP / tool-call result: `public_content` is rendered to external

@@ -64,7 +64,6 @@ use {
         TypeAliasChoice,
         TypeAliasDef,
         TypeParam,
-        UserPolicyDecl,
         Variant,
         VariantField,
         VariantPayload,
@@ -205,45 +204,6 @@ ParsedItemModifiers: struct {
 ParsedFunction: struct {
     value: Func,
     has_body: Bool,
-}
-
-ParsedUserPolicy: struct {
-    value: UserPolicyDecl,
-    valid: Bool,
-}
-
-parser_user_policy_ahead: fn(state: ^JetParserState) -> Bool {
-    token: parser_current(^state)
-    token.kind == TOKEN_IDENT && parser_value(state, token) == "policy"
-}
-
-// `policy name(params…) { wrap(call) { … } }`, public like every declaration.
-parser_parse_user_policy: fn(state: ^JetParserState) -> ParsedUserPolicy {
-    start: parser_expect_name(^state, "to start a policy declaration")
-    name: parser_expect_name(^state, "as the policy setting name")
-    params: parser_parse_param_list(^state)
-    parser_expect(^state, TOKEN_LBRACE, "before the policy wrapper")
-    wrap: parser_expect_name(^state, "`wrap` in a policy declaration")
-    ^valid: true
-    if parser_value(state, wrap) != "wrap" {
-        parser_add_error(^state, wrap.span, "expected `wrap` in a policy declaration", "a user policy has one checked wrapper boundary around the supplied callable", "write `wrap(call)` around the policy body")
-        valid = false
-    }
-    parser_expect(^state, TOKEN_LPAREN, "after `wrap`")
-    call: parser_expect_name(^state, "as the callable parameter in `wrap(call)`")
-    if parser_value(state, call) != "call" {
-        parser_add_error(^state, call.span, "a policy wrapper must receive `call`", "policy wrappers receive one callable value and cannot edit its signature", "write `wrap(call)`")
-        valid = false
-    }
-    parser_expect(^state, TOKEN_RPAREN, "after the policy callable parameter")
-    body: parser_parse_block(^state)
-    // The wrapper body's line end lexes as `;` before the outer `}` (skips
-    // every `Semi` in this gap).
-    parser_skip_semicolons(^state)
-    close: parser_expect(^state, TOKEN_RBRACE, "after the policy wrapper body")
-    parser_finish_statement(^state)
-    value: UserPolicyDecl{is_pub: true, name: name.decoded, name_span: name.span, params: params, body: body.statements, span: parser_cover(start.span, close.span)}
-    ParsedUserPolicy{value: value, valid: valid}
 }
 
 parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
@@ -2238,7 +2198,6 @@ parser_return_type_has_value: fn(return_type: Type?) -> Bool {
 // refused rule ends the function (a fatal diagnostic).
 parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: [Marker]) {
     ^policy: [PolicyDeclaration]{}
-    ^callable_policy_seen: false
     guest_import: loop applied in markers {
         if parser_marker_is_c_guest_import(state, applied) {
             break true
@@ -2310,22 +2269,11 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             // contract clauses; both arguments are required.
             .Pre -> { parser_project_contract_marker(^state, ^func, marker, true) }
             .Post -> { parser_project_contract_marker(^state, ^func, marker, false) }
-            // A callable chain (`#Policy(retry(3))`) stays a marker; the scoped
-            // form declares function-scoped policies targeting the function.
+            // `#Policy(...)` declares function-scoped policies targeting the
+            // function.
             .Policy -> {
-                if {
-                    parser_callable_policy_marker(state.ast[0], marker) -> {
-                        if callable_policy_seen {
-                            parser_add_fatal_code(^state, "E0355", marker.span, "a function can have only one `#Policy` callable chain", "the declaration marker supplies one default chain; a call-site `apply(...)` supplies replacements", "merge the policies into one `#Policy(...)` marker")
-                            return
-                        }
-                        callable_policy_seen = true
-                    }
-                    else -> {
-                        declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Function) ?? return
-                        loop declaration in declarations { policy.push(declaration) }
-                    }
-                }
+                declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Function) ?? return
+                loop declaration in declarations { policy.push(declaration) }
             }
             .Meta -> {
                 if func.meta != None {

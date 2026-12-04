@@ -46,7 +46,10 @@ use {
         TComptimeKey,
         TComptimeValue,
         TraitImplBlock,
+        TryConvert,
         Type,
+        AST_NODE_GENERATED,
+        ast_add_expr_try,
         build_debug_on,
         comptime_value_drop_type_id_handles,
         comptime_value_remap_types,
@@ -104,6 +107,11 @@ use {
         types_syntax,
         name_intern,
         ast_view_owned,
+        authority_covers_any,
+        ast_copy_expr,
+        ast_expr_paren,
+        ast_add_stmt_expr,
+        ast_expr_paren_set_value,
 ]
     jet_parser.[parse_source, parser_line_starts]
 }
@@ -515,7 +523,9 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         }
         sema_registration_expand_impl_self(graph.interner, ^type_delta, graph.interner.names, ^generated)
         row_text: module_text(graph.module_table, graph.modules[module_index].module_identity)
-        ^module_row: graph.modules[module_index]
+        // The row leaves the graph while the generated items register into
+        // it, then goes back to its place.
+        ^module_row: graph.modules.remove(module_index, .Slot) ?? return
         first_nominal: module_row.nominals.len()
         source_file: module_row.source_file
         source_origin: module_row.source_origin
@@ -552,7 +562,7 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
             sema_registration_add_impl(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, item, items, impl_rows, ^problems)
         }
         module_row.program.items = items.move()
-        graph.modules[module_index] = module_row
+        graph.modules.insert(module_index, ^^module_row)
         sema_registration_flush_delta(^graph, ^type_delta)
         sema_registration_index_nominal_rows(^graph, module_index, first_nominal)
         sema_user_template_attach_pending_dotted_impls(^type_delta, ^graph, module_index, first_nominal)
@@ -646,6 +656,8 @@ SemaUserRule: struct {
     // copies in (SemaDeriveImports): its declaring row and declaration.
     module_index: Int,
     key: String,
+    // The marker's declared name, which a charge refusal names.
+    marker: String,
     body: [DeriveBodyItem],
     reports: [SemaDeriveReport],
     generates: Bool,
@@ -662,11 +674,20 @@ SemaUserRule: struct {
     reserved_pastes: Bool,
 }
 
-// The effect a template needs to write declarations.
+// The Meta rungs a marker's roles are charged (Core/Compiler/Meta.jet): a
+// marker that only tags its target, a rule or lint that reads it, a template
+// that writes declarations beside it, and a wrap lowered into its body. Each
+// is charged at every application against the package declaring the marker
+// (sema_user_marker_charge); a written template row may name only
+// `Meta.Generate`.
+META_NOTE: "Meta.Note"
+META_CHECK: "Meta.Check"
 META_GENERATE: "Meta.Generate"
+META_WRAP: "Meta.Wrap"
 
-// The expert effect that replaces a declaration's body (`meta.rewrite_body`).
-META_REWRITE: "Meta.Code.Rewrite"
+// The expert effect that replaces a declaration's body (`meta.rewrite_body`),
+// performed only from the root build's `build: fn`.
+META_REWRITE: "Meta.Rewrite"
 
 // The expert effects of a type factory: `meta.add` of source text, which may
 // declare a type made from any value, and is parsed when the build runs.
@@ -714,7 +735,7 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
     reserved_pastes: module_is_core(resolved.declaring_module_identity)
     base: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, tables, graph.modules[index].program.tables, declaration, marker)
     receiver: sema_user_rule_core_receiver(^^base, marker, reserved_pastes)
-    Val(SemaUserRule{module_index: index, key: "rule:{index}:{sema_graph_name_text(graph, declaration.name)}:{declaration.name_span.start}", body: body, reports: reports, generates: sema_user_rule_row_generates(declaration.row), receiver: receiver, definition_module: definition_module, origin: origin, reserved_pastes: reserved_pastes})
+    Val(SemaUserRule{module_index: index, key: "rule:{index}:{sema_graph_name_text(graph, declaration.name)}:{declaration.name_span.start}", marker: sema_graph_name_text(graph, declaration.name), body: body, reports: reports, generates: sema_user_rule_row_generates(declaration.row), receiver: receiver, definition_module: definition_module, origin: origin, reserved_pastes: reserved_pastes})
 }
 
 // A Core rule's receiver also carries its use site under reserved `__` names
@@ -751,14 +772,48 @@ priv sema_user_rule_core_receiver: fn(receiver: ^^CtValue, marker: Marker, reser
 
 // The body of `rule` expanded over `info` in `tables`, a module's chunk:
 // its template is copied there once (`imports`), and the expansion reads
-// that copy. `site` is the marker's span, where a refusal reports.
+// that copy. `site` is the marker's span, where a refusal reports. Each
+// application is charged first: `Meta.Generate` for a template that may write
+// code, `Meta.Check` for one written `-[]>`, against the declaring package.
 sema_user_rule_expand: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, tables: ^ASTTables, imports: ^SemaDeriveImports, rule: SemaUserRule, info: CtValue, site: Span, diagnostics: ^[Diagnostic], owner: CtValue?{None}) -> [Item]? {
+    charged: if rule.generates { sema_user_marker_charge(graph, rule.module_index, META_GENERATE, rule.marker, site, ^diagnostics) } else { sema_user_marker_charge(graph, rule.module_index, META_CHECK, rule.marker, site, ^diagnostics) }
+    if !charged { return None }
     sema_registration_flush_delta(^graph, ^type_delta)
     row: sema_derive_template_import(graph.modules[rule.module_index].program.tables, ^tables, ^imports, rule.key, rule.body, rule.reports)
     imports.expansions += 1
     local_types: interner()
     ^local_delta: [InternerDelta]{}
     sema_derive_expand_rule_body(local_types, ^local_delta, ^graph.interner.names, ^tables, imports.templates[row].body, "target", info, Val(rule.receiver), imports.templates[row].reports, Val(site), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes, graph.build_facts.package_version, owner)
+}
+
+// A denial of Meta rungs for markers one package declares: the root
+// package's `authority.deny` (`package_identity` ""), which refuses a rung
+// for every marker the build applies, and a dependency's grant line
+// `dep: { deny: [Meta.Wrap] }`, which refuses it for that dependency's
+// markers. The driver reads both from the manifest into
+// SemaBuildFacts.meta_denials.
+SemaMetaDenial: struct {
+    package_identity: String,
+    deny: [String],
+}
+
+// Charge `rung` for one application of `marker`, declared in the module at
+// `declaring_index`, against its declaring package; false after reporting
+// E1220 when a denial covers it. Deny wins: the rungs are deny-only, so no
+// grant has to name one for the application to stand.
+sema_user_marker_charge: fn(graph: SemaRegistrationGraph, declaring_index: Int, rung: String, marker: String, site: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    package: graph.modules[declaring_index].package_identity
+    root: package == "" || package == graph.package_identity
+    loop denial in graph.build_facts.meta_denials {
+        own_line: denial.package_identity != "" && denial.package_identity == package && !root
+        if denial.package_identity != "" && !own_line { skip }
+        if !authority_covers_any(denial.deny, rung) { skip }
+        owner: if root { "this package" } else { "`{package}`" }
+        source: if own_line { "its grant line denies" } else { "this package's `authority.deny` denies" }
+        diagnostics.push(sema_error("E1220", site, "{owner} uses the `{rung}` effect through `#{marker}`, which {source}", "each marker application charges its role (`Meta.Note`, `Meta.Check`, `Meta.Generate` or `Meta.Wrap`) to the package declaring the marker, and a denial on the root package or on that package's grant line refuses it", "remove `#{marker}` here, or drop `{rung}` from the `deny` list that names it"))
+        return false
+    }
+    true
 }
 
 // One use site's argument as a known-time value.
@@ -867,9 +922,10 @@ sema_user_rule_row_generates: fn(row: [EffectRowEntry]?) -> Bool {
 
 // Each entry of a written template row is `Meta.Generate` or a denial: the
 // template runs inside the compiler, which reading needs no effect for. A
-// `Meta.Code` entry asks for an action above marker expansion (rewriting a
-// body, making a type from text), which only the root build's `Compiler`
-// value performs, so its report points there.
+// `Meta.Rewrite` or `Meta.Code` entry asks for an action above marker
+// expansion (rewriting a body, making a type from text), which only the root
+// build's `Compiler` value performs, so its report points there. The other
+// role rungs are charged by the compiler at each application, never written.
 sema_user_rule_row_check: fn(ast_names: NameTable, items: [Item], diagnostics: ^[Diagnostic]) {
     loop declared_row in sema_marker_module_declarations(ast_names, items, "", false) {
         declaration: declared_row.declaration
@@ -877,8 +933,12 @@ sema_user_rule_row_check: fn(ast_names: NameTable, items: [Item], diagnostics: ^
         loop entry in entries {
             if entry.name == META_GENERATE || entry.name.starts_with("!") { skip }
             what: "`{entry.name}` in `{ast_name_text(ast_names, declaration.name)}`'s template row is outside `Marker.expand`'s row"
-            if entry.name == "Meta.Code" || entry.name.starts_with("Meta.Code.") {
+            if entry.name == META_REWRITE || entry.name == "Meta.Code" || entry.name.starts_with("Meta.Code.") {
                 diagnostics.push(sema_error("E0774", entry.span, what, "a marker's template holds no `Compiler` value, and rewriting a body or making a type from text is above marker expansion: only the root build's `Compiler` value does it", "remove `{entry.name}`, and do the change in the root package's `build: fn` through `b.compiler(app)`: `meta.rewrite_body(f, #code {{ ... }})` or `meta.add_struct(...)`"))
+                skip
+            }
+            if entry.name == META_NOTE || entry.name == META_CHECK || entry.name == META_WRAP {
+                diagnostics.push(sema_error("E0774", entry.span, what, "the compiler charges `{entry.name}` to the package declaring the marker at each application, from what the marker declares; a template row names only what its own code does", "remove `{entry.name}`: write `-[Meta.Generate]>` for a template that writes code, or `-[]>` for one that only reads"))
                 skip
             }
             diagnostics.push(sema_error("E0774", entry.span, what, "a marker's template runs inside the compiler, where its row may name `Meta.Generate` and nothing else; reading the program needs no effect", "remove `{entry.name}`: write `-[Meta.Generate]>` for a template that writes code, or `-[]>` for one that only reads"))
@@ -1754,8 +1814,9 @@ sema_marker_checking_setting: fn(name: String) -> Bool {
 // A marker declared in package source may read its target,
 // add checked items and reject code, but only the embedded Prelude's own
 // marker rows (Prelude/Markers.jet, read into the rule catalog and never a
-// package module) change checking settings.
-sema_user_rule_tier_check: fn(ast_names: NameTable, items: [Item], diagnostics: ^[Diagnostic]) {
+// package module) change checking settings. A marker with a `wrap` member
+// lists only sites with a body (sema_marker_rules_wrap_declaration_check).
+sema_user_rule_tier_check: fn(ast_names: NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
     loop declared_row in sema_marker_module_declarations(ast_names, items, "", false) {
         declaration: declared_row.declaration
         loop param in declaration.params {
@@ -1763,13 +1824,15 @@ sema_user_rule_tier_check: fn(ast_names: NameTable, items: [Item], diagnostics: 
             key: ast_name_text(ast_names, param.name).slice(1, ast_name_text(ast_names, param.name).len())
             diagnostics.push(sema_error("E0936", param.name_span, "`{key}` changes how the compiler checks code, so `{ast_name_text(ast_names, declaration.name)}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{ast_name_text(ast_names, declaration.name)}`'s `impl Marker` block"))
         }
+        sema_marker_rules_wrap_declaration_check(ast_names, tables, declaration, ^diagnostics)
     }
 }
 
 // ---------------------------------------------------------------------------
 // Graph pass. Runs once the declaration graph is complete, so reflection sees
 // every registered declaration; generated items register into the target's
-// module before any body is checked.
+// module before any body is checked. Wraps lower last, so a function a
+// template generated with a wrap marker on it is wrapped too.
 
 sema_registration_expand_user_templates: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph) {
     if !graph.complete {
@@ -1778,7 +1841,7 @@ sema_registration_expand_user_templates: fn(type_delta: ^[InternerDelta], graph:
     ^refused: false
     loop module_index in 0..<graph.modules.len() {
         ^problems: [Diagnostic]{}
-        sema_user_rule_tier_check(graph.interner.names, graph.modules[module_index].program.items, ^problems)
+        sema_user_rule_tier_check(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, ^problems)
         if problems.len() > 0 { refused = true }
         loop problem in problems {
             sema_registration_push_graph_diagnostic(^graph, module_index, problem)
@@ -1786,19 +1849,434 @@ sema_registration_expand_user_templates: fn(type_delta: ^[InternerDelta], graph:
     }
     if refused { graph.complete = !sema_registration_blocking_error(graph.diagnostics) }
     ^has_any_rule_body: false
+    ^has_any_wrap: false
     loop module_row in graph.modules {
         loop declared_row in sema_marker_module_declarations(graph.interner.names, module_row.program.items, "", false) {
             declaration: declared_row.declaration
             if declaration.body != None { has_any_rule_body = true }
+            if declaration.wrap != None { has_any_wrap = true }
         }
     }
-    if !has_any_rule_body {
-        return
+    if has_any_rule_body {
+        loop module_index in 0..<graph.modules.len() {
+            sema_user_rule_expand_module(^type_delta, ^graph, module_index)
+        }
+        sema_user_rule_expand_package(^type_delta, ^graph)
     }
-    loop module_index in 0..<graph.modules.len() {
-        sema_user_rule_expand_module(^type_delta, ^graph, module_index)
+    if has_any_wrap && graph.complete {
+        loop module_index in 0..<graph.modules.len() {
+            sema_user_wrap_lower_module(^type_delta, ^graph, module_index)
+        }
     }
-    sema_user_rule_expand_package(^type_delta, ^graph)
     // A rule's warning-severity `reject` reports without failing the graph.
     graph.complete = !sema_registration_blocking_error(graph.diagnostics)
+}
+
+// ---------------------------------------------------------------------------
+// Wrap lowering. `#Audit("users.load") load: fn() -> String { body }` is
+// checked and built as `load: fn() -> String { Audit{topic:
+// "users.load"}.wrap(fn() -> String { body }) }`: the wrap sits inside the
+// target, so every entry runs it (a direct call, a method value, recursion,
+// a call through `apply`), its effects and failures are the body's own, and
+// the original body is an ordinary closure the wrap may call once, many
+// times or not at all. Markers wrap outer to inner in written order, and a
+// group's wrap members wrap where the group is written, in its order.
+
+// One wrap application to lower, with whether its argument nodes are in the
+// pass's scratch tables (a group member written in another module) rather
+// than the target module's.
+SemaUserWrapUse: struct {
+    application: SemaMarkerWrapApplication,
+    copied: Bool,
+}
+
+// A function or method body to wrap: `item` in its module's program, which
+// declares the function or method `name` at `span`.
+SemaUserWrapSite: struct {
+    item: Int,
+    name: Name,
+    span: Span,
+    result: Type?,
+    uses: [SemaUserWrapUse],
+}
+
+// A marked value `#M(args) value` (or a value block `#M(args) { … }`) to
+// lower: the application's target, which is the span of the grouping node
+// the parser holds the value in, and its wrap uses.
+SemaUserWrapExpression: struct {
+    target: Span,
+    uses: [SemaUserWrapUse],
+}
+
+sema_user_wrap_lower_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int) {
+    sema_user_wrap_lower_expressions(^type_delta, ^graph, module_index)
+    ^sites: [SemaUserWrapSite]{}
+    ^scratch: ast_tables()
+    ^problems: [Diagnostic]{}
+    // Plan against the whole graph, read only: a wrap marker resolves from
+    // the target's module like any marker use.
+    loop item_index in 0..<graph.modules[module_index].program.items.len() {
+        if graph.modules[module_index].program.items[item_index] == {
+            .Func(function) -> sema_user_wrap_plan(^type_delta, graph, module_index, function, item_index, ^scratch, ^sites, ^problems)
+            .Struct(definition) -> {
+                loop method in definition.methods {
+                    sema_user_wrap_plan(^type_delta, graph, module_index, method, item_index, ^scratch, ^sites, ^problems)
+                }
+                loop block in definition.trait_impls {
+                    loop method in block.methods {
+                        sema_user_wrap_plan(^type_delta, graph, module_index, method, item_index, ^scratch, ^sites, ^problems)
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                loop method in definition.methods {
+                    sema_user_wrap_plan(^type_delta, graph, module_index, method, item_index, ^scratch, ^sites, ^problems)
+                }
+                loop block in definition.trait_impls {
+                    loop method in block.methods {
+                        sema_user_wrap_plan(^type_delta, graph, module_index, method, item_index, ^scratch, ^sites, ^problems)
+                    }
+                }
+            }
+            .Impl(definition) -> {
+                loop method in definition.methods {
+                    sema_user_wrap_plan(^type_delta, graph, module_index, method, item_index, ^scratch, ^sites, ^problems)
+                }
+            }
+            .Trait(definition) -> {
+                // A trait method is a requirement each implementation
+                // declares with its own body (or inherits the default as
+                // its own); the wrap goes on those bodies.
+                loop method in definition.methods {
+                    sema_user_wrap_refuse_bodiless(^type_delta, graph, module_index, method.markers, method.name, method.span, "a trait method, which each implementation declares with its own body", ^scratch, ^problems)
+                }
+                // A package marker before a requirement is a method-site
+                // applied-rule row whose target is the marker itself; it
+                // names the first requirement after it.
+                loop application in graph.modules[module_index].program.applied_rules {
+                    if application.site != (Val(RuleSite.Method)) { skip }
+                    target: application.target ?? skip
+                    if target.start < definition.span.start || target.end > definition.span.end { skip }
+                    loop method in definition.methods {
+                        if method.span.start < target.end { skip }
+                        sema_user_wrap_refuse_bodiless_marker(^type_delta, graph, module_index, application.marker, method.name, method.span, "a trait method, which each implementation declares with its own body", ^scratch, ^problems)
+                        break
+                    }
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    loop problem in problems {
+        sema_registration_push_graph_diagnostic(^graph, module_index, problem)
+    }
+    if sites.len() == 0 { return }
+    wrap_name: name_intern(^graph.interner.names, "wrap")
+    loop site in sites.move() {
+        sema_user_wrap_lower_site(^graph, module_index, scratch, wrap_name, ^^site)
+    }
+}
+
+// The wrap uses `function`'s markers name, as SemaUserWrapSite `sites`
+// rows; a foreign function has no body to wrap.
+sema_user_wrap_plan: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, function: Func, item: Int, scratch: ^ASTTables, sites: ^[SemaUserWrapSite], diagnostics: ^[Diagnostic]) {
+    ^uses: [SemaUserWrapUse]{}
+    loop marker in function.markers {
+        sema_user_wrap_collect(^type_delta, graph, module_index, graph.modules[module_index].module_identity, marker, ^scratch, ^uses, ^diagnostics, 0)
+    }
+    if uses.len() == 0 { return }
+    if function.inline_foreign != None {
+        diagnostics.push(sema_marker_rules_wrap_bodiless_error(uses[0].application.marker, sema_graph_name_text(graph, function.name), "a foreign function, whose body is the foreign code it names", uses[0].application.span))
+        return
+    }
+    sites.push(SemaUserWrapSite{item: item, name: function.name, span: function.span, result: function.return_type, uses: uses.move()})
+}
+
+sema_user_wrap_refuse_bodiless: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, markers: [Marker], name: Name, span: Span, kind: String, scratch: ^ASTTables, diagnostics: ^[Diagnostic]) {
+    loop marker in markers {
+        sema_user_wrap_refuse_bodiless_marker(^type_delta, graph, module_index, marker, name, span, kind, ^scratch, ^diagnostics)
+    }
+}
+
+// One marker's refusals for sema_user_wrap_refuse_bodiless.
+sema_user_wrap_refuse_bodiless_marker: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, marker: Marker, name: Name, span: Span, kind: String, scratch: ^ASTTables, diagnostics: ^[Diagnostic]) {
+    ^uses: [SemaUserWrapUse]{}
+    sema_user_wrap_collect(^type_delta, graph, module_index, graph.modules[module_index].module_identity, marker, ^scratch, ^uses, ^diagnostics, 0)
+    loop each in uses {
+        diagnostics.push(sema_marker_rules_wrap_bodiless_error(each.application.marker, sema_graph_name_text(graph, name), kind, each.application.span))
+    }
+}
+
+// The wrap applications `marker`, written in the module `scope_identity`,
+// stands for: itself when its declaration has a `wrap` member, or its
+// group's members in order. Each is charged `Meta.Wrap` against the package
+// declaring it. A member written in another module than the target has its
+// argument nodes copied into `scratch`, which the lowering copies on into
+// the target's tables.
+sema_user_wrap_collect: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, target_index: Int, scope_identity: ModuleID, marker: Marker, scratch: ^ASTTables, uses: ^[SemaUserWrapUse], diagnostics: ^[Diagnostic], depth: Int) {
+    if marker.negated || depth > SEMA_USER_WRAP_GROUP_DEPTH { return }
+    resolved: sema_marker_module_resolve_application(graph, scope_identity, marker)
+    declaration: resolved.declaration ?? return
+    if declaration.group == .Val(members) {
+        loop member in members {
+            sema_user_wrap_collect(^type_delta, graph, target_index, resolved.declaring_module_identity, member, ^scratch, ^uses, ^diagnostics, depth + 1)
+        }
+        return
+    }
+    if declaration.wrap == None { return }
+    declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return
+    scope_index: sema_registration_module_index(graph, scope_identity) ?? return
+    marker_name: sema_graph_name_text(graph, declaration.name)
+    if !sema_user_marker_charge(graph, declaring_index, META_WRAP, marker_name, marker.span, ^diagnostics) { return }
+    tables: graph.modules[scope_index].program.tables
+    // Arguments that do not bind are the marker check's E0930 at the use.
+    ^application: sema_marker_rules_wrap_application(graph.interner, ^type_delta, graph.interner.names, tables, tables, marker, declaration, resolved.declaring_module_identity) ?? return
+    application.fails = sema_user_wrap_call_fails(graph, declaring_index, marker_name)
+    copied: scope_index != target_index
+    if copied {
+        application.fields = [loop field in application.fields { SemaMarkerWrapField{name: field.name, values: [loop value in field.values { ast_copy_expr(tables, tables, value, ^scratch) }], flag: field.flag, list: field.list} }]
+    }
+    uses.push(SemaUserWrapUse{application: application, copied: copied})
+}
+
+// Whether the marker struct `marker_name` of `module_index` writes its wrap
+// member's `call` with a failure contract, `call: fn() -> R F!`.
+sema_user_wrap_call_fails: fn(graph: SemaRegistrationGraph, module_index: Int, marker_name: String) -> Bool {
+    loop item in graph.modules[module_index].program.items {
+        if item == .Struct(definition) && sema_graph_name_text(graph, definition.name) == marker_name {
+            loop method in definition.methods {
+                if !method.marker_check || method.params.len() != 2 || sema_graph_name_text(graph, method.name) != "wrap" { skip }
+                if method.params[1].ty == .Fn(_, ret, _, _, _, _) && ret == .Val(returned) {
+                    return returned == .Result(_, _)
+                }
+            }
+        }
+    }
+    false
+}
+
+// Groups nest; a cycle is the group check's report, so the walk stops here.
+SEMA_USER_WRAP_GROUP_DEPTH: 16
+
+// Rewrites one planned site's body in the target module: the applications'
+// arguments come into its tables, the dotted marker names split into their
+// import namespace, and the body becomes the nested wrap calls. The program
+// item holds the body; a registration row holds its own copy only when its
+// body was copied off the item (sema_registration_function_body), and takes
+// the new body too. A declaration is a header and holds none.
+sema_user_wrap_lower_site: fn(graph: ^SemaRegistrationGraph, module_index: Int, scratch: ASTTables, wrap_name: Name, site: ^^SemaUserWrapSite) {
+    uses: site.uses.move()
+    applications: sema_user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
+    result: site.result.move()
+    // The item leaves its list while its body is rewritten, then goes back
+    // to its place.
+    item: graph.modules[module_index].program.items.remove(site.item, .Slot) ?? return
+    wrapped: sema_user_wrap_item(^graph.modules[module_index].program.tables, applications, wrap_name, site.name, site.span, ^^result, ^^item)
+    body: sema_user_wrap_item_body(wrapped, site.name, site.span)
+    graph.modules[module_index].program.items.insert(site.item, ^^wrapped)
+    sema_user_wrap_set_row_bodies(^graph.modules[module_index], site.name, site.span, body)
+}
+
+// `uses` as applications in the target module: their arguments come into its
+// tables, and a dotted marker name splits into its import namespace.
+sema_user_wrap_place_uses: fn(graph: ^SemaRegistrationGraph, module_index: Int, scratch: ASTTables, uses: ^^[SemaUserWrapUse]) -> [SemaMarkerWrapApplication] {
+    ^applications: [SemaMarkerWrapApplication]{}
+    loop each in uses.move() {
+        copied: each.copied
+        ^application: each.application.move()
+        if copied {
+            application.fields = [loop field in application.fields { SemaMarkerWrapField{name: field.name, values: [loop value in field.values { ast_copy_expr(scratch, scratch, value, ^graph.modules[module_index].program.tables) }], flag: field.flag, list: field.list} }]
+        }
+        written: sema_graph_name_text(graph, application.type_name)
+        if written.contains(".") {
+            parts: written.split(".").to_list()
+            application.import_ns = name_intern(^graph.interner.names, parts.slice(0, parts.len() - 1).join("."))
+            application.type_name = name_intern(^graph.interner.names, parts[parts.len() - 1])
+        }
+        applications.push(application)
+    }
+    applications
+}
+
+// The marked values of `module_index` whose markers wrap: each value's
+// grouping node becomes `M{…}.wrap(fn() { value })`, the markers written
+// first outermost, rewritten in place (ast_expr_paren_set_value) so every copy of
+// the body around it reads the wrap. A value block is the zero-argument
+// closure the parser made of it, called inside the wrap; its jumps are the
+// body check's E0983.
+sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int) {
+    ^scratch: ast_tables()
+    ^problems: [Diagnostic]{}
+    ^planned: [SemaUserWrapExpression]{}
+    loop application in graph.modules[module_index].program.applied_rules {
+        if application.site == .Val(site) && site == RuleSite.Expression {
+            if application.target == .Val(target) {
+                ^uses: [SemaUserWrapUse]{}
+                sema_user_wrap_collect(^type_delta, graph, module_index, graph.modules[module_index].module_identity, application.marker, ^scratch, ^uses, ^problems, 0)
+                if uses.len() > 0 { planned.push(SemaUserWrapExpression{target: target, uses: uses.move()}) }
+            }
+        }
+    }
+    loop problem in problems {
+        sema_registration_push_graph_diagnostic(^graph, module_index, problem)
+    }
+    if planned.len() == 0 { return }
+    wrap_name: name_intern(^graph.interner.names, "wrap")
+    loop each in planned.move() {
+        target: each.target
+        uses: each.uses.move()
+        marked: sema_user_wrap_marked_value(graph.modules[module_index].program.tables, target) ?? skip
+        applications: sema_user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
+        ^value: ast_expr_paren(graph.modules[module_index].program.tables, marked).value
+        if applications.len() > 0 && applications[applications.len() - 1].fails {
+            value = ast_add_expr_try(^graph.modules[module_index].program.tables, value, target, TryConvert.NoConversion, None, false, AST_NODE_GENERATED)
+        }
+        ^index: applications.len()
+        loop index > 0 {
+            index -= 1
+            body: [StmtNode]{ast_add_stmt_expr(^graph.modules[module_index].program.tables, value)}
+            result: Type?{None}
+            value = sema_marker_rules_wrap_call(^graph.modules[module_index].program.tables, applications[index], wrap_name, ^^body, ^^result, target)
+        }
+        ast_expr_paren_set_value(^graph.modules[module_index].program.tables, marked, value)
+    }
+}
+
+// The grouping node the parser holds a marked value in: the one spanned
+// exactly like the application's target.
+sema_user_wrap_marked_value: fn(tables: ASTTables, target: Span) -> ExprNode? {
+    loop row in 0..<tables.expr_tag.len() {
+        node: ExprNode{id: tables.expr_base + U32{row}}
+        if ast_expr_kind(tables, node) == .Paren {
+            span: ast_expr_span(tables, node)
+            if span.start == target.start && span.end == target.end { return Val(node) }
+        }
+    }
+    None
+}
+
+// `item` with the function or method `name` declared at `span` running its
+// body inside `applications`' wraps, the innermost declaring `result`; any
+// other item comes back as it was.
+sema_user_wrap_item: fn(tables: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, name: Name, span: Span, result: ^^Type?, item: ^^Item) -> Item {
+    if item == {
+        .Func(function) -> {
+            ^updated: function.move()
+            if sema_user_wrap_holds(updated, name, span) {
+                body: updated.body.move()
+                updated.body = sema_marker_rules_wrap_body(^tables, applications, wrap_name, ^^body, ^^result, span)
+            }
+            return Item.Func{value: updated}
+        }
+        .Struct(definition) -> {
+            ^updated: definition.move()
+            sema_user_wrap_methods(^tables, applications, wrap_name, name, span, ^^result, ^updated.methods, ^updated.trait_impls)
+            return Item.Struct{value: updated}
+        }
+        .Enum(definition) -> {
+            ^updated: definition.move()
+            sema_user_wrap_methods(^tables, applications, wrap_name, name, span, ^^result, ^updated.methods, ^updated.trait_impls)
+            return Item.Enum{value: updated}
+        }
+        .Impl(definition) -> {
+            ^updated: definition.move()
+            ^blocks: [TraitImplBlock]{}
+            sema_user_wrap_methods(^tables, applications, wrap_name, name, span, ^^result, ^updated.methods, ^blocks)
+            return Item.Impl{value: updated}
+        }
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return item
+    }
+}
+
+// Wraps the body of the method `name` declared at `span` among `methods` or
+// a trait block's methods.
+sema_user_wrap_methods: fn(tables: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, name: Name, span: Span, result: ^^Type?, methods: ^[Func], blocks: ^[TraitImplBlock]) {
+    ^block: -1
+    ^method: sema_user_wrap_find(methods, name, span)
+    loop block_index in 0..<blocks.len() {
+        if method >= 0 { break }
+        method = sema_user_wrap_find(blocks[block_index].methods, name, span)
+        block = block_index
+    }
+    if method < 0 { return }
+    if block < 0 {
+        sema_user_wrap_method_at(^tables, applications, wrap_name, span, ^^result, ^methods, method)
+    } else {
+        sema_user_wrap_method_at(^tables, applications, wrap_name, span, ^^result, ^blocks[block].methods, method)
+    }
+}
+
+// The index of the method `name` declared at `span` with a body in
+// `methods`, or -1.
+sema_user_wrap_find: fn(methods: [Func], name: Name, span: Span) -> Int {
+    loop (index, method) in methods {
+        if sema_user_wrap_holds(method, name, span) { return index }
+    }
+    -1
+}
+
+// `methods[index]` leaves the list while its body is wrapped, then goes back
+// to its place.
+sema_user_wrap_method_at: fn(tables: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, span: Span, result: ^^Type?, methods: ^[Func], index: Int) {
+    ^method: methods.remove(index, .Slot) ?? return
+    body: method.body.move()
+    method.body = sema_marker_rules_wrap_body(^tables, applications, wrap_name, ^^body, ^^result, span)
+    methods.insert(index, ^^method)
+}
+
+sema_user_wrap_holds: fn(function: Func, name: Name, span: Span) -> Bool {
+    function.name == name && function.span == span && function.body.len() > 0
+}
+
+// The wrapped body of the function or method `name` declared at `span` in
+// `item`, as statement ids for the registration rows that hold their own.
+sema_user_wrap_item_body: fn(item: Item, name: Name, span: Span) -> [StmtNode] {
+    if item == {
+        .Func(function) -> if sema_user_wrap_holds(function, name, span) { return sema_user_wrap_statements(function.body) }
+        .Struct(definition) -> return sema_user_wrap_methods_body(definition.methods, definition.trait_impls, name, span)
+        .Enum(definition) -> return sema_user_wrap_methods_body(definition.methods, definition.trait_impls, name, span)
+        .Impl(definition) -> return sema_user_wrap_methods_body(definition.methods, [TraitImplBlock]{}, name, span)
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+    }
+    [StmtNode]{}
+}
+
+sema_user_wrap_methods_body: fn(methods: [Func], blocks: [TraitImplBlock], name: Name, span: Span) -> [StmtNode] {
+    loop method in methods {
+        if sema_user_wrap_holds(method, name, span) { return sema_user_wrap_statements(method.body) }
+    }
+    loop block in blocks {
+        loop method in block.methods {
+            if sema_user_wrap_holds(method, name, span) { return sema_user_wrap_statements(method.body) }
+        }
+    }
+    [StmtNode]{}
+}
+
+// A list of `body`'s statement ids of its own.
+sema_user_wrap_statements: fn(body: [StmtNode]) -> [StmtNode] {
+    [loop statement in body { StmtNode{id: statement.id} }]
+}
+
+// The registration rows whose declaration holds its own body
+// (sema_registration_function_body reads `declaration.body` first).
+sema_user_wrap_set_row_bodies: fn(module_row: ^SemaRegistrationModule, name: Name, span: Span, body: [StmtNode]) {
+    if body.len() == 0 { return }
+    loop index in 0..<module_row.functions.len() {
+        sema_user_wrap_set_row_body(^module_row.functions[index].declaration, name, span, body)
+    }
+    loop nominal in 0..<module_row.nominals.len() {
+        loop index in 0..<module_row.nominals[nominal].methods.len() {
+            sema_user_wrap_set_row_body(^module_row.nominals[nominal].methods[index].declaration, name, span, body)
+        }
+    }
+    loop implementation in 0..<module_row.impls.len() {
+        loop index in 0..<module_row.impls[implementation].methods.len() {
+            sema_user_wrap_set_row_body(^module_row.impls[implementation].methods[index].declaration, name, span, body)
+        }
+    }
+}
+
+sema_user_wrap_set_row_body: fn(declaration: ^Func, name: Name, span: Span, body: [StmtNode]) {
+    if sema_user_wrap_holds(declaration, name, span) { declaration.body = sema_user_wrap_statements(body) }
 }

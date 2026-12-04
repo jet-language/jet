@@ -396,14 +396,15 @@ priv session_follow: fn(s: Session, method: String, url: String, body: String, h
 }
 
 // Single HTTP retry loop: retries at most `s.retries` times (0 or 1) when
-// `retryable_method(method, .Idempotent)` and `retryable_error(error)` hold.
+// `retryable_method(method, .Idempotent)` and `stale_connection_error(error)`
+// hold.
 priv request_with_retries: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     ^attempts: 0
     loop {
         if request_once(s, method, url, body, headers) == {
             .Ok(response) -> return Ok(response)
             .Err(error) -> {
-                if attempts >= s.retries || !retryable_method(method, .Idempotent) || !retryable_error(error) {
+                if attempts >= s.retries || !retryable_method(method, .Idempotent) || !stale_connection_error(error) {
                     return Err(error)
                 }
                 attempts += 1
@@ -422,7 +423,14 @@ priv retryable_method: fn(method: String, policy: RetryPolicy) -> Bool {
     false
 }
 
-priv retryable_error: fn(error: HTTPError) -> Bool {
+// The client's own one-shot retry rule, which is not `Transient`: the stale
+// pooled-connection failure `Client.retries` names, read as a transport I/O
+// failure, which is how a pooled connection the server closed while it sat
+// idle fails, so an idempotent method may be sent once more on a fresh
+// connection. A timeout is never this case, since the request may have
+// reached the server; `Transient`, which counts a timeout, is the rule a
+// caller's retry marker reads instead.
+priv stale_connection_error: fn(error: HTTPError) -> Bool {
     if error == {
         .IO(_) -> true
         .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> false
@@ -2700,10 +2708,10 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     assert(!retryable_method("PATCH", .Idempotent))
     assert(!retryable_method("put", .Idempotent))
 
-    assert(retryable_error(.IO{operation: "transport"}))
-    assert(!retryable_error(.InvalidFraming))
-    assert(!retryable_error(.Timeout{phase: "transport"}))
-    assert(!retryable_error(.Connect{address: "127.0.0.1"}))
+    assert(stale_connection_error(.IO{operation: "transport"}))
+    assert(!stale_connection_error(.InvalidFraming))
+    assert(!stale_connection_error(.Timeout{phase: "transport"}))
+    assert(!stale_connection_error(.Connect{address: "127.0.0.1"}))
 
     base: session()
     assert_eq(base.retries, 0)

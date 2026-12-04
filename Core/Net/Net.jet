@@ -16,6 +16,7 @@ use {
     rt: jet.runtime.net
     builtin: jet_builtins
     jet_builtins.[ResolveError]
+    core.prelude.[Transient]
 }
 
 // core.net — blocking sockets and name resolution.
@@ -317,6 +318,19 @@ NetError: enum {
             "{d.message} ({parts.join(", ")})"
         }
     }
+
+    // A refused connection and an expired wait may clear. A reset is an
+    // exchange cut off after its bytes may have reached the peer, `Closed`
+    // a local closed socket, and a DNS failure's text can't tell a passing
+    // outage from a permanent one, so each is false.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .ConnectionRefused(_) | .Timeout(_) -> true
+                .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
+            }
+        }
+    }
 }
 
 // Every ordinary variant displays its detail message; DNS NotFound alone adds
@@ -338,6 +352,26 @@ priv net_error_text: fn(err: NetError) -> String {
     assert(net_error_text(NetError.DNS(NetDNSError.Failure("lookup failed"))) == "lookup failed")
     detail: NetErrorDetail{operation: "read", address: None, name: None, message: "closed", os_code: None}
     assert(net_error_text(NetError.Closed(detail)) == "closed")
+}
+
+#Test("NetError is transient only when refused or timed out") {
+    detail: NetErrorDetail{operation: "connect", address: None, name: None, message: "x", os_code: None}
+    assert(NetError.ConnectionRefused(detail.copy()).transient())
+    assert(NetError.Timeout(detail.copy()).transient())
+    assert(!NetError.InvalidInput(detail.copy()).transient())
+    assert(!NetError.PermissionDenied(detail.copy()).transient())
+    assert(!NetError.AddressInUse(detail.copy()).transient())
+    assert(!NetError.AddressUnavailable(detail.copy()).transient())
+    assert(!NetError.ConnectionReset(detail.copy()).transient())
+    assert(!NetError.NotConnected(detail.copy()).transient())
+    assert(!NetError.Closed(detail.copy()).transient())
+    assert(!NetError.Canceled(detail.copy()).transient())
+    assert(!NetError.Unsupported(detail.copy()).transient())
+    assert(!NetError.TLS(detail.copy()).transient())
+    assert(!NetError.Protocol(detail.copy()).transient())
+    assert(!NetError.Other(detail.copy()).transient())
+    assert(!NetError.DNS(NetDNSError.NotFound("example.test")).transient())
+    assert(!NetError.DNS(NetDNSError.Failure("lookup failed")).transient())
 }
 
 // A received datagram. The runtime record also holds the sender's native
@@ -1212,7 +1246,7 @@ priv resolve_error: fn(text: String, error: ResolveError) -> NetError {
     if error.kind == 2 { return NetError.PermissionDenied(detail) }
     if error.kind == 3 { return NetError.AddressInUse(detail) }
     if error.kind == 4 { return NetError.AddressUnavailable(detail) }
-    if error.kind == 5 { return NetError.ConnectionRefused(detail) }
+    if error.kind == 5 { return NetError.ConnectionRefused(detail.copy()) }
     if error.kind == 6 { return NetError.ConnectionReset(detail) }
     if error.kind == 7 { return NetError.NotConnected(detail) }
     if error.kind == 8 { return NetError.Timeout(detail) }

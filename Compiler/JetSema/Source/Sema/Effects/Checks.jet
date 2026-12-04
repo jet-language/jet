@@ -7518,13 +7518,11 @@ SemaStackFrames: struct {
 
 // What the program's bodies do with function and trait values: the calls
 // through them (a trait-value call has arity -1), the lambdas they write,
-// the policy wrappers they take as values, the functions with no checked
-// body they take as values, and in an executable build the implementations
+// the functions with no checked body they take as values, and in an executable build the implementations
 // each trait-value call may run.
 SemaStackValues: struct {
     calls: [SemaStackDynamicCall],
     lambdas: [SemaStackLambda],
-    wrappers: [SemaStackTaken],
     bodiless: [SemaStackTaken],
     dispatches: [SemaStackDispatch],
 }
@@ -7559,7 +7557,7 @@ SemaStackBodies: struct {
 }
 
 sema_effect_stack_bodies_empty: fn() -> SemaStackBodies {
-    SemaStackBodies{node: [Int]{}, depth: [Int]{}, arity: [Int]{}, own: [Int]{}, why: [String]{}, values: SemaStackValues{calls: [SemaStackDynamicCall]{}, lambdas: [SemaStackLambda]{}, wrappers: [SemaStackTaken]{}, bodiless: [SemaStackTaken]{}, dispatches: [SemaStackDispatch]{}}}
+    SemaStackBodies{node: [Int]{}, depth: [Int]{}, arity: [Int]{}, own: [Int]{}, why: [String]{}, values: SemaStackValues{calls: [SemaStackDynamicCall]{}, lambdas: [SemaStackLambda]{}, bodiless: [SemaStackTaken]{}, dispatches: [SemaStackDispatch]{}}}
 }
 
 // `closed` is an executable build, whose every function value the program
@@ -7677,7 +7675,6 @@ sema_effect_stack_bodies_join: fn(bodies: ^SemaStackBodies, part: ^SemaStackBodi
     compiler_transfer_rows<String>(^bodies.why, ^part.why)
     compiler_transfer_rows<SemaStackDynamicCall>(^bodies.values.calls, ^part.values.calls)
     compiler_transfer_rows<SemaStackLambda>(^bodies.values.lambdas, ^part.values.lambdas)
-    compiler_transfer_rows<SemaStackTaken>(^bodies.values.wrappers, ^part.values.wrappers)
     compiler_transfer_rows<SemaStackTaken>(^bodies.values.bodiless, ^part.values.bodiless)
     compiler_transfer_rows<SemaStackDispatch>(^bodies.values.dispatches, ^part.values.dispatches)
 }
@@ -7821,8 +7818,7 @@ sema_effect_stack_impls: fn(method: TMethodRef, facts: SemaEffectCallIndex) -> [
 }
 
 // A function value `kind` made in `node_index`: the lambda it wraps is one
-// the program writes, a policy wrapper is a function it takes as a value,
-// and a named function with no checked body leaves the seal incomplete.
+// the program writes, and a named function with no checked body leaves the seal incomplete.
 // The other kinds wrap a value made elsewhere in the tree.
 sema_effect_stack_fn_value: fn(kind: BodyFnValueKind, node_index: Int, nodes: [SemaEffectNode], facts: SemaEffectCallIndex, values: ^SemaStackValues) {
     if kind == {
@@ -7838,15 +7834,6 @@ sema_effect_stack_fn_value: fn(kind: BodyFnValueKind, node_index: Int, nodes: [S
             if sema_effect_decl_node(facts, decl) < 0 {
                 values.bodiless.push(SemaStackTaken{node: node_index, target: -1, name: "a function named in {nodes[node_index].display_key}"})
             }
-        }
-        .Policy(_, _, _, wrapper, _, _) -> {
-            decl: wrapper ?? return
-            target: sema_effect_decl_node(facts, decl)
-            if target < 0 {
-                values.bodiless.push(SemaStackTaken{node: node_index, target: -1, name: "a policy wrapper in {nodes[node_index].display_key}"})
-                return
-            }
-            values.wrappers.push(SemaStackTaken{node: node_index, target: target, name: ""})
         }
         .Call(_, _) | .Send(_) -> return
     }
@@ -7877,8 +7864,6 @@ sema_effect_stack_seal: fn(frames: ^SemaStackFrames, nodes: [SemaEffectNode], ar
     loop (row, call) in values.calls { calls_at[call.node].push(row) }
     ^lambdas_at: ([loop _ in nodes { [Int]{} }])
     loop (row, lambda) in values.lambdas { lambdas_at[lambda.node].push(row) }
-    ^wrappers_at: ([loop _ in nodes { [Int]{} }])
-    loop wrapper in values.wrappers { wrappers_at[wrapper.node].push(wrapper.target) }
     ^seal: SemaStackSeal{reached: ([loop _ in nodes { false }]), pending: [Int]{}, taken: ([loop _ in nodes { false }]), takens: [Int]{}, lambdas: [Int]{}, calls: [Int]{}, names: ([loop _ in nodes { [Int]{} }])}
     loop (index, node) in nodes {
         if !module_is_core(node.module_identity) { sema_effect_stack_reach(^seal, index) }
@@ -7891,9 +7876,6 @@ sema_effect_stack_seal: fn(frames: ^SemaStackFrames, nodes: [SemaEffectNode], ar
         loop at in 0..<sema_effect_node_value_count(nodes[index]) {
             target: sema_effect_node_value_target(nodes[index], at)
             if target < 0 { skip }
-            sema_effect_stack_take(^seal, ^frames, arity, values, target)
-        }
-        loop target in wrappers_at[index] {
             sema_effect_stack_take(^seal, ^frames, arity, values, target)
         }
         loop row in lambdas_at[index] {
@@ -10418,12 +10400,6 @@ sema_effect_walk_expr_children: fn(type_table: Interner, type_delta: ^[InternerD
                     if lambda == .Val(lambda_value) {
                         sema_effect_walk_lambda_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, lambda_value)
                     }
-                }
-                .Policy(_, policy_args, _, _, _, callee) -> {
-                    loop argument in policy_args {
-                        sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, argument.value)
-                    }
-                    sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, callee)
                 }
                 .Call(callee, args) -> {
                     sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, callee)

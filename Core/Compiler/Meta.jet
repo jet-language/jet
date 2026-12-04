@@ -1,33 +1,54 @@
 // The metaprogramming effects: the compiler operations library code running
-// inside the compiler may perform. Reading the program needs no Meta effect,
-// so a read-only lint's row is `-[]>`; a marker or derive that writes checked
-// declarations is `-[Meta.Generate]>`. Changing the program beyond adding
-// checked declarations is the `Meta.Code` family: replacing a declaration's
-// body is `Meta.Code.Rewrite`, and adding a type from text checks `Generate`,
-// `Code.Types` and `Code.Raw` together. Reaching the host while compiling,
-// the calls of an `#Impure` block that a `#run` value makes, is `Meta.Host`.
-// The bare `#FX` lists no machine effect: host work keeps its own machine
-// effects and gates.
+// inside the compiler may perform, one rung per marker role. Each rung is
+// charged against the package that declares the marker, at every
+// application, whichever package writes the application:
 //
-// An expert effect is never held by default, and holding its parent never
-// covers it: only the main package holds one, by naming it (or an expert
-// node above it) in `authority.allow`, and it lends one to a dependency with
-// `authority.grants`.
+// - `Meta.Note`: a marker with no `expand`, `check` or `wrap` member only
+//   tags its target for tools and reflection.
+// - `Meta.Check`: a `check:` member, or an `expand -[]>` that only reads the
+//   program, may reject or warn but writes no code.
+// - `Meta.Generate`: an `expand` whose row is unwritten or names
+//   `Meta.Generate` adds checked declarations beside its target.
+// - `Meta.Wrap`: a `wrap:` member runs around every entry of its target's
+//   body, lowered inside that body.
+// - `Meta.Rewrite`: replacing a declaration's body (`meta.rewrite_body`),
+//   which only the root build's `Compiler` value does from `build: fn`.
+//
+// Reading the program needs no row entry, so a read-only lint's written row is
+// `-[]>`; the rung it is charged is still `Meta.Check`. Adding a type from
+// text checks `Generate`, `Code.Types` and `Code.Raw` together. Reaching the
+// host while compiling, the calls of an `#Impure` block that a `#run` value
+// makes, is `Meta.Host`. The bare `#FX` lists no machine effect: host work
+// keeps its own machine effects and gates.
+//
+// `Note`, `Check`, `Generate` and `Wrap` are held by default and can only be
+// denied: `authority.deny` refuses one for the whole build, and a
+// dependency's `authority.grants` entry `{ deny: [...] }` refuses one for that
+// package's markers. An expert effect is never held by default, and holding
+// its parent never covers it: only the main package holds one, by naming it
+// (or an expert node above it) in `authority.allow`, and it lends one to a
+// dependency with `authority.grants`.
 // The form is that of Compiler/Prelude/Effects.jet, and
 // Tools/Agent/CoreSourceRows.jet reads it into the compiler after
 // Core/Effects/Effects.jet.
 #FX
 Meta: enum {
+    Note,
+    Check,
     Generate,
+    Wrap,
+    Rewrite,
     Include,
     Code,
     Host,
 
     impl Effect {
-        expert: fn(self) -> Bool { self == .Code || self == .Host }
+        expert: fn(self) -> Bool { self == .Rewrite || self == .Code || self == .Host }
         access: fn(self) -> EffectAccess {
             if {
                 self == .Generate -> .Adds
+                self == .Wrap -> .Adds
+                self == .Rewrite -> .Replaces
                 self == .Code -> .Replaces
                 else -> .Reads
             }
@@ -35,13 +56,11 @@ Meta: enum {
     }
 }
 
-// The cases of `Meta.Code`: `Meta.Code.Raw`, `Meta.Code.Types` and
-// `Meta.Code.Rewrite`.
+// The cases of `Meta.Code`: `Meta.Code.Raw` and `Meta.Code.Types`.
 #FX
 MetaCode: enum {
     Raw,
     Types,
-    Rewrite,
 
     impl Effect {
         parent: Meta.Code,

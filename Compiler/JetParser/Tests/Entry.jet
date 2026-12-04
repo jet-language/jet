@@ -344,33 +344,6 @@ use jet_foundation.[ast_module_is_template, ast_module_is_instance, ast_module_i
     }
 }
 
-#Test("callable_policy_marker_keeps_one_typed_wrapper_chain") {
-    result: parser_test_result("#Policy(retry(3), trace(\"users.load\"))\nload_user: fn(id: Int) -> Int {{ return id }}\n")
-    assert(result.diagnostics.is_empty(), "callable policy marker should parse: {result.diagnostics:Debug}")
-    tables: result.program.tables
-    result.program.items[0] == .Func(function) ?? panic("function")
-    ^found: false
-    loop marker in function.markers {
-        if marker.name == "Policy" {
-            assert(
-                if marker.args[0] == {
-                    .Expr(arg_expr) -> ast_expr_kind(tables, arg_expr) == .Call && ast_expr_call(tables, arg_expr).call.name == "retry"
-                    .EffectRow(_, _) -> false
-                },
-            )
-            assert(
-                if marker.args[1] == {
-                    .Expr(arg_expr) -> ast_expr_kind(tables, arg_expr) == .Call && ast_expr_call(tables, arg_expr).call.name == "trace"
-                    .EffectRow(_, _) -> false
-                },
-            )
-            found = true
-            break
-        }
-    }
-    assert(found, "policy marker")
-}
-
 #Test("memory floor words are not scoped policies") {
     loop source in ["#Policy(no_alloc)\nrun: fn() {{}}\n", "#Policy(zero_rc)\nrun: fn() {{}}\n"] {
         result: parser_test_result(source)
@@ -391,16 +364,6 @@ use jet_foundation.[ast_module_is_template, ast_module_is_instance, ast_module_i
         if diagnostic.code == "E0355" && diagnostic.why.contains("policy scope cannot widen them") && diagnostic.fix.contains("`#Unsafe` at its sound site") {
             found = true
         }
-    }
-    assert(found)
-}
-
-#Test("duplicate_callable_policy_markers_are_rejected") {
-    result: parser_test_result("#Policy(trace(\"one\"))\n#Policy(trace(\"two\"))\nrun: fn() {{}}\n")
-    assert(!result.diagnostics.is_empty(), "duplicate policy marker")
-    ^found: false
-    loop diagnostic in result.diagnostics {
-        if diagnostic.code == "E0355" { found = true }
     }
     assert(found)
 }

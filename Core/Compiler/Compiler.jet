@@ -29,25 +29,38 @@ Pair: struct {
 }
 
 /// One place library code runs inside the compiler: the code its author
-/// writes and the row it runs under. The Meta effects are declared beside
-/// this file, in Meta.jet; reading the program needs none.
+/// writes, the row that code runs under, and the Meta rung (`charge`) each
+/// application is charged against the package declaring it ("" when nothing
+/// is charged). The Meta effects are declared beside this file, in Meta.jet;
+/// reading the program needs no row entry.
 ExtensionPoint: struct {
     name: String,
     entry: String,
     row: [String],
+    charge: String,
 }
 
-/// Every extension point and its row. A marker whose `expand` writes its own
-/// row may narrow it to `-[]>`, which makes it a lint: it reads the program and
-/// may reject or warn, but writes no declarations. A tool stage hook runs when
-/// a tool (`jet fmt`, the language server) reads a block of its marker in a
+/// Every extension point, its row and its rung, from the weakest rung to the
+/// strongest. A marker with no member only tags its target. A marker whose
+/// `expand` writes its own row may narrow it to `-[]>`, which makes it a lint:
+/// it reads the program and may reject or warn, but writes no declarations,
+/// like a `check` member. A `wrap` member runs around every entry of its
+/// target's body; its row is its own run-time row, and the effects of the
+/// wrapped body pass through it. Replacing a body is done only by the root
+/// build's `Compiler` value from `build: fn`. A tool stage hook runs when a
+/// tool (`jet fmt`, the language server) reads a block of its marker in a
 /// file that imports its package.
 EXTENSION_POINTS: [ExtensionPoint]{
-    ExtensionPoint{name: "Compile-time value", entry: `#run { … }`, row: [String]{}},
-    ExtensionPoint{name: "Marker expansion", entry: "Marker.expand(self, target: Target)", row: [String]{"Meta.Generate"}},
-    ExtensionPoint{name: "Derive", entry: "Derive.expand(target: Target)", row: [String]{"Meta.Generate"}},
-    ExtensionPoint{name: "Lint", entry: "Marker.expand(self, target: Target)", row: [String]{}},
-    ExtensionPoint{name: "Tool stage", entry: "#On(stage, Marker) fn(block: MarkerBlock)", row: [String]{}},
+    ExtensionPoint{name: "Compile-time value", entry: `#run { … }`, row: [String]{}, charge: ""},
+    ExtensionPoint{name: "Note", entry: `impl Marker { sites: [...] }`, row: [String]{}, charge: "Meta.Note"},
+    ExtensionPoint{name: "Lint", entry: "Marker.expand(self, target: Target)", row: [String]{}, charge: "Meta.Check"},
+    ExtensionPoint{name: "Check", entry: "Marker.check(self, call: CompilerCall)", row: [String]{}, charge: "Meta.Check"},
+    ExtensionPoint{name: "Marker expansion", entry: "Marker.expand(self, target: Target)", row: [String]{"Meta.Generate"}, charge: "Meta.Generate"},
+    ExtensionPoint{name: "Derive", entry: "Derive.expand(target: Target)", row: [String]{"Meta.Generate"}, charge: "Meta.Generate"},
+    ExtensionPoint{name: "Item expansion", entry: "ExpandItems.expand_items(self, name: String)", row: [String]{"Meta.Generate"}, charge: "Meta.Generate"},
+    ExtensionPoint{name: "Wrap", entry: "Marker.wrap(self, call: fn() -> R F!) -> R F!", row: [String]{}, charge: "Meta.Wrap"},
+    ExtensionPoint{name: "Body rewrite", entry: `meta.rewrite_body(f, #code { … }) in build: fn`, row: [String]{"Meta.Rewrite"}, charge: "Meta.Rewrite"},
+    ExtensionPoint{name: "Tool stage", entry: "#On(stage, Marker) fn(block: MarkerBlock)", row: [String]{}, charge: ""},
 }
 
 /// One block of a marker as a tool stage hands it to a package's
