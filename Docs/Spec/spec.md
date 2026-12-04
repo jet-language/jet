@@ -722,6 +722,20 @@ for input), before a child process starts, and when the process stops. Stdin
 is read through one shared buffer (a read of up to 64 KiB), so lines,
 delimiters, byte counts, keys and whole-input reads may be mixed and see each
 byte once.
+`print` returns no error. When stdout cannot take the bytes that `print`
+writes, the program ends at once. If the reader closed its end of the pipe,
+the program ends quietly with status 141 (128 + SIGPIPE), which is the status
+a shell shows for a writer whose reader left. Jet ignores the SIGPIPE signal
+itself, so this status comes from the write error. For any other write error,
+for example a full disk, a closed descriptor, or an I/O error, the program
+writes one line `error: stdout: <description>` to stderr and ends with
+status 1. A program that ends normally (its main returns, or it calls
+`core.process.exit(0)`) writes its pending stdout first, and the same rules
+apply to that write, so a program never ends with status 0 after it lost
+output. A stop and an exit with a nonzero status keep their own status and
+report. An interrupted write is tried again, and a short write continues
+with the rest of the bytes. A `core.term.stdout()` write and its `flush()`
+still return their `IOError` to the caller.
 The explicit `core.term.print` and `core.term.eprint` operations each take one
 `String`; use them for a qualified call rather than relying on ambient aliases.
 `Float` prints a decimal part, so a negative whole-valued float is `-5.0`, not
