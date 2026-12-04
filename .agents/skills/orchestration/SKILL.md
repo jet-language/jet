@@ -73,15 +73,25 @@ suspended near a deadline, after a crash, or for a release:
   workers editing strictly disjoint files share one worktree (avoiding worktree
   explosion) and deliver complete code, targeted single-file checks, and crisp
   wiring handoffs without running compiler builds or unfiltered suites.
-- **Priority-0 `dev` landing — close cards every wave.** Never launch multiple
-  branch integrators concurrently fighting over the single global compiler build
-  lock while `dev` starves and zero cards close on Tower. Integrate one small,
-  closeable batch (2–5 cards) onto `dev` at Priority 0, rebuild the compiler
-  **once**, immediately fan out parallel read-only fresh-context verifiers on
-  that built `dev` compiler, and **flip every passing criterion/card to
-  `verified`/`done` on Tower before starting the next batch's build**. Keep
-  zero-build coding workers running in parallel on the next wave so the queue
-  never goes idle while verification and closure complete.
+- **Priority-0 `dev` landing — close cards every wave (3-stage verification):**
+  Never launch multiple branch integrators concurrently fighting over the single
+  global compiler build lock while `dev` starves and zero cards close on Tower.
+  Integrate one small, closeable batch onto `dev` at Priority 0, rebuild the
+  compiler **once**, then verify in three stages:
+  1. **Zero-token mechanical pre-flight:** Run every landed card's named cases,
+     UI snapshots, goldens, `.case` syntax checks (`# reason` and adjacent
+     `unset:`), and ledger grep first. Bounce any `FAIL`/`REFUSED`/`0 selected`
+     card straight to a fixer—never spawn an adversarial verifier on broken proofs.
+  2. **One fresh-context adversarial pass** on each preflight-green card (use
+     high-reasoning models for compiler/sema/IR/memory-safety/security cards and
+     lighter passes for straightforward docs/CLI/table cards), then **flip every
+     passing criterion/card to `verified`/`done` on Tower before starting the
+     next batch's build**.
+  3. **Delta-only re-verification** after surgical fixes (zero-token mechanical
+     check for test/ledger/snapshot/wording fixes; targeted blocker-only check
+     for localized code fixes; never repeat full-card audits).
+  Keep zero-build coding workers running in parallel on the next wave so the
+  queue never goes idle while verification and closure complete.
 - **Build-lock discipline.** Serialize only heavy builds (`jet build Compiler`,
   `runtime-pack`, release admit) with an FD-free atomic `mkdir` lock that
   recovers stale PIDs and stale empty lock dirs — never use `flock` in agent

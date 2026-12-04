@@ -68,11 +68,19 @@ Repeat this sequence for each requested card or bounded slice:
    tree. Do not lose a coherent patch, overwrite another task's paths, or leave
    callers, tests, tools, docs, generated uses, environment variables, or CLI
    spellings on the obsolete contract.
-5. Run the exact focused proof named by each card's observable criterion
-   against the integrated tree, batched: one build and one collect-all run
-   cover every commit reported since the last batch. Group the failures by
-   root and return each owner's complete list in one message. A nearby suite,
-   type-check, worker receipt, or absence of an error is not a substitute.
+5. Verify in three stages on the integrated tree after one batch build:
+   (a) **Stage 1 (zero-token mechanical pre-flight):** run the exact focused
+   proof named by each card's observable criterion plus `.case` syntax checks
+   and ledger grep; bounce any `FAIL`/`REFUSED`/`0 selected` card straight to
+   its owner without spending an adversarial reviewer. (b) **Stage 2 (one
+   fresh-context adversarial pass):** run once per preflight-green card to
+   catch missed edge cases, cutover leftovers, and tier drift. (c) **Stage 3
+   (delta-only re-check):** after a surgical fix for an isolated blocker,
+   re-check only the fixed blocker and its regression filter (mechanically for
+   test/ledger/snapshot/wording fixes; targeted check for localized code fixes)
+   rather than repeating a full-card audit. Group failures by root and return
+   each owner's complete list in one message. A nearby suite, type-check,
+   worker receipt, or absence of an error is not a substitute.
 6. Record the command and its result as criteria evidence. Close immediately
    when the criteria are met, then query Tower again for `done`.
 7. Refill only after `done` is confirmed. Keep blockers, owner gates, and

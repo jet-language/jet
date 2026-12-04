@@ -230,6 +230,22 @@ A violation stops the affected work until fixed at the root.
   changes (sema rules, codegen, runtime, Core-wide cutovers, ledger removals).
   Record exact command, compiler identity, and result. A proof that silently
   skips on a missing tool or file proves nothing on that host.
+- **Three-stage verification (zero wasted LLM audits):**
+  1. **Zero-token mechanical pre-flight first:** Right after a `dev` batch
+     builds, run a scripted check over every landed card's named cases, UI
+     snapshots, goldens, `.case` syntax (`# reason` on `~`/`!~`/`.filter(` and
+     adjacent `unset:`), and `Tests/known-failing.tsv` rows. Any card with a
+     `FAIL`, `REFUSED`, or `0 selected` proof bounces straight to a fixer—never
+     spend an adversarial reviewer on a card whose own committed proofs fail.
+  2. **One fresh-context adversarial pass per card:** Spawn one adversarial
+     reviewer only after Stage 1 is 100% green, using a high-reasoning model
+     for compiler/sema/IR/memory-safety/security cards and a lighter pass for
+     straightforward docs, CLI, or table cards.
+  3. **Delta-only re-verification after fixes:** When Stage 2 passes a card
+     except for isolated blockers, re-verify only the fixed blockers and the
+     affected regression filter—mechanically (zero tokens) for test, ledger,
+     snapshot, or wording fixes, or a short blocker-only check for localized
+     code fixes—never repeat a full-card audit.
 - **Targeted close gate:** A card closes on (a) feature proof: the cases, UI
   snapshots and goldens that exercise each criterion, on every tier it names;
   (b) a repo-wide `jet check --keep-going` sweep of every Jet package; and (c)
