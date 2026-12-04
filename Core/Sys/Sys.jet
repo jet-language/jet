@@ -77,6 +77,7 @@ usize_max: fn() -> U64 { SYS_TARGET_USIZE_MAX }
 // process cell remains the sole writer until the pinned Shared root lands.
 get: fn(name: String) -[Env.Read]> String? { decode_host_env(sys_rt.env_value(name)) }
 
+#Repeatable("setting a variable to the same value twice leaves the environment as setting it once")
 set: fn(name: String, value: String) -[Env.Replace]> {
     if validate_env_name(name) == {
         .Err(error) -> { panic("core.sys.set: {error:Debug}") }
@@ -89,12 +90,13 @@ set: fn(name: String, value: String) -[Env.Replace]> {
     }
 }
 
-unset: fn(name: String) -[Env.Replace, Env]> Bool EnvError! {
+#Repeatable("removing a variable twice leaves the environment as removing it once")
+unset: fn(name: String) -[Env.Replace]> Bool EnvError! {
     validate_env_name(name)!
     sys_rt.env_remove(name)!
 }
 
-vars: fn() -[Env.Read, Env]> [String] EnvError! { entry_names(__env_snapshot())! }
+vars: fn() -[Env.Read]> [String] EnvError! { entry_names(__env_snapshot())! }
 
 /// The process environment as a map: every variable whose name and value are
 /// UTF-8 text (one that is not is left out, as `get` reads it as unset).
@@ -103,7 +105,7 @@ vars: fn() -[Env.Read, Env]> [String] EnvError! { entry_names(__env_snapshot())!
 /// set("JET_DOCTEST_ENVIRONMENT", "on")
 /// environment().get("JET_DOCTEST_ENVIRONMENT") == Val("on") // => true
 /// ```
-environment: fn() -[Env.Read, Env]> [String:String] {
+environment: fn() -[Env.Read]> [String:String] {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
         name: String.from_bytes(entry.name) !! skip

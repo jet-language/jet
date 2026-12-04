@@ -23,7 +23,10 @@ use {
         BuildSettingOverride,
         Diagnostic,
         EffectAccess,
+        InternerDelta,
         TComptimeValue,
+        TEffectLibraryFact,
+        interner,
     ]
     jet_parser.[parse_source]
     jet_sema.[
@@ -274,7 +277,9 @@ main: fn() -[Net, DB.Replace]> {
     assert(!sema_effect_irreversible_named("FS.Read", kinds))
     assert(sema_effect_irreversible_named("FS.Add(\"out/\")", kinds), "a scoped name follows its base leaf")
 
-    info: sema_comptime_reflection_effect_info(Val([String]{"FS.Read", "Net"}), None)
+    reflection_types: interner()
+    ^reflection_delta: [InternerDelta]{}
+    info: sema_comptime_reflection_effect_info(reflection_types, ^reflection_delta, Val([String]{"FS.Read", "Net"}), None, [TEffectLibraryFact]{})
     ^saw_access: ""
     ^saw_open_world: false
     if info == .Struct(_, fields) {
@@ -289,6 +294,19 @@ main: fn() -[Net, DB.Replace]> {
     }
     assert_eq(saw_access, "Replaces")
     assert(saw_open_world, "Net must mark EffectInfo.open_world = true")
+    // A library effect the callable reaches through a call is in no row it
+    // writes or the solver shows, yet it sets the reflected access.
+    reached: [TEffectLibraryFact]{TEffectLibraryFact{written: "Journal.Append", token: "pkg/Journal.Append", access: EffectAccess.Adds, irreversible: true}}
+    library_info: sema_comptime_reflection_effect_info(reflection_types, ^reflection_delta, None, Val([String]{"FS.Read"}), reached)
+    ^library_access: ""
+    if library_info == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "access" {
+                if field.value == .Enum(_, variant, _) { library_access = variant }
+            }
+        }
+    }
+    assert_eq(library_access, "Adds")
 
     parsed: parse_source(
         `read_fn: fn() -[FS.Read]> Int { 1 }
@@ -301,9 +319,10 @@ marked_fn: fn() -[FS.Replace]> Int { 1 }
     parsed.program.items[0] == .Func(read_fn) ?? panic("expected read_fn")
     parsed.program.items[1] == .Func(write_fn) ?? panic("expected write_fn")
     parsed.program.items[2] == .Func(marked_fn) ?? panic("expected marked_fn")
-    assert(sema_comptime_reflection_func_repeatable(read_fn, Val([String]{"FS.Read"})))
-    assert(!sema_comptime_reflection_func_repeatable(write_fn, Val([String]{"FS.Replace"})))
-    assert(sema_comptime_reflection_func_repeatable(marked_fn, Val([String]{"FS.Replace"})))
+    assert(sema_comptime_reflection_func_repeatable(parsed.names, read_fn, Val([String]{"FS.Read"}), [TEffectLibraryFact]{}))
+    assert(!sema_comptime_reflection_func_repeatable(parsed.names, write_fn, Val([String]{"FS.Replace"}), [TEffectLibraryFact]{}))
+    assert(sema_comptime_reflection_func_repeatable(parsed.names, marked_fn, Val([String]{"FS.Replace"}), [TEffectLibraryFact]{}))
+    assert(!sema_comptime_reflection_func_repeatable(parsed.names, read_fn, Val([String]{"FS.Read"}), reached), "a reached library Adds effect makes a read-only row not repeatable")
 }
 
 effect_access_check_real_file: fn(file: String) -> String Err! {

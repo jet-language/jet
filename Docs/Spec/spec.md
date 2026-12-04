@@ -3298,9 +3298,10 @@ Inside `#Transact`, writes to `Shared` values are buffered and commit atomically
 The body runs exactly once. At commit, touched values are write-locked together
 in stable-address order, buffered writes are applied, and the locks are released.
 Contention waits; it does not retry the body. Irreversible `Net`, `FS`, or `Exec`
-effects inside the body are E0746, written there or reached through a call; move
-them after the transaction or into a `#Defer(.Ok, scope: .Transact)` cleanup,
-which runs only once the transaction commits.
+effects, and package effects whose `irreversible` returns `true`, inside the body
+are E0746, written there or reached through a call; move them after the
+transaction or into a `#Defer(.Ok, scope: .Transact)` cleanup, which runs only
+once the transaction commits.
 
 A local value the body writes is snapshotted when the transaction starts and
 restored when it rolls back. The snapshot is an owned copy, so a local the
@@ -3785,14 +3786,33 @@ expr)` deduplicates retries using a key built from stable parameters and
 constants (E0779 when the key reaches `Rand` or `Time`). Retried `#App.Job`
 methods (`retries > 0`) must guard every reached irreversible call with
 `#Repeatable`, `#Repeatable(key: ...)`, or `app.enqueue`, unless the job opts
-into duplicate delivery with `#App.Job(at_least_once: true)` (E0780).
+into duplicate delivery with `#App.Job(at_least_once: true)` (E0780). A
+package effect counts as irreversible here and in `#Transact` when its
+`irreversible` returns `true`. A function that reaches a package effect, written
+in its row or only through a callee, takes that effect's declared access class.
+
+HTTP route handlers follow the method's semantics (RFC 9110). A `GET`, `HEAD`,
+or `OPTIONS` handler is safe: one that reaches an effect that `Replaces` kept
+data is E0781, and so is one that reaches an `Adds` effect unless its marker
+says `side_adds: true` (`#Server.Get("/visits", side_adds: true)`), which lets
+it add new data but never replace it. A `PUT` or `DELETE` handler is
+idempotent: every effect it reaches directly or through a callee must be
+repeatable, so a non-repeatable callee is E0786; mark an audited leaf
+`#Repeatable("reason")`, key it, defer it with `app.enqueue`, or serve the work
+from `POST`. Both rules cover `mux.get`/`mux.put`/… closures and `#Server.*`
+methods alike, and both leave the bare `Net` transport root and in-memory
+`State`/`Context` out of the count.
 
 `jet run --preview <file>` inspects the entry without running it, lists every
-`Adds` and `Replaces` effect the run would reach (highlighting `Replaces`), and
-emits derived MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`,
-`idempotentHint`, `openWorldHint`) from the checked effect classes and
-repeatability fact (`jet inspect rights --json` and `EffectAccess.tool_annotations`
-expose the same annotations).
+`Adds` and `Replaces` effect the run would reach (highlighting `Replaces`),
+including package effects reached only through a callee, and emits derived
+MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`) from the checked effect classes and repeatability fact
+(`jet inspect rights --json` and `EffectAccess.tool_annotations` expose the same
+annotations; `jet inspect rights` also lists each reached package effect with
+its access class and irreversibility). Compile-time reflection reads the same
+facts: `EffectInfo.access` and `FunctionInfo.repeatable` count the package
+effects a function reaches.
 
 An effect is a type that implements `Effect`, in its body or in an
 `impl Name.Effect { … }` block beside it in the same file, which joins the

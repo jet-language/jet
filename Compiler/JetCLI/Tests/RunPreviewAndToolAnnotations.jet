@@ -166,3 +166,36 @@ run: fn() -[Journal.Append, Scratch]> {
     assert(rights_json.stdout.contains("\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false"), "append_it must derive an Adds (not read-only) annotation: {rights_json.stdout}")
     assert(rights_json.stdout.contains("\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false,\"openWorldHint\":false"), "evict_it must derive a destructive annotation: {rights_json.stdout}")
 }
+
+#Test("run_preview_and_inspect_rights_report_package_effects_reached_through_calls") {
+    path: "/preview-fixture/main.jet"
+    target: "main.jet"
+    source: `#FX(FS.Add)
+Journal: enum {
+    Append,
+
+    impl Effect {
+        irreversible: fn(self) -> Bool { true }
+        access: fn(self) -> EffectAccess { .Adds }
+    }
+}
+
+append_it: fn() -[Journal.Append]> Int { 1 }
+
+relay: fn() -> Int { append_it() }
+
+run: fn() {
+    _: relay()
+}
+`
+    result: preview_test_compile_doc(path, source)!
+
+    plain: jet_cli_run_preview(result, target, false, false)
+    assert_eq(plain.exit_code, JET_DRIVER_EXIT_OK)
+    assert(plain.stdout.contains("+ Journal.Append (irreversible)"), "a package effect reached through an unannotated call must be previewed: {plain.stdout}")
+    assert(plain.stdout.contains("1 adds"), "the reached package effect must count by its declared access: {plain.stdout}")
+
+    rights_json: jet_cli_inspect_rights(result, false, target, true)
+    assert_eq(rights_json.exit_code, JET_DRIVER_EXIT_OK)
+    assert(rights_json.stdout.contains("\"library_effects\":[{\"name\":\"Journal.Append\",\"access\":\"Adds\",\"irreversible\":true}]"), "inspect rights must list the package effect `relay` reaches: {rights_json.stdout}")
+}

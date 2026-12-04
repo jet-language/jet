@@ -8521,9 +8521,9 @@ IrreversibleEffectInTransaction: struct {
     impl Diagnostic {
         code: "E0746",
         safety_class: .Soundness,
-        safety_reason: "A rollback undoes the block's own work, but a network, file, subprocess or foreign effect leaves outside state it cannot take back.",
+        safety_reason: "A rollback undoes the block's own work, but a network, file, subprocess or foreign effect, or a package effect declared `irreversible: true`, leaves outside state it cannot take back.",
         expert_path: "`#Undo(inverse)` on the foreign binding, or `#Defer(.Ok, scope: .Transact)` to run the effect after commit",
-        meaning: "An irreversible effect (Net/FS/Exec/FFI) used inside a `#Transact {{ … }}` block, directly or through a call — can't be rolled back",
+        meaning: "An irreversible effect (Net/FS/Exec/FFI, or a package effect declared `irreversible: true`) used inside a `#Transact {{ … }}` block, directly or through a call — can't be rolled back",
         detail: true,
 
         what: fn(self) -> String {
@@ -8531,7 +8531,7 @@ IrreversibleEffectInTransaction: struct {
         }
 
         why: fn(self) -> String {
-            "A `#Transact` block undoes its work on a `!`-failure; network, file, subprocess, and foreign effects leave external state a rollback can't take back unless the foreign binding declares a compensating undo."
+            "A `#Transact` block undoes its work on a `!`-failure; network, file, subprocess, and foreign effects, and package effects declared `irreversible: true`, leave external state a rollback can't take back unless the foreign binding declares a compensating undo."
         }
 
         fix: fn(self) -> String {
@@ -9472,17 +9472,17 @@ GetRouteReachesMutation: struct {
     impl Diagnostic {
         code: "E0781",
         safety_class: .Soundness,
-        safety_reason: "HTTP GET and HEAD handlers are assumed safe and read-only by browsers, proxies, and retries; reaching a state-mutating effect violates that contract.",
-        expert_path: "none: register mutating handlers with `POST`, `PUT`, `PATCH`, or `DELETE`",
-        meaning: "A GET or HEAD HTTP route reaches an effect that adds or replaces kept state",
-        fix_next: "Move the state mutation to a POST, PUT, PATCH, or DELETE route, or keep the GET/HEAD handler read-only",
+        safety_reason: "HTTP GET, HEAD, and OPTIONS handlers are assumed safe and read-only by browsers, proxies, and retries; reaching a state-mutating effect violates that contract.",
+        expert_path: "`side_adds: true` on a safe route marker lets the handler add new kept data (never replace it); otherwise register mutating handlers with `POST`, `PUT`, `PATCH`, or `DELETE`",
+        meaning: "A GET, HEAD, or OPTIONS HTTP route reaches an effect that replaces kept state, or adds kept state without `side_adds: true`",
+        fix_next: "Move the state mutation to a POST, PUT, PATCH, or DELETE route, or keep the GET/HEAD/OPTIONS handler read-only",
 
         what: fn(self) -> String {
             "{self.verb} route `{self.path}` reaches `{self.effect_name}` (`{self.access}`), which modifies kept state"
         }
 
         why: fn(self) -> String {
-            "HTTP GET and HEAD requests must be safe and read-only so proxies, browsers, and retries can repeat them without modifying kept state"
+            "HTTP GET, HEAD, and OPTIONS requests must be safe and read-only so proxies, browsers, and retries can repeat them without modifying kept state"
         }
 
         fix: fn(self) -> String {
@@ -9583,6 +9583,33 @@ EffectCapSpelling: struct {
 
         fix: fn(self) -> String {
             "Write `#FX()` for a bare `#FX`, and move an `#FX:` body line above its declaration as `#FX(…)`, which `jet fix` does; a function's body line moves into its effect row (`-[…]>`)."
+        }
+    }
+}
+
+IdempotentRouteNotRepeatable: struct {
+    verb: String,
+    path: String,
+    callee: String,
+
+    impl Diagnostic {
+        code: "E0786",
+        safety_class: .Soundness,
+        safety_reason: "HTTP PUT and DELETE requests are idempotent, so clients, proxies, and retries may send one again; a handler whose second run changes kept data again breaks that contract.",
+        expert_path: "audit a leaf with `#Repeatable(\"reason\")`, key it with `#Repeatable(key: ...)`, or register the handler as a `POST` route",
+        meaning: "A PUT or DELETE HTTP route reaches work that is not repeatable",
+        fix_next: "Make the reached work `#Repeatable`, key it, defer it with `app.enqueue`, or serve it from a POST route",
+
+        what: fn(self) -> String {
+            "{self.verb} route `{self.path}` reaches `{self.callee}`, which is not repeatable"
+        }
+
+        why: fn(self) -> String {
+            "HTTP PUT and DELETE requests are idempotent: a client, proxy, or retry may send one again, so handling it twice must leave kept data as handling it once did"
+        }
+
+        fix: fn(self) -> String {
+            "Mark `{self.callee}` `#Repeatable` when a second call leaves kept data unchanged, key it with `#Repeatable(key: ...)`, defer it with `app.enqueue`, or serve this work from a `POST` route"
         }
     }
 }

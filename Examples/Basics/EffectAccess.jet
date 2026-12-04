@@ -1,7 +1,42 @@
 // Effect safety classes (`EffectAccess`) and derived MCP `ToolAnnotations`.
 // Every effect operation states what it does to kept data (`Reads`, `Adds`, or
 // `Replaces`); repeatability and open-world reachability stay separate facts
-// and map directly onto MCP's four tool hints.
+// and map directly onto MCP's four tool hints. No class below is picked by
+// hand: each function's class and open-world fact are read at compile time
+// from the effect row it writes (`reflect().effects`), a package effect's
+// declared class included, and its repeatability from `reflect().repeatable`.
+
+// A package effect declares its own class: `Journal.Append` only adds, and
+// `Scratch` may overwrite what is there.
+#FX(FS.Add)
+Journal: enum {
+    Append,
+
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Adds }
+    }
+}
+
+#FX(FS.Replace)
+Scratch: struct {
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Replaces }
+    }
+}
+
+read_note: fn(id: Int) -[FS.Read]> Int { id }
+
+append_log: fn(id: Int) -[Journal.Append]> Int { id }
+
+send_email: fn(id: Int) -[Net.Add]> Int { id }
+
+#Repeatable("storing the same note again leaves the same note")
+put_note: fn(id: Int) -[Scratch]> Int { id }
+
+#Repeatable("deleting a deleted remote record leaves it deleted")
+delete_remote: fn(id: Int) -[Net.Replace]> Int { id }
+
+charge_card: fn(id: Int) -[Net.Replace]> Int { id }
 
 format_annotations: fn(label: String, access: EffectAccess, repeatable: Bool, open_world: Bool) -> String {
     hints: access.tool_annotations(repeatable, open_world)
@@ -9,10 +44,16 @@ format_annotations: fn(label: String, access: EffectAccess, repeatable: Bool, op
 }
 
 run: fn() {
-    print(format_annotations("read_note", EffectAccess.Reads, false, false))
-    print(format_annotations("append_log", EffectAccess.Adds, false, false))
-    print(format_annotations("send_email", EffectAccess.Adds, false, true))
-    print(format_annotations("put_note", EffectAccess.Replaces, true, false))
-    print(format_annotations("delete_remote", EffectAccess.Replaces, true, true))
-    print(format_annotations("charge_card", EffectAccess.Replaces, false, true))
+    read_effects: #run read_note.reflect().effects
+    print(format_annotations("read_note", read_effects.access, read_note.reflect().repeatable, read_effects.open_world))
+    append_effects: #run append_log.reflect().effects
+    print(format_annotations("append_log", append_effects.access, append_log.reflect().repeatable, append_effects.open_world))
+    send_effects: #run send_email.reflect().effects
+    print(format_annotations("send_email", send_effects.access, send_email.reflect().repeatable, send_effects.open_world))
+    put_effects: #run put_note.reflect().effects
+    print(format_annotations("put_note", put_effects.access, put_note.reflect().repeatable, put_effects.open_world))
+    delete_effects: #run delete_remote.reflect().effects
+    print(format_annotations("delete_remote", delete_effects.access, delete_remote.reflect().repeatable, delete_effects.open_world))
+    charge_effects: #run charge_card.reflect().effects
+    print(format_annotations("charge_card", charge_effects.access, charge_card.reflect().repeatable, charge_effects.open_world))
 }

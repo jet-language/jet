@@ -1379,6 +1379,7 @@ map_write: fn(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError! 
     Ok(MappedWrite{stored_path: text, mapping: mapping})
 }
 
+#Repeatable("write truncates and rewrites the whole file, so a second write of the same text leaves the file as the first")
 write: fn(path: Path | String, text: String) -[FS.Replace]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
@@ -1386,6 +1387,7 @@ write: fn(path: Path | String, text: String) -[FS.Replace]> IOError! {
     rt.write_bytes_os(target, text.bytes())!
 }
 
+#Repeatable("write_bytes truncates and rewrites the whole file, so a second write of the same bytes leaves the file as the first")
 write_bytes: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
@@ -1917,32 +1919,37 @@ priv dirname_impl: fn(path: String) -> String {
 dirname: fn(path: String) -> String { dirname_impl(path) }
 
 /// Create `path` and any missing parents; an existing directory is success.
+#Repeatable("an existing directory is success, so creating the same directories again leaves the tree as the first call")
 create_dir_all: fn(path: Path | String) -[FS.Add]> IOError! {
     target: path_text(path)
     file_fault("FS.Add", .Write, target)!
     rt.create_dirs_os(target)!
 }
 
+#Repeatable("a removed file stays removed; a second call may answer NotFound but leaves the tree as the first")
 remove: fn(path: Path | String) -[FS.Replace]> IOError! {
     text: path_text(path)
     files8_preflight("FS.Replace", .Write, text)!
     rt.remove_raw(text)!
 }
 
+#Repeatable("a removed directory stays removed; a second call may answer NotFound but leaves the tree as the first")
 remove_dir: fn(path: Path | String) -[FS.Replace]> IOError! {
     text: path_text(path)
     files8_preflight("FS.Replace", .Write, text)!
     rt.remove_dir_raw(text)!
 }
 
-remove_all: fn(path: Path | String) -[FS]> IOError! {
+#Repeatable("a removed tree stays removed; a second call may answer NotFound but leaves the tree as the first")
+remove_all: fn(path: Path | String) -[FS.Read, FS.Replace]> IOError! {
     text: path_text(path)
     files8_preflight("FS.Replace", .Write, text)!
     directory: rt.metadata_directory(text) !! false
     rt.remove_all_raw(text, directory)!
 }
 
-copy: fn(from: Path | String, to: Path | String) -[FS]> IOError! {
+#Repeatable("copy overwrites the whole target with the source, so a second copy of an unchanged source leaves the target as the first")
+copy: fn(from: Path | String, to: Path | String) -[FS.Read, FS.Replace]> IOError! {
     source: path_text(from)
     target: path_text(to)
     files8_preflight("FS.Read", .Read, source)!
@@ -3231,7 +3238,8 @@ walkdir: fn(root: String, ignore: String?) -[FS]> Walk {
     Walk{root: root, ignore: ignore, files_only: false, skip: [String]{}}
 }
 
-truncate: fn(path: String, size: Int) -[FS]> IOError! {
+#Repeatable("truncate sets the file to `size` bytes, so a second call with the same size leaves the file as the first")
+truncate: fn(path: String, size: Int) -[FS.Read, FS.Replace]> IOError! {
     if size < 0 { return Err(io_err("truncate", path, "negative size")) }
     bytes: read_bytes(path.copy())!
     if size < bytes.len() { write_bytes(path.copy(), slice_bytes(bytes, 0, size))! } else {

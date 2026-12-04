@@ -588,12 +588,12 @@ Every Prelude and library effect declares its access class through `impl Effect 
 Repeatability is checked separately through the `#Repeatable` marker (`Compiler/Prelude/Markers.jet`):
 
 - Read-only functions (`EffectAccess.Reads`) are automatically repeatable.
-- Leaf mutating operations audit their idempotency promise with `#Repeatable("reason")`.
+- Leaf mutating operations audit their idempotency promise with `#Repeatable("reason")`: `sys.set`/`sys.unset` and `files.write`, `write_bytes`, `create_dir_all`, `remove`, `remove_dir`, `remove_all`, `copy`, and `truncate` carry it.
 - Checked `#Repeatable` functions are verified against every reached callee (`E0778` if a non-repeatable callee is reached).
 - `#Repeatable(key: expr)` deduplicates retries using a stable idempotency key derived from parameters and constants (`E0779` if the key reaches `Rand` or `Time`).
-- Retried `#App.Job` methods (`retries > 0`) must guard reached irreversible operations with `#Repeatable`, `#Repeatable(key: ...)`, or `app.enqueue`, unless opted into `at_least_once: true` (`E0780`).
-- HTTP `GET` and `HEAD` routes enforce their declared handler effect row (`E0747`) and refuse non-transport `Adds`/`Replaces` mutations (`E0781`); `#Transact` refuses irreversible effects (`E0746`).
-- Compile-time reflection exposes `EffectInfo.access`, `EffectInfo.open_world`, and `FunctionInfo.repeatable`; `jet run --preview` and `jet inspect rights --json` derive MCP `ToolAnnotations` from the same checked effect metadata.
+- Retried `#App.Job` methods (`retries > 0`) must guard reached irreversible operations, including package effects whose `irreversible` returns `true`, with `#Repeatable`, `#Repeatable(key: ...)`, or `app.enqueue`, unless opted into `at_least_once: true` (`E0780`).
+- HTTP `GET` and `HEAD` routes enforce their declared handler effect row (`E0747`). `GET`, `HEAD`, and `OPTIONS` routes refuse non-transport `Replaces` mutations, and `Adds` unless the marker writes `side_adds: true` (`E0781`). `PUT` and `DELETE` routes must reach only repeatable work (`E0786`). `#Transact` refuses irreversible effects, package ones included (`E0746`).
+- Compile-time reflection exposes `EffectInfo.access`, `EffectInfo.open_world`, and `FunctionInfo.repeatable`, counting package effects a function reaches through callees; `jet run --preview` and `jet inspect rights --json` derive MCP `ToolAnnotations` from the same checked effect metadata, and `jet inspect rights` lists each reached package effect (`library_effects` in JSON).
 
 ### Writing Core in Jet
 

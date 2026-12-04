@@ -26,6 +26,7 @@ use {
         effect_access_max,
         effect_access_name,
         effect_scope_split,
+        TEffectLibraryFact,
         NameTable,
         ast_name_text,
     ]
@@ -382,11 +383,13 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
         ^direct: [String]{}
         ^callees: [String]{}
         ^maximal: false
+        ^library_facts: [TEffectLibraryFact]{}
         if summary == .Val(found) {
             inferred_effects = found.solved
             direct = found.direct
             callees = found.edges
             maximal = found.maximal
+            library_facts = found.library
             if inferred_effects.len() == 0 { inferred_effects = found.direct }
         }
         if inferred_effects.len() == 0 {
@@ -407,7 +410,7 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
         denials: jet_cli_rights_walk(declared, inferred_effects, call_chain, scope_chain)
         verdict: jet_cli_rights_verdict(denials)
         text = "{text}Callable: {view.key} @ {view.source}:{view.span.start}-{view.span.end}\n  Declared row: {jet_cli_rights_row_text(declared)}\n  Inferred row: {jet_cli_rights_row_text(inferred)}\n"
-        text = "{text}  Inferred effects: {jet_cli_rights_text(inferred_effects)}\n  Verdict: {verdict}\n"
+        text = "{text}  Inferred effects: {jet_cli_rights_text(inferred_effects)}\n  Library effects: {jet_cli_rights_library_text(library_facts)}\n  Verdict: {verdict}\n"
         if denials.len() == 0 { text = "{text}  Denials: none\n" }
         ^denial_values: [JetCLIStatusValue]{}
         loop denial in denials {
@@ -451,7 +454,8 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
             }
         }
         effective_effects = jet_cli_sorted_set(effective_effects)
-        access: jet_cli_rights_row_access(effective_effects, maximal, modules, library)
+        ^access: jet_cli_rights_row_access(effective_effects, maximal, modules, library)
+        loop fact in library_facts { access = effect_access_max(access, fact.access) }
         repeatable: view.is_repeatable || (!maximal && access == EffectAccess.Reads)
         open_world: maximal || jet_cli_rights_row_open_world(effective_effects)
         annotations: jet_cli_rights_tool_annotations_value(access, repeatable, open_world)
@@ -471,6 +475,7 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
                     jet_cli_status_field("declared_row", jet_cli_rights_row_value(declared)),
                     jet_cli_status_field("inferred_row", jet_cli_rights_row_value(inferred)),
                     jet_cli_status_field("inferred_effects", jet_cli_status_texts(inferred_effects)),
+                    jet_cli_status_field("library_effects", jet_cli_rights_library_value(library_facts)),
                     jet_cli_status_field("access", jet_cli_status_text(effect_access_name(access))),
                     jet_cli_status_field("repeatable", jet_cli_status_bool(repeatable)),
                     jet_cli_status_field("tool_annotations", annotations),
@@ -528,6 +533,43 @@ jet_cli_rights_effect_irreversible: fn(effect_name: String, modules: [JetDriverD
     sema_effect_irreversible_named(effect_name, [SemaLibraryEffectName]{})
 }
 
+// The library effects a callable reaches (TEffectFacts.library), each with
+// its declared access and whether it can't be rolled back.
+jet_cli_rights_library_text: fn(facts: [TEffectLibraryFact]) -> String {
+    if facts.len() == 0 { return "none" }
+    ^parts: [String]{}
+    loop fact in facts {
+        access_name: effect_access_name(fact.access)
+        parts.push(if fact.irreversible { "{fact.written} ({access_name}, irreversible)" } else { "{fact.written} ({access_name})" })
+    }
+    parts.join(", ")
+}
+
+jet_cli_rights_library_value: fn(facts: [TEffectLibraryFact]) -> JetCLIStatusValue {
+    jet_cli_status_array(
+        [
+            loop fact in facts {
+                jet_cli_status_object(
+                    [JetCLIStatusField]{
+                        jet_cli_status_field("name", jet_cli_status_text(fact.written)),
+                        jet_cli_status_field("access", jet_cli_status_text(effect_access_name(fact.access))),
+                        jet_cli_status_field("irreversible", jet_cli_status_bool(fact.irreversible)),
+                    },
+                )
+            }
+        ],
+    )
+}
+
+// Whether reached effect `effect_name` can't be rolled back: a library effect
+// the preview reached by its fact, else by jet_cli_rights_effect_irreversible.
+jet_cli_rights_reached_irreversible: fn(effect_name: String, facts: [TEffectLibraryFact], modules: [JetDriverDocModule], library: [Int]) -> Bool {
+    loop fact in facts {
+        if fact.written == effect_name { return fact.irreversible }
+    }
+    jet_cli_rights_effect_irreversible(effect_name, modules, library)
+}
+
 jet_cli_rights_row_access: fn(effects: [String], maximal: Bool, modules: [JetDriverDocModule], library: [Int]) -> EffectAccess {
     if maximal { return EffectAccess.Replaces }
     ^highest: EffectAccess.Reads
@@ -583,6 +625,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
     }
     if selected.len() == 0 { selected = callables }
     ^reached: [String]{}
+    ^library_facts: [TEffectLibraryFact]{}
     ^entry_maximal: false
     ^entry_repeatable: selected.len() > 0
     loop view in selected {
@@ -591,6 +634,9 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
         if semindex_summary(summaries, view.key) == .Val(found) {
             effects = if found.solved.len() > 0 { found.solved } else { found.direct }
             if found.maximal { entry_maximal = true }
+            loop fact in found.library {
+                if !library_facts.any(fn(known) { known.token == fact.token }) { library_facts.push(fact.copy()) }
+            }
         }
         if view.declared_effects == .Val(declared) {
             loop entry in declared {
@@ -615,7 +661,21 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
             .Replaces -> replaces.push(effect_name)
         }
     }
-    access: jet_cli_rights_row_access(reached, entry_maximal, modules, library)
+    // A library effect the entry reaches through its calls is classified by
+    // its own declared access, which no covered module need declare.
+    ^access: jet_cli_rights_row_access(reached, entry_maximal, modules, library)
+    loop fact in library_facts {
+        access = effect_access_max(access, fact.access)
+        if reads.contains(fact.written) || adds.contains(fact.written) || replaces.contains(fact.written) { skip }
+        if fact.access == {
+            .Reads -> reads.push(fact.written)
+            .Adds -> adds.push(fact.written)
+            .Replaces -> replaces.push(fact.written)
+        }
+    }
+    reads = jet_cli_sorted_set(reads)
+    adds = jet_cli_sorted_set(adds)
+    replaces = jet_cli_sorted_set(replaces)
     repeatable: entry_repeatable || (!entry_maximal && access == EffectAccess.Reads)
     open_world: entry_maximal || jet_cli_rights_row_open_world(reached)
     if json {
@@ -645,7 +705,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
             text = "{text}Adds:\n"
             loop effect_name in adds {
                 note: if {
-                    jet_cli_rights_effect_irreversible(effect_name, modules, library) -> {
+                    jet_cli_rights_reached_irreversible(effect_name, library_facts, modules, library) -> {
                         " (irreversible)"
                     }
                     else -> {
@@ -662,7 +722,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
             text = "{text}Replaces (destructive):\n"
             loop effect_name in replaces {
                 note: if {
-                    jet_cli_rights_effect_irreversible(effect_name, modules, library) -> {
+                    jet_cli_rights_reached_irreversible(effect_name, library_facts, modules, library) -> {
                         " (irreversible)"
                     }
                     else -> {

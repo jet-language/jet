@@ -102,6 +102,7 @@ use jet_foundation.[
     TBuiltinOp,
     TClosureOp,
     TEffectFacts,
+    TEffectLibraryFact,
     TEffectSpan,
     TFuncKind,
     TMethodRef,
@@ -281,6 +282,8 @@ SemaEffectFunctionSource: struct {
     repeatable: SemaEffectRepeatableSpec?{None},
     // The `#App.Job` retry contract (E0780).
     job_retry: SemaEffectJobRetrySpec?{None},
+    // The `#Server.*` route marker this function handles (E0781, E0786).
+    route: SemaEffectRouteSpec?{None},
 }
 
 // A function's `#Repeatable` marker: trusted leaf with `reason`, keyed with
@@ -306,6 +309,16 @@ SemaEffectJobRetrySpec: struct {
     span: Span,
     retries: Int,
     at_least_once: Bool,
+}
+
+// A `#Server.*` route handler's marker: its lowercase verb, the path it
+// writes (empty when no literal), whether `side_adds: true` lets a safe
+// method add new kept data, and the marker's span.
+SemaEffectRouteSpec: struct {
+    verb: String,
+    path: String,
+    side_adds: Bool,
+    span: Span,
 }
 
 // One `#FX(…)` region: its parsed caps, the head span E0712 points at, and
@@ -482,9 +495,11 @@ SemaEffectLambdaBound: struct {
     span: Span,
 }
 
-// A GET or HEAD HTTP route handler lambda: its solved effects must not reach
-// any non-transport effect that adds or replaces kept state (E0781 at `span`).
-SemaEffectGetRoute: struct {
+// An HTTP route handler lambda of a safe method (GET, HEAD, OPTIONS) or an
+// idempotent one (PUT, DELETE), its verb in upper case: a safe one must not
+// reach an effect that adds or replaces kept state (E0781 at `span`), and an
+// idempotent one must reach only repeatable work (E0786 at `span`).
+SemaEffectRoute: struct {
     verb: String,
     path: String,
     direct: [String],
@@ -799,8 +814,16 @@ SemaEffectNodeRare: struct {
     // Transient stack of effect tokens discharged by currently open `#Context`
     // blocks during the body walk.
     active_discharges: [String]{[String]{}},
-    // The GET and HEAD HTTP route handlers registered in this body (E0781).
-    get_routes: [SemaEffectGetRoute]{[SemaEffectGetRoute]{}},
+    // The safe and idempotent HTTP route handlers registered in this body
+    // (E0781, E0786).
+    routes: [SemaEffectRoute]{[SemaEffectRoute]{}},
+    // The `#Server.*` route this function handles (E0781, E0786).
+    route: SemaEffectRouteSpec?{None},
+    // Every library effect name this function reaches through its calls,
+    // set once the library reach is solved (sema_effect_stamp_library_reached):
+    // the one source the route, retry and transaction checks, the facts and
+    // the tools read a reached package effect's access and irreversibility from.
+    library_reached: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
     // Non-escaping candidate parameters and pass-through obligations
     // (PassThrough.jet).
     pass_params: [SemaEffectPassParam]{[SemaEffectPassParam]{}},
@@ -960,6 +983,39 @@ sema_effect_app_job_retry_spec: fn(tables: ASTTables, graph: SemaRegistrationGra
         return Val(SemaEffectJobRetrySpec{span: marker.span, retries: retries, at_least_once: at_least_once})
     }
     None
+}
+
+// Extracts the `#Server.*` route marker of `func` when resolved against
+// `graph` in `module_identity`: its lowercase verb, its literal path (empty
+// when the path is no literal) and its `side_adds` flag.
+sema_effect_route_spec: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, func: Func) -> SemaEffectRouteSpec? {
+    loop marker in func.markers {
+        verb: sema_http_route_marker_verb(marker, graph, module_identity) ?? skip
+        path_position: if verb == sema_http_route_custom_verb() { 1 } else { 0 }
+        ^path: ""
+        if sema_app_marker_arg_at(graph.interner.names, marker, "path", path_position) == .Val(at) {
+            if marker.args[at] == .Expr(value) { path = sema_effect_literal_text(graph.interner.names, tables, value) ?? "" }
+        }
+        ^side_adds: false
+        if sema_app_marker_arg_at(graph.interner.names, marker, "side_adds", -1) == .Val(at) {
+            if marker.args[at] == .Expr(value) {
+                if ast_expr_kind(tables, value) == .Bool { side_adds = ast_expr_bool(tables, value).value }
+            }
+        }
+        return Val(SemaEffectRouteSpec{verb: verb, path: path, side_adds: side_adds, span: marker.span})
+    }
+    None
+}
+
+// The text of a one-part String literal; None for any other expression.
+sema_effect_literal_text: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) != .Str { return None }
+    str_view: ast_expr_str(tables, value)
+    parts: str_view.parts
+    if parts.len() != 1 { return None }
+    ^text: ""
+    if parts[0] == .Lit(literal) { text = "{ast_name_text(ast_names, literal)}" } else { return None }
+    Val(text)
 }
 
 // A comptime callable takes the purity path, so only an ordinary function's
@@ -1680,6 +1736,14 @@ sema_effect_is_irreversible: fn(environment: SemaScopeEnvironment, program: Sema
 sema_effect_transaction_wall_diagnostic: fn(api: String, effect_name: String, span: Span) -> Diagnostic {
     effect_root: sema_effect_root(effect_name)
     diagnostic: if effect_root == "FFI" { sema_error("E0746", span, "`{api}` has the `FFI` effect, which can't be rolled back inside a `#Transact` block", "a foreign function can change external state that the compiler cannot undo automatically", "move this call after the block, or declare `#Undo(inverse)` on the foreign binding so rollback can call the inverse") } else { sema_error("E0746", span, "`{api}` has the `{effect_root}` effect, which can't be rolled back inside a `#Transact` block", "a `#Transact` block undoes its work on a `!`-failure; a network, file, or subprocess effect (`{effect_root}`) leaves committed external state a rollback can't take back", "move this call after the block, or register it with `#Defer(.Ok, scope: .Transact) {{ … }}` so it runs only on a clean commit") }
+    diagnostic_with_rights(diagnostic, "transaction", [String]{api}, [String]{}, None)
+}
+
+// E0746 for a call that reaches library effect `written`, which can't be
+// rolled back (sema_effect_library_name_irreversible): its package declares
+// it `irreversible: true` or it is a kind of an irreversible Prelude effect.
+sema_effect_transaction_wall_library_diagnostic: fn(api: String, written: String, span: Span) -> Diagnostic {
+    diagnostic: sema_error("E0746", span, "`{api}` has the `{written}` effect, which can't be rolled back inside a `#Transact` block", "a `#Transact` block undoes its work on a `!`-failure; `{written}` is an irreversible package effect, so it leaves committed external state a rollback can't take back", "move this call after the block, or register it with `#Defer(.Ok, scope: .Transact) {{ … }}` so it runs only on a clean commit")
     diagnostic_with_rights(diagnostic, "transaction", [String]{api}, [String]{}, None)
 }
 
@@ -4332,7 +4396,7 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
     node.unsafe_reason = actual.unsafe_reason
     node.unsafe_span = actual.unsafe_span
     node.loop_spans = actual.loop_spans
-    if actual.assume_det_spans.len() > 0 || actual.module_caps.len() > 0 || actual.fx_regions.len() > 0 || actual.repeatable != None || actual.job_retry != None {
+    if actual.assume_det_spans.len() > 0 || actual.module_caps.len() > 0 || actual.fx_regions.len() > 0 || actual.repeatable != None || actual.job_retry != None || actual.route != None {
         sema_effect_node_rare_open(^node)
         if node.rare.in_place() == .Val(rare) {
             rare.assume_det_spans = actual.assume_det_spans
@@ -4340,6 +4404,7 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
             rare.fx_regions = actual.fx_regions
             rare.repeatable = actual.repeatable
             rare.job_retry = actual.job_retry
+            rare.route = actual.route
         }
     }
     node.memo_span = actual.memo_span
@@ -5118,7 +5183,7 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
         rare.callback_bounds = [SemaEffectCallbackBound]{}
         rare.lambda_bounds = [SemaEffectLambdaBound]{}
         rare.hook_lambdas = [SemaEffectHookLambda]{}
-        rare.get_routes = [SemaEffectGetRoute]{}
+        rare.routes = [SemaEffectRoute]{}
     }
     nodes.push(lambda_node)
     lambda_index: nodes.len() - 1
@@ -5137,25 +5202,34 @@ sema_effect_body_str_literal: fn(node: BodyNode) -> String? {
     None
 }
 
-// Records a GET or HEAD route handler lambda registered via `__http_route*`
-// or `HTTPRouter.__route` so post-solve checking can reject mutations (E0781).
-sema_effect_record_get_route: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, caller: SemaEffectCaller, tree: BodyTree, method_name: String, args: [BodyCallArg]) {
+// Records a safe (GET, HEAD, OPTIONS) or idempotent (PUT, DELETE) route
+// handler lambda registered via `__http_route*` or `HTTPRouter.__route` so
+// post-solve checking can reject mutations (E0781) and work that is not
+// repeatable (E0786).
+sema_effect_record_route: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, caller: SemaEffectCaller, tree: BodyTree, method_name: String, args: [BodyCallArg]) {
     if method_name != "__http_route" && method_name != "__http_route_dynamic" && method_name != "__http_route_custom" && method_name != "__route" && method_name != "__http_route_checked" && method_name != "__http_route_dynamic_checked" && method_name != "__http_route_custom_checked" && method_name != "__route_checked" {
         return
     }
     if args.len() < 3 { return }
     verb: sema_effect_body_str_literal(body_node(tree, args[0].value)) ?? return
-    if verb != "GET" && verb != "HEAD" { return }
+    if !sema_effect_route_is_safe(verb) && !sema_effect_route_is_idempotent(verb) { return }
     handler_node: body_node(tree, args[2].value)
     if handler_node.kind == .Lambda(lambda) {
         path: sema_effect_body_str_literal(body_node(tree, args[1].value)) ?? "<dynamic>"
         walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, lambda)
         sema_effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
-            rare.get_routes.push(SemaEffectGetRoute{verb: verb, path: path, direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, span: handler_node.span})
+            rare.routes.push(SemaEffectRoute{verb: verb, path: path, direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, span: handler_node.span})
         }
     }
 }
+
+// HTTP's safe methods (RFC 9110 9.2.1), which only read: E0781.
+sema_effect_route_is_safe: fn(verb: String) -> Bool { verb == "GET" || verb == "HEAD" || verb == "OPTIONS" }
+
+// HTTP's idempotent methods that change kept data (RFC 9110 9.2.2): a second
+// identical request must leave it as the first did, E0786.
+sema_effect_route_is_idempotent: fn(verb: String) -> Bool { verb == "PUT" || verb == "DELETE" }
 
 sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, ty: TypeID, span: Span) {
     row: sema_effect_callback_row(type_table, type_delta, ty)
@@ -6199,7 +6273,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             }
         }
         .MethodCall(receiver, method, _, args) -> {
-            sema_effect_record_get_route(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, method.name, args)
+            sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, method.name, args)
             ^pass_trait_handled: false
             if !sema_effect_in_assume_det(nodes[node_index], node.span) {
                 if method.trait_owner == .Val(trait_owner) {
@@ -7149,7 +7223,8 @@ sema_effect_secret_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bool
 
 sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], solved_module_write: String?) -> TEffectFacts {
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
-    TEffectFacts{direct: node.direct, solved: solved, call_edges: node.call_edges, maximal: node.maximal, direct_spans: node.direct_spans, maximal_span: node.maximal_span, value_edges: rare.value_edges, module_writes: rare.module_writes, module_reads: rare.module_reads, solved_module_write: solved_module_write, pass_through_positions: sema_effect_pass_positions(node)}
+    library: [loop name in rare.library_reached { TEffectLibraryFact{written: name.written, token: name.token, access: name.access, irreversible: sema_effect_library_name_irreversible(name)} }]
+    TEffectFacts{direct: node.direct, solved: solved, call_edges: node.call_edges, maximal: node.maximal, direct_spans: node.direct_spans, maximal_span: node.maximal_span, value_edges: rare.value_edges, module_writes: rare.module_writes, module_reads: rare.module_reads, solved_module_write: solved_module_write, pass_through_positions: sema_effect_pass_positions(node), library: library}
 }
 
 // The span is the first entry of the declared effect row, or the function's
@@ -8897,18 +8972,34 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
 // row: the transaction wall had no row for them while the body was checked
 // (sema_effect_check_transaction_wall), so each one whose solved row reaches
 // an irreversible effect is E0746 at its call. A callee that declares a row
-// met the wall at its call, and its body is held to that row. A lambda's body
-// and a call through a function value are no call of the block.
+// met the wall at its call, and its body is held to that row. The wall reads
+// only Prelude effects, so a call reaching an irreversible library effect
+// (sema_effect_library_irreversible_reached) is E0746 here unless its
+// declared row already met the wall with an irreversible Prelude effect. A
+// lambda's body and a call through a function value are no call of the block.
 sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], solved: [[String]], owner: Int, function: FnBody, span: Span, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, span, "Transact", facts, module_facts, module_index)
     loop call in walked.memory_calls {
         target: sema_effect_node_index(facts.node_by_key, call.callee) ?? skip
-        if nodes[target].has_declared_row { skip }
+        label: sema_effect_decl_label(call.callee)
+        if nodes[target].has_declared_row {
+            if nodes[target].declared.any(fn(effect_name) { sema_effect_vocabulary_irreversible(effect_name) }) { skip }
+            if sema_effect_library_irreversible_reached(nodes, target) == .Val(written) {
+                diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
+            }
+            skip
+        }
         // The first effect of the callee's row that can't be rolled back.
+        ^reported: false
         loop effect_name in solved[target] {
             if !sema_effect_vocabulary_irreversible(effect_name) { skip }
-            diagnostics.push(sema_effect_transaction_wall_diagnostic(sema_effect_decl_label(call.callee), effect_name, call.span))
+            diagnostics.push(sema_effect_transaction_wall_diagnostic(label, effect_name, call.span))
+            reported = true
             break
+        }
+        if reported { skip }
+        if sema_effect_library_irreversible_reached(nodes, target) == .Val(written) {
+            diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
         }
     }
 }
@@ -9101,6 +9192,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     }
     secret_reach: reaches.secret
     library_reach: reaches.library
+    sema_effect_stamp_library_reached(^nodes, inputs, library_reach)
     dispatch_reach: reaches.dispatch
     ^pure_nodes: [Int]{}
     ^pure_rows: [[String]]{}
@@ -9110,7 +9202,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     sema_effect_check_repeatable_and_retries(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     sema_effect_check_writer_tasks(modules, inputs, function_nodes, nodes.len(), calls, ^diagnostics)
     sema_effect_check_writer_escapes(modules, inputs, function_nodes, nodes.len(), calls, ^diagnostics)
-    sema_effect_check_get_routes(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
+    sema_effect_check_routes(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     loop node_index in 0..<nodes.len() {
         rare: nodes[node_index].rare ?? skip
         if rare.callback_bounds.len() == 0 && rare.lambda_bounds.len() == 0 { skip }
@@ -10328,7 +10420,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                 }
                 .MethodCall(_, method, _, args) -> {
-                    sema_effect_record_get_route(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, method.name, args)
+                    sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, method.name, args)
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                 }
                 .RequireStop(_, _, _) | .Never(_, _) | .Slice(_, _, _, _, _) -> {
@@ -11263,11 +11355,17 @@ sema_effect_is_deferred_enqueue: fn(nodes: [SemaEffectNode], target: Int) -> Boo
 }
 
 // Whether node `index` is repeatable: explicitly marked `#Repeatable` (trusted
-// leaf, keyed, or checked) or bounded to `EffectAccess.Reads` across both its
-// solved and declared effect rows without open dynamic dispatch.
+// leaf, keyed, or checked) or bounded to `EffectAccess.Reads` across its
+// solved and declared effect rows and every library effect it reaches,
+// without open dynamic dispatch.
 sema_effect_node_is_repeatable: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], index: Int) -> Bool {
     node: nodes[index]
-    if node.rare == .Val(rare) && rare.repeatable != None { return true }
+    if node.rare == .Val(rare) {
+        if rare.repeatable != None { return true }
+        loop name in rare.library_reached {
+            if name.access != EffectAccess.Reads { return false }
+        }
+    }
     if node.maximal { return false }
     library: inputs[node.module_index].library_effects
     if sema_effect_row_access(solved[index], library) != EffectAccess.Reads { return false }
@@ -11557,7 +11655,9 @@ sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDe
 
 // Walks non-repeatable, non-deferred callees starting at `start` to find any
 // direct irreversible effect, returning the first offending callee or effect
-// name, or None when every reached irreversible effect is guarded.
+// name, or None when every reached irreversible effect is guarded. A library
+// effect is irreversible as its package declares it
+// (sema_effect_library_name_irreversible).
 sema_effect_find_unkeyed_irreversible: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], start: Int, seen: ^[Bool], visited: ^[Int]) -> String? {
     if seen[start] { return None }
     seen[start] = true
@@ -11580,9 +11680,17 @@ sema_effect_find_unkeyed_irreversible: fn(nodes: [SemaEffectNode], inputs: [Sema
         }
     }
     if !has_guarded_callee {
+        library: inputs[node.module_index].library_effects
         loop effect_name in node.declared {
-            if sema_effect_vocabulary_irreversible(effect_name) {
+            if sema_effect_irreversible_named(effect_name, library) {
                 return Val(if node.name != "" { node.name } else { effect_name })
+            }
+        }
+        if node.rare == .Val(rare) {
+            loop row in rare.library_rows {
+                if sema_effect_library_name_irreversible(row) {
+                    return Val(if node.name != "" { node.name } else { row.written })
+                }
             }
         }
     }
@@ -11772,79 +11880,278 @@ sema_effect_library_written_name: fn(effect_name: String, library_effects: [Sema
     None
 }
 
-// Checks every GET and HEAD HTTP route handler against EffectAccess once
-// function rows are solved: reaching any non-transport effect that adds or
-// replaces kept state is E0781 (`Jet.GetRouteReachesMutation`). The
-// process's own memory (`State`) is not kept state: a handler may update an
-// in-memory session or cache, as HTTP lets a safe method do.
-sema_effect_check_get_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], diagnostics: ^[Diagnostic]) {
+// Every library effect name some module sees, by its token: the first view
+// of each token wins, as library rows name the same token in every module.
+SemaEffectLibraryNames: struct {
+    keys: NameTable,
+    rows: [Int],
+    names: [SemaLibraryEffectName],
+}
+
+// Stamps every node's `library_reached` from the solved library reach: the
+// library effect names its calls reach, named once each and without a name
+// whose more specific case it also reaches (`Mail` once `Mail.Send` is
+// there). The route, retry and transaction checks, the published effect
+// facts, `jet inspect rights` and comptime reflection all read this one
+// list, so a package effect reached through a library call is seen the same
+// way by each.
+sema_effect_stamp_library_reached: fn(nodes: ^[SemaEffectNode], inputs: [SemaEffectModuleInput], reach: SemaLibraryEffectReach) {
+    ^any_reached: false
+    loop row in reach.reached {
+        if row.len() > 0 {
+            any_reached = true
+            break
+        }
+    }
+    if !any_reached { return }
+    ^known: SemaEffectLibraryNames{keys: name_column_table(), rows: name_column(), names: [SemaLibraryEffectName]{}}
+    loop input in inputs {
+        loop name in input.library_effects {
+            if name_column_get(known.keys, known.rows, name.token) != None { skip }
+            name_column_set(^known.keys, ^known.rows, name.token, known.names.len())
+            known.names.push(name.copy())
+        }
+    }
+    loop node_index in 0..<nodes.len() {
+        if node_index >= reach.reached.len() || reach.reached[node_index].len() == 0 { skip }
+        ^found: [SemaLibraryEffectName]{}
+        loop token in reach.reached[node_index] {
+            known_index: name_column_get(known.keys, known.rows, effect_value_base(token)) ?? skip
+            name: known.names[known_index]
+            ^covered: false
+            loop other in reach.reached[node_index] {
+                if other == token { skip }
+                other_index: name_column_get(known.keys, known.rows, effect_value_base(other)) ?? skip
+                if known.names[other_index].ancestors.contains(name.token) {
+                    covered = true
+                    break
+                }
+            }
+            if covered { skip }
+            ^listed: false
+            loop entry in found {
+                if entry.token == name.token {
+                    listed = true
+                    break
+                }
+            }
+            if !listed { found.push(name.copy()) }
+        }
+        if found.len() == 0 { skip }
+        sema_effect_node_rare_open(^nodes[node_index])
+        if nodes[node_index].rare.in_place() == .Val(rare) { rare.library_reached = found.move() }
+    }
+}
+
+// Whether library effect `name` can't be rolled back: its own declaration
+// says `irreversible: true`, or it is a kind of a Prelude effect that is.
+sema_effect_library_name_irreversible: fn(name: SemaLibraryEffectName) -> Bool {
+    if name.irreversible { return true }
+    loop ancestor in name.ancestors {
+        if !ancestor.contains("/") && sema_effect_vocabulary_irreversible(ancestor) { return true }
+    }
+    false
+}
+
+// The first library effect `nodes[node_index]` reaches that can't be rolled
+// back, by its written name; None when it reaches none.
+sema_effect_library_irreversible_reached: fn(nodes: [SemaEffectNode], node_index: Int) -> String? {
+    rare: nodes[node_index].rare ?? return None
+    loop name in rare.library_reached {
+        if sema_effect_library_name_irreversible(name) { return Val(name.written) }
+    }
+    None
+}
+
+// The first effect a safe route reaches that replaces kept data and the
+// first that adds it, by written name, library names first; "" when none
+// does. The process's own memory (`State`), context and the bare `Net`
+// transport the handler answers over are not kept data.
+SemaEffectRouteReach: struct {
+    replaces: String{""},
+    adds: String{""},
+}
+
+sema_effect_route_reach: fn(inferred: [String], reached: [SemaLibraryEffectName], library: [SemaLibraryEffectName]) -> SemaEffectRouteReach {
+    ^found: SemaEffectRouteReach{}
+    loop name in reached {
+        written: sema_effect_library_written_name(name.token, library) ?? name.written
+        if name.access == EffectAccess.Replaces && found.replaces == "" { found.replaces = written.copy() }
+        if name.access == EffectAccess.Adds && found.adds == "" { found.adds = written.copy() }
+    }
+    loop effect_name in inferred {
+        if sema_effect_route_ignores(effect_name) { skip }
+        access: sema_effect_access(effect_name, library)
+        written: sema_effect_library_written_name(effect_name, library) ?? effect_name
+        if access == EffectAccess.Replaces && found.replaces == "" { found.replaces = written.copy() }
+        if access == EffectAccess.Adds && found.adds == "" { found.adds = written.copy() }
+    }
+    found
+}
+
+// The effects a route handler's checks leave out: the process's own memory
+// (`State`), context, and the bare `Net` transport it answers its request on.
+sema_effect_route_ignores: fn(effect_name: String) -> Bool {
+    effect_name == "Net" || sema_effect_is_state_or_context(effect_name)
+}
+
+// Whether callee `target` of an idempotent route is repeatable: marked
+// `#Repeatable`, an `app.enqueue`, or reaching only reads of kept data.
+sema_effect_route_callee_repeatable: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], target: Int) -> Bool {
+    if sema_effect_is_deferred_enqueue(nodes, target) { return true }
+    node: nodes[target]
+    if node.rare == .Val(rare) {
+        if rare.repeatable != None { return true }
+        loop name in rare.library_reached {
+            if name.access != EffectAccess.Reads { return false }
+        }
+    }
+    if node.maximal { return false }
+    library: inputs[node.module_index].library_effects
+    loop effect_name in solved[target] {
+        if effect_name.starts_with("!") || sema_effect_route_ignores(effect_name) { skip }
+        if sema_effect_access(effect_name, library) != EffectAccess.Reads { return false }
+    }
+    true
+}
+
+// The first work an idempotent route handler does that is not repeatable:
+// an effect the handler performs itself that adds or replaces kept data, or
+// a callee sema_effect_route_callee_repeatable refuses. A `#Server.*` method
+// handler (`marked`) is judged by its own effects and callees, so the
+// diagnostic names the call that breaks the promise. None when all repeat.
+sema_effect_route_unrepeatable: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], route: SemaEffectRoute, targets: [Int], marked: Int, library: [SemaLibraryEffectName]) -> String? {
+    if route.maximal { return Val("a function value") }
+    loop effect_name in route.direct {
+        if sema_effect_route_ignores(effect_name) { skip }
+        if sema_effect_access(effect_name, library) != EffectAccess.Reads { return Val(sema_effect_library_written_name(effect_name, library) ?? effect_name) }
+    }
+    loop target in targets {
+        if target != marked {
+            if !sema_effect_route_callee_repeatable(nodes, inputs, solved, target) { return Val(nodes[target].name) }
+            skip
+        }
+        handler: nodes[target]
+        if handler.rare == .Val(handler_rare) && handler_rare.repeatable != None { skip }
+        if handler.maximal { return Val("a function value") }
+        handler_library: inputs[handler.module_index].library_effects
+        loop effect_name in handler.direct {
+            if sema_effect_route_ignores(effect_name) { skip }
+            if sema_effect_access(effect_name, handler_library) != EffectAccess.Reads { return Val(sema_effect_library_written_name(effect_name, handler_library) ?? effect_name) }
+        }
+        loop callee in handler.call_targets {
+            if callee < 0 || callee == target { skip }
+            if !sema_effect_route_callee_repeatable(nodes, inputs, solved, callee) { return Val(nodes[callee].name) }
+        }
+    }
+    None
+}
+
+// Checks every safe and idempotent HTTP route handler once function rows and
+// the library reach are solved. A safe one (GET, HEAD, OPTIONS) reaching an
+// effect that replaces kept data is E0781 (`Jet.GetRouteReachesMutation`),
+// and so is one reaching an effect that adds kept data unless its
+// `#Server.*(..., side_adds: true)` marker lets it add. An idempotent one
+// (PUT, DELETE) doing work that is not repeatable is E0786
+// (`Jet.IdempotentRouteNotRepeatable`). Neither counts what
+// sema_effect_route_ignores leaves out: a handler may update an in-memory
+// session or cache, as HTTP lets a safe method do.
+sema_effect_check_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], diagnostics: ^[Diagnostic]) {
     loop node_index in 0..<nodes.len() {
         rare: nodes[node_index].rare ?? skip
-        if rare.get_routes.len() == 0 { skip }
+        if rare.routes.len() == 0 { skip }
         library: inputs[nodes[node_index].module_index].library_effects
         ^route_diagnostics: [Diagnostic]{}
-        loop route in rare.get_routes {
+        loop route in rare.routes {
             ^inferred: [String]{}
             sema_effect_set_union(^inferred, route.direct)
-            ^offender_name: ""
-            ^offender_access: EffectAccess.Reads
-            ^seen_targets: [Int]{}
-            ^queue: [Int]{}
+            ^reached: [SemaLibraryEffectName]{}
+            ^targets: [Int]{}
+            ^side_adds: false
+            ^marked: -1
             loop edge in route.call_edges {
                 if edge == "__jet_panic__" { skip }
                 target: sema_effect_node_index(node_by_key, edge) ?? skip
+                if targets.contains(target) { skip }
+                targets.push(target)
                 sema_effect_set_union(^inferred, solved[target])
-                if !seen_targets.contains(target) {
-                    seen_targets.push(target)
-                    queue.push(target)
-                }
-            }
-            ^cursor: 0
-            loop cursor < queue.len() {
-                current: queue[cursor]
-                cursor += 1
-                if nodes[current].rare == .Val(target_rare) {
-                    loop row in target_rare.library_rows {
-                        if row.access != EffectAccess.Reads {
-                            if offender_name == "" || row.access == EffectAccess.Replaces {
-                                offender_name = row.written
-                                offender_access = row.access
-                            }
+                if nodes[target].rare == .Val(target_rare) {
+                    loop name in target_rare.library_reached { reached.push(name.copy()) }
+                    if target_rare.route == .Val(spec) {
+                        if spec.span.start == route.span.start && spec.span.end == route.span.end {
+                            side_adds = spec.side_adds
+                            marked = target
                         }
                     }
                 }
-                loop next_target in nodes[current].call_targets {
-                    if next_target >= 0 && !seen_targets.contains(next_target) {
-                        seen_targets.push(next_target)
-                        queue.push(next_target)
-                    }
-                }
             }
-            loop effect_name in inferred {
-                if effect_name == "Net" || sema_effect_is_state_or_context(effect_name) { skip }
-                access: sema_effect_access(effect_name, library)
-                if access == EffectAccess.Reads { skip }
-                if offender_name == "" || (offender_access != EffectAccess.Replaces && access == EffectAccess.Replaces) {
-                    offender_name = sema_effect_library_written_name(effect_name, library) ?? effect_name
-                    offender_access = access
-                    if access == EffectAccess.Replaces { break }
+            if sema_effect_route_is_safe(route.verb) {
+                found: sema_effect_route_reach(inferred, reached, library)
+                ^offender_name: found.replaces.copy()
+                ^offender_access: EffectAccess.Replaces
+                if offender_name == "" && !side_adds {
+                    offender_name = found.adds.copy()
+                    offender_access = EffectAccess.Adds
                 }
-            }
-            if offender_name != "" {
+                if offender_name == "" { skip }
                 access_text: sema_effect_access_label(offender_access)
                 route_diagnostics.push(
                     sema_error(
                         "E0781",
                         route.span,
                         "{route.verb} route `{route.path}` reaches `{offender_name}` (`{access_text}`), which modifies kept state",
-                        "HTTP GET and HEAD requests must be safe and read-only so proxies, browsers, and retries can repeat them without modifying kept state",
+                        "HTTP GET, HEAD, and OPTIONS requests must be safe and read-only so proxies, browsers, and retries can repeat them without modifying kept state",
                         "move this mutation to a `POST`, `PUT`, `PATCH`, or `DELETE` route, or keep the {route.verb} handler read-only",
                     ),
                 )
+                skip
             }
+            offender: sema_effect_route_unrepeatable(nodes, inputs, solved, route, targets, marked, library) ?? skip
+            route_diagnostics.push(
+                sema_error(
+                    "E0786",
+                    route.span,
+                    "{route.verb} route `{route.path}` reaches `{offender}`, which is not repeatable",
+                    "HTTP PUT and DELETE requests are idempotent: a client, proxy, or retry may send one again, so handling it twice must leave kept data as handling it once did",
+                    "mark `{offender}` `#Repeatable` when a second call leaves kept data unchanged, key it with `#Repeatable(key: ...)`, defer it with `app.enqueue`, or serve this work from a `POST` route",
+                ),
+            )
         }
         if route_diagnostics.len() > 0 {
             sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, route_diagnostics)
         }
     }
+}
+
+// The library effects written row `declared` names, as the facts reflection
+// reads before the check solves the callable (a compile-time read inside the
+// check). `module_index` is the module that declares the callable; its
+// library view resolves each name. A row of built-in effects only reads no
+// package declarations.
+sema_effect_declared_library_facts: fn(graph: SemaRegistrationGraph, module_index: Int, declared: [String]?) -> [TEffectLibraryFact] {
+    ^facts: [TEffectLibraryFact]{}
+    row: declared ?? return facts
+    ^package_named: false
+    loop name in row {
+        if name.starts_with("!") { skip }
+        base: effect_value_base(effect_scope_split(name).base)
+        root: sema_effect_root(base)
+        ^built_in: false
+        loop vocabulary_row in EFFECT_VOCABULARY_ROWS {
+            if vocabulary_row.name == base || vocabulary_row.name == root {
+                built_in = true
+                break
+            }
+        }
+        if !built_in { package_named = true }
+    }
+    if !package_named || module_index < 0 || module_index >= graph.modules.len() { return facts }
+    // scratch: the view reads access and irreversibility, never field types.
+    ^scratch: [InternerDelta]{}
+    view: sema_library_effect_view(graph.interner.names, sema_library_effects(^scratch, graph), graph.modules[module_index])
+    loop name in row {
+        if name.starts_with("!") || !sema_effect_library_declares(name, view) { skip }
+        facts.push(TEffectLibraryFact{written: name.copy(), token: effect_value_base(effect_scope_split(name).base), access: sema_effect_access(name, view), irreversible: sema_effect_irreversible_named(name, view)})
+    }
+    facts
 }

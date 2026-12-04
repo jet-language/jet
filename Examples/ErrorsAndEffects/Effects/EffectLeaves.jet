@@ -28,6 +28,28 @@ save: fn(path: String, text: String) -[FS.Replace]> {
 #Repeatable
 reset: fn(path: String) -[FS.Replace]> { save(path, "") }
 
+// A package effect declares its own class: `Scratch` may overwrite what is
+// there. `sweep` writes no row, yet it reaches `Scratch` through `evict`, so
+// it is classed `Replaces` too.
+#FX(FS.Replace)
+Scratch: struct {
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Replaces }
+    }
+}
+
+evict: fn() -[Scratch]> Int { 0 }
+
+sweep: fn() -> Int { evict() }
+
+access_name: fn(access: EffectAccess) -> String {
+    if access == {
+        .Reads -> "Reads"
+        .Adds -> "Adds"
+        .Replaces -> "Replaces"
+    }
+}
+
 run: fn() {
     dir: files.temp_dir("effect-leaves") !! panic("temp_dir failed")
     notes: files.join(dir.path, "notes.txt")
@@ -40,4 +62,10 @@ run: fn() {
     print("after two records: {load(journal)}")
     reset(notes)
     print("after reset: \"{load(notes)}\"")
+    // The same classes are compile-time facts of each written row.
+    load_effects: #run load.reflect().effects
+    record_effects: #run record.reflect().effects
+    evict_effects: #run evict.reflect().effects
+    print("classes: load {access_name(load_effects.access)}, record {access_name(record_effects.access)}, evict {access_name(evict_effects.access)}")
+    print("swept: {sweep()}")
 }

@@ -812,16 +812,21 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                         check.diagnostics.push(sema_error("E2805", marker.span, "HTTP route method `{sema_name_text(program, check.context, method.name)}` needs read-only self and a concrete signature", "mounted handlers retain shared state and are called on request workers", "write `{sema_name_text(program, check.context, method.name)}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state"))
                         skip
                     }
-                    // `#Custom` takes its method token before the path.
+                    // `#Custom` takes its method token before the path. A
+                    // safe method's `side_adds:` flag is no handler argument:
+                    // the effect check reads it (sema_effect_route_spec).
+                    side_adds_at: sema_app_marker_arg_at(graph.interner.names, marker, "side_adds", -1) ?? -1
                     ^marked: [CallArg]{}
-                    loop mark_arg in marker.args {
+                    loop (mark_index, mark_arg) in marker.args {
+                        if mark_index == side_adds_at { skip }
                         if mark_arg == .Expr(mark_value) {
                             marked.push(sema_http_mount_arg(mark_value, ast_over_expr_span(tables, check.tables_own, mark_value)))
                         }
                     }
                     custom: verb == sema_http_route_custom_verb()
                     marked_count: if custom { 2 } else { 1 }
-                    if marker.args.len() != marked_count || marked.len() != marked_count { skip }
+                    written_count: if side_adds_at >= 0 { marker.args.len() - 1 } else { marker.args.len() }
+                    if written_count != marked_count || marked.len() != marked_count { skip }
                     if custom && sema_http_route_constant_string(^type_delta, tables, marked[0].expr, program, environment, check) == None {
                         check.diagnostics.push(sema_error("E2808", marked[0].span, "`#Server.Custom` route method must be a static String", "a marked route is fully checked while building; only `app.custom` takes a run-time method, checked when it registers", "use a literal or compile-time String constant, or register the route with `app.custom`"))
                         skip

@@ -1,0 +1,41 @@
+package: {
+    name: "put_route_not_repeatable"
+    authority: { allow: [FS.Read, FS.Add, Net] }
+}
+
+use {
+    http_server: core.http.server
+    web: core.web
+}
+
+#FX(FS.Add)
+Journal: enum {
+    Append,
+
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Adds }
+    }
+}
+
+append_entry: fn() -[Journal.Append]> Int { 1 }
+
+// Marked repeatable: a second call leaves the kept entry as the first did.
+#Repeatable("an upsert keyed by the request path")
+upsert_entry: fn() -[Journal.Append]> Int { 1 }
+
+Notes: struct {
+    #Server.Put("/notes/current") replace: fn(self) -> HTTPResponse HTTPError! {
+        _: upsert_entry()
+        Ok(http_server.response(200, "kept"))
+    }
+
+    #Server.Put("/notes") store: fn(self) -> HTTPResponse HTTPError! {
+        _: append_entry()
+        Ok(http_server.response(200, "stored"))
+    }
+}
+
+run: fn() {
+    mux: web.app()
+    _: mux.mount(Notes{})
+}
