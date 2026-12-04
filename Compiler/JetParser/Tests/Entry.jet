@@ -1,23 +1,25 @@
-use jet_foundation.[ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fallback, ast_expr_span, ast_expr_typed_lit, ast_expr_ptr_from_addr, ast_expr_call_value, ast_expr_lambda, ast_expr_if, ast_expr_pattern_test, ast_expr_ident, ast_expr_int, ast_pattern_kind, ast_pattern_variant, ast_stmt_kind, ast_stmt_expr, ast_stmt_switch, ast_stmt_val, ast_stmt_for, pattern_binding_names, type_name]
+use jet_foundation.[ast_module_is_template, ast_module_is_instance, ast_module_is_code, ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fallback, ast_expr_span, ast_expr_typed_lit, ast_expr_ptr_from_addr, ast_expr_call_value, ast_expr_lambda, ast_expr_if, ast_expr_pattern_test, ast_expr_ident, ast_expr_int, ast_pattern_kind, ast_pattern_variant, ast_stmt_kind, ast_stmt_expr, ast_stmt_switch, ast_stmt_val, ast_stmt_for, pattern_binding_names, type_name]
 
-#Test("generic_module_slots_remain_unresolved_until_sema_without_casing_heuristics") {
-    result: parser_test_result("Weird: module<lower>(UPPER: Int) {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String>(32)")
+#Test("generic_module_params_take_their_kind_from_casing") {
+    result: parser_test_result("Weird: module<Item: Token, count: Int> {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String, 32>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     program: result.program
-    program.items[0] == .GenericModule(def) ?? panic("template")
+    program.items[0] == .Module(def) ?? panic("template")
+    assert(ast_module_is_template(def))
     assert(
         if def.params[0] == {
-            .Type(name, _, bound) -> name == "lower" && bound == None
+            .Type(name, _, bound) -> name == "Item" && bound != None
             .Value(_, _, _) -> false
         },
     )
     assert(
         if def.params[1] == {
-            .Value(name, _, _) -> name == "UPPER"
+            .Value(name, _, _) -> name == "count"
             .Type(_, _, _) -> false
         },
     )
-    program.items[1] == .ModuleAlias(alias) ?? panic("alias")
+    program.items[1] == .Module(alias) ?? panic("alias")
+    assert(ast_module_is_instance(alias))
     assert(
         if alias.args[0] == {
             .Type(_, _) -> true
@@ -33,11 +35,12 @@ use jet_foundation.[ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fall
 }
 
 #Test("generic_module_value_slots_parse_closed_identifier_led_expressions") {
-    result: parser_test_result("retry: module(count: Int) {{ ready: fn() -> Bool {{ return true }} }}\na: retry(limit + 1)\nb: retry(compute())")
+    result: parser_test_result("retry: module<count: Int> {{ ready: fn() -> Bool {{ return true }} }}\na: retry<limit + 1>\nb: retry<compute()>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     loop index in 1..<result.program.items.len() {
         item: result.program.items[index]
-        item == .ModuleAlias(alias) ?? panic("alias")
+        item == .Module(alias) ?? panic("alias")
+        assert(ast_module_is_instance(alias))
         assert(
             if alias.args[0] == {
                 .Value(_, _) -> true
@@ -47,19 +50,18 @@ use jet_foundation.[ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fall
     }
 }
 
-// Retired spellings carry no teaching any more, so only the rejection
-// remains. A `<K, capacity: Int>` value slot has no parser claim left: a
-// bounded type parameter is valid syntax and sema judges the bound.
+// An instance is `name: template<args>`; `= template<…>` declares nothing.
 #Test("generic_module_equals_alias_is_rejected") {
-    result: parser_test_result("cache: module<K>(capacity: Int) {{ size: fn() -> Int {{ return capacity }} }}\nold: module = cache<Int>(64)")
+    result: parser_test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\nold: module = cache<Int, 64>")
     assert(!result.diagnostics.is_empty(), "equals alias spelling")
 }
 
 #Test("generic_module_retains_symbolic_fixed_length_and_nested_modules") {
-    result: parser_test_result("buffer: module<T>(capacity: Int) {{ Data: struct {{ items: [T#capacity] }} stats: module {{ size: fn() -> Int {{ return capacity }} }} }}")
+    result: parser_test_result("buffer: module<T, capacity: Int> {{ Data: struct {{ items: [T#capacity] }} stats: module {{ size: fn() -> Int {{ return capacity }} }} }}")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
-    result.program.items[0] == .GenericModule(def) ?? panic("template")
-    def.body[0] == .Struct(data) ?? panic("struct")
+    result.program.items[0] == .Module(def) ?? panic("template")
+    body: def.body ?? panic("template body")
+    body[0] == .Struct(data) ?? panic("struct")
     assert(
         if data.fields[0].ty == {
             .FixedList(_, .Symbol(_, name)) -> name == "capacity"
@@ -67,9 +69,14 @@ use jet_foundation.[ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fall
         },
     )
     assert(
-        if def.body[1] == {
-            .CodeModule(child) -> child.name == "stats"
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        if body[1] == {
+            .Module(child) -> {
+                if {
+                    ast_module_is_code(child) -> child.name == "stats"
+                    else -> false
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
         },
     )
 }
@@ -469,13 +476,13 @@ use jet_foundation.[ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fall
     assert(
         if result.program.items[0] == {
             .Const(def) -> def.name == "FIRST"
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
         },
     )
     assert(
         if result.program.items[1] == {
             .Const(def) -> def.name == "SECOND"
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
         },
     )
 }
@@ -605,7 +612,7 @@ parse_complete: fn(source: String) {
 #Test("malformed_or_pattern_does_not_gain_a_terminator_boundary") {
     loop source in
         [
-        "\nConn: enum {{\n    Active(Int),\n    Reconnecting(Int),\n    Closed,\n}}\n\ntrailing_pipe: fn(c: Conn) -> String {{\n    if c == {{\n        .Closed -> render_closed()\n        .Active(id) | -> render_live(id)\n        else -> \"unknown\"\n    }}\n}}\n",
+        "\nConn: enum {{\n    Active(Int),\n    Reconnecting(Int),\n    Closed,\n}}\n\ntrailing_pipe: fn(c: Conn) -> String {{\n    if c == {{\n        .Closed -> render_closed()\n        .Active(id) -> render_live(id)\n        else -> \"unknown\"\n    }}\n}}\n",
         "\nConn: enum {{\n    Active(Int),\n    Reconnecting(Int),\n    Closed,\n}}\n\nsplit_guard: fn(c: Conn) -> String {{\n    if c == {{\n        .Closed -> render_closed()\n        .Active(id) | .Reconnecting(id)\n            && id > 0\n            -> render_live(id)\n        else -> \"unknown\"\n    }}\n}}\n",
     ] {
         result: parser_test_result(source)

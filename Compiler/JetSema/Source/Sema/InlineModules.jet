@@ -35,6 +35,8 @@ use {
     textparse: core.text.parse
     unicode: core.text
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_instance,
         ASTTables,
         AST_NODE_GENERATED,
         BindPattern,
@@ -42,7 +44,7 @@ use {
         CORE_LANGUAGE_ROOTS,
         Call,
         CallArg,
-        CodeModule,
+        ModuleDef,
         ConstDef,
         ContextField,
         ContractClause,
@@ -541,7 +543,7 @@ SemaInlineHoist: struct {
 }
 
 SemaInlineHoisted: struct {
-    code_module: CodeModule,
+    code_module: ModuleDef,
     // Every lifted type's full source path, in declaration order.
     paths: [String],
     types: SemaInlineTypes,
@@ -670,10 +672,10 @@ sema_inline_mapped_names: fn(ast_names: ^NameTable, rewrite: SemaInlineRewrite, 
 // A program a `module` lowering leaves complete: nothing but nested modules
 // that are themselves lowered, and marker declarations, which stay in the
 // body as their home (MarkerModules resolves `#Alias.Module.Marker` there).
-sema_inline_module_lowered: fn(definition: CodeModule) -> Bool {
+sema_inline_module_lowered: fn(definition: ModuleDef) -> Bool {
     body: definition.body ?? return false
     loop item in body {
-        if item == .CodeModule(child) {
+        if item == .Module(child) && ast_module_is_code(child) {
             if !sema_inline_module_lowered(child) { return false }
             skip
         }
@@ -735,7 +737,7 @@ sema_inline_module_alias_import: fn(ast_names: NameTable, declaration: ImportDec
 // aliased imports, its foreign member-list imports (`use js.[d3]`), and the
 // Core alias of each Core module its member lists bind, over the `inherited`
 // ones of its enclosing modules.
-sema_inline_module_aliases: fn(ast_names: NameTable, definition: CodeModule, path: String, file_imports: [ImportDecl], inherited: SemaInlineAliases) -> SemaInlineAliases {
+sema_inline_module_aliases: fn(ast_names: NameTable, definition: ModuleDef, path: String, file_imports: [ImportDecl], inherited: SemaInlineAliases) -> SemaInlineAliases {
     ^aliases: inherited.copy()
     loop declaration in definition.imports {
         if sema_inline_module_aliased(ast_names, declaration, file_imports) {
@@ -761,7 +763,7 @@ sema_inline_module_aliases: fn(ast_names: NameTable, definition: CodeModule, pat
 // Public module/namespace re-exports declared in `definition` (`plots:
 // js.plotly`, `plotly: js.plotly`, `bank: "bank.jet"`): local name -> the
 // file-level module alias callers read through `module.local.member(...)`.
-sema_inline_pub_module_reexports: fn(ast_names: NameTable, definition: CodeModule, path: String, file_imports: [ImportDecl]) -> SemaInlineAliases {
+sema_inline_pub_module_reexports: fn(ast_names: NameTable, definition: ModuleDef, path: String, file_imports: [ImportDecl]) -> SemaInlineAliases {
     ^reexports: SemaInlineAliases{}
     loop declaration in definition.imports {
         if !declaration.is_pub && !declaration.is_package_pub { skip }
@@ -828,7 +830,7 @@ sema_inline_core_alias_import: fn(ast_names: NameTable, declaration: ImportDecl)
 // bind, and each Core module their member lists bind.
 sema_inline_core_imports: fn(ast_names: ^NameTable, items: [Item], file_imports: [ImportDecl], imports: ^[ImportDecl]) {
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             body: definition.body ?? skip
             loop declaration in definition.imports {
                 ^module_paths: [String]{}
@@ -895,7 +897,7 @@ sema_inline_imports_have_alias: fn(ast_names: NameTable, imports: [ImportDecl], 
 // binds it to the module that import's edge names.
 sema_inline_alias_imports: fn(ast_names: ^NameTable, items: [Item], parent: String, file_imports: [ImportDecl], imports: ^[ImportDecl]) {
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             body: definition.body ?? skip
             path: if parent == "" { ast_name_text(ast_names, definition.name) } else { "{parent}.{ast_name_text(ast_names, definition.name)}" }
             loop declaration in definition.imports {
@@ -1419,7 +1421,7 @@ sema_inline_surface_members: fn(ast_names: NameTable, surface: ^SemaInlineModule
                     sema_inline_private_put(^surface.private_members, ast_name_text(ast_names, constant.name), constant.name_span)
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -2743,7 +2745,7 @@ sema_inline_rewrite_impl: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
 // ---------------------------------------------------------------------------
 // Inline module type hoisting.
 
-sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_module: CodeModule, source_path: String, hoist: ^SemaInlineHoist) -> SemaInlineHoisted {
+sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_module: ModuleDef, source_path: String, hoist: ^SemaInlineHoist) -> SemaInlineHoisted {
     ^updated: code_module
     if code_module.instance_identity != None {
         return SemaInlineHoisted{code_module: updated, paths: [String]{}, types: SemaInlineTypes{}}
@@ -2766,7 +2768,7 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
             .Tag(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .Distinct(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .TypeAlias(definition) -> name = ast_name_text(ast_names, definition.name)
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 skip
             }
         }
@@ -2794,19 +2796,24 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
     loop body.len() > 0 {
         inner: body.pop() ?? break
         if inner == {
-            .CodeModule(child) -> {
-                child_path: "{source_path}.{ast_name_text(ast_names, child.name)}"
-                hoisted: sema_inline_hoist_module(^ast_names, ^tables, child, child_path, ^hoist)
-                loop full_path in hoisted.paths {
-                    sema_inline_type_put(^descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? skip)
-                    descendant_paths.push(full_path)
+            .Module(child) -> {
+                if {
+                    ast_module_is_code(child) -> {
+                        child_path: "{source_path}.{ast_name_text(ast_names, child.name)}"
+                        hoisted: sema_inline_hoist_module(^ast_names, ^tables, child, child_path, ^hoist)
+                        loop full_path in hoisted.paths {
+                            sema_inline_type_put(^descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? skip)
+                            descendant_paths.push(full_path)
+                        }
+                        kept.push(Item.Module{value: hoisted.code_module})
+                    }
+                    else -> kept.push(Item.Module{value: child})
                 }
-                kept.push(Item.CodeModule{value: hoisted.code_module})
             }
             .Struct(_) | .Enum(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Distinct(_) | .TypeAlias(_) -> {
                 lifted.push(inner)
             }
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 kept.push(inner)
             }
         }
@@ -2833,7 +2840,7 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
                 sema_inline_rewrite_const(^ast_names, ^tables, ^visible, ^mapped)
                 kept_rewritten.push(Item.Const{value: mapped})
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 kept_rewritten.push(inner)
             }
         }
@@ -2877,7 +2884,7 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
                 }
                 hoist.declarations.push(Item.TypeAlias{value: mapped})
             }
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     updated.body = Val(kept_rewritten)
@@ -2921,7 +2928,7 @@ sema_inline_private_type_span: fn(item: Item) -> Span? {
         .TypeAlias(definition) -> {
             if !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
         }
-        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     None
 }
@@ -2974,19 +2981,24 @@ sema_inline_rewrite_exported: fn(ast_names: ^NameTable, tables: ^ASTTables, item
                 mapped.push(Item.Const{value: updated})
             }
             // A module's own bodies may name its `priv` member types.
-            .CodeModule(definition) -> {
-                ^updated: definition.move()
-                taken: updated.body.move()
-                updated.body = None
-                if taken == .Val(body) {
-                    // The body reads as its module's own; after it, the path
-                    // drops that module's segment again.
-                    rewrite.sibling_module = if rewrite.sibling_module == "" { "{ast_name_text(ast_names, updated.name)}" } else { "{rewrite.sibling_module}.{ast_name_text(ast_names, updated.name)}" }
-                    updated.body = Val(sema_inline_rewrite_exported(^ast_names, ^tables, ^^body, ^rewrite))
-                    enclosing: rewrite.sibling_module.cut_last(".")
-                    rewrite.sibling_module = if enclosing == .Val(parts) { parts.before } else { "" }
+            .Module(definition) -> {
+                if {
+                    ast_module_is_code(definition) -> {
+                        ^updated: definition.move()
+                        taken: updated.body.move()
+                        updated.body = None
+                        if taken == .Val(body) {
+                            // The body reads as its module's own; after it, the path
+                            // drops that module's segment again.
+                            rewrite.sibling_module = if rewrite.sibling_module == "" { "{ast_name_text(ast_names, updated.name)}" } else { "{rewrite.sibling_module}.{ast_name_text(ast_names, updated.name)}" }
+                            updated.body = Val(sema_inline_rewrite_exported(^ast_names, ^tables, ^^body, ^rewrite))
+                            enclosing: rewrite.sibling_module.cut_last(".")
+                            rewrite.sibling_module = if enclosing == .Val(parts) { parts.before } else { "" }
+                        }
+                        mapped.push(Item.Module{value: updated})
+                    }
+                    else -> mapped.push(Item.Module{value: definition})
                 }
-                mapped.push(Item.CodeModule{value: updated})
             }
             // An alias stands for its target, and a distinct type is built on
             // its base: a member type there is the hoisted type itself, under
@@ -3007,7 +3019,7 @@ sema_inline_rewrite_exported: fn(ast_names: ^NameTable, tables: ^ASTTables, item
                 updated.base = sema_inline_rewrite_type(rewrite, updated.base)
                 mapped.push(Item.Distinct{value: updated})
             }
-            .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 mapped.push(item)
             }
         }
@@ -3093,7 +3105,7 @@ sema_inline_bind_imports: fn(ast_names: NameTable, program: Program, surfaces: [
 // `module.name`. A sibling's member may itself be a re-export, already resolved
 // to its function (sema_inline_resolve_reexports); one whose chain breaks was
 // reported there.
-sema_inline_bind_module_imports: fn(ast_names: NameTable, definition: CodeModule, surfaces: [SemaInlineModuleSurface], file_aliases: NameTable, rewrite: ^SemaInlineRewrite) -> SemaInlineTargets {
+sema_inline_bind_module_imports: fn(ast_names: NameTable, definition: ModuleDef, surfaces: [SemaInlineModuleSurface], file_aliases: NameTable, rewrite: ^SemaInlineRewrite) -> SemaInlineTargets {
     ^reexports: SemaInlineTargets{}
     ^names: name_table_sized(2)
     loop declaration in definition.imports {
@@ -3209,7 +3221,7 @@ sema_inline_sibling_target: fn(surface: SemaInlineModuleSurface, member: String)
 sema_inline_reexport_rows: fn(ast_names: NameTable, program_items: [Item], surfaces: [SemaInlineModuleSurface]) -[]> [SemaInlineReexportRow] {
     ^rows: [SemaInlineReexportRow]{}
     loop item in program_items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             owner: sema_inline_surface_index(surfaces, ast_name_text(ast_names, definition.name))
             if definition.body == None || owner < 0 { skip }
             loop declaration in definition.imports {
@@ -3308,7 +3320,7 @@ sema_inline_resolve_reexports: fn(ast_names: NameTable, program_items: [Item], s
 sema_inline_check_private_module_aliases: fn(ast_names: NameTable, program_items: [Item], surfaces: ^[SemaInlineModuleSurface], diagnostics: ^[Diagnostic]) -[]> {
     ^private: name_table_sized(2)
     loop item in program_items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body != None && !definition.is_pub && !definition.is_package_pub {
                 ^_: name_intern(^private, ast_name_text(ast_names, definition.name))
             }
@@ -3318,11 +3330,11 @@ sema_inline_check_private_module_aliases: fn(ast_names: NameTable, program_items
         return
     }
     loop item in program_items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             owner: sema_inline_surface_index(surfaces, ast_name_text(ast_names, definition.name))
             if owner < 0 { skip }
             loop inner in definition.body ?? skip {
-                if inner == .ModuleAlias(alias) && alias.args.is_empty() && name_find(private, ast_name_text(ast_names, alias.target)) != None {
+                if inner == .Module(alias) && ast_module_is_instance(alias) && alias.args.is_empty() && name_find(private, ast_name_text(ast_names, alias.target)) != None {
                     index: sema_inline_surface_index(surfaces, ast_name_text(ast_names, alias.target))
                     if index < 0 { skip }
                     diagnostics.push(sema_inline_private_module_alias(ast_name_text(ast_names, alias.name), surfaces[index], alias.target_span))
@@ -3362,7 +3374,7 @@ sema_inline_private_module_alias: fn(local: String, surface: SemaInlineModuleSur
 sema_inline_modules_collect_import_diagnostics: fn(graph: SemaRegistrationGraph, module_index: Int, diagnostics: ^[Diagnostic]) {
     module_row: graph.modules[module_index]
     loop item in module_row.program.items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             loop declaration in definition.imports {
                 if declaration.kind == .Unqualified(module_alias, module_alias_span, items, _, _) {
                     ^target_index: -1
@@ -3409,7 +3421,7 @@ sema_inline_modules_check_imports: fn(graph: ^SemaRegistrationGraph, module_inde
 // rewritten.
 sema_inline_collect_nested: fn(ast_names: NameTable, body: [Item], parent: String, file_imports: [ImportDecl], surfaces: [SemaInlineModuleSurface], file_aliases: NameTable, inherited: SemaInlineAliases, nested: ^[SemaInlineModuleSurface], bindings: ^[SemaInlineRewrite]) {
     loop item in body {
-        if item == .CodeModule(child) {
+        if item == .Module(child) && ast_module_is_code(child) {
             child_body: child.body ?? skip
             path: "{parent}.{ast_name_text(ast_names, child.name)}"
             ^private_to: String?{None}
@@ -3473,7 +3485,7 @@ sema_inline_lift_constant: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite
 // lifted function to its module's path.
 sema_inline_lift_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, body: [Item], parent: String, nested: [SemaInlineModuleSurface], bindings: [SemaInlineRewrite], lifted: ^[Item], owners: ^SemaInlineAliases, diagnostics: ^[Diagnostic]) {
     loop item in body {
-        if item == .CodeModule(child) {
+        if item == .Module(child) && ast_module_is_code(child) {
             child_body: child.body ?? skip
             path: "{parent}.{ast_name_text(ast_names, child.name)}"
             row: loop (index, surface) in nested {
@@ -3497,7 +3509,7 @@ sema_inline_lift_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, body: [It
                     .Const(constant) -> {
                         lifted.push(sema_inline_lift_constant(^ast_names, ^tables, ^rewrite, constant, path))
                     }
-                    .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
             loop diagnostic in rewrite.diagnostics { diagnostics.push(diagnostic) }
@@ -3515,14 +3527,14 @@ sema_inline_strip_members: fn(body: [Item]) -> [Item] {
     loop item in body {
         if item == {
             .Func(_) | .Const(_) | .Test(_) -> { skip }
-            .CodeModule(child) -> {
+            .Module(child) -> {
                 ^updated: child.copy()
-                if child.body == .Val(child_body) {
+                if ast_module_is_code(child) && child.body == .Val(child_body) {
                     updated.body = Val(sema_inline_strip_members(child_body))
                 }
-                kept.push(Item.CodeModule{value: updated})
+                kept.push(Item.Module{value: updated})
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 kept.push(item.copy())
             }
         }
@@ -3539,7 +3551,7 @@ sema_inline_repeats_name: fn(ast_names: NameTable, body: [Item]) -[]> Bool {
             if name_find(seen, name) != None { return true }
             ^_: name_intern(^seen, name)
         }
-        if item == .CodeModule(child) && child.body == .Val(child_body) && sema_inline_repeats_name(ast_names, child_body) {
+        if item == .Module(child) && ast_module_is_code(child) && child.body == .Val(child_body) && sema_inline_repeats_name(ast_names, child_body) {
             return true
         }
     }
@@ -3563,12 +3575,12 @@ sema_inline_refuse_repeated_names: fn(ast_names: NameTable, body: ^[Item], diagn
             skip
         }
         if name != "" { ^_: name_intern(^seen, name) }
-        if body[index] == .CodeModule(child) && child.body == .Val(child_body) && sema_inline_repeats_name(ast_names, child_body) {
+        if body[index] == .Module(child) && ast_module_is_code(child) && child.body == .Val(child_body) && sema_inline_repeats_name(ast_names, child_body) {
             ^members: child_body
             sema_inline_refuse_repeated_names(ast_names, ^members, ^diagnostics)
             ^updated: child
             updated.body = Val(members)
-            body[index] = Item.CodeModule{value: updated}
+            body[index] = Item.Module{value: updated}
         }
         index += 1
     }
@@ -3599,7 +3611,7 @@ sema_inline_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged item kind is copied into the rebuilt program, while the
         // caller's program keeps the original.
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> item.copy()
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> item.copy()
     }
 }
 
@@ -3611,12 +3623,12 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
     // 0. A module body declares each name once, at every depth.
     loop index in 0..<program.items.len() {
         ^refused: Item?{None}
-        if program.items[index] == .CodeModule(definition) && definition.body == .Val(body) && sema_inline_repeats_name(ast_names, body) {
+        if program.items[index] == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(body) && sema_inline_repeats_name(ast_names, body) {
             ^members: body
             sema_inline_refuse_repeated_names(ast_names, ^members, ^diagnostics)
             ^updated: definition
             updated.body = Val(members)
-            refused = Val(Item.CodeModule{value: updated})
+            refused = Val(Item.Module{value: updated})
         }
         program.items[index] = refused.move() ?? skip
     }
@@ -3627,9 +3639,9 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
     ^hoist: SemaInlineHoist{declarations: [Item]{}, exported: SemaInlineTypes{}, has_exported: false, private_types: SemaInlinePrivateNames{}}
     loop index in 0..<program.items.len() {
         ^hoisted: Item?{None}
-        if program.items[index] == .CodeModule(definition) {
+        if program.items[index] == .Module(definition) && ast_module_is_code(definition) {
             lowered: sema_inline_hoist_module(^ast_names, ^program.tables, definition, ast_name_text(ast_names, definition.name), ^hoist)
-            hoisted = Val(Item.CodeModule{value: lowered.code_module})
+            hoisted = Val(Item.Module{value: lowered.code_module})
         }
         // The module item's view ends above, so its slot takes the hoisted item.
         program.items[index] = hoisted.move() ?? skip
@@ -3658,7 +3670,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
     ^inline_names: name_table_sized(2)
     loop item_index in 0..<program.items.len() {
         item: program.items[item_index]
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body == .Val(body) {
                 ^_: name_intern(^inline_names, ast_name_text(ast_names, definition.name))
                 ^surface: SemaInlineModuleSurface{name: ast_name_text(ast_names, definition.name), path: ast_name_text(ast_names, definition.name), private_to: None}
@@ -3672,7 +3684,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
     ^nested: [SemaInlineModuleSurface]{}
     ^nested_bindings: [SemaInlineRewrite]{}
     loop item in program.items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body == .Val(body) {
                 sema_inline_collect_nested(ast_names, body, ast_name_text(ast_names, definition.name), program.imports, surfaces, file_aliases, sema_inline_module_aliases(ast_names, definition, ast_name_text(ast_names, definition.name), program.imports, SemaInlineAliases{}), ^nested, ^nested_bindings)
             }
@@ -3684,7 +3696,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
     ^owners: SemaInlineAliases{}
     loop item_index in 0..<program.items.len() {
         item: program.items[item_index]
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body == .Val(body) {
                 ^siblings: sema_inline_rewrite_empty()
                 siblings.sibling_module = ast_name_text(ast_names, definition.name)
@@ -3716,7 +3728,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                         .Const(constant) -> {
                             lifted.push(sema_inline_lift_constant(^ast_names, ^program.tables, ^siblings, constant, ast_name_text(ast_names, definition.name)))
                         }
-                        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                     }
                 }
                 loop diagnostic in siblings.diagnostics { diagnostics.push(diagnostic) }
@@ -3724,13 +3736,13 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                 ^module_item: definition
                 stripped: [loop kept in sema_inline_strip_members(body) {
                     // A refused `tools: helpers` leaves the body with its E0609.
-                    if kept == .ModuleAlias(alias) && surface_index >= 0 && name_find(surfaces[surface_index].broken, ast_name_text(ast_names, alias.name)) != None {
+                    if kept == .Module(alias) && ast_module_is_instance(alias) && surface_index >= 0 && name_find(surfaces[surface_index].broken, ast_name_text(ast_names, alias.name)) != None {
                         skip
                     }
                     kept
                 }]
                 module_item.body = Val(stripped)
-                lowered_items.push(Item.CodeModule{value: module_item})
+                lowered_items.push(Item.Module{value: module_item})
                 loop member in lifted { lowered_items.push(member) }
                 skip
             }
@@ -3764,7 +3776,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
 // in place.
 sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body != None { return true }
         }
     }
@@ -3776,12 +3788,12 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
     ^test_names: name_table_compilation()
     carrier: ast_struct(name_intern(^test_names, "OrderedRow"), span, span)
     helper: ast_func(Name{id: U32{352}}, span, span)
-    internal: CodeModule{name: name_intern(^test_names, "internal"), name_span: span, is_pub: false, is_package_pub: false, body: Val([Item]{Item.Struct{value: carrier}, Item.Func{value: helper}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
+    internal: ModuleDef{name: name_intern(^test_names, "internal"), name_span: span, is_pub: false, is_package_pub: false, body: Val([Item]{Item.Struct{value: carrier}, Item.Func{value: helper}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
     ^consumer: ast_func(name_intern(^test_names, "execute"), span, span)
     consumer.is_pub = true
     consumer.return_type = Val(Type.List{element: Type.Named{name: "internal.OrderedRow"}})
     ^program: ast_program()
-    program.items = [Item]{Item.CodeModule{value: internal}, Item.Func{value: consumer}}
+    program.items = [Item]{Item.Module{value: internal}, Item.Func{value: consumer}}
     ^diagnostics: [Diagnostic]{}
     _: sema_inline_modules_lower(^test_names, ^program, ^diagnostics)
     assert(diagnostics.is_empty())
@@ -3803,7 +3815,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
                     private_type = !definition.is_pub && !definition.is_package_pub
                 }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     assert(resolved && private_type && private_function)
@@ -3819,7 +3831,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
     wrap.body = [StmtNode]{ast_add_stmt_expr(^tables, total_read)}
     rate_value: ast_add_expr_int(^tables, 3, span, None, name_empty(), AST_NODE_GENERATED)
     rate: ast_const(name_intern(^test_names, "RATE"), span, span, rate_value)
-    pricing: CodeModule{name: name_intern(^test_names, "pricing"), name_span: span, is_pub: false, is_package_pub: false, body: Val([Item]{Item.Func{value: total}, Item.Func{value: wrap}, Item.Const{value: rate}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
+    pricing: ModuleDef{name: name_intern(^test_names, "pricing"), name_span: span, is_pub: false, is_package_pub: false, body: Val([Item]{Item.Func{value: total}, Item.Func{value: wrap}, Item.Const{value: rate}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
     ^consumer: ast_func(name_intern(^test_names, "execute"), span, span)
     total_base: ast_add_expr_ident(^tables, name_intern(^test_names, "pricing"), span, AST_NODE_GENERATED)
     total_field: ast_add_expr_field(^tables, total_base, name_intern(^test_names, "total"), span, AST_NODE_GENERATED)
@@ -3830,7 +3842,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
     consumer.body = [StmtNode]{total_statement, rate_statement}
     ^program: ast_program()
     program.tables = tables.move()
-    program.items = [Item]{Item.CodeModule{value: pricing}, Item.Func{value: consumer}}
+    program.items = [Item]{Item.Module{value: pricing}, Item.Func{value: consumer}}
     ^diagnostics: [Diagnostic]{}
     _: sema_inline_modules_lower(^test_names, ^program, ^diagnostics)
     assert(diagnostics.is_empty())
@@ -3857,14 +3869,14 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
     span: Span{start: 0, end: 1}
     ^test_names: name_table_compilation()
     ^tables: ast_tables()
-    pricing: CodeModule{name: name_intern(^test_names, "pricing"), name_span: span, is_pub: false, is_package_pub: false, body: Val([Item]{Item.Func{value: ast_func(name_intern(^test_names, "total"), span, span)}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
+    pricing: ModuleDef{name: name_intern(^test_names, "pricing"), name_span: span, is_pub: false, is_package_pub: false, body: Val([Item]{Item.Func{value: ast_func(name_intern(^test_names, "total"), span, span)}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
     ^consumer: ast_func(name_intern(^test_names, "execute"), span, span)
     missing_base: ast_add_expr_ident(^tables, name_intern(^test_names, "pricing"), span, AST_NODE_GENERATED)
     missing_field: ast_add_expr_field(^tables, missing_base, name_intern(^test_names, "missing"), span, AST_NODE_GENERATED)
     consumer.body = [StmtNode]{ast_add_stmt_expr(^tables, missing_field)}
     ^program: ast_program()
     program.tables = tables.move()
-    program.items = [Item]{Item.CodeModule{value: pricing}, Item.Func{value: consumer}}
+    program.items = [Item]{Item.Module{value: pricing}, Item.Func{value: consumer}}
     ^diagnostics: [Diagnostic]{}
     _: sema_inline_modules_lower(^test_names, ^program, ^diagnostics)
     assert(diagnostics.len() == 1 && diagnostics[0].code == "E0608")
@@ -3878,11 +3890,11 @@ priv sema_inline_test_type_import: fn(ast_names: ^NameTable, public_point: Bool)
     point.is_pub = public_point
     ^double: ast_func(name_intern(^ast_names, "double"), span, span)
     double.is_pub = true
-    geo: CodeModule{name: name_intern(^ast_names, "geo"), name_span: span, is_pub: true, is_package_pub: false, body: Val([Item]{Item.Struct{value: point}, Item.Func{value: double}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
+    geo: ModuleDef{name: name_intern(^ast_names, "geo"), name_span: span, is_pub: true, is_package_pub: false, body: Val([Item]{Item.Struct{value: point}, Item.Func{value: double}}), imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: span}
     ^consumer: ast_func(name_intern(^ast_names, "origin"), span, span)
     consumer.return_type = Val(Type.Named{name: "Point"})
     ^program: ast_program()
-    program.items = [Item]{Item.CodeModule{value: geo}, Item.Func{value: consumer}}
+    program.items = [Item]{Item.Module{value: geo}, Item.Func{value: consumer}}
     items: [ImportedItem]{ImportedItem{original: name_intern(^ast_names, "Point"), alias: name_empty()}, ImportedItem{original: name_intern(^ast_names, "double"), alias: name_empty()}}
     program.imports = [ImportDecl]{ImportDecl{kind: ImportKind.Unqualified{module_alias: name_intern(^ast_names, "geo"), module_alias_span: span, items: items, items_span: span, span: span}, alias: name_intern(^ast_names, "geo"), alias_span: span, span: span, item_spans: [Span]{span, span}, local_spans: [Span]{span, span}, is_pub: false, is_package_pub: false, inline_version: None}}
     {program: program, consumer: "origin"}
@@ -3956,7 +3968,7 @@ sema_inline_test_run_call: fn(ast_names: NameTable, source: String) -[]> {callee
     assert(diagnostics[0].fix.contains("`double: helpers.double`, `half: helpers.half`"), diagnostics[0].fix)
     // The refused binding leaves the body, so `shapes` still lowers.
     loop item in parsed.program.items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             assert(sema_inline_module_lowered(definition), ast_name_text(parsed.names, definition.name))
         }
     }

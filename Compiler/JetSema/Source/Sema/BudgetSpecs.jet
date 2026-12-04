@@ -19,7 +19,7 @@ use jet_foundation.[
     EnumLitArg,
     ExprField,
     Item,
-    ModuleDecl,
+    ModuleConfig,
     NamedSpan,
     NameTable,
     PERF_BUDGET_METRICS,
@@ -243,8 +243,8 @@ sema_budget_graph_findings: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
 sema_budget_elaborate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) -> [BudgetSpec] {
     ^specs: [BudgetSpec]{}
     loop item in items {
-        if item == .Module(declaration) {
-            sema_budget_validate_module(type_table, ^type_delta, ast_names, tables, declaration, ^specs, ^diagnostics)
+        if item == .Module(declaration) && declaration.config == .Val(config) {
+            sema_budget_validate_module(type_table, ^type_delta, ast_names, tables, config, ^specs, ^diagnostics)
         }
     }
     specs
@@ -286,23 +286,25 @@ sema_budget_attachment_catalog: fn(ast_names: NameTable, tables: ASTTables, item
                 sema_budget_scene_attachments(ast_names, tables, function.body, ^catalog.scenes)
             }
             .Module(declaration) -> {
-                loop contribution in declaration.contributions {
-                    if contribution.namespace == {
-                        .Env -> sema_budget_set_insert(^catalog.envs, ast_name_text(ast_names, contribution.path))
-                        .Image -> sema_budget_set_insert(^catalog.targets, ast_name_text(ast_names, contribution.path))
-                        .Perf | .Profile -> {}
-                    }
-                    if contribution.value == {
-                        .Env(env) -> {
-                            loop service in env.services {
-                                sema_budget_set_insert(^catalog.services, ast_name_text(ast_names, service.name))
-                            }
+                if declaration.config == .Val(config) {
+                    loop contribution in config.contributions {
+                        if contribution.namespace == {
+                            .Env -> sema_budget_set_insert(^catalog.envs, ast_name_text(ast_names, contribution.path))
+                            .Image -> sema_budget_set_insert(^catalog.targets, ast_name_text(ast_names, contribution.path))
+                            .Perf | .Profile -> {}
                         }
-                        .Expr(_) | .Image(_) | .Profile(_) | .Perf(_) -> {}
+                        if contribution.value == {
+                            .Env(env) -> {
+                                loop service in env.services {
+                                    sema_budget_set_insert(^catalog.services, ast_name_text(ast_names, service.name))
+                                }
+                            }
+                            .Expr(_) | .Image(_) | .Profile(_) | .Perf(_) -> {}
+                        }
                     }
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     catalog
@@ -564,8 +566,8 @@ sema_budget_invalid: fn(name: String, why: String, fix: String, span: Span) -> D
     sema_error("E2903", span, "performance budget {name} is not valid", why, fix)
 }
 
-sema_budget_validate_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, declaration: ModuleDecl, specs: ^[BudgetSpec], diagnostics: ^[Diagnostic]) {
-    loop contribution in declaration.contributions {
+sema_budget_validate_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, config: ModuleConfig, specs: ^[BudgetSpec], diagnostics: ^[Diagnostic]) {
+    loop contribution in config.contributions {
         perf: if contribution.value == {
             .Perf(value) -> value
             .Expr(_) | .Env(_) | .Image(_) | .Profile(_) -> {

@@ -1,7 +1,7 @@
 // Replay the loader's immutable source closure through the
 // ordinary parser; sema's resolver binds each member in its declaring module.
 use {
-    jet_foundation.[ASTTables, ast_copy_item, ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
+    jet_foundation.[ast_module_is_instance, ast_module_is_code, ast_module_is_template, ASTTables, ast_copy_item, ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
     jet_lexer.[lexed_sweep_names, lex, lex_generated]
     jet_parser.[NamedMarkerGroupTokens, named_marker_groups, expand_named_marker_groups_with_uses, parse_lexed_with_source, parser_line_starts]
     jet_sema.[SemaRegistrationImportEdge, SemaMarkerModuleResolution, SemaMarkerModuleBinding, sema_marker_module_target_in_scope, sema_marker_module_resolve_items, sema_marker_module_declarations, sema_marker_module_declaration_by_span, sema_marker_module_bind_program]
@@ -18,7 +18,7 @@ jet_driver_scoped_imports: fn(ast_names: NameTable, imports: [ImportDecl], items
         rows.push(JetDriverScopedImport{declaration: declaration.copy(), scope: scope, exported: exported && declaration.is_pub})
     }
     loop item in items {
-        if item == .CodeModule(code_module) && code_module.body == .Val(body) {
+        if item == .Module(code_module) && ast_module_is_code(code_module) && code_module.body == .Val(body) {
             mod_name: ast_name_text(ast_names, code_module.name)
             prefix: if scope == "" { mod_name } else { "{scope}.{mod_name}" }
             jet_driver_scoped_imports(ast_names, code_module.imports, body, prefix, exported && code_module.is_pub, ^rows)
@@ -102,7 +102,14 @@ jet_driver_marker_group_item_key: fn(ast_names: NameTable, item: Item) -> String
         .Enum(value) -> "enum:{value.name_span.start}:{value.name_span.end}"
         .Distinct(value) -> "distinct:{value.name_span.start}:{value.name_span.end}"
         .Impl(value) -> "impl:{value.type_span.start}:{value.type_span.end}:{ast_name_text(ast_names, value.trait_name)}"
-        .CodeModule(value) -> "module:{value.name_span.start}:{value.name_span.end}"
+        .Module(value) -> {
+            if {
+                ast_module_is_template(value) -> "generic-module:{value.name_span.start}:{value.name_span.end}"
+                ast_module_is_instance(value) -> "module-alias:{value.name_span.start}:{value.name_span.end}"
+                ast_module_is_code(value) -> "module:{value.name_span.start}:{value.name_span.end}"
+                else -> ""
+            }
+        }
         .MarkerDecl(value) -> "marker:{value.name_span.start}:{value.name_span.end}"
         .TypeAlias(value) -> "alias:{value.name_span.start}:{value.name_span.end}"
         .UnitFamily(value) -> "unit:{value.family_span.start}:{value.family_span.end}"
@@ -110,9 +117,7 @@ jet_driver_marker_group_item_key: fn(ast_names: NameTable, item: Item) -> String
         .Tag(value) -> "tag:{value.name_span.start}:{value.name_span.end}"
         .Const(value) -> "const:{value.name_span.start}:{value.name_span.end}"
         .Test(value) -> "test:{value.name_span.start}:{value.name_span.end}"
-        .GenericModule(value) -> "generic-module:{value.name_span.start}:{value.name_span.end}"
-        .ModuleAlias(value) -> "module-alias:{value.name_span.start}:{value.name_span.end}"
-        .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .FactDecl(_) -> ""
+        .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> ""
     }
 }
 
@@ -130,20 +135,22 @@ jet_driver_marker_group_imports: fn(existing: [ImportDecl], parsed: [ImportDecl]
 }
 
 jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing_tables: ASTTables, dst_tables: ^ASTTables, existing: Item, parsed: Item, from_existing: Bool) -> Item {
-    if !from_existing && existing == .CodeModule(old) && parsed == .CodeModule(value) {
+    if !from_existing && existing == .Module(old) && ast_module_is_code(old) && parsed == .Module(value) && ast_module_is_code(value) {
         ^module_value: value
         module_value.instance_identity = old.instance_identity
         module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
         if old.body == .Val(before) && module_value.body == .Val(after) {
             module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
         }
-        return Item.CodeModule{value: module_value}
+        return Item.Module{value: module_value}
     }
-    if !from_existing && existing == .GenericModule(old) && parsed == .GenericModule(value) {
+    if !from_existing && existing == .Module(old) && ast_module_is_template(old) && parsed == .Module(value) && ast_module_is_template(value) {
         ^module_value: value
         module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
-        module_value.body = jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, old.body, module_value.body)
-        return Item.GenericModule{value: module_value}
+        if old.body == .Val(before) && module_value.body == .Val(after) {
+            module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
+        }
+        return Item.Module{value: module_value}
     }
     if from_existing {
         return ast_copy_item(existing_tables, existing_tables, existing, ^dst_tables)

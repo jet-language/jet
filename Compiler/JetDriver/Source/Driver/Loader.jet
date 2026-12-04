@@ -4,7 +4,7 @@
 // manifest, source catalog, import, namespace, Core demand, and parse stages
 // it runs live in their own files under `Loader/`.
 use {
-    jet_foundation.[InternerDelta, interner, 
+    jet_foundation.[ast_module_is_instance, ast_module_is_code, InternerDelta, interner,
         ast_name_text, name_empty, name_intern,
         CORE_BARE_SOURCE_MODULES,
         CORE_BARE_MARKERS,
@@ -75,13 +75,18 @@ jet_driver_has_errors: fn(diagnostics: [Diagnostic]) -> Bool {
 jet_driver_program_has_inline_module: fn(ast_names: NameTable, program: Program, name: String) -> Bool {
     loop item in program.items {
         if item == {
-            .CodeModule(definition) -> {
-                if ast_name_text(ast_names, definition.name) == name && definition.body != None { return true }
+            .Module(definition) -> {
+                if {
+                    ast_module_is_instance(definition) -> {
+                        if ast_name_text(ast_names, definition.name) == name { return true }
+                    }
+                    ast_module_is_code(definition) -> {
+                        if ast_name_text(ast_names, definition.name) == name && definition.body != None { return true }
+                    }
+                    else -> {}
+                }
             }
-            .ModuleAlias(alias) -> {
-                if ast_name_text(ast_names, alias.name) == name { return true }
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     false
@@ -1030,7 +1035,7 @@ jet_driver_load_walk: fn(
         ^synthetic_imports: [ImportDecl]{}
         if !embedded {
             loop item in program.items {
-                if item == .CodeModule(definition) {
+                if item == .Module(definition) && ast_module_is_code(definition) {
                     if definition.body != None { skip }
                     def_name_text: ast_name_text(compilation_names, definition.name)
                     target_unit_index: jet_driver_code_module_file(source_units, unit, def_name_text, definition.name_span, ^diagnostics) ?? {

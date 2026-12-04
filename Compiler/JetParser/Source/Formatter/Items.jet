@@ -3,14 +3,18 @@
 // state lives in Formatter.jet.
 use {
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
+        ModuleConfig,
+        ModuleForeign,
         ASTTables,
         BLOCK_COMMENT_OPEN,
         BudgetField,
         CLICommandBinding,
-        CModule,
+        ModuleDef,
         CModuleKind,
         COMMENT_PREFIX,
-        CodeModule,
         ConstDef,
         ContribValue,
         DeriveBodyItem,
@@ -25,7 +29,6 @@ use {
         FactDecl,
         Field,
         Func,
-        GenericModuleDef,
         GenericModuleParam,
         ImplConstValue,
         ImplDef,
@@ -42,7 +45,6 @@ use {
         MarkerDeclParam,
         MetaAttr,
         MetaField,
-        ModuleDecl,
         NamedSpan,
         NamedType,
         Namespace,
@@ -532,8 +534,8 @@ jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, items: [
                     return jfmt_decode_shapes(names, tables, items, Type.Float, ^seen)
                 }
             }
-            .CodeModule(code_module) -> {
-                if code_module.body == .Val(body) {
+            .Module(code_module) -> {
+                if ast_module_is_code(code_module) && code_module.body == .Val(body) {
                     prefix: jfmt_member_name_prefix(ast_name_text(names, code_module.name))
                     if name.starts_with(prefix) {
                         inner: foundation_byte_text(name.bytes(), prefix.bytes().len(), name.bytes().len())
@@ -546,7 +548,7 @@ jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, items: [
                     }
                 }
             }
-            .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -750,20 +752,29 @@ jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
         }
         // A fact plane prints as its field-less struct (jfmt_fmt_fact_decl).
         .FactDecl(declaration) -> { jfmt_fmt_fact_decl(tables, own, ^f, declaration) }
-        // Namespace contribution modules keep their source-level contribution
-        // shape; inline code modules use the typed formatter.
+        // A namespace contribution module keeps its source-level
+        // contribution shape; a C FFI module formats its Jet signatures and
+        // leaves the foreign symbol strings untouched; an inline code module
+        // body is ordinary typed items and gets the file-level rewrites; a
+        // template is a typed item template; an instance is emitted verbatim
+        // apart from its `priv`/`priv(package)` privacy.
         .Module(m) -> {
-            jfmt_fmt_above_markers(tables, own, ^f, m.markers)
-            if !jfmt_fmt_perf_module(tables, own, ^f, m) {
-                jfmt_write_verbatim_marker_lines(tables, own, ^f, m.span.start, m.span.end, m.markers)
+            if {
+                m.foreign == .Val(foreign) -> jfmt_fmt_c_module(tables, own, ^f, m, foreign)
+                ast_module_is_template(m) -> jfmt_fmt_generic_module(tables, own, ^f, m)
+                ast_module_is_instance(m) -> {
+                    jfmt_fmt_module_privacy(^f, m.is_pub, m.is_package_pub)
+                    jfmt_write_verbatim(^f, m.span.start, m.span.end, true)
+                }
+                m.config == .Val(config) -> {
+                    jfmt_fmt_above_markers(tables, own, ^f, m.markers)
+                    if !jfmt_fmt_perf_module(tables, own, ^f, m, config) {
+                        jfmt_write_verbatim_marker_lines(tables, own, ^f, m.span.start, m.span.end, m.markers)
+                    }
+                }
+                else -> jfmt_fmt_code_module(tables, own, ^f, m)
             }
         }
-        // S59: C FFI modules contain typed foreign declarations. Format their
-        // Jet signatures while leaving the foreign symbol strings untouched.
-        .CModule(cm) -> { jfmt_fmt_c_module(tables, own, ^f, cm) }
-        // Inline code-module bodies are ordinary typed items and must
-        // receive the same expression rewrites as file-level items.
-        .CodeModule(cm) -> { jfmt_fmt_code_module(tables, own, ^f, cm) }
         .Distinct(d) -> { jfmt_fmt_distinct(tables, own, ^f, d) }
         // Aliases use the binding sigil.
         .TypeAlias(a) -> { jfmt_fmt_type_alias(tables, own, ^f, a) }
@@ -773,15 +784,6 @@ jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
         // Root declaration loops use the same typed body
         // formatter as marker templates.
         .TemplateLoop(loop_item) -> { jfmt_fmt_item_template_loop(tables, own, ^f, loop_item) }
-        // Generic module templates are typed item
-        // templates, not opaque source strings.
-        .GenericModule(gm) -> { jfmt_fmt_generic_module(tables, own, ^f, gm) }
-        // Module alias declarations emitted verbatim
-        // apart from the `priv`/`priv(package)` module privacy.
-        .ModuleAlias(ma) -> {
-            jfmt_fmt_module_privacy(^f, ma.is_pub, ma.is_package_pub)
-            jfmt_write_verbatim(^f, ma.span.start, ma.span.end, true)
-        }
     }
 }
 
@@ -1001,7 +1003,7 @@ jfmt_end_module_block: fn(f: ^JetFmt) {
 
 // A module's markers print on its `name: module` line: a lone `#Policy(…)`
 // line above it would be the file's policy declaration.
-jfmt_fmt_code_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, code_module: CodeModule) {
+jfmt_fmt_code_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, code_module: ModuleDef) {
     above: jfmt_above_markers(code_module.markers)
     if above.len() > 0 {
         jfmt_write(^f, "#")
@@ -1047,84 +1049,58 @@ jfmt_generic_module_param_span: fn(param: GenericModuleParam) -> Span {
     }
 }
 
-jfmt_fmt_generic_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, generic: GenericModuleDef) {
+jfmt_fmt_generic_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, generic: ModuleDef) {
     jfmt_fmt_above_markers(tables, own, ^f, generic.markers)
     jfmt_fmt_module_privacy(^f, generic.is_pub, generic.is_package_pub)
     jfmt_write(^f, jfmt_name(f, generic.name))
-    jfmt_write(^f, ": module")
-
-    ^type_params: [Int]{}
-    ^value_params: [Int]{}
+    jfmt_write(^f, ": module<")
+    params_source: jfmt_source_list_span_after(f, generic.name_span.end, JFMT_DELIM_ANGLE)
+    multiline: jfmt_comma_begin(^f, generic.params.len(), params_source)
     loop (index, param) in generic.params {
+        param_span: jfmt_generic_module_param_span(param)
+        jfmt_comma_before(^f, index, multiline, param_span.start)
         if param == {
-            .Type(_, _, _) -> { type_params.push(index) }
-            .Value(_, _, _) -> value_params.push(index)
-        }
-    }
-    type_source: jfmt_source_list_span_after(f, generic.name_span.end, JFMT_DELIM_ANGLE)
-    if type_params.len() > 0 {
-        jfmt_write(^f, "<")
-        multiline: jfmt_comma_begin(^f, type_params.len(), type_source)
-        loop index in 0..<type_params.len() {
-            param: generic.params[type_params[index]]
-            param_span: jfmt_generic_module_param_span(param)
-            jfmt_comma_before(^f, index, multiline, param_span.start)
-            if param == .Type(name, _, bound) {
+            .Type(name, _, bound) -> {
                 jfmt_write(^f, jfmt_name(f, name))
                 if bound == .Val(bound_type) {
                     jfmt_write(^f, ": ")
                     jfmt_fmt_type(^f, bound_type)
                 }
             }
-            jfmt_comma_after(^f, multiline, param_span.end)
-        }
-        jfmt_comma_end(^f, multiline, type_source)
-        jfmt_write(^f, ">")
-    }
-
-    value_start: if type_source == .Val(list) { list.close_start } else { generic.name_span.end }
-    value_source: jfmt_source_list_span_after(f, value_start, JFMT_DELIM_PAREN)
-    if value_params.len() > 0 {
-        jfmt_write(^f, "(")
-        multiline: jfmt_comma_begin(^f, value_params.len(), value_source)
-        loop index in 0..<value_params.len() {
-            param: generic.params[value_params[index]]
-            param_span: jfmt_generic_module_param_span(param)
-            jfmt_comma_before(^f, index, multiline, param_span.start)
-            if param == .Value(name, _, ty) {
+            .Value(name, _, ty) -> {
                 jfmt_write(^f, jfmt_name(f, name))
                 jfmt_write(^f, ": ")
                 jfmt_fmt_type(^f, ty)
             }
-            jfmt_comma_after(^f, multiline, param_span.end)
         }
-        jfmt_comma_end(^f, multiline, value_source)
-        jfmt_write(^f, ")")
+        jfmt_comma_after(^f, multiline, param_span.end)
     }
+    jfmt_comma_end(^f, multiline, params_source)
+    jfmt_write(^f, ">")
 
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_module_body(tables, own, ^f, generic.imports, generic.body, [Marker]{}, generic.span.end)
+    jfmt_fmt_module_body(tables, own, ^f, generic.imports, generic.body ?? [Item]{}, [Marker]{}, generic.span.end)
     f.indent -= 1
     jfmt_end_module_block(^f)
 }
 
-jfmt_fmt_c_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, c_module: CModule) {
+jfmt_fmt_c_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, c_module: ModuleDef, foreign: ModuleForeign) {
     jfmt_write(
         ^f,
-        if c_module.kind == {
+        if foreign.kind == {
             .Extern -> "#Import c."
             .Bindgen -> "#Bindgen c."
         },
     )
-    jfmt_write(^f, jfmt_name(f, c_module.lib))
-    if c_module.kind == CModuleKind.Bindgen { jfmt_write(^f, ".__bindgen__") }
+    jfmt_write(^f, jfmt_name(f, c_module.name))
+    if foreign.kind == CModuleKind.Bindgen { jfmt_write(^f, ".__bindgen__") }
     jfmt_write(^f, ": module {{")
     jfmt_newline(^f)
     f.indent += 1
-    loop index in 0..<c_module.functions.len() {
-        function: c_module.functions[index]
+    loop index in 0..<foreign.functions.len() {
+        function: foreign.functions[index]
         if index > 0 && !f.at_line_start { jfmt_newline(^f) }
         jfmt_emit_leading_declaration(^f, function.span.start)
         jfmt_fmt_extern_fn(tables, own, ^f, function)
@@ -1141,14 +1117,14 @@ jfmt_perf_lit: fn(value: ContribValue) -> PerfLit? {
     None
 }
 
-jfmt_fmt_perf_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: ModuleDecl) -> Bool {
-    if declaration.sources.len() > 0 || declaration.imports.len() > 0 || declaration.members.len() > 0 || declaration.contributions.len() != 1 {
+jfmt_fmt_perf_module: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: ModuleDef, config: ModuleConfig) -> Bool {
+    if config.sources.len() > 0 || config.imports.len() > 0 || config.members.len() > 0 || config.contributions.len() != 1 {
         return false
     }
     if jfmt_span_has_comment(f, declaration.span.start, declaration.span.end) { return false }
     // Marker lines in the body keep their place in the verbatim text.
     if jfmt_inside_markers(declaration.markers).len() > 0 { return false }
-    contribution: declaration.contributions[0]
+    contribution: config.contributions[0]
     if contribution.namespace != Namespace.Perf { return false }
     perf: jfmt_perf_lit(contribution.value) ?? return false
     list_source: jfmt_src_text(f, perf.list_span.start, perf.list_span.end)

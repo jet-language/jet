@@ -5239,8 +5239,8 @@ ast_tables_apply_node_names: fn(tables: ^ASTTables, names: [Name]) -> Bool {
 // `ast_stmt_equal`, and `ast_pattern_equal` are generated in Views.jet by
 // Tools/Agent/GenViews.jet (so String/Name field types stay in sync). This
 // file provides the recursive auxiliary record copy/equality helpers and
-// top-level item/impl/generic-module deep copies (`ast_copy_item`,
-// `ast_copy_impl`, `ast_copy_generic_module`).
+// top-level item/impl/module deep copies (`ast_copy_item`,
+// `ast_copy_impl`, `ast_copy_module`).
 
 // --- Option / list copy helpers ---
 
@@ -5512,7 +5512,7 @@ ast_copy_map_pat_entry: fn(src: ASTTables, own: ASTTables, entry: MapPatEntry, d
     }
 }
 
-// --- Item / ImplDef / GenericModuleDef deep copy ---
+// --- Item / ImplDef / ModuleDef deep copy ---
 
 ast_copy_param: fn(src: ASTTables, own: ASTTables, param: Param, dst: ^ASTTables) -> Param {
     ^out: param.copy()
@@ -5797,27 +5797,7 @@ ast_copy_contrib_value: fn(src: ASTTables, own: ASTTables, cv: ContribValue, dst
     }
 }
 
-ast_copy_module_decl: fn(src: ASTTables, own: ASTTables, def: ModuleDecl, dst: ^ASTTables) -> ModuleDecl {
-    ^out: def.copy()
-    out.imports = ast_copy_expr_list(src, own, def.imports, ^dst)
-    out.members = ast_copy_expr_list(src, own, def.members, ^dst)
-    out.contributions = [loop c in def.contributions {
-        ^co: c.copy()
-        co.value = ast_copy_contrib_value(src, own, c.value, ^dst)
-        co
-    }]
-    out.markers = ast_copy_markers(src, own, def.markers, ^dst)
-    out
-}
-
-ast_copy_code_module: fn(src: ASTTables, own: ASTTables, def: CodeModule, dst: ^ASTTables) -> CodeModule {
-    ^out: def.copy()
-    if def.body == .Val(items) { out.body = Val([loop i in items { ast_copy_item(src, own, i, ^dst) }]) }
-    out.markers = ast_copy_markers(src, own, def.markers, ^dst)
-    out
-}
-
-ast_copy_module_alias: fn(src: ASTTables, own: ASTTables, def: ModuleAliasDef, dst: ^ASTTables) -> ModuleAliasDef {
+ast_copy_module_over: fn(src: ASTTables, own: ASTTables, def: ModuleDef, dst: ^ASTTables) -> ModuleDef {
     ^out: def.copy()
     out.args = [loop arg in def.args {
         if arg == {
@@ -5825,6 +5805,24 @@ ast_copy_module_alias: fn(src: ASTTables, own: ASTTables, def: ModuleAliasDef, d
             .Value(expr, span) -> ModuleArg.Value{expr: ast_copy_expr(src, own, expr, ^dst), span: span}
         }
     }]
+    if def.body == .Val(items) { out.body = Val([loop i in items { ast_copy_item(src, own, i, ^dst) }]) }
+    if def.config == .Val(config) {
+        ^copied: config.copy()
+        copied.imports = ast_copy_expr_list(src, own, config.imports, ^dst)
+        copied.members = ast_copy_expr_list(src, own, config.members, ^dst)
+        copied.contributions = [loop c in config.contributions {
+            ^co: c.copy()
+            co.value = ast_copy_contrib_value(src, own, c.value, ^dst)
+            co
+        }]
+        out.config = Val(copied)
+    }
+    if def.foreign == .Val(foreign) {
+        ^copied: foreign.copy()
+        copied.functions = [loop f in foreign.functions { ast_copy_extern_fn(src, own, f, ^dst) }]
+        out.foreign = Val(copied)
+    }
+    out.markers = ast_copy_markers(src, own, def.markers, ^dst)
     out
 }
 
@@ -5832,13 +5830,6 @@ ast_copy_impl_over: fn(src: ASTTables, own: ASTTables, definition: ImplDef, dst:
     ^out: definition.copy()
     out.methods = [loop m in definition.methods { ast_copy_func(src, own, m, ^dst) }]
     out.constants = [loop c in definition.constants { ast_copy_impl_const_value(src, own, c, ^dst) }]
-    out.markers = ast_copy_markers(src, own, definition.markers, ^dst)
-    out
-}
-
-ast_copy_generic_module_over: fn(src: ASTTables, own: ASTTables, definition: GenericModuleDef, dst: ^ASTTables) -> GenericModuleDef {
-    ^out: definition.copy()
-    out.body = [loop i in definition.body { ast_copy_item(src, own, i, ^dst) }]
     out.markers = ast_copy_markers(src, own, definition.markers, ^dst)
     out
 }
@@ -5862,21 +5853,13 @@ ast_copy_item: fn(src: ASTTables, own: ASTTables, item: Item, dst: ^ASTTables) -
             out.functions = [loop f in value.functions { ast_copy_extern_fn(src, own, f, ^dst) }]
             Item.ExternRust{value: out}
         }
-        .Module(value) -> Item.Module{value: ast_copy_module_decl(src, own, value, ^dst)}
-        .CModule(value) -> {
-            ^out: value.copy()
-            out.functions = [loop f in value.functions { ast_copy_extern_fn(src, own, f, ^dst) }]
-            Item.CModule{value: out}
-        }
-        .CodeModule(value) -> Item.CodeModule{value: ast_copy_code_module(src, own, value, ^dst)}
+        .Module(value) -> Item.Module{value: ast_copy_module_over(src, own, value, ^dst)}
         .TemplateLoop(value) -> {
             ^out: value.copy()
             out.source = ast_copy_expr(src, own, value.source, ^dst)
             out.body = [loop b in value.body { ast_copy_derive_body_item(src, own, b, ^dst) }]
             Item.TemplateLoop{value: out}
         }
-        .GenericModule(value) -> Item.GenericModule{value: ast_copy_generic_module_over(src, own, value, ^dst)}
-        .ModuleAlias(value) -> Item.ModuleAlias{value: ast_copy_module_alias(src, own, value, ^dst)}
         .MarkerDecl(value) -> Item.MarkerDecl{value: ast_copy_marker_decl(src, own, value, ^dst)}
         .FactDecl(value) -> Item.FactDecl{value: ast_copy_fact_decl(src, own, value, ^dst)}
     }
@@ -5886,8 +5869,8 @@ ast_copy_impl: fn(src: ASTTables, definition: ImplDef, dst: ^ASTTables) -> ImplD
     ast_copy_impl_over(src, src, definition, ^dst)
 }
 
-ast_copy_generic_module: fn(src: ASTTables, definition: GenericModuleDef, dst: ^ASTTables) -> GenericModuleDef {
-    ast_copy_generic_module_over(src, src, definition, ^dst)
+ast_copy_module: fn(src: ASTTables, definition: ModuleDef, dst: ^ASTTables) -> ModuleDef {
+    ast_copy_module_over(src, src, definition, ^dst)
 }
 
 ast_copy_applied_rule: fn(src: ASTTables, own: ASTTables, app: AppliedRuleApplication, dst: ^ASTTables) -> AppliedRuleApplication {

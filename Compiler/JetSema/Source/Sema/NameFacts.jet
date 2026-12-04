@@ -1,6 +1,9 @@
 // Name facts: the declaration and reference rows of a checked program
 // (NameFacts), built across compiler threads.
 use jet_foundation.[
+    ast_module_is_code,
+    ast_module_is_template,
+    ast_module_is_instance,
     ast_name_text,
     name_empty,
     CompilerThreads,
@@ -38,7 +41,7 @@ use jet_foundation.[
     compiler_transfer_rows,
     symbol_find,
     type_name,
-    CodeModule,
+    ModuleDef,
     FactDecl,
 ]
 
@@ -450,38 +453,45 @@ sema_name_add_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index_val
                 sema_name_add_declaration(^facts, module_index_value, name, path, "extern", function.name_span, NameVisibility.Private)
             }
         }
-        .CModule(c_module) -> {
-            loop function in c_module.functions {
-                name: sema_name_scoped(prefix, ast_name_text(ast_names, function.name))
-                path: sema_name_scoped_path(module_path, ast_name_text(ast_names, function.name))
-                sema_name_add_declaration(^facts, module_index_value, name, path, "extern", function.name_span, NameVisibility.Public)
+        .Module(c_module) -> {
+            if {
+                c_module.foreign == .Val(foreign) -> {
+                    loop function in foreign.functions {
+                        name: sema_name_scoped(prefix, ast_name_text(ast_names, function.name))
+                        path: sema_name_scoped_path(module_path, ast_name_text(ast_names, function.name))
+                        sema_name_add_declaration(^facts, module_index_value, name, path, "extern", function.name_span, NameVisibility.Public)
+                    }
+                }
+                ast_module_is_template(c_module) -> {
+                    if c_module.body == .Val(body) {
+                        name: sema_name_scoped(prefix, ast_name_text(ast_names, c_module.name))
+                        path: sema_name_scoped_path(module_path, ast_name_text(ast_names, c_module.name))
+                        sema_name_add_declaration(^facts, module_index_value, name, path, "module", c_module.name_span, sema_name_visibility_flags(c_module.is_pub, c_module.is_package_pub))
+                        loop nested in body {
+                            sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested)
+                        }
+                    }
+                }
+                ast_module_is_instance(c_module) -> {
+                    name: sema_name_scoped(prefix, ast_name_text(ast_names, c_module.name))
+                    path: sema_name_scoped_path(module_path, ast_name_text(ast_names, c_module.name))
+                    sema_name_add_declaration(^facts, module_index_value, name, path, "module", c_module.name_span, sema_name_visibility_flags(c_module.is_pub, c_module.is_package_pub))
+                }
+                ast_module_is_code(c_module) -> {
+                    name: sema_name_scoped(prefix, ast_name_text(ast_names, c_module.name))
+                    path: sema_name_scoped_path(module_path, ast_name_text(ast_names, c_module.name))
+                    ^kind: "file_module"
+                    if c_module.body != None { kind = "module" }
+                    sema_name_add_declaration(^facts, module_index_value, name, path, kind, c_module.name_span, sema_name_visibility_flags(c_module.is_pub, c_module.is_package_pub))
+                    if c_module.body != None {
+                        body: c_module.body ?? [Item]{}
+                        loop nested in body { sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested) }
+                    }
+                }
+                else -> {}
             }
         }
-        .CodeModule(definition) -> {
-            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
-            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
-            ^kind: "file_module"
-            if definition.body != None { kind = "module" }
-            sema_name_add_declaration(^facts, module_index_value, name, path, kind, definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
-            if definition.body != None {
-                body: definition.body ?? [Item]{}
-                loop nested in body { sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested) }
-            }
-        }
-        .GenericModule(definition) -> {
-            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
-            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
-            sema_name_add_declaration(^facts, module_index_value, name, path, "module", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
-            loop nested in definition.body {
-                sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested)
-            }
-        }
-        .ModuleAlias(definition) -> {
-            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
-            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
-            sema_name_add_declaration(^facts, module_index_value, name, path, "module", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
-        }
-        .EffectDecl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .EffectDecl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 

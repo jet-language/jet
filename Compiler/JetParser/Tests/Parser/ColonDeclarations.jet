@@ -1,7 +1,7 @@
 // Every declaration is written `name: value`; the colon
 // pre-pass (Parser/ColonDeclarations.jet) reads each form as the item its
 // keyword-first head builds.
-use jet_foundation.[ASTTables, Call, ExprNode, Program, ast_expr_call, ast_expr_kind, ast_stmt_expr, ast_stmt_kind]
+use jet_foundation.[ast_module_is_code, ast_module_is_template, ast_module_is_instance, ASTTables, Call, ExprNode, Program, ast_expr_call, ast_expr_kind, ast_stmt_expr, ast_stmt_kind]
 
 // The call `node` is, or None when it is another expression.
 colon_test_call: fn(tables: ASTTables, node: ExprNode) -> Call? {
@@ -18,11 +18,16 @@ colon_test_items: fn(program: Program) -> [String] {
             .Trait(value) -> "trait {value.name}"
             .Impl(value) -> "impl {value.type_name} {value.methods.len()}"
             .Func(value) -> "fn {value.name}"
-            .Module(value) -> "module {value.name}"
-            .CodeModule(value) -> "code module {value.name}"
-            .GenericModule(value) -> "generic module {value.name}"
-            .ModuleAlias(value) -> "module alias {value.name} = {value.target}"
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> "other"
+            .Module(value) -> {
+                if {
+                    ast_module_is_template(value) -> "generic module {value.name}"
+                    ast_module_is_instance(value) -> "module alias {value.name} = {value.target}"
+                    ast_module_is_code(value) -> "code module {value.name}"
+                    value.config != None -> "module {value.name}"
+                    else -> "other"
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> "other"
         }
         rows.push(row)
     }
@@ -127,10 +132,10 @@ run: fn() {
 
 #Test("a binding of a module path is an instance or an alias, any other binding a constant") {
     program: parser_test_program(
-        `cache: module<K>(capacity: Int) {
+        `cache: module<K, capacity: Int> {
     size: fn() -> Int { capacity }
 }
-int_cache: cache<Int>(32)
+int_cache: cache<Int, 32>
 short: int_cache
 limit: 4
 other: limit

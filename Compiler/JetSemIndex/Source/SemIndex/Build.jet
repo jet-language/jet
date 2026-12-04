@@ -8,6 +8,8 @@
 use {
     jet_driver.[JetDriverDocModule, jet_driver_doc_callee_key]
     jet_foundation.[
+        ast_module_is_template,
+        ast_module_is_code,
         NameLedger,
         NameTable,
         ast_name_text,
@@ -20,7 +22,7 @@ use {
         Binding,
         CallArg,
         CallablePolicy,
-        CodeModule,
+        ModuleDef,
         DeriveBodyItem,
         EffectRowEntry,
         ExprNode,
@@ -637,7 +639,7 @@ semindex_type_head: fn(ast_names: NameTable, item: Item) -> SemTypeHead? {
         .Tag(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "tag", span: value.name_span})
         .Distinct(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
         .TypeAlias(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
-        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
@@ -959,11 +961,7 @@ semindex_item_head: fn(item: Item) -> {name: String, span: Span} {
         .Test(x) -> {name: "Test", span: x.span}
         .ExternRust(x) -> {name: "ExternRust", span: x.span}
         .Module(x) -> {name: "Module", span: x.span}
-        .CModule(x) -> {name: "CModule", span: x.span}
-        .CodeModule(x) -> {name: "CodeModule", span: x.span}
         .TemplateLoop(x) -> {name: "TemplateLoop", span: x.span}
-        .GenericModule(x) -> {name: "GenericModule", span: x.span}
-        .ModuleAlias(x) -> {name: "ModuleAlias", span: x.span}
     }
 }
 
@@ -1459,26 +1457,30 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             }
         }
         .Module(m) -> {
-            mname: ast_name_text(ctx.ast_names, m.name)
-            db.defs.push(semindex_def(ctx, semindex_module_identity(ctx.scope_identity, mname), ast_name_text(ctx.ast_names, m.name), semindex_display(ctx, None, mname), m.name_span, SemKind.Module))
-        }
-        .CModule(_) -> {}
-        .CodeModule(m) -> {
-            mname: ast_name_text(ctx.ast_names, m.name)
-            identity: if m.instance_identity == .Val(instance) { "instance:{instance.fingerprint}" } else { semindex_module_identity(ctx.scope_identity, mname) }
-            db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, m.name), semindex_display(ctx, None, mname), m.name_span, SemKind.Module))
-            if m.body == .Val(body) {
-                // copy: `ctx.scope_identity` stays in `ctx` (a write parameter stays whole for its
-                // caller) and the binding `previous_scope` owns its own.
-                previous_scope: ctx.scope_identity.copy()
-                prefix: "{ctx.display_prefixes[ctx.display_prefixes.len() - 1]}{mname}."
-                ctx.scope_identity = identity
-                ctx.display_prefixes.push(prefix)
-                saved: semindex_slot_enter(^db, ^ctx, "items", "list")
-                loop nested in body { semindex_item(nested, ^db, ^ctx, modules) }
-                semindex_slot_leave(^ctx, saved)
-                ctx.scope_identity = previous_scope
-                _: ctx.display_prefixes.pop()
+            if {
+                m.foreign != None -> {}
+                ast_module_is_code(m) -> {
+                    mname: ast_name_text(ctx.ast_names, m.name)
+                    identity: if m.instance_identity == .Val(instance) { "instance:{instance.fingerprint}" } else { semindex_module_identity(ctx.scope_identity, mname) }
+                    db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, m.name), semindex_display(ctx, None, mname), m.name_span, SemKind.Module))
+                    if m.body == .Val(body) {
+                        // copy: `ctx.scope_identity` stays in `ctx` (a write parameter stays whole for its
+                        // caller) and the binding `previous_scope` owns its own.
+                        previous_scope: ctx.scope_identity.copy()
+                        prefix: "{ctx.display_prefixes[ctx.display_prefixes.len() - 1]}{mname}."
+                        ctx.scope_identity = identity
+                        ctx.display_prefixes.push(prefix)
+                        saved: semindex_slot_enter(^db, ^ctx, "items", "list")
+                        loop nested in body { semindex_item(nested, ^db, ^ctx, modules) }
+                        semindex_slot_leave(^ctx, saved)
+                        ctx.scope_identity = previous_scope
+                        _: ctx.display_prefixes.pop()
+                    }
+                }
+                else -> {
+                    mname: ast_name_text(ctx.ast_names, m.name)
+                    db.defs.push(semindex_def(ctx, semindex_module_identity(ctx.scope_identity, mname), ast_name_text(ctx.ast_names, m.name), semindex_display(ctx, None, mname), m.name_span, SemKind.Module))
+                }
             }
         }
         .Distinct(value) -> {
@@ -1503,14 +1505,6 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             saved: semindex_slot_enter(^db, ^ctx, "body", "list")
             semindex_derive_body(value.body, ^db, ^ctx, modules)
             semindex_slot_leave(^ctx, saved)
-        }
-        .GenericModule(value) -> {
-            vname: ast_name_text(ctx.ast_names, value.name)
-            db.defs.push(semindex_def(ctx, semindex_module_identity(ctx.scope_identity, vname), ast_name_text(ctx.ast_names, value.name), semindex_display(ctx, None, vname), value.name_span, SemKind.Module))
-        }
-        .ModuleAlias(value) -> {
-            vname: ast_name_text(ctx.ast_names, value.name)
-            db.defs.push(semindex_def(ctx, semindex_module_identity(ctx.scope_identity, vname), ast_name_text(ctx.ast_names, value.name), semindex_display(ctx, None, vname), value.name_span, SemKind.Module))
         }
     }
     semindex_pop_parent(^ctx, structural_id)
@@ -3005,7 +2999,7 @@ semindex_apply_inferred_rows: fn(db: ^SemDB, doc_module: JetDriverDocModule, sum
     prefix: "{semindex_module_alias(doc_module)}."
     ^inline_keys: [String:String]{}
     loop item in doc_module.items {
-        if item == .CodeModule(code_module) {
+        if item == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.body == .Val(body) {
                 loop nested in body {
                     if nested == .Func(function) {
@@ -3437,7 +3431,7 @@ semindex_written_declarations: fn(items: [Item]) -> [SemDeclarationAt] {
                 output.push(SemDeclarationAt{span: value.span, kind: "enum"})
                 semindex_nominal_methods(value.methods, value.trait_impls, ^output)
             }
-            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) -> {
+            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) -> {
                 output.push(SemDeclarationAt{span: semindex_item_head(item).span, kind: ""})
             }
         }
@@ -3565,7 +3559,7 @@ semindex_exported: fn(ast_names: NameTable, item: Item) -> String? {
         .Tag(value) -> {
             if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     name
 }
@@ -3584,7 +3578,7 @@ semindex_instances: fn(modules: [JetDriverDocModule]) -> [SemInstance] {
 // source order.
 semindex_collect_instances: fn(ast_names: NameTable, items: [Item], module_path: String, output: ^[SemInstance]) {
     loop item in items {
-        if item == .CodeModule(code_module) {
+        if item == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.instance_identity == .Val(identity) {
                 ^exported: [String]{}
                 if code_module.body == .Val(body) {
@@ -3736,15 +3730,12 @@ semindex_collect_trait_contracts: fn(ast_names: NameTable, items: [Item], owner:
                     }
                 }
             }
-            .CodeModule(code_module) -> {
+            .Module(code_module) -> {
                 if code_module.body == .Val(body) {
                     semindex_collect_trait_contracts(ast_names, body, owner, members, by_kind, ^contracts)
                 }
             }
-            .GenericModule(generic) -> {
-                semindex_collect_trait_contracts(ast_names, generic.body, owner, members, by_kind, ^contracts)
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -3757,16 +3748,21 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
             .Struct(value) -> { declaration = Val(value.name_span) }
             .Enum(value) -> { declaration = Val(value.name_span) }
             .Trait(value) -> declaration = Val(value.name_span)
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if declaration == .Val(found) {
             if found.start == span.start && found.end == span.end { return Val(item) }
         }
         ^nested_items: [Item]?{None}
         if item == {
-            .CodeModule(code_module) -> { nested_items = code_module.body }
-            .GenericModule(generic) -> nested_items = Val(generic.body)
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Module(code_module) -> {
+                if {
+                    ast_module_is_template(code_module) -> { if code_module.body == .Val(body) { nested_items = Val(body) } }
+                    ast_module_is_code(code_module) -> { nested_items = code_module.body }
+                    else -> {}
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if nested_items == .Val(body) {
             if semindex_find_declaration(body, span) == .Val(nested) { return Val(nested) }
@@ -3819,7 +3815,7 @@ semindex_convert_defs: fn(defs: ^^[SemDef], members: [SemMember], view_provenanc
                         associated: [loop entry in trait_def.assoc_types { SemAssociatedType{name: ast_name_text(doc_module.ast_names, entry.name), ty: None} }]
                         contracts.push(SemTraitContract{trait_name: ast_name_text(doc_module.ast_names, trait_def.name), associated_types: associated, methods: semindex_member_signatures(members, by_kind, tname, "trait_requirement", tname)})
                     }
-                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
         }
@@ -3873,7 +3869,7 @@ semindex_instance_key: fn(identity: String, module_path: String, span: Span) -> 
 
 semindex_collect_instance_application_defs: fn(items: [Item], module_path: String, present: ^[String:Bool], defs: ^[SemDef]) {
     loop item in items {
-        if item == .CodeModule(instance) {
+        if item == .Module(instance) && ast_module_is_code(instance) {
             if instance.instance_identity == .Val(identity) {
                 semantic: "instance:{identity.fingerprint}"
                 loop application in identity.applications {

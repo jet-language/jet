@@ -1,5 +1,6 @@
 use {
     jet_foundation.[
+        ast_module_is_code,
         ast_over_name_text,
         ast_name_text,
         NAME_C,
@@ -1562,7 +1563,7 @@ sema_marker_rules_check_static_item: fn(type_delta: ^[InternerDelta], tables: AS
             marker: Marker{name: Name{id: U32{299}}, negated: false, name_span: test.span, args: args, arg_labels: labels, span: test.span, ct: None}
             ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
@@ -1809,16 +1810,21 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
                 sema_marker_rules_attach(method.markers, method.name_span, RuleSite.Method, ^applications)
             }
         }
-        .Module(declaration) -> {
-            sema_marker_rules_attach(declaration.markers, declaration.name_span, RuleSite.Module, ^applications)
-        }
-        .CodeModule(code_module) -> {
-            sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
-            if code_module.body == .Val(body) {
-                loop nested in body { sema_marker_rules_item_applications(ast_names, nested, ^applications) }
+        .Module(code_module) -> {
+            if {
+                ast_module_is_code(code_module) -> {
+                    sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
+                    if code_module.body == .Val(body) {
+                        loop nested in body { sema_marker_rules_item_applications(ast_names, nested, ^applications) }
+                    }
+                }
+                code_module.config == .Val(config) -> {
+                    sema_marker_rules_attach(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
+                }
+                else -> {}
             }
         }
-        .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
@@ -1830,7 +1836,7 @@ priv SemaOwnedRuleApplications: struct {
 priv sema_marker_rules_owned_item_applications: fn(ast_names: NameTable, item: Item, next_owner: ^Int, applications: ^[AppliedRuleApplication], owners: ^[Int]) {
     owner: next_owner
     next_owner += 1
-    if item == .CodeModule(code_module) {
+    if item == .Module(code_module) && ast_module_is_code(code_module) {
         before: applications.len()
         sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
         loop _ in before..<applications.len() { owners.push(owner) }
@@ -2078,7 +2084,7 @@ sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) {
         }
         return
     }
-    if item == .CodeModule(code_module) {
+    if item == .Module(code_module) && ast_module_is_code(code_module) {
         if code_module.body != None {
             body: code_module.body ?? return
             loop nested in body { sema_marker_rules_collect_item(nested, ^markers) }

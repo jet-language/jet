@@ -3,6 +3,9 @@
 // are snake_case. The category chosen at each declaration site fixes the case;
 // foreign declarations are exempt zones. Whose UI snapshots are the spec.
 use jet_foundation.[
+    ast_module_is_code,
+    ast_module_is_template,
+    ast_module_is_instance,
     ASTTables,
     BinMatchPart,
     BindName,
@@ -458,39 +461,46 @@ sema_casing_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
             sema_casing_stmts(type_table, ^type_delta, ast_names, tables, definition.body, ^diagnostics)
         }
         .Module(definition) -> {
-            sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module", ^diagnostics)
-            loop source in definition.sources {
-                sema_casing_snake(ast_name_text(ast_names, source.name), source.name_span, "config name", ^diagnostics)
-            }
-            loop value in definition.imports { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
-            loop value in definition.members { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
-        }
-        .CodeModule(definition) -> {
-            sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module", ^diagnostics)
-            if definition.body == .Val(body) {
-                loop nested in body { sema_casing_item(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
-            }
-        }
-        .GenericModule(definition) -> {
-            sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "generic module", ^diagnostics)
-            loop parameter in definition.params {
-                if parameter == {
-                    .Type(name, name_span, _) -> {
-                        sema_casing_pascal(ast_name_text(ast_names, name), name_span, "type parameter", ^diagnostics)
-                    }
-                    .Value(name, name_span, _) -> {
-                        sema_casing_snake(ast_name_text(ast_names, name), name_span, "value parameter", ^diagnostics)
+            if {
+                ast_module_is_template(definition) -> {
+                    if definition.body == .Val(body) {
+                        sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "generic module", ^diagnostics)
+                        loop parameter in definition.params {
+                            if parameter == {
+                                .Type(name, name_span, _) -> {
+                                    sema_casing_pascal(ast_name_text(ast_names, name), name_span, "type parameter", ^diagnostics)
+                                }
+                                .Value(name, name_span, _) -> {
+                                    sema_casing_snake(ast_name_text(ast_names, name), name_span, "value parameter", ^diagnostics)
+                                }
+                            }
+                        }
+                        loop nested in body { sema_casing_item(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
                     }
                 }
+                ast_module_is_instance(definition) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module alias", ^diagnostics)
+                }
+                ast_module_is_code(definition) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module", ^diagnostics)
+                    if definition.body == .Val(body) {
+                        loop nested in body { sema_casing_item(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
+                    }
+                }
+                definition.config == .Val(config) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module", ^diagnostics)
+                    loop source in config.sources {
+                        sema_casing_snake(ast_name_text(ast_names, source.name), source.name_span, "config name", ^diagnostics)
+                    }
+                    loop value in config.imports { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                    loop value in config.members { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                }
+                else -> {}
             }
-            loop nested in definition.body { sema_casing_item(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
-        }
-        .ModuleAlias(definition) -> {
-            sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module alias", ^diagnostics)
         }
         // Foreign declarations are exempt zones. Other
         // declaration families carry no user-defined identifier category.
-        .EffectDecl(_) | .ExternRust(_) | .CModule(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 

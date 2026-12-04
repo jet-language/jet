@@ -11,7 +11,7 @@
 use {
     cli_files: core.files
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, jet_driver_compile_keep_going, jet_driver_present_diagnostics]
-    jet_foundation.[interner, Diagnostic, Span, diagnostic_headline]
+    jet_foundation.[CORE_BARE_MARKERS, interner, Diagnostic, Span, diagnostic_headline]
     jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, LSPServeHook, lsp_serve, lsp_serve_with_hook, lsp_write_log]
     jet_semindex.[SemDeclared, SemSymbol, semindex_build_symbols, semindex_declared, semindex_imports]
 }
@@ -71,7 +71,7 @@ JetCLILSPChecker: struct {
                     ^declared: [SemDeclared]{}
                     ^declared_files: [LSPDeclaredFile]{}
                     jet_cli_lsp_declared(entry, result.doc_modules, ^declared, ^declared_files)
-                    return LSPChecked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger, index: Val(index), symbols: symbols, producer: producer, choices: jet_cli_lsp_choices(result.doc_modules), reports: reports, declared: declared, declared_files: declared_files, markers_file: jet_cli_lsp_markers_file(entry), interner: result.doc_interner ?? interner()}
+                    return LSPChecked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger, index: Val(index), symbols: symbols, producer: producer, choices: jet_cli_lsp_choices(result.doc_modules), reports: reports, declared: declared, declared_files: declared_files, markers_file: jet_cli_lsp_markers_file(entry), marker_sources: jet_cli_lsp_marker_sources(entry), interner: result.doc_interner ?? interner()}
                 }
             }
         }
@@ -137,6 +137,33 @@ jet_cli_lsp_markers_file: fn(entry: String) -> LSPDeclaredFile? {
     path: jet_cli_authority_path(root, "Compiler/Prelude/Markers.jet")
     source: cli_files.read(path) !! return None
     Val(LSPDeclaredFile{module_name: "prelude.markers", path: path, source: source})
+}
+
+// The Core sources that declare the markers a program may write bare (the
+// Intrinsics `bare_markers` rows, CORE_BARE_MARKERS), from the Core a
+// compile of `entry` reads: a Core marker's hover and definition read them.
+// Core read from a toolchain tree gives each its file; the Core built into
+// jet has none, so its `path` is empty.
+jet_cli_lsp_marker_sources: fn(entry: String) -> [LSPDeclaredFile] {
+    ^sources: [LSPDeclaredFile]{}
+    toolchain: jet_cli_named_toolchain(entry)
+    if jet_cli_core_sources(entry) == .Loaded(rows) {
+        loop row in rows {
+            if row.runtime || !jet_cli_lsp_marker_module(row.module_name) { skip }
+            path: if toolchain == .Val(root) { jet_cli_authority_path(root, row.path) } else { "" }
+            sources.push(LSPDeclaredFile{module_name: row.module_name, path: path, source: row.source()})
+        }
+    }
+    sources
+}
+
+// Whether the Core module `module_name` declares a marker a program may write
+// bare (CORE_BARE_MARKERS).
+jet_cli_lsp_marker_module: fn(module_name: String) -> Bool {
+    loop row in CORE_BARE_MARKERS {
+        if row.module_name == module_name { return true }
+    }
+    false
 }
 
 // The automatic choices the checked modules record, by module and line, as

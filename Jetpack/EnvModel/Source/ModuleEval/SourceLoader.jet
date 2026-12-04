@@ -19,7 +19,7 @@ use {
         pkg_split_channel_ref,
     ]
     jetpack_foundation.[BUILTIN_FIND, DEFAULT_ENTRY_FILE, FILE_EXT, PACKAGE_FILE]
-    jet_foundation.[NameTable, ast_name_text, name_table_compilation, ASTTables, Item, ModuleDecl, ExprNode, ast_expr_call, ast_expr_kind, ast_expr_span, ast_expr_str]
+    jet_foundation.[NameTable, ast_name_text, name_table_compilation, ASTTables, Item, ModuleConfig, ExprNode, ast_expr_call, ast_expr_kind, ast_expr_span, ast_expr_str]
 }
 
 // Read-only source access for an environment graph. Paths passed to the
@@ -146,13 +146,13 @@ envmodel_normalize_relative_path: fn(path: String) -> String {
     parts.join("/")
 }
 
-// The module declaration an item holds, if it is one.
-envmodel_module_decl: fn(item: Item) -> ModuleDecl? {
-    if item == {
-        // copy: `found` is a payload of read parameter `item`, which keeps the original; the Val carrier owns this one
-        .Module(found) -> Val(found.copy())
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+// The configuration an item's config module holds, if it is one.
+envmodel_module_config: fn(item: Item) -> ModuleConfig? {
+    if item == .Module(found) && found.config == .Val(config) {
+        // copy: `config` is a payload of read parameter `item`, which keeps the original; the Val carrier owns this one
+        return Val(config.copy())
     }
+    None
 }
 
 // One parsed `.jet` file contributing modules: the root `env.jet` and every
@@ -178,7 +178,7 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
     environment_root: envmodel_source_files.canonicalize(base_dir) !! return Err(envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {err:Debug}", "imports follow physical paths and cannot be evaluated from an unresolved root", "run the command from an existing project directory", None))
     ^seen_files: [String]{}
     loop item in root.items {
-        decl: envmodel_module_decl(item) ?? skip
+        decl: envmodel_module_config(item) ?? skip
         if !decl.auto_discovered { skip }
         ^directives: [ExprNode]{}
         loop import in decl.imports { envmodel_collect_import_leaves(root.tables, import, ^directives) }
@@ -221,11 +221,11 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
                 loop nested in program.items {
                     if nested == {
                         .Module(nested_module) -> {
-                            if nested_module.imports.len() > 0 {
+                            if nested_module.config == .Val(nested_config) && nested_config.imports.len() > 0 {
                                 return Err(envmodel_discovered_module_imports(canonical_file))
                             }
                         }
-                        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                     }
                 }
                 parent: envmodel_source_files.dirname(canonical_file)
@@ -295,7 +295,7 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
         is_root: index == 0
         source_bytes: unit.src.bytes()
         loop item in unit.items {
-            decl: envmodel_module_decl(item) ?? skip
+            decl: envmodel_module_config(item) ?? skip
             if !decl.auto_discovered { skip }
             ^map: [String:String]{}
             loop declaration in decl.sources {

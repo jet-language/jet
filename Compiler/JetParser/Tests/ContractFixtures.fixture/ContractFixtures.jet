@@ -3,7 +3,7 @@
 // bytes of the FmtProject case's runtime.jet. Any failed assertion
 // exits through panic.
 use {
-    jet_foundation.[BinOp, CModuleKind, ExprNode, MARKER_SOURCE, ParseResult, RuleSite, RustConstKind, Span, TextEdit, ast_expr_binary, ast_expr_enum_lit, ast_expr_ident, ast_expr_int, ast_expr_kind, ast_expr_pattern_test, ast_expr_struct_lit, ast_expr_typed_lit, ast_pattern_kind, ast_pattern_struct, ast_stmt_kind, ast_stmt_val]
+    jet_foundation.[ast_module_is_code, BinOp, CModuleKind, ExprNode, MARKER_SOURCE, ParseResult, RuleSite, RustConstKind, Span, TextEdit, ast_expr_binary, ast_expr_enum_lit, ast_expr_ident, ast_expr_int, ast_expr_kind, ast_expr_pattern_test, ast_expr_struct_lit, ast_expr_typed_lit, ast_pattern_kind, ast_pattern_struct, ast_stmt_kind, ast_stmt_val]
     jet_lexer.[TOKEN_EOF, TOKEN_GT, TOKEN_SHR, TokenTables, lex]
     jet_parser.[JetParserState, jet_format_source, jfmt_apply_source_edits, parse_source, parser_current, parser_current_kind, parser_line_starts, parser_prepare_tokens, parser_take_type_close]
 }
@@ -90,7 +90,7 @@ pc_module_markers: fn() {
     // The marker is active and parses; a hand-written `#Bindgen` is the
     // driver's E3207, never the generic lexical E0067.
     pc_require(bindgen.diagnostics.len() == 0, "Bindgen parses so the driver can report E3207")
-    pc_require(if bindgen.program.items[0] == .CModule(value) { value.kind == CModuleKind.Bindgen } else { false }, "Bindgen remains its own module kind")
+    pc_require(if bindgen.program.items[0] == .Module(value) && value.foreign == .Val(foreign) { foreign.kind == CModuleKind.Bindgen } else { false }, "Bindgen remains its own module kind")
     // The generated-only namespace stays reserved for authored imports through E3206.
     reserved: parse_source("#Import c.sample.__bindgen__: module {{ }}".bytes())
     pc_require(reserved.diagnostics.len() == 1 && reserved.diagnostics[0].code == "E3206", "an authored `__bindgen__` path is E3206")
@@ -126,8 +126,8 @@ pc_enum_methods: fn() {
 pc_explicit_privacy: fn() {
     parsed: parse_source("visible: module {{\n value: fn() -> Int {{ 1 }}\n}}\npriv hidden: module {{\n value: fn() -> Int {{ 2 }}\n}}\nGate: struct {{\n priv key: Int,\n label: Int,\n}}\n".bytes())
     pc_require(parsed.diagnostics.len() == 0, "priv modules and fields parse without foreign-private diagnostics")
-    visible: if parsed.program.items[0] == .CodeModule(value) { value } else { panic("public module AST") }
-    hidden: if parsed.program.items[1] == .CodeModule(value) { value } else { panic("private module AST") }
+    visible: if parsed.program.items[0] == .Module(value) && ast_module_is_code(value) { value } else { panic("public module AST") }
+    hidden: if parsed.program.items[1] == .Module(value) && ast_module_is_code(value) { value } else { panic("private module AST") }
     pc_require(visible.is_pub && !visible.is_package_pub, "an unmarked module is public")
     pc_require(!hidden.is_pub && !hidden.is_package_pub, "priv narrows a module")
     public_body: visible.body ?? panic("public module body")
@@ -239,7 +239,7 @@ pc_output_provider: fn() {
     pc_require(if plain.program.items[0] == .Const(value) { value.name == "plain" && value.ty == None } else { false }, "ordinary bindings do not acquire Output tags")
     nested: parse_source("group: module {{\n app: Output.Executable{{ name: \"artifact\", entry: run }}\n defaults: {{ run: app }}\n}}\n".bytes())
     pc_require(nested.diagnostics.len() == 0, "inline module item dispatch uses the same provider")
-    pc_require(if nested.program.items[0] == .CodeModule(value) && value.body == .Val(body) { body.len() == 2 } else { false }, "inline module retains both Output declarations")
+    pc_require(if nested.program.items[0] == .Module(value) && ast_module_is_code(value) && value.body == .Val(body) { body.len() == 2 } else { false }, "inline module retains both Output declarations")
 }
 
 // Whether two parser states render the same Debug text, the full-state oracle.

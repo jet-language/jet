@@ -14,6 +14,7 @@
 // meaning; a cycle, or a path that resolves to nothing, stays a constant and
 // is reported as one.
 use jet_foundation.[
+    ast_module_is_code,
     name_empty,
     ast_name_text,
     ConstDef,
@@ -133,8 +134,13 @@ sema_alias_item_name: fn(ast_names: NameTable, item: Item) -> String {
         .UnitFamily(value) -> ast_name_text(ast_names, value.family)
         .Func(value) -> ast_name_text(ast_names, value.name)
         .Const(value) -> ast_name_text(ast_names, value.name)
-        .CodeModule(value) -> ast_name_text(ast_names, value.name)
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Module(value) -> {
+            if {
+                ast_module_is_code(value) -> ast_name_text(ast_names, value.name)
+                else -> ""
+            }
+        }
+        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
     }
 }
 
@@ -143,7 +149,7 @@ sema_alias_items_bind_paths: fn(ast_names: NameTable, tables: ASTTables, items: 
         if items[index] == .Const(definition) {
             if sema_alias_binding_path(ast_names, tables, definition) != None { return true }
         }
-        if items[index] == .CodeModule(code_module) {
+        if items[index] == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.body == .Val(body) {
                 if sema_alias_items_bind_paths(ast_names, tables, body) { return true }
             }
@@ -233,7 +239,7 @@ sema_alias_collect_types: fn(ast_names: NameTable, inputs: [SemaRegistrationModu
                 keys.push(sema_alias_key(ast_names, definition))
             }
         }
-        if items[item_index] == .CodeModule(code_module) {
+        if items[item_index] == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.body == .Val(body) {
                 ^inner: scope
                 inner.push(ast_name_text(ast_names, code_module.name))
@@ -259,14 +265,14 @@ sema_alias_rewrite_items: fn(ast_names: ^NameTable, tables: ASTTables, items: ^[
             }
             skip
         }
-        is_code_module: item == .CodeModule(_)
+        is_code_module: if item == .Module(declared) { ast_module_is_code(declared) } else { false }
         if is_code_module {
-            if item.move() == .CodeModule(source_module) {
+            if item.move() == .Module(source_module) && ast_module_is_code(source_module) {
                 ^row: source_module.move()
                 if row.body.in_place() == .Val(body) {
                     sema_alias_rewrite_items(^ast_names, tables, ^body, keys)
                 }
-                items.push(Item.CodeModule{value: row})
+                items.push(Item.Module{value: row})
             }
             skip
         }
@@ -328,7 +334,7 @@ sema_alias_follow: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput
 sema_alias_declared_in: fn(ast_names: NameTable, tables: ASTTables, items: [Item], scope: [String], from: Int, name: String) -> SemaAliasDeclared {
     if from < scope.len() {
         loop index in 0..<items.len() {
-            if items[index] == .CodeModule(code_module) {
+            if items[index] == .Module(code_module) && ast_module_is_code(code_module) {
                 if ast_name_text(ast_names, code_module.name) == scope[from] && code_module.body == .Val(body) {
                     return sema_alias_declared_in(ast_names, tables, body, scope, from + 1, name)
                 }
@@ -355,8 +361,13 @@ sema_alias_item_declares: fn(ast_names: NameTable, tables: ASTTables, item: Item
         .UnitFamily(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.family) == name, .Type)
         .Func(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Value)
         .Const(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Value)
-        .CodeModule(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Module)
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaAliasMeaning.Unknown
+        .Module(value) -> {
+            if {
+                ast_module_is_code(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Module)
+                else -> SemaAliasMeaning.Unknown
+            }
+        }
+        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaAliasMeaning.Unknown
     }
     if meaning == .Value && item == .Const(value) {
         return SemaAliasDeclared{meaning: meaning, binding: sema_alias_binding_path(ast_names, tables, value)}

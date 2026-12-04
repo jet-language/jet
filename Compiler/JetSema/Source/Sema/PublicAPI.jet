@@ -6,6 +6,7 @@
 // `cap` row of the type, trait or module it bounds. Rows sort by kind, name
 // and signature, so one API always renders as one snapshot.
 use jet_foundation.[
+    ast_module_is_code,
     ast_name_text,
     access_sigil,
     ASTTables,
@@ -102,7 +103,7 @@ SemaPublicAPIModules: struct {
 
 sema_public_api_modules: fn(ast_names: NameTable, items: [Item], parent: String, reachable: Bool, modules: ^SemaPublicAPIModules) {
     loop item in items {
-        if item == .CodeModule(module_value) {
+        if item == .Module(module_value) && ast_module_is_code(module_value) {
             path: if parent == "" { ast_name_text(ast_names, module_value.name) } else { "{parent}.{ast_name_text(ast_names, module_value.name)}" }
             public: reachable && module_value.is_pub && sema_public_api_named(ast_name_text(ast_names, module_value.name))
             // A new path's row waits for the path itself, which the nested
@@ -202,21 +203,23 @@ sema_public_api_scope: fn(type_table: Interner, type_delta: ^[InternerDelta], as
                     rows.push(PublicAPIItem{kind: "const", name: name, signature: signature})
                 }
             }
-            .CodeModule(module_value) -> {
-                if !sema_public_api_named(ast_name_text(ast_names, module_value.name)) { skip }
-                path: "{prefix}{ast_name_text(ast_names, module_value.name)}"
-                if module_value.body == .Val(body) {
-                    if module_value.is_pub {
+            .Module(module_value) -> {
+                if ast_module_is_code(module_value) {
+                    if !sema_public_api_named(ast_name_text(ast_names, module_value.name)) { skip }
+                    path: "{prefix}{ast_name_text(ast_names, module_value.name)}"
+                    if module_value.body == .Val(body) {
+                        if module_value.is_pub {
+                            sema_public_api_cap(module_value.cap, path, ^rows)
+                            sema_public_api_scope(type_table, ^type_delta, ast_names, tables, body, functions, "{path}.", SemaPublicAPIModules{}, spellings, ^rows)
+                        }
+                    } else {
+                        // `#FX(…) name: module` over a file module: that file's
+                        // rows carry the module name as their prefix.
                         sema_public_api_cap(module_value.cap, path, ^rows)
-                        sema_public_api_scope(type_table, ^type_delta, ast_names, tables, body, functions, "{path}.", SemaPublicAPIModules{}, spellings, ^rows)
                     }
-                } else {
-                    // `#FX(…) name: module` over a file module: that file's
-                    // rows carry the module name as their prefix.
-                    sema_public_api_cap(module_value.cap, path, ^rows)
                 }
             }
-            .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -343,7 +346,7 @@ sema_public_api_spellings: fn(ast_names: NameTable, items: [Item], modules: Sema
             .Distinct(definition) -> { ^_: name_intern(^local, ast_name_text(ast_names, definition.name)) }
             .TypeAlias(definition) -> { ^_: name_intern(^local, ast_name_text(ast_names, definition.name)) }
             .Trait(definition) -> { ^_: name_intern(^local, ast_name_text(ast_names, definition.name)) }
-            .Func(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^units: sema_public_api_spellings_none()
@@ -487,7 +490,7 @@ sema_public_api_type_is_pub: fn(ast_names: NameTable, items: [Item], name: Strin
             .Distinct(definition) -> {
                 if ast_name_text(ast_names, definition.name) == name { return definition.is_pub }
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     false
@@ -782,7 +785,7 @@ sema_public_api_reexport_target: fn(ast_names: NameTable, declaration: ImportDec
 priv sema_public_api_inline_reexports: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, result: SemaGraphResult, module_index: Int, items: [Item], parent: String, reachable: Bool, reexports: ^[SemaPublicAPIReexport]) -[]> {
     module_row: graph.modules[module_index]
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             body: definition.body ?? skip
             path: if parent == "" { sema_graph_name_text(graph, definition.name) } else { "{parent}.{sema_graph_name_text(graph, definition.name)}" }
             public: reachable && definition.is_pub && sema_public_api_named(sema_graph_name_text(graph, definition.name))

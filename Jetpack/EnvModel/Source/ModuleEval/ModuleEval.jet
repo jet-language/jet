@@ -12,7 +12,7 @@ use {
         DIAGNOSTIC_ERROR,
         Diagnostic,
         Item,
-        ModuleDecl,
+        ModuleConfig,
         Program,
         Span,
         jet_config_eval_diagnostic,
@@ -138,11 +138,11 @@ envmodel_evaluate_modules: fn(ast_names: NameTable, tables: ASTTables, items: [I
     loop item in items {
         if item == {
             .Module(decl) -> {
-                if decl.auto_discovered {
-                    out.push(envmodel_evaluate_module(tables, decl, src, scope, globals)!)
+                if decl.config == .Val(config) && config.auto_discovered {
+                    out.push(envmodel_evaluate_module(tables, decl.name, config, src, scope, globals)!)
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     Ok(out)
@@ -188,10 +188,8 @@ envmodel_collect_comptime_globals: fn(tables: ASTTables, items: [Item], scope: M
     constants: envmodel_module_constants(scope.names, tables, items, environment_globals)
     ^plan: envmodel_value_program(scope.names, scope.source, environment_globals)
     loop item in items {
-        if item == .Module(decl) {
-            if decl.auto_discovered {
-                envmodel_plan_module_values(tables, ^plan, decl, constants.globals, constants.names)!
-            }
+        if item == .Module(decl) && decl.config == .Val(config) && config.auto_discovered {
+            envmodel_plan_module_values(tables, ^plan, config, constants.globals, constants.names)!
         }
     }
     Ok(envmodel_compute_values(items, scope, environment_globals, plan, constants)!)
@@ -252,7 +250,7 @@ envmodel_compute_values: fn(items: [Item], scope: ModuleEvalScope, environment_g
 // Plan the values written in the integration imports and the environment,
 // dev service, package profile and image fields of `decl`. `names` are the
 // source's module values.
-envmodel_plan_module_values: fn(tables: ASTTables, plan: ^EnvValueProgram, decl: ModuleDecl, globals: [String:CtValue], names: [String]) EnvModelEvalError! {
+envmodel_plan_module_values: fn(tables: ASTTables, plan: ^EnvValueProgram, decl: ModuleConfig, globals: [String:CtValue], names: [String]) EnvModelEvalError! {
     envmodel_plan_integration_imports(tables, ^plan, decl.imports, globals)!
     loop contribution in decl.contributions {
         if contribution.value == {
@@ -274,7 +272,7 @@ envmodel_plan_module_values: fn(tables: ASTTables, plan: ^EnvValueProgram, decl:
     }
 }
 
-envmodel_evaluate_module: fn(tables: ASTTables, decl: ModuleDecl, src: String, scope: ModuleEvalScope, globals: [String:CtValue]) -> EvaluatedModule EnvModelEvalError! {
+envmodel_evaluate_module: fn(tables: ASTTables, decl_name: Name, decl: ModuleConfig, src: String, scope: ModuleEvalScope, globals: [String:CtValue]) -> EvaluatedModule EnvModelEvalError! {
     ^entries: [ModuleEntry]{}
     ^images: [ImagePlan]{}
     ^environment_contributions: [EnvironmentContribution]{}
@@ -282,7 +280,7 @@ envmodel_evaluate_module: fn(tables: ASTTables, decl: ModuleDecl, src: String, s
     integrations: envmodel_evaluate_integration_imports(tables, decl.imports, scope)!
     source_bytes: src.bytes()
     loop contribution in decl.contributions {
-        decl_name_text: ast_name_text(scope.names, decl.name)
+        decl_name_text: ast_name_text(scope.names, decl_name)
         contrib_path_text: ast_name_text(scope.names, contribution.path)
         source: "{decl_name_text}.{contrib_path_text}"
         if contribution.value == {
@@ -320,7 +318,7 @@ envmodel_evaluate_module: fn(tables: ASTTables, decl: ModuleDecl, src: String, s
     }
     Ok(
         EvaluatedModule{
-            name: ast_name_text(scope.names, decl.name),
+            name: ast_name_text(scope.names, decl_name),
             entries: entries,
             images: images,
             environment_contributions: environment_contributions,

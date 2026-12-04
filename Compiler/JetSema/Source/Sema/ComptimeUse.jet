@@ -7,6 +7,7 @@
 // imports runtime code uses at all: a user module that only compile-time
 // code reaches, however it was imported, stays out of the shipped program.
 use jet_foundation.[
+    ast_module_is_code,
     NAME_BUILD,
     ast_name_text,
     name_empty,
@@ -14,7 +15,7 @@ use jet_foundation.[
     BindName,
     Binding,
     CallArg,
-    CodeModule,
+    ModuleDef,
     CompilerThreads,
     Diagnostic,
     Func,
@@ -364,14 +365,14 @@ sema_graph_scan_claimed: fn(scan: SemaGraphScan) -> [SemaGraphScanFound] {
 }
 
 // One user module's scan: its items and script body. When the module has no
-// file-level imports, only inline `CodeModule` items can introduce imports, so
+// file-level imports, only inline `ModuleDef` items can introduce imports, so
 // all other top-level declarations and `script_body` are skipped in O(items).
 sema_comptime_use_scan_module: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, own_callees: [NameTable]) -> SemaComptimeUseScanned {
     module_row: graph.modules[module_index]
     if module_row.program.imports.len() == 0 {
         ^has_code_module: false
         loop item in module_row.program.items {
-            if item == .CodeModule(_) {
+            if item == .Module(declared) && ast_module_is_code(declared) {
                 has_code_module = true
                 break
             }
@@ -469,7 +470,7 @@ sema_comptime_use_own_callees: fn(ast_names: NameTable, items: [Item]) -> NameTa
             .Impl(definition) -> {
                 sema_comptime_use_method_callees(ast_names, ast_name_text(ast_names, definition.type_name), definition.methods, [TraitImplBlock]{}, ^callees)
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     callees
@@ -486,7 +487,7 @@ sema_comptime_use_method_callees: fn(ast_names: NameTable, owner: String, method
     }
 }
 
-sema_comptime_use_code_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: CodeModule, scan: ^SemaComptimeUseScan) {
+sema_comptime_use_code_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: ModuleDef, scan: ^SemaComptimeUseScan) {
     if definition.body == .Val(body) {
         outer_locals: scan.import_locals.copy()
         outer_comptime: scan.comptime_spans.copy()
@@ -500,7 +501,7 @@ sema_comptime_use_code_module: fn(type_table: Interner, type_delta: ^[InternerDe
 sema_comptime_use_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], scan: ^SemaComptimeUseScan) {
     if name_count(scan.import_locals) <= 1 {
         loop item in items {
-            if item == .CodeModule(definition) { sema_comptime_use_code_module(type_table, ^type_delta, ast_names, tables, definition, ^scan) }
+            if item == .Module(definition) && ast_module_is_code(definition) { sema_comptime_use_code_module(type_table, ^type_delta, ast_names, tables, definition, ^scan) }
         }
         return
     }
@@ -577,8 +578,10 @@ sema_comptime_use_items: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 sema_comptime_use_flush(^scan)
             }
             // An inline module sees the file's imports and its own.
-            .CodeModule(definition) -> { sema_comptime_use_code_module(type_table, ^type_delta, ast_names, tables, definition, ^scan) }
-            .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Module(definition) -> {
+                if ast_module_is_code(definition) { sema_comptime_use_code_module(type_table, ^type_delta, ast_names, tables, definition, ^scan) }
+            }
+            .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -1436,13 +1439,16 @@ sema_comptime_use_build_only_shape: fn(graph: SemaRegistrationGraph, module_inde
     }
     loop item in module_row.program.items {
         if item == {
-            .Test(_) | .CodeModule(_) | .ExternRust(_) | .CModule(_) -> return false
+            .Test(_) | .ExternRust(_) -> return false
+            .Module(declared) -> {
+                if ast_module_is_code(declared) || declared.foreign != None { return false }
+            }
             .Func(function) -> {
                 if function.is_job || function.every != None || function.web_marker != None || function.kernel != None || function.markers.len() > 0 {
                     return false
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     true

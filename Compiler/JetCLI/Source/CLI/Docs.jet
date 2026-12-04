@@ -12,6 +12,9 @@ use {
         jet_driver_doc_kind_rank,
     ]
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
         DOC_COMMENT_PREFIX,
         Func,
         Item,
@@ -468,26 +471,25 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
                     jet_cli_doc_add_function(^output, unit, method, owner, inherited_public)
                 }
             }
-            .CodeModule(code_module) -> {
-                // A `priv(toolchain)` module is the toolchain's own: the
-                // reference never lists it (jet_cli_doc_toolchain_modules
-                // drops its file).
-                if code_module.toolchain_span != None { skip }
-                public: code_module.is_pub || inherited_public
-                mod_name: ast_name_text(unit.ast_names, code_module.name)
-                jet_cli_doc_add_item(^output, unit, "module", ast_name_text(unit.ast_names, code_module.name), parent, public, code_module.is_package_pub, code_module.span, code_module.name_span, no_markers)
-                if code_module.body == .Val(body) {
-                    jet_cli_doc_collect_items(body, unit, jet_cli_doc_qualified(parent, mod_name), public, ^output, ^impls)
+            .Module(code_module) -> {
+                if {
+                    ast_module_is_instance(code_module) -> {
+                        jet_cli_doc_add_item(^output, unit, "module_alias", ast_name_text(unit.ast_names, code_module.name), parent, code_module.is_pub || inherited_public, code_module.is_package_pub, code_module.span, code_module.name_span, no_markers)
+                    }
+                    ast_module_is_code(code_module) || ast_module_is_template(code_module) -> {
+                        // A `priv(toolchain)` module is the toolchain's own: the
+                        // reference never lists it (jet_cli_doc_toolchain_modules
+                        // drops its file).
+                        if code_module.toolchain_span != None { skip }
+                        public: code_module.is_pub || inherited_public
+                        mod_name: ast_name_text(unit.ast_names, code_module.name)
+                        jet_cli_doc_add_item(^output, unit, "module", ast_name_text(unit.ast_names, code_module.name), parent, public, code_module.is_package_pub, code_module.span, code_module.name_span, no_markers)
+                        if code_module.body == .Val(body) {
+                            jet_cli_doc_collect_items(body, unit, jet_cli_doc_qualified(parent, mod_name), public, ^output, ^impls)
+                        }
+                    }
+                    else -> {}
                 }
-            }
-            .GenericModule(generic_module) -> {
-                public: generic_module.is_pub || inherited_public
-                mod_name: ast_name_text(unit.ast_names, generic_module.name)
-                jet_cli_doc_add_item(^output, unit, "module", ast_name_text(unit.ast_names, generic_module.name), parent, public, generic_module.is_package_pub, generic_module.span, generic_module.name_span, no_markers)
-                jet_cli_doc_collect_items(generic_module.body, unit, jet_cli_doc_qualified(parent, mod_name), public, ^output, ^impls)
-            }
-            .ModuleAlias(definition) -> {
-                jet_cli_doc_add_item(^output, unit, "module_alias", ast_name_text(unit.ast_names, definition.name), parent, definition.is_pub || inherited_public, definition.is_package_pub, definition.span, definition.name_span, no_markers)
             }
             .FactDecl(definition) -> {
                 jet_cli_doc_add_item(^output, unit, "fact", ast_name_text(unit.ast_names, definition.name), parent, true, false, definition.span, definition.name_span, no_markers)
@@ -497,7 +499,7 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
             }
             // A marker's docs are its struct's, so its companion declaration
             // adds none.
-            .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .MarkerDecl(_) -> {}
+            .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) -> {}
         }
     }
 }
@@ -809,7 +811,7 @@ jet_cli_doc_toolchain_modules: fn(modules: [JetDriverDocModule]) -> [String] {
     ^names: [String]{}
     loop doc_module in modules {
         loop item in doc_module.items {
-            if item == .CodeModule(code_module) {
+            if item == .Module(code_module) && ast_module_is_code(code_module) {
                 if code_module.toolchain_span != None {
                     names.push("{doc_module.module_name}.{ast_name_text(doc_module.ast_names, code_module.name)}")
                 }

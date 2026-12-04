@@ -1516,7 +1516,7 @@ alias.
 A declaration may instead write its markers inside its body, one per line, as
 `#X: value` (or bare `#!X` to opt out): anywhere directly in the body of a
 struct, enum, trait, impl, module, or function. `#X: true` applies `#X` with no
-arguments, `#!X` opts out (`#X: false` is E0943 with a fix rewriting it to
+arguments, `#!X` opts out (`#X: false` is E0900 with a fix rewriting it to
 `#!X`), `#X: v` passes one name path, string, or number, and
 `#X: (args)` passes any other argument list; any other value is E0943, and a
 required Bool argument is written `#X: (true)` (E0943). The line is the same
@@ -4851,8 +4851,11 @@ the rest, `maturity`, `category` and `deprecated`, before any binding:
 one that sets a compiler-filled field reports **E0111**. `pricing.category`
 reads a field, and a module argument to a generic module, as in
 `billing<pricing>`, reads as that module's `Module` in the instance. A Core
-module has no record, so binding or passing one, such as `m: math` after
-`use core.math`, reports **E0629**. A function the module offers is a value:
+module is a value the same way: `m: math` after `use core.math` binds the
+`Module` of `math`, whose `file` is its Core path (`core/math`, never a host
+path), whose `doc` is the `///` comment its source opens with, and whose
+`package` is named `core`; `text.wrap` names a Core module through its parent
+likewise. A function the module offers is a value:
 `f: text.shout` is the function, as `shout` is after `use text.shout`.
 
 A type name is a value only where a `Type` is expected. The compiler's `Type`
@@ -4959,23 +4962,28 @@ A generic module is a module template with type parameters and compile-time
 value parameters. Applying it creates a specialized ordinary module.
 
 ```jet
-cache: module<K: Hash>(capacity: Int) {
+cache: module<K: Hash, capacity: Int> {
     key_of: fn(k: K) -> String {
         "key"
     }
 }
 
-int_cache: cache<Int>(64)
+int_cache: cache<Int, 64>
 ```
 
-Type parameters and bounds use the angle list (`<K>` or `<K: Hash>`). Value
-parameters use the typed parenthesis list (`(capacity: Int)`); the two lists
-are separate. A value argument must be an immutable Tier-0 comptime `Bool`,
-`Int`, `Char`, `String`, or fieldless-enum value. The compiler closes and
-normalizes each argument before specialization. Registered build facts may be
-leaves in such an expression and use the same fuel-limited evaluator as other
-Tier-0 values. An `Int` value parameter may also supply the generic-module
-fixed-list layout form `[T#capacity]`. A value type mismatch is **E0853**.
+Type and value parameters share the one angle list, and a parameter's casing
+gives its kind. A capitalized name is a type parameter with an optional bound
+(`K`, `K: Hash`); a module argument such as `billing<pricing>` fills one too.
+A lowercase name is a value parameter and must state its type
+(`capacity: Int`). An instance gives its arguments in the same order in its
+own angle list, `cache<Int, 64>`; a comparison inside an argument is
+parenthesized, `keyed<(1 < 2)>`, so its `>` closes nothing. A value argument
+must be an immutable Tier-0 comptime `Bool`, `Int`, `Char`, `String`, or
+fieldless-enum value. The compiler closes and normalizes each argument before
+specialization. Registered build facts may be leaves in such an expression and
+use the same fuel-limited evaluator as other Tier-0 values. An `Int` value
+parameter may also supply the generic-module fixed-list layout form
+`[T#capacity]`. A value type mismatch is **E0853**.
 
 The body has ordinary-module parity: it may contain functions, structs, enums,
 tags, module-global values, traits and impls, tests and benches, nested modules,
@@ -4993,7 +5001,7 @@ value-argument example is `Examples/Modules/FactValueArguments.jet`.
 
 An instance's member bodies are its template's text, checked once per
 instance. An error in one is reported at the instance line
-(`int_cache: cache<Int>(64)`), with the template text it came from as a
+(`int_cache: cache<Int, 64>`), with the template text it came from as a
 label. A report whose fix edits that text, such as **E0514** for a changeable
 binding nothing writes, is reported at the text itself, because the edit
 changes it for every instance. If it is not an error, only the template's

@@ -3,7 +3,7 @@
 // providers (Registration/Derives.jet). Generated items re-enter ordinary
 // registration as written items; nothing is serialized or re-lexed.
 use {
-    jet_foundation.[unit_family_distinct_defs, 
+    jet_foundation.[ast_module_is_code, unit_family_distinct_defs,
         name_table_compilation,
         ast_name_text,
         NameTable,
@@ -12,7 +12,7 @@ use {
         Name,
         name_empty,
         CallLabel,
-        CodeModule,
+        ModuleDef,
         CtEnumArg,
         CtFloat,
         CtKey,
@@ -523,12 +523,15 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         if generated.len() > 0 { module_row.program.has_scope_member = true }
         loop item in generated {
             module_row.program.items.push(item.copy())
-            if item == .MarkerDecl(_) || item == .CodeModule(_) {
+            if item == .MarkerDecl(_) {
+                module_row.marker_rows.push(module_row.program.items.len() - 1)
+            }
+            if item == .Module(declared) && ast_module_is_code(declared) {
                 module_row.marker_rows.push(module_row.program.items.len() - 1)
             }
             if item == {
                 .Impl(_) -> {}
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                     if sema_registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, item, source_file, source_origin, source_segments, ^problems, module_row.program.items.len() - 1) {
                         if item == .UnitFamily(family) && family.resolved_owner != Val("core.units") {
                             defs: unit_family_distinct_defs(^graph.interner.names, family)
@@ -698,7 +701,7 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
             .Enum(definition) -> {
                 sema_user_rule_nested_reports(graph.interner.names, index, module_name, definition.name, definition.name_span, definition.trait_impls, ^reports)
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     definition_module: if resolved.declaring_module_identity == module_identity { "" } else { module_text(graph.module_table, resolved.declaring_module_identity) }
@@ -997,7 +1000,7 @@ sema_user_rule_existing_span: fn(ast_names: NameTable, items: [Item], owner: Str
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -1044,7 +1047,7 @@ sema_user_rule_accept: fn(ast_names: ^NameTable, items: [Item], rule: String, ow
                     generated.push(Item.Impl{value: accepted})
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 generated.push(expanded_item)
             }
         }
@@ -1098,10 +1101,12 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
                 ^type_info: CtValue?{None}
                 sema_user_rule_collect_type(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
             }
-            .CodeModule(code_module) -> {
-                sema_user_rule_collect_code_module(^type_delta, ^graph, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
+            .Module(code_module) -> {
+                if ast_module_is_code(code_module) {
+                    sema_user_rule_collect_code_module(^type_delta, ^graph, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
+                }
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     // Function-site rules see a FunctionInfo and may emit any top-level item.
@@ -1138,7 +1143,7 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
                     sema_user_rule_collect_impl(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     // Registration has already replaced each error conversion with its
@@ -1231,7 +1236,7 @@ sema_user_rule_collect_member: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
 // for each of its modules: its name and identity, the TypeInfo of each struct
 // and enum, the FunctionInfo of each function written in its body, the
 // module's own written markers and the comments written in it.
-sema_user_rule_collect_code_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, code_module: CodeModule, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_collect_code_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, code_module: ModuleDef, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     ^module_info: CtValue?{None}
     loop marker in code_module.markers {
@@ -1247,7 +1252,7 @@ sema_user_rule_collect_code_module: fn(type_delta: ^[InternerDelta], graph: ^Sem
     }
 }
 
-sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: Int, code_module: CodeModule) -> CtValue? {
+sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: Int, code_module: ModuleDef) -> CtValue? {
     module_row: graph.modules[module_index]
     ^registry: SemaScopeMembersMarkerRegistry?{None}
     ^types: [CtValue]{}
@@ -1267,7 +1272,7 @@ sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: I
                         functions.push(info)
                     }
                 }
-                .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
     }
@@ -1319,7 +1324,7 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
                     markers: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, function.markers, ^registry) ?? return None
                     module_functions.push(sema_user_template_function_info(graph, module_index, function, markers) ?? return None)
                 }
-                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
         // copy: each declaration is listed twice, in its module and in the package.
@@ -1710,14 +1715,14 @@ sema_user_text_blocks_in_item: fn(ast_names: NameTable, tables: ASTTables, item:
                 sema_user_text_blocks_in_methods(ast_names, tables, implementation.methods, source, block_spans, ^blocks)
             }
         }
-        .CodeModule(code_module) -> {
-            if code_module.body == .Val(body) {
+        .Module(code_module) -> {
+            if ast_module_is_code(code_module) && code_module.body == .Val(body) {
                 loop nested in body {
                     sema_user_text_blocks_in_item(ast_names, tables, nested, source, block_spans, ^blocks)
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 

@@ -11,9 +11,10 @@
 // only when its body sets a field or some source of the compile reads it as
 // a value (sema_module_meta_value_reads).
 use jet_foundation.[
+    ast_module_is_code,
     ASTTables,
     AST_NODE_GENERATED,
-    CodeModule,
+    ModuleDef,
     DOC_COMMENT_PREFIX,
     Diagnostic,
     ExprField,
@@ -53,18 +54,49 @@ SemaModulePackage: struct {
     log: String?{None},
 }
 
+// A Core module a source reads as a value through its whole-module import
+// (`use core.math`, then `m: math`), or a Core module named through such an
+// import (`text.wrap`). Core source declares no record, so the reading source
+// holds one: the constant sema_module_meta_core_name(`local`), naming the Core
+// module of dotted path `path` with the `///` comment `doc` its file starts
+// with.
+SemaModuleCoreRead: struct {
+    local: String,
+    path: String,
+    doc: String{""},
+}
+
+// A whole-module import of a source: the alias it binds and the dotted path
+// of the module it names.
+SemaModuleImportAlias: struct {
+    alias: String,
+    path: String,
+}
+
 // What the loader knows of a module's source: its file from the package
 // root and its package; whether that file is one of the package's memory
 // kernel files (`policy.memory`); whether its package is one of the Jet
 // toolchain's own, which may declare and reach a `priv(toolchain)` module;
-// and the names of the compile's modules some source reads as a value
-// (sema_module_meta_mark_reads).
+// the names of the compile's modules some source reads as a value
+// (sema_module_meta_mark_reads); and the Core modules this source reads as
+// values.
 SemaModuleMetaSource: struct {
     file: String{""},
     package: SemaModulePackage{SemaModulePackage{}},
     memory_kernel: Bool{false},
     toolchain: Bool{false},
     reads: NameTable{name_table_sized(2)},
+    core_reads: [SemaModuleCoreRead]{[SemaModuleCoreRead]{}},
+}
+
+// The constant a source holds for the Core module it reads as a value through
+// `local`: the import alias, or `alias__member` for a Core module named
+// through that alias.
+sema_module_meta_core_name: fn(local: String) -> String { "{SEMA_MODULE_META}_{local}" }
+
+// Whether the dotted module path `path` names a Core module.
+sema_module_meta_core_path: fn(path: String) -> Bool {
+    path == "core" || path.starts_with("core.")
 }
 
 // The file-level alias the generated records name core.meta through.
@@ -85,7 +117,7 @@ sema_module_meta_import: fn(ast_names: NameTable, declaration: ImportDecl) -> Bo
 sema_module_meta_wanted: fn(items: [Item], declared_module: String) -> Bool {
     if declared_module != "" { return true }
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body != None { return true }
         }
     }
@@ -249,11 +281,11 @@ sema_module_meta_has_record: fn(ast_names: NameTable, items: [Item], name: Strin
 }
 
 // Whether a module of `definition`'s tree, itself included, carries a record.
-sema_module_meta_tree_has_record: fn(ast_names: NameTable, definition: CodeModule, reads: NameTable) -> Bool {
+sema_module_meta_tree_has_record: fn(ast_names: NameTable, definition: ModuleDef, reads: NameTable) -> Bool {
     if definition.body == .Val(body) {
         if sema_module_meta_has_record(ast_names, body, ast_name_text(ast_names, definition.name), reads) { return true }
         loop item in body {
-            if item == .CodeModule(child) {
+            if item == .Module(child) && ast_module_is_code(child) {
                 if sema_module_meta_tree_has_record(ast_names, child, reads) { return true }
             }
         }
@@ -277,7 +309,7 @@ sema_module_meta_carries: fn(ast_names: NameTable, items: [Item], declared_modul
         return true
     }
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if sema_module_meta_tree_has_record(ast_names, definition, reads) { return true }
         }
     }
@@ -290,8 +322,8 @@ sema_module_meta_carries: fn(ast_names: NameTable, items: [Item], declared_modul
 sema_module_meta_inline: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], meta_source: SemaModuleMetaSource, bytes: [U8], diagnostics: ^[Diagnostic]) -> Bool {
     ^added: false
     loop index in 0..<items.len() {
-        ^updated: CodeModule?{None}
-        if items[index] == .CodeModule(definition) {
+        ^updated: ModuleDef?{None}
+        if items[index] == .Module(definition) && ast_module_is_code(definition) {
             if !sema_module_meta_tree_has_record(ast_names, definition, meta_source.reads) { skip }
             ^body: definition.body ?? skip
             ^_: sema_module_meta_inline(^ast_names, ^tables, ^body, meta_source, bytes, ^diagnostics)
@@ -303,17 +335,18 @@ sema_module_meta_inline: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[
             module_item.body = Val(body.move())
             updated = Val(module_item.move())
         }
-        items[index] = Item.CodeModule{value: updated ?? skip}
+        items[index] = Item.Module{value: updated ?? skip}
         added = true
     }
     added
 }
 
 // Lower the field lines of module `program` into its Module records: the
-// file's own when it is a file module, and each inline module body's.
+// file's own when it is a file module, and each inline module body's; and add
+// the records of the Core modules it reads as values (`core_reads`).
 // `text` is the module's source text; the caller passes no Core source.
 sema_module_meta_lower: fn(ast_names: ^NameTable, program: ^Program, declared_module: String, meta_source: SemaModuleMetaSource, text: String, diagnostics: ^[Diagnostic]) {
-    if !sema_module_meta_wanted(program.items, declared_module) {
+    if !sema_module_meta_wanted(program.items, declared_module) && meta_source.core_reads.len() == 0 {
         return
     }
     ^added: sema_module_meta_inline(^ast_names, ^program.tables, ^program.items, meta_source, text.bytes(), ^diagnostics)
@@ -324,6 +357,10 @@ sema_module_meta_lower: fn(ast_names: ^NameTable, program: ^Program, declared_mo
             added = true
         }
     }
+    loop core_read in meta_source.core_reads {
+        sema_module_meta_core_record(^ast_names, ^program.tables, ^program.items, core_read, span)
+        added = true
+    }
     if !added {
         return
     }
@@ -332,10 +369,32 @@ sema_module_meta_lower: fn(ast_names: ^NameTable, program: ^Program, declared_mo
     program.imports.push(ImportDecl{kind: ImportKind.Module{name: interned_name_314_0, span: span}, alias: interned_name_314_1, alias_span: span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
 }
 
+// The constant a source holds for a Core module it reads as a value
+// (SemaModuleCoreRead), built in `tables` and added to `items`. Its file is
+// the Core path (`core/math` for `core.math`), never a host path, and its
+// package is `core`.
+sema_module_meta_core_record: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], read: SemaModuleCoreRead, span: Span) {
+    package: SemaModulePackage{name: "core"}
+    mod_name_expr: sema_module_meta_text(^ast_names, ^tables, sema_module_meta_leaf(read.path), span)
+    mod_file_expr: sema_module_meta_text(^ast_names, ^tables, read.path.replace(".", "/"), span)
+    mod_doc_expr: sema_module_meta_text(^ast_names, ^tables, read.doc, span)
+    mod_pkg_expr: sema_module_meta_package(^ast_names, ^tables, package, span)
+    fields: [ExprField]{
+        sema_module_meta_field(^ast_names, "name", mod_name_expr, span),
+        sema_module_meta_field(^ast_names, "file", mod_file_expr, span),
+        sema_module_meta_field(^ast_names, "doc", mod_doc_expr, span),
+        sema_module_meta_field(^ast_names, "package", mod_pkg_expr, span),
+    }
+    record_type: name_intern(^ast_names, "{sema_module_meta_alias()}.Module")
+    value: ast_add_expr_struct_lit(^tables, record_type, [Type]{}, name_empty(), name_empty(), fields, false, span, AST_NODE_GENERATED)
+    record_name: name_intern(^ast_names, sema_module_meta_core_name(read.local))
+    items.push(Item.Const{value: ast_const(record_name, span, span, value)})
+}
+
 // The inline module bodies of `items`, nested ones included, by name.
 sema_module_meta_names: fn(ast_names: NameTable, items: [Item], names: ^NameTable) {
     loop item in items {
-        if item == .CodeModule(definition) {
+        if item == .Module(definition) && ast_module_is_code(definition) {
             if definition.body == .Val(body) {
                 ^_: name_intern(^names, ast_name_text(ast_names, definition.name))
                 sema_module_meta_names(ast_names, body, ^names)
@@ -407,6 +466,118 @@ sema_module_meta_value_reads: fn(text: String, modules: NameTable, reads: ^NameT
     }
 }
 
+// The whole-module imports of `imports` (`use core.math`, `use m: pricing`):
+// each alias and the dotted path it names.
+sema_module_meta_import_aliases: fn(ast_names: NameTable, imports: [ImportDecl]) -> [SemaModuleImportAlias] {
+    ^aliases: [SemaModuleImportAlias]{}
+    loop declaration in imports {
+        if declaration.kind == .Module(name, _) {
+            path: ast_name_text(ast_names, name)
+            local: if declaration.alias == name_empty() { sema_module_meta_leaf(path) } else { ast_name_text(ast_names, declaration.alias) }
+            aliases.push(SemaModuleImportAlias{alias: local, path: path})
+        }
+    }
+    aliases
+}
+
+// The row of `aliases` that binds `word`.
+sema_module_meta_import_alias: fn(aliases: [SemaModuleImportAlias], word: String) -> Int? {
+    loop (index, row) in aliases {
+        if row.alias == word { return Val(index) }
+    }
+    None
+}
+
+// The member of the Core module `path` that `bytes` names at `end` as a
+// value when it is itself one of the loaded Core modules `core_modules`
+// (`text.wrap`, never `text.wrap(…)`, `text.wrap.fill` or `text.wrap: …`);
+// "" for any other read.
+sema_module_meta_core_member: fn(bytes: [U8], end: Int, path: String, core_modules: [String]) -> String {
+    ^at: end
+    loop at < bytes.len() && sema_module_meta_space(Int{bytes[at]}) { at += 1 }
+    if at >= bytes.len() || Int{bytes[at]} != 46 { return "" }
+    ^member_end: at + 1
+    loop member_end < bytes.len() && sema_module_meta_word_byte(Int{bytes[member_end]}) {
+        member_end += 1
+    }
+    member: String.from_bytes(bytes[at + 1..<member_end]) !! return ""
+    if member == "" || !core_modules.contains("{path}.{member}") { return "" }
+    ^after: member_end
+    loop after < bytes.len() && sema_module_meta_space(Int{bytes[after]}) { after += 1 }
+    if after < bytes.len() && (Int{bytes[after]} == 40 || Int{bytes[after]} == 46 || Int{bytes[after]} == 58) { return "" }
+    member
+}
+
+// Whether `reads` already holds the Core read through `local`.
+sema_module_meta_core_read_held: fn(reads: [SemaModuleCoreRead], local: String) -> Bool {
+    loop row in reads {
+        if row.local == local { return true }
+    }
+    false
+}
+
+// The modules `text` reads as values through its whole-module imports
+// `aliases` (sema_module_meta_value_at). A read of a user module of `modules`
+// joins `reads` under the module's name; a read of a Core module, or of a
+// loaded Core module (`core_modules`) named through a Core alias
+// (`text.wrap`), is a SemaModuleCoreRead, once each. A word after a `.` is a
+// member, never an alias, so `use core.math` reads nothing.
+sema_module_meta_alias_reads: fn(text: String, aliases: [SemaModuleImportAlias], core_modules: [String], modules: NameTable, reads: ^NameTable) -> [SemaModuleCoreRead] {
+    ^core_reads: [SemaModuleCoreRead]{}
+    if aliases.len() == 0 { return core_reads }
+    bytes: text.bytes()
+    ^index: 0
+    loop index < bytes.len() {
+        code: Int{bytes[index]}
+        if code == 47 && index + 1 < bytes.len() && (Int{bytes[index + 1]}) == 47 {
+            loop index < bytes.len() && (Int{bytes[index]}) != 10 { index += 1 }
+            skip
+        }
+        if !sema_module_meta_word_byte(code) {
+            index += 1
+            skip
+        }
+        start: index
+        loop index < bytes.len() && sema_module_meta_word_byte(Int{bytes[index]}) { index += 1 }
+        if start > 0 && (Int{bytes[start - 1]}) == 46 { skip }
+        word: String.from_bytes(bytes[start..<index]) !! skip
+        row: sema_module_meta_import_alias(aliases, word) ?? skip
+        path: aliases[row].path
+        if !sema_module_meta_core_path(path) {
+            leaf: sema_module_meta_leaf(path)
+            if name_find(modules, leaf) != None && sema_module_meta_value_at(bytes, index) { ^_: name_intern(^reads, leaf) }
+            skip
+        }
+        member: sema_module_meta_core_member(bytes, index, path, core_modules)
+        if member == "" && !sema_module_meta_value_at(bytes, index) { skip }
+        suffix: if member == "" { "" } else { "__{member}" }
+        local: "{word}{suffix}"
+        if sema_module_meta_core_read_held(core_reads, local) { skip }
+        core_path: if member == "" { "{path}" } else { "{path}.{member}" }
+        core_reads.push(SemaModuleCoreRead{local: local, path: core_path})
+    }
+    core_reads
+}
+
+// The `///` comment the loaded Core module `path` of `inputs` starts with.
+sema_module_meta_core_doc: fn(inputs: [SemaRegistrationModuleInput], path: String) -> String {
+    loop input in inputs {
+        if module_is_core(input.module_identity) && input.module_name == path {
+            return sema_module_meta_file_doc(input.source)
+        }
+    }
+    ""
+}
+
+// The dotted names of the loaded Core modules of `inputs`.
+sema_module_meta_core_modules: fn(inputs: [SemaRegistrationModuleInput]) -> [String] {
+    ^names: [String]{}
+    loop input in inputs {
+        if module_is_core(input.module_identity) { names.push("{input.module_name}") }
+    }
+    names
+}
+
 // Whether the compiler owns `input`'s source: Core, or a module of the
 // canonical Prelude package. Such a source declares no record and reads
 // none. The loader decides whether core.meta loads from the other sources
@@ -421,20 +592,25 @@ sema_module_meta_compiler_source: fn(input: SemaRegistrationModuleInput) -> Bool
 // reads as a value, so only those modules, and those whose bodies set a
 // field, carry a record. A record is read across files (`lib.inner` from
 // another file of the package), so every source is scanned for every
-// module.
+// module. Each input's meta also takes the Core modules its source reads as
+// values, whose records it holds itself.
 sema_module_meta_mark_reads: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInput]) {
     ^names: name_table_sized(2)
     loop input in inputs {
         if sema_module_meta_compiler_source(input) { skip }
         sema_module_meta_declared_names(ast_names, input.program.items, input.declared_module, ^names)
     }
-    if name_count(names) <= 1 {
-        return
-    }
+    core_modules: sema_module_meta_core_modules(inputs)
     ^reads: name_table_sized(2)
-    loop input in inputs {
-        if sema_module_meta_compiler_source(input) { skip }
-        sema_module_meta_value_reads(input.source, names, ^reads)
+    loop index in 0..<inputs.len() {
+        if sema_module_meta_compiler_source(inputs[index]) { skip }
+        if name_count(names) > 1 { sema_module_meta_value_reads(inputs[index].source, names, ^reads) }
+        aliases: sema_module_meta_import_aliases(ast_names, inputs[index].program.imports)
+        ^core_reads: sema_module_meta_alias_reads(inputs[index].source, aliases, core_modules, names, ^reads)
+        loop at in 0..<core_reads.len() {
+            core_reads[at].doc = sema_module_meta_core_doc(inputs, core_reads[at].path)
+        }
+        inputs[index].meta.core_reads = core_reads.move()
     }
     if name_count(reads) <= 1 {
         return

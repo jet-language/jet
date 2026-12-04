@@ -9,7 +9,7 @@
 use {
     textparse: core.text.parse
     core.encoding.[Dyn]
-    jet_foundation.[NameTable, ast_name_text, name_empty, ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
+    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, name_empty, ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
     jet_lexer.[Lexed, Token, TOKEN_CARET, TOKEN_COLON, TOKEN_COMMA, TOKEN_DOT, TOKEN_IDENT, TOKEN_LBRACE, TOKEN_LPAREN, TOKEN_RBRACE, TOKEN_RPAREN, token_text]
     jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol, SemSymbolKind, semindex_symbol_imported_module]
     jet_sema.[SEMA_METHOD_IDIOMS, SemaMethodIdiom]
@@ -384,8 +384,13 @@ lsp_items_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, items: [
             .Struct(struct_def) -> lsp_funcs_find_local_owner(ast_names, tables, struct_def.methods, span)
             .Enum(enum_def) -> lsp_funcs_find_local_owner(ast_names, tables, enum_def.methods, span)
             .Impl(impl_def) -> lsp_funcs_find_local_owner(ast_names, tables, impl_def.methods, span)
-            .CodeModule(code_mod) -> if code_mod.body == .Val(nested) { lsp_items_find_local_owner(ast_names, tables, nested, span) } else { None }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+            .Module(code_mod) -> {
+                if {
+                    ast_module_is_code(code_mod) -> { if code_mod.body == .Val(nested) { lsp_items_find_local_owner(ast_names, tables, nested, span) } else { None } }
+                    else -> None
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
         }
         if found != None { return found }
     }
@@ -527,7 +532,7 @@ lsp_completion_toolchain_module: fn(view: LSPView, symbol: SemSymbol) -> Bool {
     if symbol.kind != SemSymbolKind.Module { return false }
     module_index: lsp_module_index(view.checked, symbol.module_path) ?? return false
     loop item in view.checked.modules[module_index].items {
-        if item == .CodeModule(code_module) {
+        if item == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.toolchain_span != None && ast_name_text(view.checked.modules[module_index].ast_names, code_module.name) == symbol.name { return true }
         }
     }

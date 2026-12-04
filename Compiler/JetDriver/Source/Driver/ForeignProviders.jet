@@ -4,6 +4,9 @@
 // one surface per requested language/library, and publishes provider facts.
 use {
     jet_foundation.[
+        ModuleForeign,
+        ast_module_is_code,
+        ast_module_is_template,
         NameTable,
         ast_merge_late_names,
         ast_name_text,
@@ -14,7 +17,7 @@ use {
 
         AccessConvention,
         AppliedRuleApplication,
-        CModule,
+        ModuleDef,
         CModuleKind,
         DIAGNOSTIC_ERROR,
         Diagnostic,
@@ -465,54 +468,61 @@ jet_driver_foreign_collect_imports: fn(ast_names: NameTable, imports: [ImportDec
 jet_driver_foreign_collect_items: fn(ast_names: ^NameTable, items: [Item], root_index: Int, module_index: Int, scope: String, source_path: String, host_is_windows: Bool, requests: ^[JetDriverForeignRequest], overlays: ^[JetDriverForeignSurface], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == {
-            .CModule(c_module) -> {
-                lib_text: ast_name_text(ast_names, c_module.lib)
-                if !jet_driver_foreign_valid_library(lib_text) {
-                    diagnostic: jet_driver_diagnostic("E3208", c_module.path_span, "a C module has an invalid library identity", "foreign cache and overlay paths must identify one native library without path traversal", "use `c.<library>` with one safe library name")
-                    diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
-                    skip
-                }
-                if c_module.kind == CModuleKind.Bindgen {
-                    diagnostic: jet_driver_diagnostic("E3207", c_module.path_span, "`#Bindgen` is only allowed in generated cache files", "`.jet/bindings/c/{lib_text}.jet` is written by `jet inspect bind`; hand-written sources use `#Import module`", "edit your overlay file with `#Import module`, or regenerate the cache with `jet inspect bind`")
-                    diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
-                    skip
-                }
-                ^surface_index: -1
-                loop index in 0..<overlays.len() {
-                    if overlays[index].language == "c" && overlays[index].library == lib_text && overlays[index].root_index == root_index {
-                        surface_index = index
-                        break
+            .Module(c_module) -> {
+                if {
+                    c_module.foreign == .Val(foreign) -> {
+                        lib_text: ast_name_text(ast_names, c_module.name)
+                        if !jet_driver_foreign_valid_library(lib_text) {
+                            diagnostic: jet_driver_diagnostic("E3208", foreign.path_span, "a C module has an invalid library identity", "foreign cache and overlay paths must identify one native library without path traversal", "use `c.<library>` with one safe library name")
+                            diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
+                            skip
+                        }
+                        if foreign.kind == CModuleKind.Bindgen {
+                            diagnostic: jet_driver_diagnostic("E3207", foreign.path_span, "`#Bindgen` is only allowed in generated cache files", "`.jet/bindings/c/{lib_text}.jet` is written by `jet inspect bind`; hand-written sources use `#Import module`", "edit your overlay file with `#Import module`, or regenerate the cache with `jet inspect bind`")
+                            diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
+                            skip
+                        }
+                        ^surface_index: -1
+                        loop index in 0..<overlays.len() {
+                            if overlays[index].language == "c" && overlays[index].library == lib_text && overlays[index].root_index == root_index {
+                                surface_index = index
+                                break
+                            }
+                        }
+                        if surface_index < 0 {
+                            overlays.push(JetDriverForeignSurface{library: lib_text, language: "c", module_library: lib_text, root_index: root_index, cache: None, metadata: None, provenance: None, cache_program: None, cache_span: foreign.path_span, overlay_functions: [ExternFn]{}, overlay_function_paths: [String]{}, overlay_span: foreign.path_span, overlay_path: source_path, parsed_metadata: None, parsed_provenance: None, valid: true})
+                            surface_index = overlays.len() - 1
+                        }
+                        loop function in foreign.functions {
+                            overlays[surface_index].overlay_functions.push(function.copy())
+                            overlays[surface_index].overlay_function_paths.push(source_path.copy())
+                        }
+                        overlays[surface_index].overlay_span = foreign.path_span
+                        if overlays[surface_index].overlay_path == "" {
+                            overlays[surface_index].overlay_path = source_path
+                        }
+                        declaration: ImportDecl{kind: ImportKind.Module{name: name_intern(^ast_names, "c.{lib_text}"), span: foreign.path_span}, alias: c_module.name, alias_span: foreign.path_span, span: c_module.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None}
+                        jet_driver_foreign_add_request(ast_names, ^requests, "c", lib_text, root_index, module_index, scope, source_path, declaration, lib_text, foreign.path_span, foreign.path_span, "item", ^diagnostics)
                     }
+                    ast_module_is_template(c_module) -> {
+                        if c_module.body == .Val(body) {
+                            def_name: ast_name_text(ast_names, c_module.name)
+                            nested_scope: if scope == "" { def_name } else { "{scope}.{def_name}" }
+                            jet_driver_foreign_collect_imports(ast_names, c_module.imports, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^diagnostics)
+                            jet_driver_foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^overlays, ^diagnostics)
+                        }
+                    }
+                    ast_module_is_code(c_module) -> {
+                        def_name: ast_name_text(ast_names, c_module.name)
+                        nested_scope: if scope == "" { def_name } else { "{scope}.{def_name}" }
+                        jet_driver_foreign_collect_imports(ast_names, c_module.imports, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^diagnostics)
+                        body: c_module.body ?? [Item]{}
+                        jet_driver_foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^overlays, ^diagnostics)
+                    }
+                    else -> {}
                 }
-                if surface_index < 0 {
-                    overlays.push(JetDriverForeignSurface{library: lib_text, language: "c", module_library: lib_text, root_index: root_index, cache: None, metadata: None, provenance: None, cache_program: None, cache_span: c_module.path_span, overlay_functions: [ExternFn]{}, overlay_function_paths: [String]{}, overlay_span: c_module.path_span, overlay_path: source_path, parsed_metadata: None, parsed_provenance: None, valid: true})
-                    surface_index = overlays.len() - 1
-                }
-                loop function in c_module.functions {
-                    overlays[surface_index].overlay_functions.push(function.copy())
-                    overlays[surface_index].overlay_function_paths.push(source_path.copy())
-                }
-                overlays[surface_index].overlay_span = c_module.path_span
-                if overlays[surface_index].overlay_path == "" {
-                    overlays[surface_index].overlay_path = source_path
-                }
-                declaration: ImportDecl{kind: ImportKind.Module{name: name_intern(^ast_names, "c.{lib_text}"), span: c_module.path_span}, alias: c_module.lib, alias_span: c_module.path_span, span: c_module.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None}
-                jet_driver_foreign_add_request(ast_names, ^requests, "c", lib_text, root_index, module_index, scope, source_path, declaration, lib_text, c_module.path_span, c_module.path_span, "item", ^diagnostics)
             }
-            .CodeModule(definition) -> {
-                def_name: ast_name_text(ast_names, definition.name)
-                nested_scope: if scope == "" { def_name } else { "{scope}.{def_name}" }
-                jet_driver_foreign_collect_imports(ast_names, definition.imports, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^diagnostics)
-                body: definition.body ?? [Item]{}
-                jet_driver_foreign_collect_items(^ast_names, body, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^overlays, ^diagnostics)
-            }
-            .GenericModule(definition) -> {
-                def_name: ast_name_text(ast_names, definition.name)
-                nested_scope: if scope == "" { def_name } else { "{scope}.{def_name}" }
-                jet_driver_foreign_collect_imports(ast_names, definition.imports, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^diagnostics)
-                jet_driver_foreign_collect_items(^ast_names, definition.body, root_index, module_index, nested_scope, source_path, host_is_windows, ^requests, ^overlays, ^diagnostics)
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -956,22 +966,24 @@ jet_driver_foreign_find_generated_module: fn(ast_names: NameTable, program: Prog
     ^module_library: ""
     loop item in program.items {
         if item == {
-            .CModule(value) -> {
-                lib_text: ast_name_text(ast_names, value.lib)
-                if {
-                    language == "c" -> {
-                        if value.kind != CModuleKind.Bindgen || lib_text != library { skip }
+            .Module(value) -> {
+                if value.foreign == .Val(foreign) {
+                    lib_text: ast_name_text(ast_names, value.name)
+                    if {
+                        language == "c" -> {
+                            if foreign.kind != CModuleKind.Bindgen || lib_text != library { skip }
+                        }
+                        else -> {
+                            if foreign.kind != CModuleKind.Extern { skip }
+                        }
                     }
-                    else -> {
-                        if value.kind != CModuleKind.Extern { skip }
-                    }
+                    module_library = lib_text
+                    span = foreign.path_span
+                    loop function in foreign.functions { functions.push(function.copy()) }
+                    break
                 }
-                module_library = lib_text
-                span = value.path_span
-                loop function in value.functions { functions.push(function.copy()) }
-                break
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     {functions: functions, module_library: module_library, span: span}
@@ -1015,7 +1027,7 @@ jet_driver_foreign_make_adapter_function: fn(ast_names: ^NameTable, handle: Stri
                 adapter.compiler_generated = true
                 return Val(adapter)
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -1148,23 +1160,30 @@ jet_driver_foreign_fragment_line_starts: fn(source: String) -> [Int] {
 jet_driver_foreign_collect_canonical_overlay_items: fn(ast_names: NameTable, items: [Item], overlay_bases: [Int], overlay_ends: [Int], library: String, functions: ^[ExternFn]) {
     loop item in items {
         if item == {
-            .CModule(value) -> {
-                if value.kind != CModuleKind.Extern || ast_name_text(ast_names, value.lib) != library { skip }
-                loop range_index in 0..<overlay_bases.len() {
-                    if value.path_span.start >= overlay_bases[range_index] && value.path_span.start < overlay_ends[range_index] {
-                        loop function in value.functions { functions.push(function.copy()) }
-                        break
+            .Module(value) -> {
+                if {
+                    value.foreign == .Val(foreign) -> {
+                        if foreign.kind != CModuleKind.Extern || ast_name_text(ast_names, value.name) != library { skip }
+                        loop range_index in 0..<overlay_bases.len() {
+                            if foreign.path_span.start >= overlay_bases[range_index] && foreign.path_span.start < overlay_ends[range_index] {
+                                loop function in foreign.functions { functions.push(function.copy()) }
+                                break
+                            }
+                        }
                     }
+                    ast_module_is_template(value) -> {
+                        if value.body == .Val(body) {
+                            jet_driver_foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, library, ^functions)
+                        }
+                    }
+                    ast_module_is_code(value) -> {
+                        body: value.body ?? [Item]{}
+                        jet_driver_foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, library, ^functions)
+                    }
+                    else -> {}
                 }
             }
-            .CodeModule(definition) -> {
-                body: definition.body ?? [Item]{}
-                jet_driver_foreign_collect_canonical_overlay_items(ast_names, body, overlay_bases, overlay_ends, library, ^functions)
-            }
-            .GenericModule(definition) -> {
-                jet_driver_foreign_collect_canonical_overlay_items(ast_names, definition.body, overlay_bases, overlay_ends, library, ^functions)
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -1405,8 +1424,10 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
     ^synthetic_items: [Item]{}
     loop item in program.items {
         if item == {
-            .CModule(_) -> { skip }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Module(declared) -> {
+                if declared.foreign == None { synthetic_items.push(item) }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 synthetic_items.push(item)
             }
         }
@@ -1429,7 +1450,7 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
             abi_items.push(Item.Func{value: ast_copy_func(canonical.tables, canonical.tables, adapter, ^abi_program.tables)})
         }
         abi_functions: [loop fn_row in rewritten_functions { ast_copy_extern_fn(program.tables, program.tables, fn_row, ^abi_program.tables) }]
-        abi_items.push(Item.CModule{value: CModule{kind: CModuleKind.Extern, lib: name_intern(^load.compilation_names, surface.module_library), path_span: span, functions: abi_functions, span: span}})
+        abi_items.push(Item.Module{value: ModuleDef{name: name_intern(^load.compilation_names, surface.module_library), name_span: span, foreign: Val(ModuleForeign{kind: CModuleKind.Extern, path_span: span, functions: abi_functions}), span: span}})
         abi_program.items = abi_items.move()
         abi_unit_index: load.source_units.len()
         abi_module_name: "__c_{surface.module_library}"
@@ -1459,7 +1480,7 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
         synthetic_items.push(Item.Func{value: ast_copy_func(canonical.tables, canonical.tables, adapter, ^program.tables)})
     }
     if rewritten_functions.len() > 0 || surface.language == "c" || surface.language == "cpp" {
-        synthetic_items.push(Item.CModule{value: CModule{kind: CModuleKind.Extern, lib: name_intern(^load.compilation_names, surface.module_library), path_span: span, functions: rewritten_functions, span: span}})
+        synthetic_items.push(Item.Module{value: ModuleDef{name: name_intern(^load.compilation_names, surface.module_library), name_span: span, foreign: Val(ModuleForeign{kind: CModuleKind.Extern, path_span: span, functions: rewritten_functions}), span: span}})
     }
     rewritten: Program{imports: program.imports, items: synthetic_items, script_body: program.script_body, block_spans: program.block_spans, fenced_statements: program.fenced_statements, web_target_ceiling: program.web_target_ceiling, no_prelude: program.no_prelude, default_target: program.default_target, html_path: program.html_path, policy_declarations: program.policy_declarations, user_policy_declarations: program.user_policy_declarations, applied_rules: program.applied_rules, rule_facts: program.rule_facts, tables: program.tables.move()}
     source_unit_index: load.source_units.len()
@@ -1477,7 +1498,7 @@ jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) {
         // copied every item of every module).
         ^has_overlay: false
         loop item_index in 0..<load.modules[index].program.items.len() {
-            if load.modules[index].program.items[item_index] == .CModule(_) {
+            if load.modules[index].program.items[item_index] == .Module(declared) && declared.foreign != None {
                 has_overlay = true
                 break
             }
@@ -1486,7 +1507,7 @@ jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) {
         ^reversed: [Item]{}
         loop load.modules[index].program.items.len() > 0 {
             item: load.modules[index].program.items.pop() ?? break
-            if item == .CModule(_) { skip }
+            if item == .Module(declared) && declared.foreign != None { skip }
             reversed.push(item)
         }
         loop reversed.len() > 0 {

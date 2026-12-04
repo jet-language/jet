@@ -2,9 +2,12 @@
 // struct in Prelude/Markers.jet with a `///` doc; the hover shows the row the
 // registration table read from it (its declaration, sites, scopes, jump
 // class) and that doc as its purpose, so no hover text lives here. A
-// definition goes to that declaration in the toolchain's Markers.jet.
+// definition goes to that declaration in the toolchain's Markers.jet. A
+// marker Core declares (`#Codable`) is a struct with an `impl Marker` block
+// in its Core module's source: the hover shows that declaration, its sites
+// and its `///` doc, and a definition goes to it in that source's file.
 use {
-    jet_foundation.[MARKER_SOURCE, Span, applied_rule_declaration_render, marker_source_doc_at, registration_marker_rule]
+    jet_foundation.[MARKER_SOURCE, Span, applied_rule_declaration_render, core_bare_marker_module, foundation_byte_text, marker_source_doc_at, marker_source_is_function, marker_source_members, marker_source_split_top_level, marker_source_strip_comments, marker_source_unprefixed, registration_marker_rule]
     jet_lexer.[TOKEN_BANG, TOKEN_COMMA, TOKEN_DOT, TOKEN_HASH, TOKEN_IDENT, TOKEN_LBRACKET, TOKEN_LPAREN, TOKEN_RPAREN, token_text]
 }
 
@@ -94,20 +97,115 @@ lsp_marker_markdown: fn(view: LSPView, offset: Int) -> String? {
         facts.push("Jumps: `.{rule.jumps}`")
         if rule.repeatable { facts.push("Repeatable: more than one may mark one site") }
         text = "{text}\n\n{facts.join("\n\n")}"
-    } else {
-        start: lsp_marker_declaration_start(MARKER_SOURCE, marker.name) ?? return None
+    } else if lsp_marker_declaration_start(MARKER_SOURCE, marker.name) == .Val(start) {
         text = lsp_hover_markdown("#{marker.name}", marker_source_doc_at(MARKER_SOURCE.bytes(), start))
+    } else {
+        core: lsp_core_marker(view, marker.name) ?? return None
+        text = lsp_hover_markdown(core.declaration, core.doc)
+        ^facts: [String]{"Declared in: `{core.module_name}`"}
+        if core.sites.len() > 0 {
+            sites: [loop site in core.sites { "`.{site}`" }]
+            facts.push("Written on: {sites.join(", ")}")
+        }
+        text = "{text}\n\n{facts.join("\n\n")}"
     }
     if marker.signed { text = "{text}\n\n`#!{marker.name}` refuses `{marker.name}` for the marked type." }
     Val(text)
 }
 
-// The declaration of the compiler-declared marker at `offset` in the
-// toolchain's Markers.jet, as a location; None for any other name or when
-// the check read no toolchain tree.
+// The declaration of the marker at `offset`, as a location: a
+// compiler-declared marker's in the toolchain's Markers.jet, else a
+// Core-declared marker's in its Core module's file. None for any other name,
+// or when the check read no file that holds it.
 lsp_marker_definition_json: fn(view: LSPView, offset: Int) -> String? {
     marker: lsp_marker_name_at(view, offset) ?? return None
-    file: view.checked.markers_file ?? return None
-    start: lsp_marker_declaration_start(file.source, marker.name) ?? return None
-    Val(lsp_source_location_json(lsp_path_to_uri(file.path), file.source, Span{start: start, end: start + marker.name.count_bytes()}))
+    if view.checked.markers_file == .Val(file) {
+        if lsp_marker_declaration_start(file.source, marker.name) == .Val(start) {
+            return Val(lsp_source_location_json(lsp_path_to_uri(file.path), file.source, Span{start: start, end: start + marker.name.count_bytes()}))
+        }
+    }
+    core: lsp_core_marker(view, marker.name) ?? return None
+    core.location
+}
+
+// A marker a Core module declares: the Core module that holds it, the `///`
+// comment above it, its declaration on one line (fields, then the
+// `impl Marker` settings, functions left out), the sites it is written on,
+// and where its `Name: struct` line is, when the source has a file.
+LSPCoreMarker: struct {
+    module_name: String,
+    doc: String,
+    declaration: String,
+    sites: [String],
+    location: String?,
+}
+
+// The Core-declared marker `written` names. A bare name is looked up in the
+// Core module the Intrinsics `bare_markers` rows give it, else in a Core
+// module the program imports; a dotted `module.Name` in the imported Core
+// module whose name ends in `module`. A struct with no `impl Marker` block
+// is no marker.
+lsp_core_marker: fn(view: LSPView, written: String) -> LSPCoreMarker? {
+    ^parts: written.split(".").to_list()
+    name: parts.pop() ?? return None
+    qualifier: parts.join(".")
+    bare_module: if qualifier == "" { core_bare_marker_module(name) ?? "" } else { "" }
+    if lsp_core_marker_in(view.checked.marker_sources, name, qualifier, bare_module) == .Val(found) { return Val(found) }
+    lsp_core_marker_in(view.checked.declared_files, name, qualifier, bare_module)
+}
+
+// lsp_core_marker over `files`: the first whose module may declare `name`
+// and does.
+lsp_core_marker_in: fn(files: [LSPDeclaredFile], name: String, qualifier: String, bare_module: String) -> LSPCoreMarker? {
+    loop file in files {
+        if bare_module != "" && file.module_name != bare_module { skip }
+        if qualifier != "" && file.module_name != qualifier && !file.module_name.ends_with(".{qualifier}") { skip }
+        start: lsp_marker_declaration_start(file.source, name) ?? skip
+        found: lsp_core_marker_read(file, start, name) ?? skip
+        return Val(found)
+    }
+    None
+}
+
+// The marker declared by the struct at `start` in `file`, or None when the
+// struct has no `impl Marker` block. A Core struct's closing `}` starts its
+// line, as `jet fmt` writes it.
+lsp_core_marker_read: fn(file: LSPDeclaredFile, start: Int, name: String) -> LSPCoreMarker? {
+    bytes: file.source.bytes()
+    declared: foundation_byte_text(bytes, start, bytes.len())
+    whole: declared.partition("\n}}")
+    if whole.sep == "" { return None }
+    opened: whole.head.partition("{{")
+    if opened.sep == "" { return None }
+    ^fields: [String]{}
+    ^settings: [String]{}
+    ^sites: [String]{}
+    ^marker: false
+    loop member in marker_source_members(marker_source_strip_comments(opened.tail)) {
+        if marker_source_is_function(member) { skip }
+        if member.starts_with("impl ") {
+            if !member.starts_with("impl Marker") { skip }
+            marker = true
+            block: member.partition("{{")
+            if block.sep == "" || !block.tail.ends_with("}}") { skip }
+            inner: foundation_byte_text(block.tail.bytes(), 0, block.tail.count_bytes() - 1)
+            loop setting in marker_source_members(inner) {
+                if marker_source_is_function(setting) { skip }
+                value: setting.partition(":")
+                list: value.tail.trim()
+                if value.head.trim() == "sites" && list.starts_with("[") && list.ends_with("]") {
+                    loop site in marker_source_split_top_level(foundation_byte_text(list.bytes(), 1, list.count_bytes() - 1)) {
+                        sites.push(marker_source_unprefixed(site.trim()))
+                    }
+                }
+                settings.push(setting)
+            }
+            skip
+        }
+        fields.push(member)
+    }
+    if !marker { return None }
+    fields.push("impl Marker {{ {settings.join(", ")} }}")
+    location: if file.path == "" { String?{None} } else { Val(lsp_source_location_json(lsp_path_to_uri(file.path), file.source, Span{start: start, end: start + name.count_bytes()})) }
+    Val(LSPCoreMarker{module_name: "{file.module_name}", doc: marker_source_doc_at(bytes, start), declaration: "{name}: struct {{ {fields.join(", ")} }}", sites: sites, location: location})
 }

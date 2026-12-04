@@ -3,6 +3,9 @@
 // offsets. Missing preparation is not treated as unmodified-source success.
 use {
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
         DIAGNOSTIC_ERROR,
         Diagnostic,
         DiagnosticRecord,
@@ -606,33 +609,38 @@ jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TCom
             span = value.span
         }
         .Module(value) -> {
-            kind = "module"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
-        }
-        .CModule(value) -> {
-            kind = "c_module"
-            name = Val(ast_name_text(names, value.lib))
-            span = value.path_span
-        }
-        .CodeModule(value) -> {
-            kind = "code_module"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
+            if {
+                value.foreign == .Val(foreign) -> {
+                    kind = "c_module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = foreign.path_span
+                }
+                ast_module_is_template(value) -> {
+                    kind = "generic_module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                ast_module_is_instance(value) -> {
+                    kind = "module_alias"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                ast_module_is_code(value) -> {
+                    kind = "code_module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                value.config == .Val(config) -> {
+                    kind = "module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                else -> {}
+            }
         }
         .TemplateLoop(value) -> {
             kind = "template_loop"
             span = value.span
-        }
-        .GenericModule(value) -> {
-            kind = "generic_module"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
-        }
-        .ModuleAlias(value) -> {
-            kind = "module_alias"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
         }
         .MarkerDecl(value) -> {
             kind = "marker"
@@ -1042,7 +1050,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
                     functions.push(value.copy())
                     module_functions.push(value)
                 }
-                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
             if name == .Val(type_name) {
                 value: sema_comptime_reflection_type_info(registration, ^reflected, module_row.module_identity, type_name, catalog, [TypeID]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name}` has no TypeInfo"}

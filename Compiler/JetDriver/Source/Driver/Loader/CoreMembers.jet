@@ -2,6 +2,9 @@
 // member imports it expands to, and where a member is declared.
 use {
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
         NameTable,
         ast_name_text,
         name_empty,
@@ -79,7 +82,7 @@ jet_driver_core_runtime_member_imports: fn(ast_names: ^NameTable, program: ^Prog
 jet_driver_member_imports: fn(ast_names: ^NameTable, program: ^Program, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
     jet_driver_member_rows_in_place(^ast_names, ^program.imports, program.items, request, source_units, unit, packages, index)
     loop item_index in 0..<program.items.len() {
-        if program.items[item_index] == .CodeModule(code_module) && code_module.body == .Val(body) {
+        if program.items[item_index] == .Module(code_module) && ast_module_is_code(code_module) && code_module.body == .Val(body) {
             ^indices: [Int]{}
             ^members: [ImportDecl]{}
             loop (row_index, declaration) in code_module.imports {
@@ -95,7 +98,7 @@ jet_driver_member_imports: fn(ast_names: ^NameTable, program: ^Program, request:
                 pos -= 1
                 if members.pop() == .Val(member) { module_value.imports[indices[pos]] = member }
             }
-            program.items[item_index] = Item.CodeModule{value: module_value}
+            program.items[item_index] = Item.Module{value: module_value}
         }
     }
 }
@@ -156,7 +159,7 @@ jet_driver_core_module_named: fn(core_sources: [JetDriverCoreSource], module_nam
 // Whether `items` hold the inline module `owner` that declares `member`.
 jet_driver_inline_module_declares: fn(ast_names: NameTable, items: [Item], owner: String, member: String) -> Bool {
     loop item in items {
-        if item == .CodeModule(code_module) && ast_name_text(ast_names, code_module.name) == owner && code_module.body == .Val(body) {
+        if item == .Module(code_module) && ast_module_is_code(code_module) && ast_name_text(ast_names, code_module.name) == owner && code_module.body == .Val(body) {
             return jet_driver_items_declare(ast_names, body, member)
         }
     }
@@ -170,9 +173,9 @@ jet_driver_items_declare: fn(ast_names: NameTable, items: [Item], member: String
         if named.name == member { return true }
     }
     loop item in items {
-        if item == .CodeModule(code_module) && ast_name_text(ast_names, code_module.name) == member { return true }
-        if item == .GenericModule(template) && ast_name_text(ast_names, template.name) == member { return true }
-        if item == .ModuleAlias(alias) && ast_name_text(ast_names, alias.name) == member { return true }
+        if item == .Module(code_module) && ast_module_is_code(code_module) && ast_name_text(ast_names, code_module.name) == member { return true }
+        if item == .Module(template) && ast_module_is_template(template) && ast_name_text(ast_names, template.name) == member { return true }
+        if item == .Module(alias) && ast_module_is_instance(alias) && ast_name_text(ast_names, alias.name) == member { return true }
     }
     false
 }
@@ -181,7 +184,7 @@ jet_driver_items_declare: fn(ast_names: NameTable, items: [Item], member: String
 // at its top level.
 jet_driver_file_module_declares: fn(ast_names: NameTable, items: [Item], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit) -> Bool {
     loop item in items {
-        if item == .CodeModule(code_module) && ast_name_text(ast_names, code_module.name) == owner && code_module.body == None {
+        if item == .Module(code_module) && ast_module_is_code(code_module) && ast_name_text(ast_names, code_module.name) == owner && code_module.body == None {
             ^unresolved: [Diagnostic]{}
             target: jet_driver_code_module_file(source_units, unit, owner, code_module.name_span, ^unresolved) ?? return false
             return jet_driver_unit_text_declares(request, source_units[target], member)
@@ -291,7 +294,7 @@ jet_driver_core_private_unit: fn(core_sources: [JetDriverCoreSource], module_nam
             text: row.try_source() ?? skip
             parsed: jet_driver_parse_user_unit(text, false, core_source: true)
             loop item in parsed.parsed.program.items {
-                if item == .CodeModule(definition) {
+                if item == .Module(definition) && ast_module_is_code(definition) {
                     if !definition.is_pub && ast_name_text(parsed.parsed.names, definition.name) == child {
                         return Val(sema_registration_private_child_module_error(child, owner, span))
                     }

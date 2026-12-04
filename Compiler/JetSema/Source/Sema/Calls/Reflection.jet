@@ -833,8 +833,9 @@ sema_call_reflection_marker_name: fn(ast_names: NameTable, tables: ASTTables, ow
 // `info.marker(T)` on a TypeInfo, FieldInfo, CaseInfo, MethodInfo or FunctionInfo: the marker `T`
 // written on the reflected item, read as a `T` whose fields are its
 // arguments, or None when the item does not carry it. `T` names a marker
-// struct (one with an `impl Marker` block) visible here or a Prelude marker
-// (`marker(Codable) != None` asks whether `#Codable` is written), else E1134.
+// struct (one with an `impl Marker` block) visible here, a Core-declared
+// marker spelled bare (`marker(Codable) != None` asks whether `#Codable` is
+// written) or a Prelude marker, else E1134.
 // The host call carries the marker's name, then each parameter with a
 // declared default as its name and default value, which fill the arguments
 // the use site left out (jet_eval_reflection_marker_value).
@@ -863,7 +864,12 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     ^declaring_index: Int?{None}
     graph: program.registration_graph
     if written != "" {
-        resolved: sema_marker_module_resolve(graph, environment.module_identity, written)
+        ^resolved: sema_marker_module_resolve(graph, environment.module_identity, written)
+        // A Core-declared marker spelled bare (`Codable`) is read in the Core
+        // module that declares it, as `#Codable` on a type is.
+        if resolved.declaration == None && sema_marker_module_core_bare(graph, written) == .Val(core_resolved) {
+            resolved = core_resolved
+        }
         declaration = resolved.declaration
         declaring_index = sema_registration_module_index(graph, resolved.declaring_module_identity)
     }
@@ -877,7 +883,7 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     }
     marker: declaration ?? {
         shown: if written == "" { "this argument" } else { "`{written}`" }
-        check.diagnostics.push(sema_error("E1134", args[0].span, "{shown} is not a marker", "`marker(T)` reads the marker `T` written on a reflected item, so `T` names a struct with an `impl Marker` block or a Prelude marker", "name a marker struct visible here or a Prelude marker such as `Codable`"))
+        check.diagnostics.push(sema_error("E1134", args[0].span, "{shown} is not a marker", "`marker(T)` reads the marker `T` written on a reflected item, so `T` names a struct with an `impl Marker` block, a Core-declared marker or a Prelude marker", "name a marker struct visible here, a Core marker such as `Codable` or a Prelude marker such as `Inline`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.marker", span, [EffectRowEntry]{}) {

@@ -180,7 +180,8 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         type_value: sema_type_value_name(^type_delta, name, span, expected, program, environment, ^check)
         if type_value != None { return type_value }
     }
-    // A module named as a value is its Module record (ModuleMeta.jet).
+    // A module named as a value is its Module record (ModuleMeta.jet): its
+    // own, or for a Core module the one the reading source holds.
     if unresolved_index == .Val(alias_index) {
         alias_kind: check.scopes.bindings[alias_index].symbol.kind
         if alias_kind == SymbolKind.Module || alias_kind == SymbolKind.Import {
@@ -188,6 +189,10 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             if sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, name, SEMA_MODULE_META) == .Val(record) {
                 read: sema_expression_module_constant_read(^type_delta, graph, record, name, span, expected, program, environment, ^check)
                 if read.handled { return read.value }
+            }
+            core_record: sema_module_meta_core_name(name)
+            if sema_scope_resolve_index(check.scopes, core_record) != None {
+                return sema_expr_check_identifier(^type_delta, tables, core_record, span, expected, program, environment, ^check)
             }
         }
     }
@@ -197,9 +202,6 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         if unresolved_index == .Val(refused) { sema_expr_note_name_reference(span, refused, ^check) }
         if !sema_has_error_since(check.diagnostics, diagnostics_before) {
             if {
-                unresolved_index == .Val(alias_idx) && (check.scopes.bindings[alias_idx].symbol.kind == SymbolKind.Module || check.scopes.bindings[alias_idx].symbol.kind == SymbolKind.Import) -> {
-                    check.diagnostics.push(sema_module_used_as_value(name, span))
-                }
                 sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, name) != None -> {
                     // Where a `Type` is expected, a type name is that type's value.
                     type_value: sema_type_value_name(^type_delta, name, span, expected, program, environment, ^check)

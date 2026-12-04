@@ -1,6 +1,7 @@
 // Checked field, place, borrow, dereference, and mutation expressions.
 use {
     jet_foundation.[
+        ast_module_is_code,
         ASTTables,
         AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
@@ -943,10 +944,13 @@ sema_expression_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, field
                 check.diagnostics.push(taken)
                 return None
             }
-            // `m: lib.inner`: a module named through its parent is not a value.
+            // `m: text.wrap`: a Core module named through its parent is the
+            // Module record the reading source holds (ModuleMeta.jet).
             if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias), check.scopes) && sema_call_module_member_is_module(^type_delta, program, environment, check, sema_name_text(program, check.context, alias), member) {
-                check.diagnostics.push(sema_module_used_as_value("{sema_name_text(program, check.context, alias)}.{member}", span))
-                return None
+                core_record: sema_module_meta_core_name("{sema_name_text(program, check.context, alias)}__{member}")
+                if sema_scope_resolve_index(check.scopes, core_record) != None {
+                    return sema_expr_check_identifier(^type_delta, tables, core_record, span, expected, program, environment, ^check)
+                }
             }
         }
         if ast_over_expr_kind(tables, check.tables_own, base) == .Field {
@@ -1399,6 +1403,14 @@ sema_expression_module_constant: fn(type_delta: ^[InternerDelta], tables: ASTTab
                 return SemaMethodSpecialCheck{handled: true, value: sema_expression_field_checked(^type_delta, tables, check.tables_own, value, member, span, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)}
             }
         }
+        // A Core module's record is the one the reading source holds.
+        core_record: sema_module_meta_core_name(alias)
+        if sema_scope_resolve_index(check.scopes, core_record) != None {
+            core_value: sema_expr_check_identifier(^type_delta, tables, core_record, span, type_none(), program, environment, ^check)
+            if core_value == .Val(value) && sema_expression_module_record_field(^type_delta, value, member, program, environment, ^check) {
+                return SemaMethodSpecialCheck{handled: true, value: sema_expression_field_checked(^type_delta, tables, check.tables_own, value, member, span, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)}
+            }
+        }
         unknown: sema_expression_module_member_unknown(graph, environment.module_identity, alias, member, member_span) ?? return SemaMethodSpecialCheck{handled: false, value: None}
         check.diagnostics.push(unknown)
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -1439,7 +1451,7 @@ sema_expression_module_file_child: fn(graph: SemaRegistrationGraph, resolved: Se
     }
     owner_index: sema_registration_module_index(graph, resolved.target_module_identity) ?? return None
     loop declaration in graph.modules[owner_index].declarations {
-        if declaration == .CodeModule(definition) && sema_graph_name_text(graph, definition.name) == member && definition.body == None {
+        if declaration == .Module(definition) && ast_module_is_code(definition) && sema_graph_name_text(graph, definition.name) == member && definition.body == None {
             return Val(sema_error("E0605", member_span, "module `{alias}` does not expose its file module `{member}`", "a folder module offers other files only the items it re-exports, so its file modules stay inside it", "call an item that `{alias}` re-exports, or re-export the one you need in `{alias}` with `item: {member}.item`"))
         }
     }

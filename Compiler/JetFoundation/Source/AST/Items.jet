@@ -14,12 +14,8 @@ Item: enum {
     Const(value: ConstDef),
     Test(value: TestDef),
     ExternRust(value: ExternRustBlock),
-    Module(value: ModuleDecl),
-    CModule(value: CModule),
-    CodeModule(value: CodeModule),
+    Module(value: ModuleDef),
     TemplateLoop(value: ItemTemplateLoop),
-    GenericModule(value: GenericModuleDef),
-    ModuleAlias(value: ModuleAliasDef),
     MarkerDecl(value: MarkerDecl),
     FactDecl(value: FactDecl),
 }
@@ -350,16 +346,35 @@ FactDecl: struct {
     span: Span,
 }
 
-CodeModule: struct {
+// A module. One declaration covers every module a source writes; the parts
+// it carries say which:
+// - a code module `name: module { … }`, or a file module `name: module;`
+//   (`body` None);
+// - a template `name: module<K: Hash, capacity: Int> { … }`: `params` holds
+//   its one comptime parameter list;
+// - an instance `name: template<Int, 64>`: `target` names the template (or
+//   another instance) and `args` its comptime arguments, in the same order;
+// - a configuration module `module workspace { … }`: `config`;
+// - a foreign library `#Import module c.zlib { … }`: `foreign`, with the
+//   library path as `name`.
+ModuleDef: struct {
     name: Name,
     name_span: Span,
-    is_pub: Bool,
-    is_package_pub: Bool,
-    body: [Item]?,
-    imports: [ImportDecl],
-    web_target: WebBucket?,
-    instance_identity: ModuleInstanceIdentity?,
+    is_pub: Bool{false},
+    is_package_pub: Bool{false},
+    params: [GenericModuleParam]{[GenericModuleParam]{}},
+    target: Name{name_empty()},
+    target_span: Span{Span{start: 0, end: 0}},
+    args: [ModuleArg]{[ModuleArg]{}},
+    body: [Item]?{None},
+    imports: [ImportDecl]{[ImportDecl]{}},
+    config: ModuleConfig?{None},
+    foreign: ModuleForeign?{None},
+    web_target: WebBucket?{None},
+    instance_identity: ModuleInstanceIdentity?{None},
     span: Span,
+    // The `#FX(…)` written above the module, carried by every function of
+    // its body.
     cap: ModuleCap?{None},
     // The markers written above `module` and as `#X: value` lines in its
     // body, in source order. `#FX` is the cap, not a marker.
@@ -369,6 +384,33 @@ CodeModule: struct {
     // other module.
     toolchain_span: Span?{None},
 }
+
+// A configuration module's sources, imports, members and contributions.
+ModuleConfig: struct {
+    auto_discovered: Bool,
+    sources: [SourceDecl],
+    imports: [ExprNode],
+    members: [ExprNode],
+    contributions: [Contribution],
+}
+
+// A foreign library module's binding kind and its functions.
+ModuleForeign: struct {
+    kind: CModuleKind,
+    path_span: Span,
+    functions: [ExternFn],
+}
+
+// A module with a body or a file of its own, none of the other parts.
+ast_module_is_code: fn(declared: ModuleDef) -> Bool {
+    declared.params.len() == 0 && !ast_module_is_instance(declared) && declared.config == None && declared.foreign == None
+}
+
+// A module template: it declares comptime parameters.
+ast_module_is_template: fn(declared: ModuleDef) -> Bool { declared.params.len() > 0 }
+
+// A module instance: it names the template or instance it applies.
+ast_module_is_instance: fn(declared: ModuleDef) -> Bool { declared.target != name_empty() }
 
 // A module's, a type's or a trait's `#FX(…)` cap. Its plain entries are the
 // ceiling and its `!` entries are denials: for every function inside the
@@ -412,57 +454,9 @@ ModuleArg: enum {
     Value(expr: ExprNode, span: Span),
 }
 
-GenericModuleDef: struct {
-    name: Name,
-    name_span: Span,
-    is_pub: Bool,
-    is_package_pub: Bool,
-    params: [GenericModuleParam],
-    imports: [ImportDecl],
-    body: [Item],
-    span: Span,
-    // The markers written above the template. An `#FX(…)` among them is also
-    // `cap`, carried by every function of the body as for a code module.
-    markers: [Marker]{[Marker]{}},
-    cap: ModuleCap?{None},
-}
-
-ModuleAliasDef: struct {
-    name: Name,
-    name_span: Span,
-    is_pub: Bool,
-    is_package_pub: Bool,
-    target: Name,
-    target_span: Span,
-    args: [ModuleArg],
-    span: Span,
-}
-
 CModuleKind: enum {
     Extern,
     Bindgen,
-}
-
-CModule: struct {
-    kind: CModuleKind,
-    lib: Name,
-    path_span: Span,
-    functions: [ExternFn],
-    span: Span,
-}
-
-ModuleDecl: struct {
-    name: Name,
-    name_span: Span,
-    auto_discovered: Bool,
-    sources: [SourceDecl],
-    imports: [ExprNode],
-    members: [ExprNode],
-    contributions: [Contribution],
-    span: Span,
-    // The markers written above `module` and the `#X: value` lines of its
-    // body, in source order.
-    markers: [Marker]{[Marker]{}},
 }
 
 SourceDecl: struct {
@@ -1041,12 +1035,12 @@ app_entry_run_fn: fn(items: [Item]) -> Func? {
                     return Val(function)
                 }
             }
-            .CodeModule(module_value) -> {
-                if module_value.body == .Val(body) {
+            .Module(module_value) -> {
+                if ast_module_is_code(module_value) && module_value.body == .Val(body) {
                     if app_entry_run_fn(body) == .Val(function) { return Val(function) }
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None

@@ -8,6 +8,8 @@
 // Every module except the canonical Prelude effect module is validated, and
 // every module contributes leaves.
 use jet_foundation.[
+    ast_module_is_code,
+    ast_module_is_template,
     name_empty,
     ast_name_text,
     NameTable,
@@ -101,11 +103,10 @@ sema_effect_leaf_collect: fn(leaves: ^[SemaEffectLeaf], items: [Item]) {
     loop item in items {
         if item == {
             .EffectDecl(declaration) -> { sema_effect_leaf_add(^leaves, declaration.name) }
-            .CodeModule(code_module) -> {
+            .Module(code_module) -> {
                 if code_module.body == .Val(body) { sema_effect_leaf_collect(^leaves, body) }
             }
-            .GenericModule(generic_module) -> sema_effect_leaf_collect(^leaves, generic_module.body)
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -475,17 +476,24 @@ sema_effect_leaf_check_items: fn(type_table: Interner, type_delta: ^[InternerDel
                 }
             }
             .Test(test) -> { sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, test.body, ^diagnostics) }
-            .CodeModule(code_module) -> {
-                sema_effect_leaf_check_cap(leaves, code_module.cap, ^diagnostics)
-                if code_module.body == .Val(body) {
-                    sema_effect_leaf_check_items(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
+            .Module(code_module) -> {
+                if {
+                    ast_module_is_template(code_module) -> {
+                        if code_module.body == .Val(body) {
+                            sema_effect_leaf_check_cap(leaves, code_module.cap, ^diagnostics)
+                            sema_effect_leaf_check_items(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
+                        }
+                    }
+                    ast_module_is_code(code_module) -> {
+                        sema_effect_leaf_check_cap(leaves, code_module.cap, ^diagnostics)
+                        if code_module.body == .Val(body) {
+                            sema_effect_leaf_check_items(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
+                        }
+                    }
+                    else -> {}
                 }
             }
-            .GenericModule(generic_module) -> {
-                sema_effect_leaf_check_cap(leaves, generic_module.cap, ^diagnostics)
-                sema_effect_leaf_check_items(type_table, ^type_delta, ast_names, tables, leaves, generic_module.body, ^diagnostics)
-            }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -592,7 +600,7 @@ sema_effect_trait_bounds: fn(ast_names: NameTable, items: [Item]) -> [SemaEffect
                     }
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     bounds
@@ -623,7 +631,7 @@ sema_effect_trait_implementers: fn(ast_names: NameTable, items: [Item]) -> [Sema
                     rows.push(SemaEffectTraitImplementer{trait_name: ast_name_text(ast_names, block.trait_name), owner: symbol_key_leaf(ast_name_text(ast_names, definition.name))})
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     rows
@@ -670,7 +678,7 @@ sema_effect_row_fix_targets: fn(ast_names: NameTable, items: [Item]) -> [SemaEff
                     }
                 }
             }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     targets
@@ -694,7 +702,7 @@ sema_effect_public_types: fn(ast_names: NameTable, items: [Item]) -> [String] {
                     if !out.contains(leaf) { out.push(^^leaf) }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     out

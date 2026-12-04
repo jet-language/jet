@@ -2,6 +2,9 @@
 // cannot use, its program, foreign and test items, and the check of each
 // top-level function and method it holds.
 use jet_foundation.[
+    ast_module_is_code,
+    ast_module_is_template,
+    ast_module_is_instance,
     ast_name_text,
     Name,
     name_empty,
@@ -364,11 +367,7 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
         if count_work { items_scanned += 1 }
         if graph.modules[module_index_value].program.items[item_index] == {
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .EffectDecl(_) -> {}
-            .ExternRust(_) | .CModule(_) | .MarkerDecl(_) -> {}
-            // `Item.Module(_) => {}`: a role module (`env.*`, `perf.*`,
-            // `dev`, `workspace`) carries no checked body; its
-            // contributions are validated by their own passes.
-            .Module(_) -> {}
+            .ExternRust(_) | .MarkerDecl(_) -> {}
             // A #Test name is a label string, not an item name: it shares
             // no namespace with functions or types (#6288), only with the
             // module's other test names.
@@ -380,10 +379,23 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
                     } else { ^_: name_intern(^test_names, test_name) }
                 }
             }
-            .CodeModule(definition) -> {
-                if definition.body != None && !sema_inline_module_lowered(definition) {
-                    module_result.complete = false
-                    module_result.incomplete_reasons.push("inline module `{ast_name_text(program.registration_graph.interner.names, definition.name)}` is not lowered")
+            // A role module (`env.*`, `perf.*`, `dev`, `workspace`) and a
+            // foreign module carry no checked body; their contributions are
+            // validated by their own passes.
+            .Module(definition) -> {
+                if {
+                    ast_module_is_code(definition) -> {
+                        if definition.body != None && !sema_inline_module_lowered(definition) {
+                            module_result.complete = false
+                            module_result.incomplete_reasons.push("inline module `{ast_name_text(program.registration_graph.interner.names, definition.name)}` is not lowered")
+                        }
+                    }
+                    ast_module_is_template(definition) || ast_module_is_instance(definition) -> {
+                        module_result.complete = false
+                        label: sema_check_item_kind_label(program.registration_graph.interner.names, graph.modules[module_index_value].program.items[item_index])
+                        module_result.incomplete_reasons.push("unsupported top-level item kind `{label}` (item {item_index})")
+                    }
+                    else -> {}
                 }
             }
             // A `fact` declaration has no checked body: its rows are
@@ -397,7 +409,7 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
                     module_result.diagnostics.push(diagnostic)
                 }
             }
-            .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) -> {
+            .TemplateLoop(_) -> {
                 module_result.complete = false
                 label: sema_check_item_kind_label(program.registration_graph.interner.names, graph.modules[module_index_value].program.items[item_index])
                 module_result.incomplete_reasons.push("unsupported top-level item kind `{label}` (item {item_index})")
@@ -992,12 +1004,15 @@ sema_check_item_kind_label: fn(ast_names: NameTable, item: Item) -> String {
         .Const(_) -> "const"
         .Test(_) -> "test"
         .ExternRust(_) -> "extern rust"
-        .Module(value) -> "{ast_name_text(ast_names, value.name)}: module"
-        .CModule(_) -> "c module"
-        .CodeModule(value) -> "{ast_name_text(ast_names, value.name)}: module"
+        .Module(value) -> {
+            if {
+                value.foreign != None -> "c module"
+                ast_module_is_template(value) -> "generic module"
+                ast_module_is_instance(value) -> "module alias"
+                else -> "{ast_name_text(ast_names, value.name)}: module"
+            }
+        }
         .TemplateLoop(_) -> "template loop"
-        .GenericModule(_) -> "generic module"
-        .ModuleAlias(_) -> "module alias"
         .MarkerDecl(_) -> "marker"
         .FactDecl(_) -> "fact"
     }
@@ -1047,7 +1062,7 @@ priv sema_state_collect_module_targets: fn(items: [Item], state_struct_names: ^[
                     sema_state_name_push_unique(^referenced_owners, typed.owner)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -1066,6 +1081,6 @@ priv sema_state_bundle_item_relevant: fn(item: Item, state_struct_names: [Name],
             }
             false
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
     }
 }

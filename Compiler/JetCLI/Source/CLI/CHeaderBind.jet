@@ -16,7 +16,7 @@ use {
         jet_driver_foreign_library_from_header,
         jet_driver_foreign_valid_library,
     ]
-    jet_foundation.[ASTTables, CModuleKind, DIAGNOSTIC_ERROR, ImportDecl, Item, NameTable, StmtNode, ast_expr_call, ast_expr_kind, ast_expr_method_call, ast_name_text, ast_stmt_expr, ast_stmt_kind, ast_stmt_unsafe, ast_view_owned]
+    jet_foundation.[ast_module_is_code, ASTTables, CModuleKind, DIAGNOSTIC_ERROR, ImportDecl, Item, NameTable, StmtNode, ast_expr_call, ast_expr_kind, ast_expr_method_call, ast_name_text, ast_stmt_expr, ast_stmt_kind, ast_stmt_unsafe, ast_view_owned]
     jet_parser.[parse_source]
     jet_pkg_model.[
         ArchiveInput,
@@ -128,8 +128,8 @@ jet_cli_c_bind_close_call_name: fn(ast_names: NameTable, tables: ASTTables, stmt
 jet_cli_c_bind_admit_overlays: fn(ast_names: NameTable, tables: ASTTables, items: [Item], overlays: ^[String:HandleOverlay]) {
     ^libs: [String]{}
     loop item in items {
-        if item == .CModule(c_module) && c_module.kind == CModuleKind.Extern {
-            lib_text: ast_name_text(ast_names, c_module.lib)
+        if item == .Module(c_module) && c_module.foreign == .Val(foreign) && foreign.kind == CModuleKind.Extern {
+            lib_text: ast_name_text(ast_names, c_module.name)
             if !libs.contains(lib_text) { libs.push(lib_text) }
         }
     }
@@ -152,11 +152,10 @@ jet_cli_c_bind_admit_overlays: fn(ast_names: NameTable, tables: ASTTables, items
                     break
                 }
             }
-            .CodeModule(definition) -> {
-                jet_cli_c_bind_admit_overlays(ast_names, tables, definition.body ?? [Item]{}, ^overlays)
+            .Module(definition) -> {
+                if definition.body == .Val(body) { jet_cli_c_bind_admit_overlays(ast_names, tables, body, ^overlays) }
             }
-            .GenericModule(definition) -> jet_cli_c_bind_admit_overlays(ast_names, tables, definition.body, ^overlays)
-            .CModule(_) | .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -202,22 +201,20 @@ jet_cli_c_bind_collect_imports: fn(ast_names: NameTable, relative_path: String, 
     }
     loop item in items {
         if item == {
-            .CodeModule(definition) -> {
+            .Module(definition) -> {
                 if {
                     definition.body == .Val(body) -> {
                         jet_cli_c_bind_collect_imports(ast_names, relative_path, definition.imports, body, ^headers, ^modules)
                     }
-                    else -> {
+                    ast_module_is_code(definition) -> {
                         def_name: ast_name_text(ast_names, definition.name)
                         jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, def_name).path, ^modules)
                         jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, "{def_name}/module").path, ^modules)
                     }
+                    else -> {}
                 }
             }
-            .GenericModule(definition) -> {
-                jet_cli_c_bind_collect_imports(ast_names, relative_path, definition.imports, definition.body, ^headers, ^modules)
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }

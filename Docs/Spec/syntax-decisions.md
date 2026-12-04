@@ -253,7 +253,7 @@ and `%%` intact.
 **D-INBODY-OPTOUT1=B — Bare `#!X` opt-out lines inside bodies** *(ratified
 2026-11-28, card #7065)*: Opting out of an auto-derived trait inside a
 declaration body uses bare `#!Name` (matching `#!Name` above a declaration).
-`#Name: false` is rejected with `E0943` and a structured Safe fix edit rewriting
+`#Name: false` is rejected with `E0900` and a structured Safe fix edit rewriting
 it to `#!Name`.
 
 **D-FREE-METHOD-DROP1=A — Two method placement sites only** *(ratified
@@ -355,6 +355,20 @@ the one data tree: a format (JSON, TOML, YAML, CSV) is a Core module whose
 `JSON`, `TOML`, `YAML` and `CSV` are not type names. Build a tree with
 `Dyn.Text("ada")`, `Dyn.Null` or `Dyn.from(value)`, and read it into a type
 with `tree.decode<T>()`.
+
+## Awaiting a ballot
+
+**One module declaration and one comptime parameter list** *(card #7065; the
+spelling is built but not yet balloted)*: every module form is one
+`Item.Module` — a code module, a configuration module, a foreign (`#Import`)
+module, a generic module and an instance. A generic module takes one `<…>`
+list whose casing gives each parameter's kind: a capitalized name is a type
+(with an optional bound) or takes a module argument, and a lowercase name is a
+value that states its type, `cache: module<K: Hash, capacity: Int> { … }`. An
+instance lists its arguments in the same order, `int_cache: cache<Int, 64>`,
+and a comparison inside an argument is parenthesized (`keyed<(1 < 2)>`). A
+Core module is a value like any module: `m: math` after `use core.math` binds
+its `core.meta` `Module` record.
 
 ## Enforcement
 

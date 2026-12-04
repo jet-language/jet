@@ -247,7 +247,7 @@ module.exports = grammar({
         ),
       ),
 
-    // `name: module { … }`, `name: module<types>(values) { … }`, and the C
+    // `name: module { … }`, `name: module<K: Bound, value: Type> { … }`, and the C
     // import `#Import c.lib: module { … }`.
     module_def: ($) => declaration($, "module"),
 

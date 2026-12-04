@@ -8,6 +8,9 @@
 // or East Asian + Latin combinations pass cleanly.
 use {
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
         ast_name_text,
         NameTable,
         name_empty,
@@ -752,23 +755,30 @@ sema_confusable_collect_item: fn(ast_names: NameTable, tables: ASTTables, item: 
             loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
         }
         .Module(definition) -> {
-            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
-        }
-        .CodeModule(definition) -> {
-            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
-            if definition.body == .Val(body) {
-                loop child in body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
+            if {
+                ast_module_is_template(definition) -> {
+                    if definition.body == .Val(body) {
+                        sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                        loop child in body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
+                    }
+                }
+                ast_module_is_instance(definition) -> {
+                    sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                }
+                ast_module_is_code(definition) -> {
+                    sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                    if definition.body == .Val(body) {
+                        loop child in body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
+                    }
+                }
+                definition.config == .Val(config) -> {
+                    sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                }
+                else -> {}
             }
         }
-        .GenericModule(definition) -> {
-            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
-            loop child in definition.body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
-        }
-        .ModuleAlias(definition) -> {
-            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
-        }
         .Test(definition) -> sema_confusable_collect_stmts(ast_names, tables, definition.body, ^out, module_index, source_file)
-        .EffectDecl(_) | .ExternRust(_) | .CModule(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 

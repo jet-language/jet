@@ -2,6 +2,8 @@
 // reserved roots, and package languages.
 use {
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
         ast_name_text,
         name_empty,
 
@@ -61,7 +63,7 @@ jet_driver_namespace_item_names: fn(ast_names: NameTable, items: [Item], from: I
             .Trait(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
             .Tag(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
             .Const(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
-            .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     names
@@ -78,7 +80,7 @@ jet_driver_program_adds_unnamed: fn(program: Program) -> Bool {
     loop item in program.items {
         if item == {
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) -> {}
-            .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return true
+            .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return true
         }
     }
     false
@@ -251,16 +253,23 @@ jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bo
                     jet_driver_param_default_regions(jet_driver_default_key(template, ast_name_text(ast_names, function.name)), function.params, function.span.end, module_index, ^regions)
                 }
             }
-            .CModule(block) -> {
-                loop function in block.functions {
-                    jet_driver_param_default_regions(jet_driver_default_key(template, ast_name_text(ast_names, function.name)), function.params, function.span.end, module_index, ^regions)
+            .Module(block) -> {
+                if {
+                    block.foreign == .Val(foreign) -> {
+                        loop function in foreign.functions {
+                            jet_driver_param_default_regions(jet_driver_default_key(template, ast_name_text(ast_names, function.name)), function.params, function.span.end, module_index, ^regions)
+                        }
+                    }
+                    ast_module_is_template(block) -> {
+                        if block.body == .Val(body) {
+                            jet_driver_default_regions(ast_names, body, template, module_index, ^regions)
+                        }
+                    }
+                    ast_module_is_code(block) -> {
+                        jet_driver_default_regions(ast_names, block.body ?? [Item]{}, template, module_index, ^regions)
+                    }
+                    else -> {}
                 }
-            }
-            .CodeModule(definition) -> {
-                jet_driver_default_regions(ast_names, definition.body ?? [Item]{}, template, module_index, ^regions)
-            }
-            .GenericModule(definition) -> {
-                jet_driver_default_regions(ast_names, definition.body, template, module_index, ^regions)
             }
             .TemplateLoop(definition) -> {
                 jet_driver_template_default_regions(ast_names, definition.body, module_index, ^regions)
@@ -270,7 +279,7 @@ jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bo
                     jet_driver_template_default_regions(ast_names, body, module_index, ^regions)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .FactDecl(_) -> {}
         }
     }
 }

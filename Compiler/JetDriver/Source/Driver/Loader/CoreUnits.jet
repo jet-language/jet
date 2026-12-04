@@ -28,6 +28,9 @@ use {
         sema_module_meta_declared_names,
         sema_module_meta_value_reads,
         sema_module_meta_carries,
+        sema_module_meta_alias_reads,
+        sema_module_meta_core_path,
+        sema_module_meta_import_aliases,
     ]
 }
 
@@ -429,21 +432,32 @@ jet_driver_loaded_module: fn(source_unit_index: Int, unit: JetDriverSourceUnit, 
 
 // Whether a loaded module carries a core.meta Module record
 // (sema_module_meta_lower): one whose body sets a field, or that some source
-// of the compile reads as a value (sema_module_meta_mark_reads). A read may
-// come from any source, so this is known only once every source is loaded.
-// Core declares no record and reads none.
+// of the compile reads as a value (sema_module_meta_mark_reads), or a Core
+// module a source reads as a value, whose record that source holds. A read
+// may come from any source, so this is known only once every source is
+// loaded. Core declares no record and reads none.
 jet_driver_module_meta_needed: fn(ast_names: NameTable, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], modules: [JetDriverLoadedModule]) -> Bool {
     ^names: name_table_sized(2)
+    ^core_modules: [String]{}
     loop module_row in modules {
-        if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
+        unit: source_units[module_row.source_unit_index]
+        if jet_driver_unit_is_embedded(unit) {
+            if sema_module_meta_core_path(unit.module_name) { core_modules.push("{unit.module_name}") }
+            skip
+        }
         sema_module_meta_declared_names(ast_names, module_row.program.items, module_row.declared_module, ^names)
     }
-    if name_count(names) <= 1 { return false }
     ^reads: name_table_sized(2)
     loop module_row in modules {
         if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
-        sema_module_meta_value_reads(jet_driver_source_unit_text(request, source_units[module_row.source_unit_index]) ?? "", names, ^reads)
+        text: jet_driver_source_unit_text(request, source_units[module_row.source_unit_index]) ?? ""
+        if name_count(names) > 1 { sema_module_meta_value_reads(text, names, ^reads) }
+        aliases: sema_module_meta_import_aliases(ast_names, module_row.program.imports)
+        if sema_module_meta_alias_reads(text, aliases, core_modules, names, ^reads).len() > 0 {
+            return true
+        }
     }
+    if name_count(names) <= 1 { return false }
     loop module_row in modules {
         if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
         if sema_module_meta_carries(ast_names, module_row.program.items, module_row.declared_module, reads) {
