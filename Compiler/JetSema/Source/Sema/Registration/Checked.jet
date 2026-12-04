@@ -9,9 +9,7 @@ use {
         ast_over_name_text,
         ast_name_text,
         NAME_CAP_SELF,
-        NAME_NEW,
         NAME_SELF,
-        NAME_SHARED,
         Name,
         name_empty,
         AccessConvention,
@@ -4713,22 +4711,11 @@ sema_checked_module_value_computed: fn(type_table: Interner, type_delta: ^[Inter
 // identity is the binding's module key plus its name (TConstantDef.key).
 sema_checked_persist_shared_holder: fn(tables: ASTTables, definition: ConstDef) -> Bool {
     if !definition.is_persist || definition.mutable || definition.is_comptime { return false }
-    sema_checked_shared_cell_value(tables, definition.value)
-}
-
-// `value` is a braced `Shared{…}` cell: the parser's `Shared.new` call over
-// its one moved operand (parser_shared_cell).
-sema_checked_shared_cell_value: fn(tables: ASTTables, value: ExprNode) -> Bool {
-    if ast_expr_kind(tables, value) != .MethodCall { return false }
-    method_call_view: ast_over_expr_method_call(tables, tables, value)
-    receiver: method_call_view.receiver
-    args: method_call_view.args
-    if method_call_view.method != NAME_NEW || args.len() != 1 || !args[0].flags.shared_operand { return false }
-    ast_expr_kind(tables, receiver) == .Ident && ast_over_expr_ident(tables, tables, receiver).name == NAME_SHARED
+    sema_shared_cell_operand(tables, tables, definition.value) != None
 }
 
 sema_checked_module_value_error: fn(tables: ASTTables, definition: ConstDef) -> Diagnostic {
-    if definition.is_persist && definition.mutable && sema_checked_shared_cell_value(tables, definition.value) {
+    if definition.is_persist && definition.mutable && sema_shared_cell_operand(tables, tables, definition.value) != None {
         return sema_error("E0622", ast_expr_span(tables, definition.value), "a `#Persist` `Shared` holder's handle can't be changeable", "reload keeps a `#Persist` holder's one cell by its module and name, so the handle must always be present; a `^` binding could be replaced or emptied while tasks use the cell", "drop the `^` so the binding is `#Persist NAME: Shared{{…}}`, and change the cell's contents instead of the handle")
     }
     sema_error("E0622", ast_expr_span(tables, definition.value), "a `#Persist` binding's value must be a literal", "a `#Persist` module global is hot-reload state: a `^name` cell starts from a scalar literal every execution tier stores before `run: fn`, and structured state lives in an immutable `NAME: Shared{{…}}` holder", "use an integer, float, or bool literal, keep structured state in `#Persist NAME: Shared{{…}}`, or drop `#Persist` so the build computes the global's starting value")
