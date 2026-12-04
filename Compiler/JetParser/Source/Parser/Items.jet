@@ -1395,14 +1395,13 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     ^return_type: signature.return_type
     ^return_type_span: signature.return_type_span
     declared_effects: signature.effects
-    had_via: signature.had_via
     declared_return_view: parser_parse_opt_declared_view_from(^state, parser_view_owner_names(state, params))
     // An effect row comes right after the parameters; one after the result
     // is not a signature form, so it gets the generic parse error.
-    if declared_effects == None && !had_via && !signature.plain_arrow && parser_func_effect_starts_here(^state) {
+    if declared_effects == None && !signature.plain_arrow && parser_func_effect_starts_here(^state) {
         parser_report_expected(^state, if body_required { "`{{` to open the function body" } else { "the end of the method signature" })
     }
-    effect_body_marker: return_type == None && (declared_effects != None || had_via) && signature.prefix_effect
+    effect_body_marker: return_type == None && declared_effects != None && signature.prefix_effect
     // The colon before a bare result is not a signature form.
     if parser_current_kind(^state) == TOKEN_COLON {
         colon: parser_bump(^state)
@@ -1742,14 +1741,12 @@ parser_int_literal: fn(tables: ASTTables, value: ExprNode) -> Int? {
 
 ParsedFuncEffects: struct {
     effects: [EffectRowEntry]?,
-    had_via: Bool,
 }
 
 ParsedCallableResult: struct {
     return_type: Type?,
     return_type_span: Span?,
     effects: [EffectRowEntry]?,
-    had_via: Bool,
     prefix_effect: Bool,
     // The result follows a plain `->` (not an effect arrow or a bare `E!`).
     plain_arrow: Bool,
@@ -1763,42 +1760,21 @@ parser_func_effect_starts_here: fn(state: ^JetParserState) -> Bool {
 }
 
 // The effect arrow after a callable's parameters: a declared bound `-[Net, DB]>`.
-// The retired `-[via f]>` form reports E0748 with a Safe edit to `-[]>`.
 parser_parse_opt_func_effects: fn(state: ^JetParserState) -> ParsedFuncEffects {
     first: parser_current_kind(^state)
     second: parser_kind_at(^state, 1)
     if first != TOKEN_MINUS || second != TOKEN_LBRACKET {
-        return ParsedFuncEffects{effects: None, had_via: false}
+        return ParsedFuncEffects{effects: None}
     }
     arrow_start: parser_current(^state).span
     parser_bump(^state)
     parser_expect(^state, TOKEN_LBRACKET, "`[` to start an effect row")
     close: TOKEN_RBRACKET
     close_text: "`]` to close the effect row"
-    via: parser_current(^state)
-    if via.kind == TOKEN_IDENT && parser_value(state, via) == "via" {
-        parser_bump(^state)
-        param: parser_expect_name(^state, "for the callback parameter name after `via`")
-        param_text: parser_value(state, param)
-        parser_expect(^state, close, close_text)
-        parser_expect(^state, TOKEN_GT, "`>` after the effect row")
-        arrow_span: parser_cover(arrow_start, parser_lookahead(^state, -1).span)
-        if !parser_aborting(^state) {
-            diagnostic: diagnostic_from_registry(
-                "E0748",
-                Val(arrow_span),
-                "`-[via {param_text}]>` has been removed; unrowed callback parameters pass their effects through automatically.",
-                "A rowless `fn` parameter that a helper only calls or forwards already passes its effects to each caller, so `-[via f]>` is no longer needed. Write `-[]>` when the helper's own body is pure, or omit the arrow to infer it.",
-                "Replace `-[via {param_text}]>` with `-[]>` (or omit the effect arrow).",
-            )
-            state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: arrow_span, new_text: "-[]>"}))
-        }
-        return ParsedFuncEffects{effects: None, had_via: true}
-    }
     effects: parser_parse_effect_row_entries(^state, close)
     parser_expect(^state, close, close_text)
     parser_expect(^state, TOKEN_GT, "`>` after the effect row")
-    ParsedFuncEffects{effects: Val(effects), had_via: false}
+    ParsedFuncEffects{effects: Val(effects)}
 }
 
 // The entries of an effect row up to (not including) `close`: effect paths,
@@ -2033,7 +2009,7 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
     ^effect_edit_span: Span?{None}
     ^effect_edit_replaces_arrow: false
     if {
-        effects.effects != None || effects.had_via -> {
+        effects.effects != None -> {
             result = if parser_result_type_follows_arrow(^state) { Val(parser_parse_type(^state, 0)) } else { parser_parse_unit_fallible_return(^state) }
         }
         parser_at_unified_arrow(^state) -> {
@@ -2077,7 +2053,7 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
         }
         return_type = Val(written)
     }
-    ParsedCallableResult{return_type: return_type.move(), return_type_span: return_type_span.move(), effects: effects.effects, had_via: effects.had_via, prefix_effect: prefix_effect.move(), plain_arrow: plain_arrow, effect_edit_span: effect_edit_span, effect_edit_replaces_arrow: effect_edit_replaces_arrow}
+    ParsedCallableResult{return_type: return_type.move(), return_type_span: return_type_span.move(), effects: effects.effects, prefix_effect: prefix_effect.move(), plain_arrow: plain_arrow, effect_edit_span: effect_edit_span, effect_edit_replaces_arrow: effect_edit_replaces_arrow}
 }
 
 // A written `Err!` leaves the errors unnamed. On a function with a Jet body

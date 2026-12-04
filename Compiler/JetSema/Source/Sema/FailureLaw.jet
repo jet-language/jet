@@ -1734,7 +1734,7 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
             if unresolved && !generic_names.contains(name) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
             }
-            if !unresolved && !private_core && sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) {
+            if !unresolved && !private_core && sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program, Val(span)) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
             } else if !unresolved && !private_core && sema_failure_core_leaf_ambiguity(^type_delta, name, generic_names, span, environment, program) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
@@ -1802,7 +1802,7 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
         }
         .Apply(name, args) -> {
             sema_check_private_module_type(name, span, environment, program, ^diagnostics)
-            if sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) {
+            if sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program, Val(span)) {
                 sema_unknown_generic_type_name(name, span, ^diagnostics)
             } else if sema_failure_core_leaf_ambiguity(^type_delta, name, generic_names, span, environment, program) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
@@ -2022,15 +2022,34 @@ sema_unknown_generic_type_name: fn(name: String, span: Span, diagnostics: ^[Diag
 }
 
 // Whether signature type name `name` names nothing (#6294), judged on the
-// pass's registration graph, which the program tables carry.
-sema_failure_written_name_unknown: fn(type_delta: ^[InternerDelta], name: String, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+// pass's registration graph, which the program tables carry. A template's
+// function (`definition_module`) reads a name it did not take from its site
+// in its defining module first. A name a Core template's text holds that
+// Core does not declare is judged at the site only where the author wrote it
+// (`written_at`, a span the expansion moved into the author's text): a name
+// the Core template spelled itself is Core's to answer.
+sema_failure_written_name_unknown: fn(type_delta: ^[InternerDelta], name: String, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, written_at: Span?{None}) -> Bool {
     graph: program.registration_graph
     if environment.definition_module != "" && !environment.site_names.contains(name) {
         if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_row) {
-            if !sema_type_written_name_unknown(^type_delta, graph, def_row, name, generic_names) { return false }
+            if !module_is_core(graph.modules[def_row].module_identity) {
+                if !sema_type_written_name_unknown(^type_delta, graph, def_row, name, generic_names) { return false }
+            } else {
+                if sema_type_graph_lookup_symbol_at(^type_delta, graph, def_row, name) != None { return false }
+                span: written_at ?? return false
+                if !sema_failure_span_writes_name(graph, sema_scope_caller_row(environment, graph), span, name) { return false }
+            }
         }
     }
     sema_type_written_name_unknown(^type_delta, graph, sema_scope_caller_row(environment, graph), name, generic_names)
+}
+
+// Whether the source of module row `row` writes `name` as a whole word at
+// `span`.
+sema_failure_span_writes_name: fn(graph: SemaRegistrationGraph, row: Int, span: Span, name: String) -> Bool {
+    source_row: sema_span_source_row(graph, row)
+    if source_row < 0 { return false }
+    sema_check_span_names_any(graph.modules[source_row].source_bytes, span, [String]{name})
 }
 
 // E0179 for signature type name `name` when more than one Core declaration

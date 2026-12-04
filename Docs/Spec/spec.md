@@ -4148,8 +4148,6 @@ passes its effects through to each caller automatically. A lambda is walked inli
 it is written. Calling a lambda written in the function's body, through a `:`
 local bound to it, adds nothing more: a `-[IO]>` function may call a local
 lambda that prints. A directly named function contributes its known row.
-`-[via f]>` is not an effect row; E0748 reports it with a Safe fix to
-`-[]>`.
 
 ```jet
 apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x) }

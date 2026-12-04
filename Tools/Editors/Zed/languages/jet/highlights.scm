@@ -51,7 +51,7 @@
   "return"
 ] @keyword.control
 
-; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum extern fn impl module policy priv rust state struct trait use via wrap
+; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum extern fn impl module policy priv rust state struct trait use wrap
 [
   "enum"
   "extern"

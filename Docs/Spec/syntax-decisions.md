@@ -210,7 +210,7 @@ ratified-but-unbuilt `.Button{ }` UI-tree spelling stays unbuilt; the spelling
 decision reopens with card #1588's architecture result.
 
 **D-VIA-FATE1=A — Delete `-[via f]>`** *(ratified 2026-11-28, card #7060)*:
-`-[via f]>` is removed (parser E0748 with a Safe edit to `-[]>`). Any rowless
+`via` is an ordinary name, not an effect-row word or keyword. Any rowless
 immutable `fn` parameter that a helper only calls or forwards passes its effects
 through automatically so each caller pays for the callback it supplies; an
 escaping callback parameter requires a written row (E0743).

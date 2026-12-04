@@ -3,7 +3,7 @@
 use {
     core.encoding.[Dyn]
     jet_driver.[jet_driver_layout_line, jet_driver_layout_summary]
-    jet_foundation.[Span, Type, derivation_record_line, derivation_record_notable, derivation_store_subject, foundation_byte_text, foundation_json_quote, type_identity_unqualified_nominals, type_name]
+    jet_foundation.[Span, Type, body_type_id, derivation_record_line, derivation_record_notable, derivation_store_subject, foundation_byte_text, foundation_json_quote, type_identity_unqualified_nominals, type_name, type_syntax]
     jet_lexer.[Lexed, Token, TOKEN_DOT, TOKEN_IDENT, TOKEN_LPAREN, TOKEN_RPAREN, TOKEN_LBRACKET, TOKEN_RBRACKET, TOKEN_LBRACE, TOKEN_RBRACE, TOKEN_COMMA, TOKEN_COLON, lex, token_text]
     jet_semindex.[SemDeclared, SemDef, SemIndex, SemSymbolKind, semindex_ambient_print, semindex_import_binding, semindex_renamed_identity]
 }
@@ -99,20 +99,19 @@ lsp_declared_markdown: fn(declared: SemDeclared) -> String {
 }
 
 // A method call's name at `offset`, which the index resolves to no
-// definition, on a one-name receiver whose type the check knows
-// (lsp_checked_type): the compiler-owned `copy` and `move` every value has,
-// else the method that type's symbols hold, written in the source or built
-// in (`text.trim()`). Its hover is its signature, the receiver's type
-// spelled for `copy` and `move`.
+// definition, on a receiver whose type the check knows
+// (lsp_method_receiver_shown): the compiler-owned `copy` and `move` every
+// value has, else the method that type's symbols hold, written in the source,
+// in Core or built in (`text.trim()`, `FieldChecks.over(v).check(...)`). Its
+// hover is its signature and documentation, the receiver's type spelled for
+// `copy` and `move`.
 lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
     tokens: view.lexed.tokens
     at: lsp_method_position(tokens, offset)
     if at < 2 || tokens[at - 1].kind != TOKEN_DOT || at + 1 >= tokens.len() || tokens[at + 1].kind != TOKEN_LPAREN {
         return None
     }
-    index: view.checked.index ?? return None
-    receiver: lsp_target_at(view, tokens[at - 2].span.start) ?? return None
-    shown: type_name(type_identity_unqualified_nominals(lsp_checked_type(lsp_definition_at(index, receiver) ?? return None) ?? return None))
+    shown: lsp_method_receiver_shown(view, tokens[at - 2].span.start, tokens[at].span) ?? return None
     name: token_text(view.lexed.tables, tokens[at])
     if name == "copy" || name == "move" {
         summary: if name == "copy" { "A new value equal to the receiver, which keeps its own." } else { "Takes the value out of the named place it is read from." }
@@ -134,6 +133,32 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
         }
     }
     fallback
+}
+
+// The type, spelled (type_name), of the receiver a method call's name at
+// `method_span` is called on: a one-name receiver ending at `receiver_at`
+// has its checked definition's type; any other receiver (a call, a chain)
+// has the type the check gave the receiver of the innermost checked method
+// call in the document's module that holds the name.
+lsp_method_receiver_shown: fn(view: LSPView, receiver_at: Int, method_span: Span) -> String? {
+    index: view.checked.index ?? return None
+    if lsp_target_at(view, receiver_at) == .Val(receiver) {
+        return Val(type_name(type_identity_unqualified_nominals(lsp_checked_type(lsp_definition_at(index, receiver) ?? return None) ?? return None)))
+    }
+    module_path: view.module_path ?? return None
+    module_index: lsp_module_index(view.checked, module_path) ?? return None
+    ^found: String?{None}
+    ^width: -1
+    loop function in view.checked.modules[module_index].functions {
+        loop node in function.tree.nodes {
+            if node.kind == .MethodCall(receiver, _, _, _) && node.span.start <= method_span.start && method_span.end <= node.span.end {
+                if width >= 0 && node.span.end - node.span.start >= width { skip }
+                width = node.span.end - node.span.start
+                found = Val(type_name(type_identity_unqualified_nominals(type_syntax(view.checked.interner, body_type_id(function.tree, receiver)))))
+            }
+        }
+    }
+    found
 }
 
 lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {

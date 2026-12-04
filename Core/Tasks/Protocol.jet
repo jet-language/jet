@@ -5,21 +5,39 @@
 // message per line (or `;`): the sender (`client` or `server`), then the
 // message and its fields; a message with no fields may leave off `()`. The
 // binding expands to two `#Linear` handles, `Payment.Client` and
-// `Payment.Server`, whose states run one step per message (`S0 -> S1`, …).
-// `Payment.Client.client()` opens the client handle in `S0`; the sender's
-// `Hello(self, version)` and the receiver's `recv_Hello(self)` move it one
-// state on, so a message sent or received out of order is a typestate error
-// at the call. The methods carry no transport: they type the exchange, and
-// a program moves the messages itself. A line whose sender is neither
-// `client` nor `server` is E0154 at the word.
+// `Payment.Server`, whose states run one step per message (`S0 -> S1`, …),
+// one struct per message (`Payment.Hello{version: Int}`), and the link the
+// handles exchange messages over (`Payment.Link`). `Payment.Link.open()`
+// opens a link; `Payment.Client.client(link)` and
+// `Payment.Server.server(link)` open the two handles on it in `S0`. The
+// sender's `Hello(self, version)` sends the message on the link and the
+// receiver's `recv_Hello(self, on)` hands it to `on`; each moves its handle
+// one state on, so a message sent or received out of order is a typestate
+// error at the call. A receive finds the message the other side sent at that
+// step, or is an `Err` when it has not been sent yet.
+//
+// A line whose sender is neither `client` nor `server` is E0154 at the word.
+// Message names are PascalCase and field names snake_case (E0357), and a
+// message may not take the name of a type the binding declares (`Client`,
+// `Server`, `Link`, `Wire`). Field names and types are written into the
+// message structs unchanged, so what the compiler finds in them (a type that
+// names nothing) it reports where they are written in the literal.
 use core.prelude.[ExpandItems, ExpandItemsResult]
 
-// One message of the exchange: who sends it, its name, and its fields as
-// written (`version: Int, note: String`).
+// One field of a message, as written: its name and type, and where each sits
+// in the literal's raw body.
+ProtocolField: struct {
+    name: String,
+    ty: String,
+    name_span: DSLSpan,
+    ty_span: DSLSpan,
+}
+
+// One message of the exchange: who sends it, its name, and its fields.
 ProtocolStep: struct {
     from_client: Bool,
     name: String,
-    fields: String,
+    fields: [ProtocolField],
 }
 
 /// An ordered message exchange between a client and a server; see the
@@ -47,40 +65,101 @@ Protocol: struct {
         Data: Unit,
 
         expand_items: fn(self, name: String) -[]> ExpandItemsResult {
-            ExpandItemsResult{source: protocol_source(self.steps, name), errors: [DSLError]{}, members: [String]{"Client", "Server"}}
+            ^out: ProtocolOut{parts: [String]{}, at: 0, copied: [DSLSpan]{}, copied_from: [DSLSpan]{}}
+            protocol_source(^out, self.steps, name)
+            ^members: [loop member in PROTOCOL_MEMBERS { member }]
+            loop step in self.steps { members.push(step.name) }
+            ExpandItemsResult{source: out.parts.join(""), errors: [DSLError]{}, members: members, copied: out.copied, copied_from: out.copied_from}
         }
 
         expand_data: fn(self) -[]> Unit {}
     }
 }
 
-priv protocol_source: fn(steps: [ProtocolStep], name: String) -[]> String {
+// The types a protocol binding declares besides one per message.
+priv PROTOCOL_MEMBERS: [String]{"Client", "Server", "Link", "Wire"}
+
+// The generated source as it is written, with the ranges of it copied
+// unchanged from the literal (ExpandItemsResult.copied).
+priv ProtocolOut: struct {
+    parts: [String],
+    at: Int,
+    copied: [DSLSpan],
+    copied_from: [DSLSpan],
+}
+
+priv protocol_emit: fn(out: ^ProtocolOut, text: String) {
+    out.parts.push(text.copy())
+    out.at += text.bytes().len()
+}
+
+// Writes `text`, the literal's raw body at `from`, unchanged.
+priv protocol_emit_copy: fn(out: ^ProtocolOut, text: String, from: DSLSpan) {
+    out.copied.push(DSLSpan{start: out.at, end: out.at + text.bytes().len()})
+    out.copied_from.push(from)
+    protocol_emit(^out, text)
+}
+
+// `name: Type, …` for a method's parameters. The names are written as the
+// literal wrote them; the types are the message struct's, which carries the
+// literal's copy of each.
+priv protocol_emit_params: fn(out: ^ProtocolOut, fields: [ProtocolField]) {
+    loop field in fields {
+        protocol_emit(^out, ", ")
+        protocol_emit_copy(^out, field.name, field.name_span)
+        protocol_emit(^out, ": {field.ty}")
+    }
+}
+
+priv protocol_source: fn(out: ^ProtocolOut, steps: [ProtocolStep], name: String) {
     ^states: "        S0"
     loop index in 0..<steps.len() {
         states = "{states} -> S{index + 1}\n        S{index + 1}"
     }
-    ^out: [String]{}
-    out.push("#Linear Client: struct {{\n    state {{\n{states}\n    }}\n\n    _token: Int\n}}\n")
-    out.push("#Linear Server: struct {{\n    state {{\n{states}\n    }}\n\n    _token: Int\n}}\n")
+    wire: "{name}.Wire"
+    ^variants: [String]{}
+    loop step in steps {
+        protocol_emit(^out, "{step.name}: struct {{\n")
+        loop field in step.fields {
+            protocol_emit(^out, "    ")
+            protocol_emit_copy(^out, field.name, field.name_span)
+            protocol_emit(^out, ": ")
+            protocol_emit_copy(^out, field.ty, field.ty_span)
+            protocol_emit(^out, ",\n")
+        }
+        protocol_emit(^out, "}}\n\n")
+        variants.push("    {step.name}({name}.{step.name}),\n")
+    }
+    protocol_emit(^out, "Wire: enum {{\n{variants.join("")}}}\n\n")
+    protocol_emit(^out, "Link: struct {{\n    sent: Shared<[{wire}]>,\n\n    open: fn() -> {name}.Link {{ {{sent: Shared<[{wire}]>{{[{wire}]{{}}}}}} }}\n}}\n\n")
+    protocol_emit(^out, "#Linear Client: struct {{\n    state {{\n{states}\n    }}\n\n    link: {name}.Link\n}}\n\n")
+    protocol_emit(^out, "#Linear Server: struct {{\n    state {{\n{states}\n    }}\n\n    link: {name}.Link\n}}\n")
     loop side in [String]{"Client", "Server"} {
         handle: "{name}.{side}"
         sends_client: side == "Client"
         opener: if sends_client { "client" } else { "server" }
-        ^methods: [String]{"    {opener}: fn() -> {handle}.S0 {{ {{_token: 0}} }}\n"}
+        protocol_emit(^out, "\nimpl {handle} {{\n    {opener}: fn(link: {name}.Link) -> {handle}.S0 {{ {{link: link}} }}\n")
         loop (index, step) in steps {
             terminal: index + 1 == steps.len()
             from: "{handle}.S{index}"
             to: "{handle}.S{index + 1}"
+            message: "{name}.{step.name}"
             if step.from_client == sends_client {
-                fields: if step.fields == "" { "" } else { ", {step.fields}" }
-                methods.push(if terminal { "    {step.name}: fn(self: ^^{from}{fields}) {{}}\n" } else { "    {step.name}: fn(self: ^^{from}{fields}) -> {to} Err! {{ Ok(self) }}\n" })
+                protocol_emit(^out, "\n    {step.name}: fn(self: ^^{from}")
+                protocol_emit_params(^out, step.fields)
+                values: [loop field in step.fields { "{field.name}: {field.name}" }]
+                send: "        ^sent_messages: self.link.sent.guard_edit()\n        sent_messages.value.push({wire}.{step.name}({message}{{{values.join(", ")}}}))\n"
+                protocol_emit(^out, if terminal { ") {{\n{send}    }}\n" } else { ") -> {to} Err! {{\n{send}        Ok(self)\n    }}\n" })
             } else {
-                methods.push(if terminal { "    recv_{step.name}: fn(self: ^^{from}) {{}}\n" } else { "    recv_{step.name}: fn(self: ^^{from}) -> {to} Err! {{ Ok(self) }}\n" })
+                returns: if terminal { "Err!" } else { "-> {to} Err!" }
+                ok: if terminal { "" } else { "        Ok(self)\n" }
+                missing: "no `{step.name}` message has been sent yet"
+                wrong: "the message sent at this step is not `{step.name}`"
+                protocol_emit(^out, "\n    recv_{step.name}: fn(self: ^^{from}, on: fn(message: {message})) {returns} {{\n        sent_messages: self.link.sent.guard_read()\n        if sent_messages.value.len() <= {index} {{ return Err(\"{missing}\") }}\n        if sent_messages.value[{index}] == .{step.name}(message) {{ on(message) }} else {{ return Err(\"{wrong}\") }}\n{ok}    }}\n")
             }
         }
-        out.push("impl {handle} {{\n{methods.join("\n")}}}\n")
+        protocol_emit(^out, "}}\n")
     }
-    out.join("\n")
 }
 
 // One lexed piece of a protocol literal: a word, a line break (newline or
@@ -184,30 +263,45 @@ priv protocol_fail: fn(state: ^ProtocolParse, at: Int, end: Int, message: String
     state.errors.push(DSLError{span: span, message: message, why: "A protocol line is the sender, `:`, then the message: `client: Hello(version: Int)`", fix: fix})
 }
 
-// The fields of `(a: T, b: U)` as one comma-separated text, or None after
-// reporting a field that is not `name: Type`.
-priv protocol_fields: fn(state: ^ProtocolParse, group: Int, end: Int) -> String? {
+// The fields of `(a: T, b: U)`, each with where its name and type sit, or
+// None after reporting a field that is not `name: Type`. A field name that is
+// not snake_case is E0357 at the name.
+priv protocol_fields: fn(state: ^ProtocolParse, group: Int, end: Int) -> [ProtocolField]? {
     piece: state.pieces[group]
     if (Int{state.bytes[piece.end - 1]}) != 41 {
         protocol_fail(^state, group, end, "the message's field list never closes", "Close the field list with `)`")
         return None
     }
-    ^parts: [String]{}
+    ^fields: [ProtocolField]{}
     ^depth: 0
     ^from: piece.start + 1
     ^i: from
     loop i <= piece.end - 1 {
         b: Int{state.bytes[i]}
         if i == piece.end - 1 || (b == 44 && depth == 0) {
-            part: DSLSpan.byte_slice(state.bytes, from, i).trim()
-            if part != "" {
-                if part.split_once(":") == .Val(pair) && pair.before.trim() != "" && pair.after.trim() != "" {
-                    parts.push("{pair.before.trim()}: {pair.after.trim()}")
-                    state.tokens.push(DSLToken.property(from, i))
-                } else {
-                    state.errors.push(DSLError{span: DSLSpan{start: from, end: i}, message: "a message field is `name: Type`", why: "Each field of a message gives its name and type", fix: "Write the field as `name: Type`"})
+            part: protocol_trimmed(state.bytes, from, i)
+            if part.start < part.end {
+                colon: protocol_top_colon(state.bytes, part.start, part.end)
+                name_span: protocol_trimmed(state.bytes, part.start, colon)
+                ty_span: protocol_trimmed(state.bytes, colon + 1, part.end)
+                if colon >= part.end || name_span.start == name_span.end || ty_span.start == ty_span.end {
+                    state.errors.push(DSLError{span: part, message: "a message field is `name: Type`", why: "Each field of a message gives its name and type", fix: "Write the field as `name: Type`"})
                     return None
                 }
+                field_name: DSLSpan.byte_slice(state.bytes, name_span.start, name_span.end)
+                loop field in fields {
+                    if field.name == field_name {
+                        state.errors.push(DSLError{span: name_span, message: "field `{field_name}` is already in this message", why: "Each field of a message is one parameter of the method that sends it", fix: "Give each field its own name"})
+                        return None
+                    }
+                }
+                if !protocol_is_snake(field_name) {
+                    state.errors.push(DSLError{span: name_span, message: "Message field `{field_name}` must be snake_case", why: "A message field becomes a parameter of the method that sends it and a field of the message's struct, so it is named as a value is", fix: protocol_rename_fix(field_name, protocol_snake(field_name)), code: "E0357"})
+                    return None
+                }
+                fields.push(ProtocolField{name: field_name, ty: DSLSpan.byte_slice(state.bytes, ty_span.start, ty_span.end), name_span: name_span, ty_span: ty_span})
+                state.tokens.push(DSLToken.property(name_span.start, name_span.end))
+                state.tokens.push(DSLToken.type_tok(ty_span.start, ty_span.end))
             }
             from = i + 1
         } else if b == 40 || b == 91 || b == 123 || b == 60 {
@@ -217,7 +311,84 @@ priv protocol_fields: fn(state: ^ProtocolParse, group: Int, end: Int) -> String?
         }
         i += 1
     }
-    Val(parts.join(", "))
+    Val(fields)
+}
+
+// `[start, end)` without the blanks around it.
+priv protocol_trimmed: fn(bytes: [U8], start: Int, end: Int) -[]> DSLSpan {
+    ^from: start
+    ^to: end
+    loop from < to && protocol_blank(Int{bytes[from]}) { from += 1 }
+    loop to > from && protocol_blank(Int{bytes[to - 1]}) { to -= 1 }
+    DSLSpan{start: from, end: to}
+}
+
+priv protocol_blank: fn(b: Int) -[]> Bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+// The first `:` in `[start, end)`; `end` when there is none.
+priv protocol_top_colon: fn(bytes: [U8], start: Int, end: Int) -[]> Int {
+    loop index in start..<end {
+        if (Int{bytes[index]}) == 58 { return index }
+    }
+    end
+}
+
+priv protocol_upper: fn(b: Int) -[]> Bool { b >= 65 && b <= 90 }
+priv protocol_lower: fn(b: Int) -[]> Bool { b >= 97 && b <= 122 }
+priv protocol_digit: fn(b: Int) -[]> Bool { b >= 48 && b <= 57 }
+
+// PascalCase: a capital first, then letters and digits.
+priv protocol_is_pascal: fn(name: String) -[]> Bool {
+    bytes: name.bytes()
+    if bytes.len() == 0 || !protocol_upper(Int{bytes[0]}) { return false }
+    loop b in bytes {
+        code: Int{b}
+        if !protocol_upper(code) && !protocol_lower(code) && !protocol_digit(code) { return false }
+    }
+    true
+}
+
+// snake_case: lowercase words of letters and digits joined by single `_`.
+priv protocol_is_snake: fn(name: String) -[]> Bool {
+    bytes: name.bytes()
+    if bytes.len() == 0 || !protocol_lower(Int{bytes[0]}) || (Int{bytes[bytes.len() - 1]}) == 95 { return false }
+    ^previous: 0
+    loop b in bytes {
+        code: Int{b}
+        if !protocol_lower(code) && !protocol_digit(code) && code != 95 { return false }
+        if code == 95 && previous == 95 { return false }
+        previous = code
+    }
+    true
+}
+
+// `name` in PascalCase: each `_`-separated word starts with a capital.
+priv protocol_pascal: fn(name: String) -[]> String {
+    ^out: [String]{}
+    loop word in name.split("_") {
+        if word.len() > 0 { out.push("{word.slice(0, 1).to_upper()}{word.slice(1, word.len())}") }
+    }
+    out.join("")
+}
+
+// `name` in snake_case: a capital after a lowercase letter or digit starts a
+// word.
+priv protocol_snake: fn(name: String) -[]> String {
+    bytes: name.bytes()
+    ^out: [String]{}
+    loop index in 0..<bytes.len() {
+        code: Int{bytes[index]}
+        if index > 0 && protocol_upper(code) {
+            before: Int{bytes[index - 1]}
+            if protocol_lower(before) || protocol_digit(before) { out.push("_") }
+        }
+        out.push(DSLSpan.byte_slice(bytes, index, index + 1).to_lower())
+    }
+    out.join("")
+}
+
+priv protocol_rename_fix: fn(name: String, fixed: String) -[]> String {
+    if fixed == name || fixed == "" { "Rename it with another word" } else { "Rename it to `{fixed}`" }
 }
 
 priv protocol_parse_line: fn(state: ^ProtocolParse, from: Int, end: Int) {
@@ -248,6 +419,15 @@ priv protocol_parse_line: fn(state: ^ProtocolParse, from: Int, end: Int) {
         return
     }
     name: protocol_text(state, from + 2)
+    name_span: protocol_span(state, from + 2, end)
+    if PROTOCOL_MEMBERS.contains(name) {
+        state.errors.push(DSLError{span: name_span, message: "message `{name}` takes the name of the protocol's `{name}` type", why: "The protocol binding declares `Client`, `Server`, `Link` and `Wire` beside one struct per message, so a message by one of those names declares that type twice", fix: "Give the message another name"})
+        return
+    }
+    if !protocol_is_pascal(name) {
+        state.errors.push(DSLError{span: name_span, message: "Protocol message `{name}` must be PascalCase", why: "A protocol message becomes a struct of the protocol and a case of its `Wire` enum, so it is named as a type is", fix: protocol_rename_fix(name, protocol_pascal(name)), code: "E0357"})
+        return
+    }
     loop step in state.steps {
         if step.name == name {
             protocol_fail(^state, from + 2, end, "message `{name}` is already in this protocol", "Give each message its own name")
@@ -255,7 +435,7 @@ priv protocol_parse_line: fn(state: ^ProtocolParse, from: Int, end: Int) {
         }
     }
     state.tokens.push(DSLToken.func(state.pieces[from + 2].start, state.pieces[from + 2].end))
-    ^fields: ""
+    ^fields: [ProtocolField]{}
     if from + 3 < end {
         if state.pieces[from + 3].kind != PROTOCOL_GROUP || from + 4 != end {
             protocol_fail(^state, from + 3, end, "`{name}` takes its fields in one `( … )` list", "Write `{sender}: {name}(field: Type)`, or `{sender}: {name}` for a message with no fields")

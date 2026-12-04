@@ -10,14 +10,22 @@
 // zero hidden import injection. A type the result lists in `members` is
 // declared inside the binding (`Client` becomes `Name.Client`), and the
 // generated items' state types are rewritten as written ones are.
+//
+// A result's `copied` spans in the generated text are copies of the user's
+// `copied_from` spans in the binding's literal: their tokens keep the
+// written source's spans, so a diagnostic in a copied type, expression or
+// default points at what the user wrote, and checks that only author text
+// owes (an unread field, an unused variant, a raw multi-line string) skip
+// the rest of the generated items.
 use {
-    jet_lexer.[lex_generated, lexed_sweep_names]
+    jet_lexer.[Lexed, lex_generated, lexed_sweep_names, token_shift_spans]
     jet_foundation.[
         ASTTables,
         AST_NODE_GENERATED,
         ConstDef,
         CtValue,
         Diagnostic,
+        ExprNode,
         Func,
         ImportDecl,
         Interner,
@@ -46,6 +54,7 @@ use {
         name_table_merge_resolved,
         name_table_resolve,
         type_name,
+        typed_lit_body_as_dsl,
     ]
     jet_parser.[
         parse_lexed_with_source,
@@ -227,6 +236,8 @@ sema_expand_items_pack: fn(definition_module: String, data_type: String, items_c
     ^source: ""
     ^errors: [CtValue]{}
     ^members: [CtValue]{}
+    ^copied: [CtValue]{}
+    ^copied_from: [CtValue]{}
     ^found_source: false
     if items_ct.move() == .Struct(_, fields) {
         loop entry in fields.move() {
@@ -237,6 +248,8 @@ sema_expand_items_pack: fn(definition_module: String, data_type: String, items_c
                 }
                 "errors" -> if entry.value == .List(rows) { errors = rows }
                 "members" -> if entry.value == .List(rows) { members = rows }
+                "copied" -> if entry.value == .List(rows) { copied = rows }
+                "copied_from" -> if entry.value == .List(rows) { copied_from = rows }
                 else -> {}
             }
         }
@@ -251,9 +264,18 @@ sema_expand_items_pack: fn(definition_module: String, data_type: String, items_c
             NamedCtValue{name: "source", value: CtValue.Str{value: source}},
             NamedCtValue{name: "errors", value: CtValue.List{values: errors}},
             NamedCtValue{name: "members", value: CtValue.List{values: members}},
+            NamedCtValue{name: "copied", value: CtValue.List{values: copied}},
+            NamedCtValue{name: "copied_from", value: CtValue.List{values: copied_from}},
             NamedCtValue{name: "data", value: data_val},
         },
     })
+}
+
+// One range of the generated source the literal's text was written into
+// unchanged (`ExpandItemsResult.copied`), and the raw-body range it came from.
+priv SemaExpandItemsCopy: struct {
+    copied: Span,
+    written: Span,
 }
 
 priv SemaExpandItemsUnpacked: struct {
@@ -262,7 +284,39 @@ priv SemaExpandItemsUnpacked: struct {
     source: String,
     errors: [CtValue],
     members: [String],
+    copies: [SemaExpandItemsCopy],
     data: CtValue,
+}
+
+// A `DSLSpan` value's `[start, end)`.
+priv sema_expand_items_span_value: fn(value: CtValue) -> Span? {
+    ^start: -1
+    ^end: -1
+    if value == .Struct(_, fields) {
+        loop entry in fields {
+            if entry.name == {
+                "start" -> if entry.value == .Int(number) { start = number }
+                "end" -> if entry.value == .Int(number) { end = number }
+                else -> {}
+            }
+        }
+    }
+    if start < 0 || end < start { return None }
+    Val(Span{start: start, end: end})
+}
+
+// The copies `copied` and `copied_from` pair up: a pair whose ranges differ
+// in length, or either is no range, wrote no unchanged text and is dropped.
+priv sema_expand_items_copies: fn(copied: [CtValue], copied_from: [CtValue]) -> [SemaExpandItemsCopy] {
+    ^copies: [SemaExpandItemsCopy]{}
+    loop index in 0..<copied.len() {
+        if index >= copied_from.len() { break }
+        target: sema_expand_items_span_value(copied[index]) ?? skip
+        written: sema_expand_items_span_value(copied_from[index]) ?? skip
+        if target.end - target.start != written.end - written.start { skip }
+        copies.push(SemaExpandItemsCopy{copied: target, written: written})
+    }
+    copies
 }
 
 priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? {
@@ -273,6 +327,8 @@ priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? 
         ^source: ""
         ^errors: [CtValue]{}
         ^members: [String]{}
+        ^copied: [CtValue]{}
+        ^copied_from: [CtValue]{}
         ^data: CtValue.Unit
         loop entry in fields.move() {
             if entry.name == {
@@ -285,13 +341,58 @@ priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? 
                         if row == .Str(text) { members.push(text) }
                     }
                 }
+                "copied" -> if entry.value == .List(rows) { copied = rows }
+                "copied_from" -> if entry.value == .List(rows) { copied_from = rows }
                 "data" -> data = entry.value
                 else -> {}
             }
         }
-        return Val(SemaExpandItemsUnpacked{definition_module: def_mod, data_type: data_type, source: source, errors: errors, members: members, data: data})
+        return Val(SemaExpandItemsUnpacked{definition_module: def_mod, data_type: data_type, source: source, errors: errors, members: members, copies: sema_expand_items_copies(copied, copied_from), data: data})
     }
     None
+}
+
+// The raw body of the DSL literal binding `value`, where its text sits in
+// the module's source; None when the binding is no DSL literal.
+priv sema_expand_items_raw_span: fn(tables: ASTTables, value: ExprNode) -> Span? {
+    if ast_expr_kind(tables, value) != .TypedLit { return None }
+    dsl: typed_lit_body_as_dsl(ast_expr_typed_lit(tables, value).body) ?? return None
+    Val(dsl.raw_span)
+}
+
+// Moves each generated token inside a copy to where the author wrote that
+// text (`raw.start` + the copy's raw-body range), so what the compiler finds
+// there reports in the author's literal. Other tokens keep their generated
+// offsets, which key the generated functions. Returns the source the parser
+// reads token text from: the generated text, with each copy's text also at
+// its moved range.
+priv sema_expand_items_place_copies: fn(lexed: ^Lexed, source_bytes: [U8], copies: [SemaExpandItemsCopy], raw: Span) -> [U8] {
+    loop token_index in 0..<lexed.tokens.len() {
+        token_span: lexed.tokens[token_index].span
+        loop copy in copies {
+            if token_span.start >= copy.copied.start && token_span.end <= copy.copied.end && token_span.end > token_span.start {
+                shift: raw.start + copy.written.start - copy.copied.start
+                token_shift_spans(^lexed.tokens[token_index], shift, ^lexed.tables.literals)
+                break
+            }
+        }
+    }
+    ^size: source_bytes.len()
+    loop copy in copies {
+        end: raw.start + copy.written.end
+        if end > size { size = end }
+    }
+    ^placed: [U8]{}
+    loop index in 0..<size {
+        placed.push(if index < source_bytes.len() { source_bytes[index] } else { U8{32} })
+    }
+    loop copy in copies {
+        loop offset in 0..<(copy.copied.end - copy.copied.start) {
+            from: copy.copied.start + offset
+            if from < source_bytes.len() { placed[raw.start + copy.written.start + offset] = source_bytes[from] }
+        }
+    }
+    placed
 }
 
 priv sema_expand_items_report_error: fn(error_val: ^^CtValue, span: Span, diagnostics: ^[Diagnostic]) {
@@ -333,7 +434,15 @@ priv sema_expand_items_stamp_func: fn(function: ^Func, span: Span, name_span: Sp
     }
 }
 
-priv sema_expand_items_stamp_item: fn(item: ^Item, span: Span, name_span: Span, is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
+// Whether `span` lies inside one of the author's written ranges.
+priv sema_expand_items_written: fn(written: [Span], span: Span) -> Bool {
+    loop range in written {
+        if span.start >= range.start && span.end <= range.end && span.end > span.start { return true }
+    }
+    false
+}
+
+priv sema_expand_items_stamp_item: fn(item: ^Item, span: Span, name_span: Span, written: [Span], is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
     if item.in_place() == {
         .Struct(definition) -> {
             definition.span = span
@@ -346,9 +455,10 @@ priv sema_expand_items_stamp_item: fn(item: ^Item, span: Span, name_span: Span, 
                 definition.definition_module = "{def_mod}"
                 definition.site_names = [loop s in site_names { "{s}" }]
             }
+            // A field the author wrote (moved into a copy) keeps its spans.
             loop idx in 0..<definition.fields.len() {
-                definition.fields[idx].name_span = name_span
-                definition.fields[idx].ty_span = name_span
+                if !sema_expand_items_written(written, definition.fields[idx].name_span) { definition.fields[idx].name_span = name_span }
+                if !sema_expand_items_written(written, definition.fields[idx].ty_span) { definition.fields[idx].ty_span = name_span }
             }
             loop idx in 0..<definition.methods.len() {
                 sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
@@ -466,11 +576,14 @@ sema_expand_items_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 site_names.push("{data_const_name}")
             }
             if unpacked.source != "" {
-                source_bytes: unpacked.source.bytes()
-                ^lexed: lex_generated(source_bytes)
+                generated_bytes: unpacked.source.bytes()
+                ^lexed: lex_generated(generated_bytes)
                 ^resolved: name_table_resolve(ast_names, lexed.tables.names)
                 name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
                 lexed_sweep_names(^lexed, resolved.remap)
+                raw_span: if unpacked.copies.len() > 0 { sema_expand_items_raw_span(program.tables, definition.value) } else { None }
+                written: if raw_span == .Val(raw) { [loop copy in unpacked.copies { Span{start: raw.start + copy.written.start, end: raw.start + copy.written.end} }] } else { [Span]{} }
+                source_bytes: if raw_span == .Val(raw) { sema_expand_items_place_copies(^lexed, generated_bytes, unpacked.copies, raw) } else { generated_bytes }
                 parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(^^lexed, source_bytes, parser_line_starts(source_bytes)))
                 if parsed.diagnostics.len() > 0 {
                     loop diag in parsed.diagnostics { diagnostics.push(diag) }
@@ -485,7 +598,7 @@ sema_expand_items_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 ^fn_counter: 0
                 loop parsed_item in parsed_prog.items.move() {
                     ^copied: ast_copy_item(parsed_prog.tables, parsed_prog.tables, parsed_item, ^program.tables)
-                    sema_expand_items_stamp_item(^copied, span, name_span, is_pub, is_package_pub, unpacked.definition_module, site_names, ^fn_counter)
+                    sema_expand_items_stamp_item(^copied, span, name_span, written, is_pub, is_package_pub, unpacked.definition_module, site_names, ^fn_counter)
                     expanded.push(copied)
                 }
                 sema_expand_items_state_types(type_table, ^type_delta, ^ast_names, program.items, ^expanded)

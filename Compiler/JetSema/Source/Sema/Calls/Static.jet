@@ -12,6 +12,7 @@ use jet_foundation.[
     CallArg,
     DeclID,
     Diagnostic,
+    DiagnosticFixApplicability,
     EffectRowEntry,
     ExprNode,
     Func,
@@ -45,6 +46,7 @@ use jet_foundation.[
     TYPE_NAMES,
     TYPE_REFLECTION_TRAIT,
     TagMarker,
+    TextEdit,
     Type,
     TypeID,
     TypeView,
@@ -72,6 +74,7 @@ use jet_foundation.[
     core_bare_source_module,
     core_module_has_member,
     core_module_has_type,
+    diagnostic_with_edit_grade,
     effect_vocabulary_list_view_count,
     foundation_named_type,
     interner,
@@ -1620,6 +1623,12 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                     return sema_call_static_selected(^type_delta, tables, sema_name_text(program, check.context, name), method, inherent, type_args, args, span, expected, program, environment, ^check)
                 }
             }
+            if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) == None {
+                if sema_call_static_trait_owner(^type_delta, sema_name_text(program, check.context, name), ast_over_expr_span(tables, check.tables_own, receiver), method, method_span, args.len(), program, environment, ^check) {
+                    sema_call_builtin_static_discard(^type_delta, tables, args, program, environment, ^check)
+                    return SemaMethodSpecialCheck{handled: true, value: None}
+                }
+            }
             return sema_call_try_builtin_static(^type_delta, tables, sema_name_text(program, check.context, name), "", method, owner_type_args, type_args, args, span, expected, program, environment, ^check)
         }
         return SemaMethodSpecialCheck{handled: false, value: None}
@@ -1750,6 +1759,53 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
 
     sema_call_static_selected(^type_delta, tables, type_name_value, method, targets, type_args, args, span, expected, program, environment, ^check)
+}
+
+// `Trait.method(...)` where `name` is a trait that declares no `method`: a
+// trait has no statics to call through its name, so this reports E0311 and
+// answers true. When
+// exactly one type of the trait's own module declares the static `method`
+// (`FieldChecks.over` beside `Validate`), the fix names it, and when that
+// static takes `arity` arguments it carries the edit to its name, which
+// `jet fix` applies: the call then resolves to that static as written.
+sema_call_static_trait_owner: fn(type_delta: ^[InternerDelta], name: String, name_span: Span, method: String, method_span: Span, arity: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    graph: program.registration_graph
+    found: sema_type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, name) ?? return false
+    if sema_resolved_kind(graph, found) != SymbolKind.Trait { return false }
+    // A method the trait itself declares is no static to look for elsewhere.
+    if sema_type_graph_resolved_nominal_row(graph, found) == .Val(trait_row) {
+        loop trait_method in graph.modules[trait_row.module_index].nominals[trait_row.row].trait_methods {
+            if trait_method.symbol.name == method { return false }
+        }
+    }
+    trait_symbol: sema_resolved_symbol(graph, found)
+    module_row: sema_type_module_row(graph, trait_symbol.module_identity)
+    ^owners: [String]{}
+    ^takes: -1
+    if module_row >= 0 {
+        loop nominal in graph.modules[module_row].nominals {
+            if nominal.symbol.kind != SymbolKind.Type || !sema_call_static_registered_method_exists(graph, nominal, method, program, environment, check) { skip }
+            owners.push(nominal.symbol.name.copy())
+            loop function in nominal.methods {
+                if function.symbol.name == method && (function.parameters.len() == 0 || function.parameters[0].name != "self") { takes = function.parameters.len() }
+            }
+        }
+    }
+    what: "`{name}` is a trait, so it has no static method `{method}`"
+    why: "a trait names the methods the types that implement it provide; a static call names the type that declares the static"
+    if owners.len() != 1 {
+        check.diagnostics.push(sema_error("E0311", method_span, what, why, "call `{method}` on a type that declares it, or call a method of `{name}` on a value of a type that implements it"))
+        return true
+    }
+    owner: owners[0]
+    module_name: graph.modules[module_row].module_name
+    reported: sema_error("E0311", method_span, what, why, "call `{owner}.{method}(...)`: `{owner}`, beside `{name}` in `{module_name}`, declares the static `{method}`")
+    if takes != arity {
+        check.diagnostics.push(reported)
+        return true
+    }
+    check.diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: name_span, new_text: owner}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    true
 }
 
 // The spelling of the compiler-owned type the declared type `name` is an

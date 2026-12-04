@@ -15,7 +15,7 @@
 
 // BEGIN GENERATED JET SYNTAX HIGHLIGHTS
 const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "else", "if", "in", "loop", "return", "skip", "task", "task.all", "task.any", "task.group", "task.race"];
-const JET_HIGHLIGHT_KEYWORD_DECLARATION = ["Context", "Impure", "Reactive", "Scrub", "Test", "Todo", "Transact", "Unsafe", "as", "distinct", "enum", "extern", "fn", "impl", "module", "policy", "priv", "rust", "state", "struct", "trait", "use", "via", "wrap"];
+const JET_HIGHLIGHT_KEYWORD_DECLARATION = ["Context", "Impure", "Reactive", "Scrub", "Test", "Todo", "Transact", "Unsafe", "as", "distinct", "enum", "extern", "fn", "impl", "module", "policy", "priv", "rust", "state", "struct", "trait", "use", "wrap"];
 const JET_HIGHLIGHT_KEYWORD_OWNERSHIP = ["uninit"];
 const JET_HIGHLIGHT_KEYWORD_OTHER = ["#build", "#caller", "#code", "#here", "#if", "#loop", "#package", "#phase", "#program", "#run", "@SOURCE", "@TYPES", "self"];
 const JET_HIGHLIGHT_LITERAL = ["Canceled", "DeadlineBlown", "None", "Panicked", "Val", "false", "true"];
