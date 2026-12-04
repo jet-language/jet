@@ -379,7 +379,7 @@ static void run_stop(int64_t mode) {
         /* Reject tags before touching borrowed text or optional slots. */
         /* Error adopts a real cause even when its tag validation fails. */
         int64_t cause = mode == 7 ? jet_rt_record_new_encoding_cause(JET_STRING_ARG(WORD(&key)), 0, JET_STRING_ARG(WORD(&other))) : 0;
-        assert(jet_rt_record_new_encoding_error(mode == 7 ? 7 : 0, mode == 8 ? 6 : 0,
+        assert(jet_rt_record_new_encoding_error(mode == 7 ? 10 : 0, mode == 8 ? 6 : 0,
             0, 0, 0, JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&other)), cause) == 0);
     } else if (mode == 9 || mode == 10) {
         assert(jet_rt_record_new_watch_event(mode == 9 ? 3 : 0, mode == 10 ? 6 : 0,

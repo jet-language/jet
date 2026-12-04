@@ -152,6 +152,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.debug` | Intrinsic | `Core/Debug/Debug.jet` declares the stop record the runtime passes to `context.on_stop` and the records `context.trace` reads. |
 | `core.devtools` | Host | `Core/Devtools/Devtools.jet` owns the inspector identity and field envelope; the raw leaf publishes through the global sink. |
 | `core.encoding.binary` | Jet | `Core/Encoding/Binary.jet` owns integer packing and the named float packers. |
+| `core.encoding.bson` | Jet | `Core/Encoding/BSON.jet` owns the strict BSON profile (parse to `Dyn`, typed decode, the writer) and the records that carry BSON-only values. |
 | `core.encoding.eetf` | Jet | `Core/Encoding/Eetf.jet` owns the Erlang external term format codec. |
 | `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the strict INI profile (parse to `Dyn`, typed decode, explicit interpolation, the writer); its line grammar is the private `Syntax/Ini.jet` part. |
 | `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the `Validate` trait, the `FieldChecks` builder and `ValidationError`. |

@@ -1191,6 +1191,64 @@ run: fn() {
 // Err([FieldError{ path: "[\"payload\"]", reason: "CBOR Truncated at byte 15: CBOR byte string declares 2 bytes but input ended after 1" }])
 ```
 
+## BSON documents
+
+`core.encoding.bson` is one strict BSON 1.1 profile. `parse` reads exactly
+one document into a `Dyn` Object, `decode<T>` reads it into a `Codable` type
+and `encode` writes a value's document; streaming BSON is not part of this
+surface. Every declared length (document, string, binary, scoped code) is
+checked against the bytes that remain before anything is kept, every
+document and string ends with its NUL, and short input and trailing bytes are
+errors. A repeated key in one document, an array whose keys are not `0`, `1`,
+... in order, a Bool byte other than 0 or 1, invalid UTF-8, an unknown
+element type, a reserved binary subtype (10 to 127), a subtype payload of the
+wrong shape (UUID, MD5 and encrypted are 16 bytes; subtype 2 repeats its
+length; a vector names int8, float32 or packed bit and keeps its padding bits
+zero) and regex options not drawn from `ilmsux` in alphabetical order are
+errors at the element's byte and path (`$.key`, `$[i]`).
+
+The `Dyn` categories are the shared ones: double is Float, string Text,
+document Object, array Array, bool Bool, null Null, int32 and int64 Int,
+binary subtype 0 Bytes and a UTC datetime `Dyn.DateTime` at `+00:00`.
+ObjectId, the other binary subtypes, timestamp, regex, JavaScript, scoped
+JavaScript and decimal128 have no `Dyn` category: `parse` reports them as
+`Unsupported`, and `decode<T>` and `encode` carry them through the module's
+public records `Binary`, `ObjectID`, `Timestamp`, `BSONRegex`, `JavaScript`,
+`JavaScriptScope<T>` and `Decimal128` (`core.regex` owns the bare name
+`Regex`). JavaScript stays inert text. Undefined, DBPointer and Symbol
+(deprecated) and MinKey and MaxKey (database sort sentinels) are bounds-checked
+and then `Unsupported`.
+
+The writer needs an Object at the root, picks int32 when an Int fits and int64
+otherwise, and reports an Int beyond int64, a datetime off UTC or below a
+whole millisecond, a key or regex part holding a NUL, a repeated key and a
+malformed typed value as `Unsupported` at its path. `EncodingLimits` bounds the
+input (`max_total_bytes`), nesting (`max_depth`), each key, string and binary
+payload (`max_item_bytes`) and the output. Errors carry format BSON.
+(D-CORE-BSON1=A; D-CORE-BSON-ADOPT1=A; D-CORE-BSON-PROFILE1=A)
+
+```jet
+use {
+    core.encoding.bson.[ObjectID]
+    bson: core.encoding.bson
+}
+
+#Codable
+Stored: struct {
+    id: ObjectID,
+    count: Int,
+}
+
+run: fn() {
+    bytes: bson.encode(Stored{id: ObjectID{bytes: [U8]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}}, count: 2}) !! panic("encode")
+    back: bson.decode<Stored>(bytes) !! panic("decode")
+    print("{bytes.len()} {back.count}")
+}
+
+// 32 2
+// bson.parse(bytes) is Err: Unsupported at $.id, an ObjectID has no Dyn category
+```
+
 ## Erlang External Term Format
 
 `core.encoding.eetf` reads and writes one standalone version-131 term

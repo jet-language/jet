@@ -125,11 +125,11 @@ static JetString flipped(const JetString *t) {
     return owned(bytes,(size_t)n);
 }
 static void enum_truth(void) {
-    for(int64_t i=0;i<7;++i) {
+    for(int64_t i=0;i<10;++i) {
         Enum *a=jet_rt_alloc(8,8); a->tag=i;
         Enum *b=jet_rt_handle_clone_encoding_format(a);
         assert(a!=b && b->tag==i && jet_rt_handle_eq_encoding_format(a,b));
-        b->tag=(i+1)%7; assert(!jet_rt_handle_eq_encoding_format(a,b));
+        b->tag=(i+1)%10; assert(!jet_rt_handle_eq_encoding_format(a,b));
         jet_rt_handle_drop_encoding_format(a); jet_rt_handle_drop_encoding_format(b);
     }
     for(int64_t i=0;i<6;++i) {
@@ -167,10 +167,10 @@ static void equality(Error *a) {
     jet_rt_int_drop(zero);
 }
 static void labels(void) {
-    static const char *formats[]={"JSON","JSONL","CSV","TOML","YAML","XML","CBOR"};
+    static const char *formats[]={"JSON","JSONL","CSV","TOML","YAML","XML","CBOR","ETF","INI","BSON"};
     static const char *kinds[]={"Syntax","Truncated","Unsupported","Limit","IO","State"};
     int64_t zero=jet_int_owned_from_i64(0);
-    for(int64_t f=0;f<7;++f) for(int64_t k=0;k<6;++k) {
+    for(int64_t f=0;f<10;++f) for(int64_t k=0;k<6;++k) {
         Error *e=error(f,k,zero,NULL,NULL,"","why",NULL); char golden[160];
         int n=snprintf(golden,sizeof golden,"%s %s at byte 0: why",formats[f],kinds[k]); assert(n>0 && (size_t)n<sizeof golden);
         assert(jet_rt_record_get_encoding_error_format(e)==f && jet_rt_record_get_encoding_error_kind(e)==k);
@@ -191,7 +191,7 @@ int main(int argc,char **argv) {
     if(argc==2) {
         int64_t n=jet_int_owned_from_i64(INT64_MAX);
         JetString empty=jet_string_static("");
-        if(strcmp(argv[1],"format-range")==0) (void)jet_rt_record_new_encoding_error(7,0,n,NULL,NULL,&empty,&empty,NULL);
+        if(strcmp(argv[1],"format-range")==0) (void)jet_rt_record_new_encoding_error(10,0,n,NULL,NULL,&empty,&empty,NULL);
         else if(strcmp(argv[1],"kind-range")==0) (void)jet_rt_record_new_encoding_error(0,-1,n,NULL,NULL,&empty,&empty,NULL);
         else if(strcmp(argv[1],"native-overflow")==0) {
             int64_t one=jet_int_owned_from_i64(1), wide=jet_int_add(n,one);

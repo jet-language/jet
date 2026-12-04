@@ -1,0 +1,71 @@
+// BSON profile: `parse` reads one document into a Dyn Object, `decode<T>`
+// reads it into a Codable struct and `encode` writes a value's document.
+// ObjectID and the other BSON-only values travel through their own types;
+// `parse` refuses them as Unsupported instead of dropping them. Trailing
+// bytes, repeated keys and oversized input are errors at their byte.
+use {
+    core.encoding.[EncodingError, EncodingLimits, bytes_to_hex]
+    core.encoding.bson.[ObjectID]
+    bson: core.encoding.bson
+    json: core.encoding.json
+}
+
+#Codable
+Item: struct {
+    name: String,
+    count: Int,
+    tags: [String],
+}
+
+#Codable
+Stored: struct {
+    id: ObjectID,
+    item: Item,
+}
+
+failure_line: fn(label: String, failure: EncodingError) -> String {
+    "{label}: {failure.kind:Debug} at byte {failure.byte_offset} {failure.path}: {failure.reason}"
+}
+
+run: fn() {
+    // 1. The {"count": 2} fixture as a Dyn tree.
+    count: [U8]{16, 0, 0, 0, 16, 99, 111, 117, 110, 116, 0, 2, 0, 0, 0, 0}
+    tree: bson.parse(count) !! panic("parse: {err}")
+    print("bson.tree={json.to_string(tree) !! panic("render")}")
+
+    // 2. A Codable struct with an ObjectID writes and reads back.
+    stored: Stored{
+        id: ObjectID{bytes: [U8]{101, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9}},
+        item: Item{name: "widget", count: 3, tags: [String]{"a", "b"}},
+    }
+    bytes: bson.encode(stored) !! panic("encode: {err}")
+    print("bson.bytes={bytes_to_hex(bytes)}")
+    back: bson.decode<Stored>(bytes) !! panic("decode: {err[0].reason}")
+    print("bson.decode={bytes_to_hex(back.id.bytes)} {back.item.name} {back.item.count} {back.item.tags.join(",")}")
+
+    // 3. parse has no Dyn category for an ObjectID.
+    if bson.parse(bytes) == {
+        .Ok(_) -> panic("ObjectID parsed into a Dyn tree")
+        .Err(err) -> print(failure_line("bson.parse_typed", err))
+    }
+
+    // 4. The strict profile: trailing bytes and repeated keys fail at their byte.
+    malformed: [[U8]]{
+        [U8]{5, 0, 0, 0, 0, 0},
+        [U8]{11, 0, 0, 0, 10, 97, 0, 10, 97, 0, 0},
+    }
+    loop input in malformed {
+        if bson.parse(input) == {
+            .Ok(_) -> panic("malformed BSON accepted")
+            .Err(err) -> print(failure_line("bson.malformed", err))
+        }
+    }
+
+    // 5. Limits bound the input.
+    ^small: EncodingLimits.safe()
+    small.max_total_bytes = Val(8)
+    if bson.parse(count, small) == {
+        .Ok(_) -> panic("oversized BSON accepted")
+        .Err(err) -> print(failure_line("bson.limit", err))
+    }
+}

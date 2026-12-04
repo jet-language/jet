@@ -454,6 +454,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.base32`
 - `core.encoding.base64`
 - `core.encoding.binary`
+- `core.encoding.bson`
 - `core.encoding.cbor`
 - `core.encoding.csv`
 - `core.encoding.eetf`
