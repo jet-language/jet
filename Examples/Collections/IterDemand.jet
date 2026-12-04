@@ -1,0 +1,47 @@
+// Every lazy consumer pulls only up to its semantic stop. Each traced source
+// prints one line per pulled item and ends in a poisoned item, 99, that stops
+// the program when it is pulled: no consumer below reads past its answer.
+pull: fn(n: Int) -> Int {
+    print("  pull {n}")
+    if n == 99 { panic("pulled past the stop") }
+    n
+}
+
+traced: fn(items: [Int]) -> Iter<Int> { items.lazy().map(fn(n: Int) { pull(n) }) }
+
+run: fn() {
+    xs: [3, 1, 4, 1, 5, 99]
+    // Terminals stop at their answer.
+    print("first: {traced(xs).first() ?? 0}")
+    print("find > 3: {traced(xs).find(fn(n: Int) { n > 3 }) ?? 0}")
+    print("any == 1: {traced(xs).any(fn(n: Int) { n == 1 })}")
+    print("all < 4: {traced(xs).all(fn(n: Int) { n < 4 })}")
+    print("position == 4: {traced(xs).position(fn(n: Int) { n == 4 })}")
+    // Adapters pull only what the next item needs; take(n) pulls no item
+    // after its n-th.
+    print("take(2): {traced(xs).take(2).to_list()}")
+    print("skip(2).first: {traced(xs).skip(2).first() ?? 0}")
+    print("filter odd, take(2): {traced(xs).filter(fn(n: Int) { n % 2 == 1 }).take(2).to_list()}")
+    print("step_by(2), take(2): {traced(xs).step_by(2).take(2).to_list()}")
+    print("indexed, take(2): {traced(xs).indexed().take(2).to_list().len()} pairs")
+    // take_while consumes the item that ends it and yields it to no one;
+    // skip_while yields that item.
+    print("take_while < 4: {traced(xs).take_while(fn(n: Int) { n < 4 }).to_list()}")
+    print("skip_while < 4, first: {traced(xs).skip_while(fn(n: Int) { n < 4 }).first() ?? 0}")
+    // Grouping adapters hold one group: a group is yielded as soon as it is
+    // whole.
+    print("dedup, take(3): {traced([1, 1, 2, 2, 3, 99]).dedup().take(3).to_list()}")
+    print("chunks(2), take(1): {traced(xs).chunks(2).take(1).to_list()}")
+    print("windows(2), take(1): {traced(xs).windows(2).take(1).to_list()}")
+    print("intersperse(0), take(3): {traced(xs).intersperse(0).take(3).to_list()}")
+    // Nested sources: the outer item is pulled only when the previous child
+    // is used up.
+    rows: [[1, 2], [3, 4], [99]]
+    print("flatten, take(3): {rows.lazy().map(fn(row: [Int]) { traced(row).to_list() }).flatten().take(3).to_list()}")
+    print("flat_map, take(3): {rows.lazy().flat_map(fn(row: [Int]) { traced(row).to_list() }).take(3).to_list()}")
+    // Order checks stop at the first decisive item: the first descent, or
+    // the first pair that differs.
+    print("is_sorted: {traced([1, 2, 5, 3, 4, 99]).is_sorted()}")
+    print("is_sorted_by: {traced([1, 2, 5, 3, 4, 99]).is_sorted_by(fn(n: Int) { n * 10 })}")
+    print("compare: {traced([1, 2, 7, 4, 99]).compare([1, 2, 3, 4, 5])}")
+}

@@ -10,9 +10,11 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [DynamicArrayView](DynamicArrayView.jet) — A bare range place is a checked read window, `^place` is an exclusive write window, and `place.copy()` makes independent owned storage.
 - [FixedArrays](FixedArrays.jet)
 - [FnDispatchMap](FnDispatchMap.jet)
+- [GroupBy](GroupBy.jet) — `xs.group_by(key)` puts every item in the group of its key: a Map from key to the items with that key, in their source order.
 - [IndexedMutation](IndexedMutation.jet)
 - [IndexHook](IndexHook.jet)
 - [IndexOfByValue](IndexOfByValue.jet) — `index_of(item)` on a list or a view returns the position of the first item equal to `item`, or None.
+- [IterDemand](IterDemand.jet) — Every lazy consumer pulls only up to its semantic stop.
 - [KeyedPriorityQueue](KeyedPriorityQueue.jet) — `PriorityQueue.by(key)` pops the item with the smallest key first and `by_desc(key)` the one with the largest; items with equal keys pop in the order they went in.
 - [KeyedRank](KeyedRank.jet) — `Rank.by(key)` keeps the item with the smallest key first and `by_desc(key)` the one with the largest; items with equal keys stay in the order they went in, and set operations keep the receiver's order.
 - [ListBounds](ListBounds.jet)

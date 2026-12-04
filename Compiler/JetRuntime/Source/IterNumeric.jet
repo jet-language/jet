@@ -52,41 +52,37 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
     if negative { -value } else { value }
 }
 
+// Both averages pull each item once and keep only the running sum and count:
+// no list of the source is built.
 #Export(c) jet_rt_native_iter_average_float: fn(source: I64) -> Float {
-    node: iter_collect_node(source)
-    if (node == I64{0}) { return Float{0.0} }
-    header: trap_word(wrapping(node + I64{112}))
-    data_value: trap_word(wrapping(header + I64{16}))
-    length: trap_word(header)
-    ^at: I64{0}
+    slot: coll_slot_new(iter_meta(source))
+    ^length: I64{0}
     ^sum: Float{-0.0}
-    loop at < length {
-        sum += rt_f64_from_bits(trap_word(wrapping(data_value + at * I64{8})))
-        at += I64{1}
+    loop iter_pull(source, slot) {
+        sum += rt_f64_from_bits(trap_word(slot))
+        length += I64{1}
     }
-    jet_rt_native_iter_drop(node)
-    if (length == I64{0}) { Float{0.0} } else { sum / iter_wide_float(I64{0}, wrapping(U64{length})) }
+    jet_rt_free(slot, coll_size(iter_meta(source)), I64{8})
+    jet_rt_native_iter_drop(source)
+    if (length == I64{0} || jet_rt_session_propagate() != I64{0}) { Float{0.0} } else { sum / iter_wide_float(I64{0}, wrapping(U64{length})) }
 }
 
 #Export(c) jet_rt_native_iter_average_int: fn(source: I64) -> Float {
-    node: iter_collect_node(source)
-    if (node == I64{0}) { return Float{0.0} }
-    meta: iter_meta(node)
+    meta: iter_meta(source)
     kind: trap_word(wrapping(meta + I64{48})) & I64{4294967295}
     width: trap_word(wrapping(meta + I64{48})) >> I64{32}
-    header: trap_word(wrapping(node + I64{112}))
-    data_value: trap_word(wrapping(header + I64{16}))
-    length: trap_word(header)
-    ^at: I64{0}
+    slot: coll_slot_new(meta)
+    ^length: I64{0}
     ^sum: Float{0.0}
     if (kind == I64{1}) {
         accumulator: coll_slot_new(meta)
         trap_store(accumulator, jet_int_owned_from_i64(I64{0}))
-        loop at < length {
-            next_sum: jet_int_add(trap_word(accumulator), trap_word(wrapping(data_value + at * trap_word(meta))))
+        loop iter_pull(source, slot) {
+            next_sum: jet_int_add(trap_word(accumulator), trap_word(slot))
             int_discard(trap_word(accumulator))
             trap_store(accumulator, next_sum)
-            at += I64{1}
+            coll_slot_drop(slot, meta)
+            length += I64{1}
         }
         sum = jet_int_owned_to_f64(trap_word(accumulator))
         int_discard(trap_word(accumulator))
@@ -94,8 +90,8 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
     } else {
         ^hi: I64{0}
         ^lo: U64{0}
-        loop at < length {
-            ^word: trap_word(wrapping(data_value + at * trap_word(meta)))
+        loop iter_pull(source, slot) {
+            ^word: trap_word(slot)
             if (width < I64{64} && kind == I64{2}) {
                 word = (word << (I64{64} - width)) >> (I64{64} - width)
             }
@@ -106,12 +102,13 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
             added: wrapping(lo + bits)
             hi = wrapping(hi + (if (kind == I64{2} && word < I64{0}) { I64{-1} } else { I64{0} }) + (if added < lo { I64{1} } else { I64{0} }))
             lo = added
-            at += I64{1}
+            length += I64{1}
         }
         sum = iter_wide_float(hi, lo)
     }
-    jet_rt_native_iter_drop(node)
-    if (length == I64{0}) { Float{0.0} } else { sum / iter_wide_float(I64{0}, wrapping(U64{length})) }
+    jet_rt_free(slot, coll_size(meta), I64{8})
+    jet_rt_native_iter_drop(source)
+    if (length == I64{0} || jet_rt_session_propagate() != I64{0}) { Float{0.0} } else { sum / iter_wide_float(I64{0}, wrapping(U64{length})) }
 }
 
 // Seed lane zero, source i in lane i&7, then the fixed eight-lane tree. Scalar

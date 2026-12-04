@@ -797,50 +797,54 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     if (order < I64{0}) { I64{-1} } else if (order > I64{0}) { I64{1} } else { I64{0} }
 }
 
+// Pulls every item once and keeps only the index of the last match: no list
+// of the source is built.
 #Export(c) jet_rt_native_iter_last_index_of: fn(source: I64, needle: I64, meta: I64, by_value: I64) -> I64 {
-    node: iter_collect_node(source)
-    if (node == I64{0}) {
-        if (by_value != I64{0}) { coll_slot_drop(needle, meta) }
-        return I64{0}
+    element: iter_meta(source)
+    wanted: coll_slot_new(meta)
+    if (by_value != I64{0}) { coll_copy(needle, wanted, coll_payload(meta)) } else {
+        coll_slot_clone(needle, wanted, meta)
     }
-    slot: coll_slot_new(meta)
-    if (by_value != I64{0}) { coll_copy(needle, slot, coll_payload(meta)) } else {
-        coll_slot_clone(needle, slot, meta)
-    }
-    header: trap_word(wrapping(node + I64{112}))
-    ^at: trap_word(header)
+    current: coll_slot_new(element)
+    ^at: I64{0}
     ^found: I64{-1}
-    loop at > (I64{0}) {
-        at -= I64{1}
-        if iter_equal(meta, trap_word(wrapping(header + I64{16})) + at * trap_word(meta), slot) {
-            found = at
-            break
-        }
+    loop iter_pull(source, current) {
+        if iter_equal(meta, current, wanted) { found = at }
+        coll_slot_drop(current, element)
+        at += I64{1}
     }
-    coll_slot_free(slot, meta)
-    jet_rt_native_iter_drop(node)
-    if (found < I64{0}) { return I64{0} }
+    jet_rt_free(current, coll_size(element), I64{8})
+    coll_slot_free(wanted, meta)
+    jet_rt_native_iter_drop(source)
+    if (found < I64{0} || jet_rt_session_propagate() != I64{0}) { return I64{0} }
     result: jet_rt_alloc(I64{8}, I64{8})
     trap_store(result, jet_int_owned_from_i64(found))
     result
 }
 
+// Pulls item by item and keeps only the previous item: the first descent
+// decides, and nothing after it is pulled.
 #Export(c) jet_rt_native_iter_is_sorted: fn(source: I64, meta: I64) -> I64 {
-    node: iter_collect_node(source)
-    if (node == I64{0}) { return I64{0} }
-    header: trap_word(wrapping(node + I64{112}))
-    data_value: trap_word(wrapping(header + I64{16}))
-    stride: trap_word(meta)
-    ^at: I64{1}
+    element: iter_meta(source)
+    previous: coll_slot_new(element)
+    current: coll_slot_new(element)
     ^sorted: I64{1}
-    loop at < trap_word(header) {
-        if (iter_order(meta, data_value + (at - I64{1}) * stride, data_value + at * stride) > I64{0}) {
-            sorted = I64{0}
-            break
+    if iter_pull(source, previous) {
+        loop iter_pull(source, current) {
+            descent: iter_order(meta, previous, current) > I64{0}
+            coll_slot_drop(previous, element)
+            coll_copy(current, previous, coll_payload(element))
+            if descent {
+                sorted = I64{0}
+                break
+            }
         }
-        at += I64{1}
+        coll_slot_drop(previous, element)
     }
-    jet_rt_native_iter_drop(node)
+    jet_rt_free(previous, coll_size(element), I64{8})
+    jet_rt_free(current, coll_size(element), I64{8})
+    jet_rt_native_iter_drop(source)
+    if (jet_rt_session_propagate() != I64{0}) { return I64{0} }
     sorted
 }
 
@@ -908,38 +912,10 @@ iter_eager_callback: fn(source: I64, env: I64, invoke: I64, release: I64, meta: 
     node
 }
 
+// The keys of the items in order, each computed once: the first descent
+// decides, and nothing after it is pulled.
 #Export(c) jet_rt_native_iter_is_sorted_by: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    node: iter_eager_callback(source, env, invoke, release, meta)
-    if (node == I64{0}) { return I64{0} }
-    header: trap_word(wrapping(node + I64{112}))
-    data_value: trap_word(wrapping(header + I64{16}))
-    stride: trap_word(iter_meta(node))
-    a: trap_word(wrapping(node + I64{88}))
-    b: coll_slot_new(meta)
-    ^at: I64{1}
-    ^result: I64{1}
-    loop at < trap_word(header) && jet_rt_session_propagate() == (I64{0}) {
-        if !iter_unary(node, data_value + (at - I64{1}) * stride, a) {
-            result = I64{0}
-            break
-        }
-        if !iter_unary(node, data_value + at * stride, b) {
-            coll_slot_drop(a, meta)
-            result = I64{0}
-            break
-        }
-        order: iter_order(meta, a, b)
-        coll_slot_drop(a, meta)
-        coll_slot_drop(b, meta)
-        if (order > I64{0}) {
-            result = I64{0}
-            break
-        }
-        at += I64{1}
-    }
-    jet_rt_free(b, coll_size(meta), I64{8})
-    jet_rt_native_iter_drop(node)
-    result
+    jet_rt_native_iter_is_sorted(jet_rt_native_iter_map(source, env, invoke, release, meta), meta)
 }
 
 iter_release_callback: fn(node: I64) {
