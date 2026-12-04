@@ -4574,17 +4574,24 @@ A hardened build (the `hardened` profile, or `harden: true` in the package
 policy) runs every sentry above and also watches the bytes `mem.alloc_raw`
 gives until their release. A raw access to them that races another task's
 access, one of the two a write, with no synchronization point between them
-(a task spawn or join, a channel send or receive, a `Shared` guard, a
-condition notify, or an atomic operation) is a located R0805 fault; a raw
-read of bytes no write has reached since the allocation is R0806; and a raw
-write through any other pointer to bytes a statement still lends as a `^` view
-(`bump(p.*)`) is R0807. A copy does not check its source bytes as read, and a
-`mem.window` view's bytes and bytes a foreign call receives count as written.
-Every foreign call is fenced: each raw pointer argument is checked as a write
-over the extent its count parameter names (one element when it has none)
-before the call, and the report names the foreign component. Safe Jet code
-gets no added check, and a plain release build carries none of these
-sentries. See `Tests/Cases/Hardened/`.
+is a located R0805 fault. The synchronization points (a task spawn, start,
+end or join, a channel send or receive, a `Shared` guard taken or given back,
+a condition notify, or an atomic operation) fall in one order, and an access
+is ordered after another task's access when that task passed a point after
+its access that comes no later than the last point the accessing task
+passed. A task runs under the `#Unsafe` gate in force where it was spawned.
+A raw read of bytes no write has reached since the allocation is R0806; and
+a raw write through any other pointer to bytes a statement still lends as a
+`^` view (`bump(p.*)`) is R0807. `mem.free_raw` holds a released block back
+from reuse until 256 later raw releases, so a second release through a stale
+copy of the pointer is R0804 even after later allocations. A copy does not
+check its source bytes as read, and a `mem.window` view's bytes and bytes a
+foreign call receives count as written. Every foreign call is fenced: each
+raw pointer argument is checked as a write over the extent its count
+parameter names (one element when it has none) before the call, and the
+report names the foreign component. Safe Jet code gets no added check, and a
+plain release build carries none of these sentries. See
+`Tests/Cases/Hardened/`.
 
 An address into a current stack frame has a runtime sentry whose registration
 expires when that Jet frame ends. The build profile alone decides whether the

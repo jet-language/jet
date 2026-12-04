@@ -2524,10 +2524,13 @@ ir_atomic_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
         if value < 0 { return ir_fail_slot(^b, span, "Atomic {operation} on a Unit operand") }
         operands.push(ir_atomic_taken(^m, p, ^b, value, lane))
     }
-    // Each atomic operation orders the hardened sentry's race check.
+    // Each atomic operation orders the hardened sentry's race check: an
+    // event before it, which the task's earlier accesses precede, and one
+    // after it, which follows every event before the store a load sees.
     ir_sentry_sync(^m, p, ^b)
     if operation == "try_add" {
         added: ir_atomic_try_add(^m, p, ^b, ty, address, operands[1], span)
+        ir_sentry_sync(^m, p, ^b)
         ir_release(m, ^b, address)
         return added
     }
@@ -2536,6 +2539,7 @@ ir_atomic_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
         result_row = ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     }
     result: ir_runtime(^m, ^b, "jet_rt_atomic_{lane}_{operation}", operands, result_row)
+    ir_sentry_sync(^m, p, ^b)
     loop (index, operand) in operands {
         if index > 0 { b.fresh[operand] = false }
     }

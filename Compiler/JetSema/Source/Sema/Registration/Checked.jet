@@ -1124,7 +1124,7 @@ sema_checked_foreign_by_reference_field: fn(type_delta: ^[InternerDelta], graph:
 
 // What a call of the C import registered under `target` asks the native
 // backend (ir_foreign_call) to do that it has no C ABI marshaling for yet:
-// a calling convention other than C, a non-handle pointer, a struct, payload
+// a calling convention other than C, a written raw pointer, a struct, payload
 // enum, Option, tuple, map or Result by value, or a List whose elements have
 // no C array layout. None when every part crosses, or the target is no C
 // import.
@@ -1212,8 +1212,10 @@ sema_checked_foreign_c_value_struct: fn(type_delta: ^[InternerDelta], graph: Sem
 }
 
 // Whether the native backend marshals `ty` across a C call: by value for a
-// read, moved or returned value, by address for a `written` one. A C handle or
-// a Jet function (a callback, refused on its own) crosses.
+// read, moved or returned value, by address for a `written` one. A C handle,
+// a raw pointer `*T` read or returned (its address, which the hardened
+// profile fences, ir_foreign_sentry) or a Jet function (a callback, refused
+// on its own) crosses.
 sema_checked_foreign_c_marshals: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID, written: Bool) -> Bool {
     qualified: sema_checked_qualify_type(^type_delta, graph, ty, module_identity)
     if types_view(graph.interner, type_delta, qualified) == {
@@ -1221,7 +1223,7 @@ sema_checked_foreign_c_marshals: fn(type_delta: ^[InternerDelta], graph: SemaReg
         .Float32 -> true
         .List(element) -> sema_checked_foreign_c_array_element(^type_delta, graph, element, module_identity)
         .Option(_) | .Tuple(_) | .Map(_, _, _) | .Result(_, _) | .Shared(_) | .Union(_) | .Case(_, _) | .FixedList(_, _) -> false
-        .Apply(name, args) -> !(name == "Ptr" && args.len() == 1)
+        .Apply(name, args) -> !written || !(name == "Ptr" && args.len() == 1)
         .Tagged(_, inner) -> sema_checked_foreign_c_marshals(^type_delta, graph, inner, module_identity, written)
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, qualified))

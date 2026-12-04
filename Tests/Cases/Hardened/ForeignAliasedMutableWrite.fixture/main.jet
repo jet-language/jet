@@ -1,0 +1,35 @@
+use {
+    core.mem
+    sums: c.sums
+}
+
+#Import c.sums: module {
+    sum_bytes: fn(bytes: *U8, count: U64) -> U64 = "sum_bytes"
+}
+
+Counter: struct {
+    n: Int,
+}
+
+// A planted bug: C is handed a second pointer to the counter while the call
+// holds the counter as its `^` view, and C may write through it.
+bump: fn(c: ^Counter, alias: mem.Ptr<U8>) {
+    #Unsafe("C reads the counter's bytes through the pointer it was given and keeps no pointer to it") {
+        print(sums.sum_bytes(alias, U64{8}))
+    }
+    c.n += 1
+}
+
+planted: fn() {
+    #Unsafe("lends the counter it took from the heap to one call") {
+        if mem.alloc_raw(8, 8) == .Val(block) {
+            pointer: block.cast<Counter>()
+            mem.volatile_write(block.cast<Int>(), 0)
+            bump(pointer.*, block.cast<U8>())
+            print(pointer.*.n)
+            mem.free_raw(block)
+        }
+    }
+}
+
+run: fn() { planted() }

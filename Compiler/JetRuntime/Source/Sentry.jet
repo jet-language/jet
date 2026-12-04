@@ -1,7 +1,8 @@
 // . Gate/fence/frame stack are per-thread at TCB128..184.
-// Process168: mutex0 hardened8 release16 nextFrame24 nextSeq32 heapList40
+// Process208: mutex0 hardened8 release16 nextFrame24 nextSeq32 heapList40
 // expiredStackList64 liveFrameList88 shadowList112 lendList136
-// generation160. Heap rows5: start,len,live,owner,seq.
+// syncEvents160 actorList168 parkRing192 parkCount200. Heap rows5:
+// start,len,live,owner,seq.
 // Frame32: unique id0 and triple (start,len,seq) native word List at8.
 // Expired stack ranges deduplicate by (start,len), retaining the newest seq.
 // Source literals borrowed by gate scopes remain alive with the calling image.
@@ -10,15 +11,36 @@
 // The hardened profile (jet_rt_sentry_set_hardened) also watches raw heap
 // storage (jet_rt_sentry_register_raw). Shadow rows4: start,len,shadow,size;
 // the shadow block holds one written byte per storage byte (8 per 8-byte
-// granule), then per granule 32 bytes: writer,writerGeneration,reader,
-// readerGeneration. Lend rows5: start,end,actor,frameId,depth, one per
-// `ptr.*` place lent to a written parameter until its statement ends
-// (jet_rt_sentry_lend_end) or its frame leaves. The generation word counts
-// synchronization events (sentry_sync): two accesses by different tasks to
-// one granule in the same generation, one of them a write, are a data race.
+// granule), then per granule 32 bytes: writer,writerEvent,reader,
+// readerEvent. Lend rows5: start,end,actor,frameId,depth, one per `ptr.*`
+// place lent to a written parameter until its statement ends
+// (jet_rt_sentry_lend_end) or its frame leaves.
+//
+// Data races. syncEvents counts the synchronization events (sentry_sync)
+// in one global order; an access is stamped with the count when it runs.
+// Actor rows (SENTRY_ACTOR_WORDS): actor0 last8 dropped16 count24, then the
+// events the task took part in, a ring of its SENTRY_SYNC_KEPT newest
+// (event32..): last is its newest event and dropped the newest one the
+// ring let go. An access by task U is ordered after task T's access stamped
+// `at` when T took part in an event after `at` that is no later than U's
+// last one: T's event follows its access, U's precedes U's access, and the
+// global order links the two. Otherwise two accesses by different tasks to
+// one granule, one of them a write, are a data race (sentry_ordered).
+//
+// Released raw blocks (jet_rt_sentry_park) wait in a ring of
+// SENTRY_PARK_SLOTS rows3 (pointer,size,align) before the allocator may
+// hand their addresses out again.
 SENTRY_RUNTIME_EXIT_CODE: EXIT_RUNTIME_PANIC
 
-SENTRY_ROOT_BYTES: I64{168}
+SENTRY_ROOT_BYTES: I64{208}
+
+// The events an actor row keeps (a power of two), and the row's words.
+SENTRY_SYNC_KEPT: I64{16}
+
+SENTRY_ACTOR_WORDS: I64{20}
+
+// The released raw blocks the hardened profile holds back from reuse.
+SENTRY_PARK_SLOTS: I64{256}
 
 // Raw access modes: a read checks that its bytes were written, a write
 // marks them written, a release ends the storage, and a copy source moves
@@ -57,14 +79,102 @@ sentry_available: fn() -> Bool {
     #Unsafe("the entry sets it before the program starts any task; every later access only reads it") { sentry_watch = enabled }
 }
 
-// A synchronization event (a spawn, a join, a channel transfer, a guard
-// taken or given back, a condition notified, an atomic operation) under the
-// hardened profile: accesses on either side of it are no longer a race.
+// A synchronization event the running task takes part in (a spawn, a task's
+// start and end, a join, a channel transfer, a guard taken or given back, a
+// condition notified, an atomic operation) under the hardened profile: the
+// next event of the global order, and the task's newest.
 sentry_sync: fn() {
-    if (sentry_watch != I64{0}) { ^_: sync_add(wrapping(sentry_root + I64{160}), I64{1}) }
+    if (sentry_watch != I64{0}) { sentry_sync_as(sentry_actor()) }
 }
 
 #Export(c) jet_rt_sentry_sync: fn() { sentry_sync() }
+
+sentry_sync_as: fn(actor: I64) {
+    sync_mutex_lock(sentry_root)
+    event: wrapping(sync_load(wrapping(sentry_root + I64{160})) + I64{1})
+    sync_store(wrapping(sentry_root + I64{160}), event)
+    row: sentry_actor_row(actor)
+    count: sync_load(wrapping(row + I64{24}))
+    slot: wrapping(row + wrapping(I64{32} + (count & wrapping(SENTRY_SYNC_KEPT - I64{1})) * I64{8}))
+    if (count >= SENTRY_SYNC_KEPT) { sync_store(wrapping(row + I64{16}), sync_load(slot)) }
+    sync_store(slot, event)
+    sync_store(wrapping(row + I64{24}), wrapping(count + I64{1}))
+    sync_store(wrapping(row + I64{8}), event)
+    sync_mutex_unlock(sentry_root)
+}
+
+// The actor row of `actor`, 0 when it has none. Runs under the lock.
+sentry_actor_find: fn(actor: I64) -> I64 {
+    table: wrapping(sentry_root + I64{168})
+    data_value: sync_load(wrapping(table + I64{16}))
+    ^at: I64{0}
+    loop at < sync_load(table) {
+        row: wrapping(data_value + at * I64{8})
+        if (sync_load(row) == actor) { return row }
+        at += SENTRY_ACTOR_WORDS
+    }
+    I64{0}
+}
+
+// The actor row of `actor`, made when it has none: a task first seen with
+// no event of its own counts as having taken part in the newest one, so
+// nothing it did before is called a race. Runs under the lock; a later
+// row's making moves the rows.
+sentry_actor_row: fn(actor: I64) -> I64 {
+    found: sentry_actor_find(actor)
+    if (found != I64{0}) { return found }
+    table: wrapping(sentry_root + I64{168})
+    scheduler_words_push(table, actor)
+    scheduler_words_push(table, sync_load(wrapping(sentry_root + I64{160})))
+    ^at: I64{2}
+    loop at < SENTRY_ACTOR_WORDS {
+        scheduler_words_push(table, I64{0})
+        at += I64{1}
+    }
+    wrapping(sync_load(wrapping(table + I64{16})) + wrapping(sync_load(table) - SENTRY_ACTOR_WORDS) * I64{8})
+}
+
+// Whether the access task `other` made at event count `at` is ordered
+// before an access by a task whose newest event is `last`: `other` took
+// part in an event after `at` and no later than `last`. An event the ring
+// let go after `at` counts as one, so a dropped event never makes a race.
+// Runs under the lock.
+sentry_ordered: fn(other: I64, at: I64, last: I64) -> Bool {
+    if (at >= last) { return false }
+    row: sentry_actor_find(other)
+    if (row == I64{0}) { return false }
+    if (at < sync_load(wrapping(row + I64{16}))) { return true }
+    count: sync_load(wrapping(row + I64{24}))
+    kept: if (count < SENTRY_SYNC_KEPT) { count } else { SENTRY_SYNC_KEPT }
+    ^slot: I64{0}
+    loop slot < kept {
+        event: sync_load(wrapping(row + wrapping(I64{32} + slot * I64{8})))
+        if (at < event && event <= last) { return true }
+        slot += I64{1}
+    }
+    false
+}
+
+// A task runs under the gate in force where it was spawned, though each
+// fiber has its own TCB: the spawn copies the spawning task's gate (its
+// seven words at TCB128) into the task's state, and the run swaps them with
+// the running TCB's around the body, so the run's TCB gets its own back.
+sentry_gate_capture: fn(into: I64) {
+    base: thread_base()
+    if (base != I64{0} && base != thread_detached_base()) { coll_copy(wrapping(base + I64{128}), into, I64{56}) }
+}
+
+sentry_gate_swap: fn(slot: I64) {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return }
+    ^at: I64{0}
+    loop at < I64{56} {
+        word: sync_load(wrapping(base + I64{128} + at))
+        sync_store(wrapping(base + I64{128} + at), sync_load(wrapping(slot + at)))
+        sync_store(wrapping(slot + at), word)
+        at += I64{8}
+    }
+}
 
 // The running task's identity (Fiber.jet jet_rt_task_identity): its fiber's
 // identity word, else the thread's kernel id.
@@ -444,6 +554,55 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     sync_mutex_unlock(sentry_root)
 }
 
+// `core.mem.free_raw`'s release of the block at `pointer` (`size` bytes at
+// `align`, JetIR ir_core_free_raw) under the hardened profile: the block
+// waits in the park ring, and the block parked SENTRY_PARK_SLOTS releases
+// before it is released in its place. So the allocator hands a released
+// address out again only that many releases later, and a kept copy of the
+// pointer still names released storage: a second release through it is
+// R0804 and an access R0802, not an access of a later block's. Off the
+// hardened profile, or with no memory for the ring, the block is released
+// at once.
+#Export(c) jet_rt_sentry_park: fn(pointer: I64, size: I64, align: I64) {
+    if (sentry_watch == I64{0} || pointer == I64{0}) {
+        jet_rt_free(pointer, size, align)
+        return
+    }
+    ^ring: sync_load(wrapping(sentry_root + I64{192}))
+    if (ring == I64{0}) {
+        made: jet_rt_alloc_try(SENTRY_PARK_SLOTS * I64{24}, I64{8})
+        if (made != I64{0}) { thread_zero(made, SENTRY_PARK_SLOTS * I64{24}) }
+        sync_mutex_lock(sentry_root)
+        ring = sync_load(wrapping(sentry_root + I64{192}))
+        if (ring == I64{0}) { sync_store(wrapping(sentry_root + I64{192}), made) }
+        sync_mutex_unlock(sentry_root)
+        // A ring another release stored first wins; this one goes back.
+        if (ring != I64{0} && made != I64{0}) { jet_rt_free(made, SENTRY_PARK_SLOTS * I64{24}, I64{8}) }
+        if (ring == I64{0}) { ring = made }
+    }
+    if (ring == I64{0}) {
+        jet_rt_free(pointer, size, align)
+        return
+    }
+    ^evicted: I64{0}
+    ^evicted_size: I64{0}
+    ^evicted_align: I64{0}
+    sync_mutex_lock(sentry_root)
+    count: sync_load(wrapping(sentry_root + I64{200}))
+    row: wrapping(ring + (count & wrapping(SENTRY_PARK_SLOTS - I64{1})) * I64{24})
+    if (count >= SENTRY_PARK_SLOTS) {
+        evicted = sync_load(row)
+        evicted_size = sync_load(wrapping(row + I64{8}))
+        evicted_align = sync_load(wrapping(row + I64{16}))
+    }
+    sync_store(row, pointer)
+    sync_store(wrapping(row + I64{8}), size)
+    sync_store(wrapping(row + I64{16}), align)
+    sync_store(wrapping(sentry_root + I64{200}), wrapping(count + I64{1}))
+    sync_mutex_unlock(sentry_root)
+    if (evicted != I64{0}) { jet_rt_free(evicted, evicted_size, evicted_align) }
+}
+
 // `core.mem.unmapping`'s route: the pages `start ..< start + bytes` of a
 // mapping about to be unmapped leave the live heap storage. A live range
 // inside them goes, and one that overlaps them keeps only its parts
@@ -728,19 +887,28 @@ sentry_released_at: fn(start: I64) -> Bool {
 // overlaps, a read of bytes never written (8) and an access racing another
 // task's (7).
 sentry_watch_access: fn(start: I64, bytes: I64, mode: I64) -> I64 {
+    sentry_watch_as(start, bytes, mode, sentry_actor())
+}
+
+// sentry_watch_access by task `actor`.
+sentry_watch_as: fn(start: I64, bytes: I64, mode: I64, actor: I64) -> I64 {
     end: sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes })
-    actor: sentry_actor()
-    generation: sync_load(wrapping(sentry_root + I64{160}))
     writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
     ^fault: I64{0}
     sync_mutex_lock(sentry_root)
     if writes { fault = sentry_lent(start, end) }
     rows: wrapping(sentry_root + I64{112})
-    ^at: I64{0}
-    loop fault == I64{0} && at < sync_load(rows) {
-        row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
-        fault = sentry_shadow_access(row, start, end, actor, generation, mode)
-        at += I64{4}
+    if (fault == I64{0} && sync_load(rows) != I64{0}) {
+        // The access's place in the global order of events, and the
+        // newest event its task took part in.
+        at_event: sync_load(wrapping(sentry_root + I64{160}))
+        last: sync_load(wrapping(sentry_actor_row(actor) + I64{8}))
+        ^at: I64{0}
+        loop fault == I64{0} && at < sync_load(rows) {
+            row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+            fault = sentry_shadow_access(row, start, end, actor, at_event, last, mode)
+            at += I64{4}
+        }
     }
     sync_mutex_unlock(sentry_root)
     fault
@@ -788,10 +956,11 @@ sentry_reborrowed: fn(start: I64, id: I64) -> Bool {
 
 // The watched-storage checks of `start ..< end` against one shadow row: a
 // read needs every byte written (8); a write marks them written. Then per
-// granule, an access racing an access by another task in the same
-// generation, one of the two a write, is 7; the access becomes the
+// granule, an access by task `actor` (stamped `at_event`, its task's newest
+// event `last`) that another task's access is not ordered before
+// (sentry_ordered), one of the two a write, is 7; the access becomes the
 // granule's last reader or writer. Runs under the lock.
-sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, generation: I64, mode: I64) -> I64 {
+sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, at_event: I64, last: I64, mode: I64) -> I64 {
     from: sentry_shadow_from(row, start)
     upto: sentry_shadow_upto(row, start, end)
     if (upto <= from) { return I64{0} }
@@ -807,19 +976,19 @@ sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, generation:
     writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
     states: wrapping(shadow + (wrapping(sync_load(wrapping(row + I64{8})) + I64{7}) >> I64{3}) * I64{8})
     ^granule: from >> I64{3}
-    last: (upto - I64{1}) >> I64{3}
-    loop granule <= last {
+    end_granule: (upto - I64{1}) >> I64{3}
+    loop granule <= end_granule {
         state: wrapping(states + granule * I64{32})
         writer: sync_load(state)
-        if (writer != I64{0} && writer != actor && sync_load(wrapping(state + I64{8})) == generation) { return I64{7} }
+        if (writer != I64{0} && writer != actor && !sentry_ordered(writer, sync_load(wrapping(state + I64{8})), last)) { return I64{7} }
         reader: sync_load(wrapping(state + I64{16}))
-        if (writes && reader != I64{0} && reader != actor && sync_load(wrapping(state + I64{24})) == generation) { return I64{7} }
+        if (writes && reader != I64{0} && reader != actor && !sentry_ordered(reader, sync_load(wrapping(state + I64{24})), last)) { return I64{7} }
         if writes {
             sync_store(state, actor)
-            sync_store(wrapping(state + I64{8}), generation)
+            sync_store(wrapping(state + I64{8}), at_event)
         } else {
             sync_store(wrapping(state + I64{16}), actor)
-            sync_store(wrapping(state + I64{24}), generation)
+            sync_store(wrapping(state + I64{24}), at_event)
         }
         granule += I64{1}
     }

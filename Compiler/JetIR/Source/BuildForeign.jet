@@ -378,16 +378,21 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
             }
             .Word | .Bool | .Float | .Float32 | .Char -> {
                 values.push(value)
-                if m.types[row].kind == .Word {
-                    param_words[index] = value
-                    if ir_sentry_hardened(p) && ir_foreign_raw_element(m, p, param.ty) != None {
-                        raw_params.push(index)
-                        raw_words.push(value)
-                    }
-                }
+                if m.types[row].kind == .Word { param_words[index] = value }
                 lowered.push(value)
             }
             .Pointer -> {
+                if ir_raw_pointer(m, p, param.ty) {
+                    // A raw pointer crosses as its address; the hardened
+                    // profile fences the bytes C may reach (ir_foreign_sentry).
+                    param_words[index] = value
+                    if ir_sentry_hardened(p) {
+                        raw_params.push(index)
+                        raw_words.push(value)
+                    }
+                    lowered.push(value)
+                    skip
+                }
                 if !ir_foreign_handle_type(m, p, param.ty) {
                     return ir_fail_slot(^b, span, "foreign C parameter {param.name} has no native C ABI marshaling")
                 }

@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1791,
+  "total": 1794,
   "counts": {
     "Compiler": 879,
     "Core": 190,
     "Docs": 10,
     "Examples": 49,
     "Jetpack": 7,
-    "Tests": 628,
+    "Tests": 631,
     "Tools": 28
   },
   "regions": [
@@ -5387,14 +5387,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sentry.jet",
-      "line": 46,
+      "line": 68,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sentry.jet",
-      "line": 57,
+      "line": 79,
       "column": 5,
       "reason": "the entry sets it before the program starts any task; every later access only reads it"
     },
@@ -5590,42 +5590,42 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 164,
+      "line": 174,
       "column": 5,
       "reason": "last task refcount dropped to zero; child is exclusively owned"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 192,
+      "line": 202,
       "column": 5,
       "reason": "child has not been submitted yet"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 234,
+      "line": 245,
       "column": 5,
       "reason": "child is freshly allocated and unpublished during task_state_new"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 259,
+      "line": 270,
       "column": 5,
       "reason": "child is not yet submitted; initializing identity and owned_world"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 268,
+      "line": 279,
       "column": 9,
       "reason": "child is not yet submitted; initializing owned_world"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 863,
+      "line": 882,
       "column": 9,
       "reason": "written once, zeroed first, under the TLS registry mutex"
     },
@@ -6759,14 +6759,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 6022,
+      "line": 6025,
       "column": 5,
       "reason": "configure journal_mode pragma for crash-reopen test"
     },
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 6030,
+      "line": 6033,
       "column": 5,
       "reason": "configure synchronous pragma for crash-reopen test"
     },
@@ -6906,49 +6906,49 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 1898,
+      "line": 1893,
       "column": 5,
       "reason": "the shared UTF-8 validator accepted this exact owned formatter buffer"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 1913,
+      "line": 1908,
       "column": 13,
       "reason": "every byte before the closing quote is printable ASCII, so it is whole UTF-8"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2077,
+      "line": 2072,
       "column": 13,
       "reason": "retain a validated number lexeme in the private event carrier"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2082,
+      "line": 2077,
       "column": 13,
       "reason": "project the native compiler-private Bytes carrier into its event"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2148,
+      "line": 2143,
       "column": 13,
       "reason": "classify the private Bytes carrier without borrowing or exposing its payload"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2302,
+      "line": 2297,
       "column": 5,
       "reason": "owned validated UTF-8 allocation transfers in the encoding source seam"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2338,
+      "line": 2333,
       "column": 5,
       "reason": "exercise the typed Encode byte carrier at the JSON preflight boundary"
     },
@@ -6983,14 +6983,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 1341,
+      "line": 1356,
       "column": 1,
       "reason": "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live"
     },
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 1358,
+      "line": 1373,
       "column": 1,
       "reason": "no other process truncates or replaces the file while this writable shared mapping is live"
     },
@@ -7788,14 +7788,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
-      "line": 630,
+      "line": 649,
       "column": 1,
       "reason": "reads through a raw pointer; addr must be live and valid"
     },
     {
       "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
-      "line": 633,
+      "line": 652,
       "column": 5,
       "reason": "addr is the address of a live Int on this frame"
     },
@@ -9013,9 +9013,23 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Cases/Hardened/DoubleRelease.fixture/main.jet",
-      "line": 6,
+      "line": 7,
       "column": 5,
       "reason": "releases the block once through each of two pointers"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/ForeignAliasedMutableWrite.fixture/main.jet",
+      "line": 17,
+      "column": 5,
+      "reason": "C reads the counter's bytes through the pointer it was given and keeps no pointer to it"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/ForeignAliasedMutableWrite.fixture/main.jet",
+      "line": 24,
+      "column": 5,
+      "reason": "lends the counter it took from the heap to one call"
     },
     {
       "package": "Tests",
@@ -9023,6 +9037,13 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 14,
       "column": 5,
       "reason": "C sums the block's bytes during the call, keeps no pointer to it, and it is released once"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Hardened/ForeignUseAfterRelease.fixture/main.jet",
+      "line": 14,
+      "column": 5,
+      "reason": "C sums the block's bytes during the call and keeps no pointer to it; the block is released once"
     },
     {
       "package": "Tests",
@@ -12796,9 +12817,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Docs | 10 |
 | Examples | 49 |
 | Jetpack | 7 |
-| Tests | 628 |
+| Tests | 631 |
 | Tools | 28 |
-| **total** | **1791** |
+| **total** | **1794** |
 
 ### Regions
 
@@ -13538,8 +13559,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 300:5 | "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 337:5 | "secret is fresh aligned24B storage this call owns exclusively" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 365:5 | "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer" |
-| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 46:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 57:5 | "the entry sets it before the program starts any task; every later access only reads it" |
+| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 68:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Sentry.jet | 79:5 | "the entry sets it before the program starts any task; every later access only reads it" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 91:5 | "x86 pause only hints that this thread is waiting in a spin loop; no memory is touched" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 631:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/SharedTransactions.jet | 20:5 | "runtime-init runs before any other thread exists" |
@@ -13567,12 +13588,12 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 383:9 | "an elided section: no other thread runs Jet code until it closes" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 395:5 | "an elided section: only this thread has written the lock word since sync_sole_enter" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 434:5 | "getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 164:5 | "last task refcount dropped to zero; child is exclusively owned" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 192:5 | "child has not been submitted yet" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 234:5 | "child is freshly allocated and unpublished during task_state_new" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 259:5 | "child is not yet submitted; initializing identity and owned_world" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 268:9 | "child is not yet submitted; initializing owned_world" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 863:9 | "written once, zeroed first, under the TLS registry mutex" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 174:5 | "last task refcount dropped to zero; child is exclusively owned" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 202:5 | "child has not been submitted yet" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 245:5 | "child is freshly allocated and unpublished during task_state_new" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 270:5 | "child is not yet submitted; initializing identity and owned_world" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 279:9 | "child is not yet submitted; initializing owned_world" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 882:9 | "written once, zeroed first, under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/TerminalColor.jet | 8:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/TerminalInput.jet | 26:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/TerminalProcessRoutes.jet | 58:9 | "TIOCSWINSZ borrows one initialized stack winsize word; the Child104 lock prevents close/recycling until ioctl returns" |
@@ -13734,8 +13755,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Crypto/Vault.jet | 440:5 | "vault typed revocation commit provider boundary" |
 | Core | Core/Crypto/Vault.jet | 446:5 | "vault passphrase export provider boundary" |
 | Core | Core/Crypto/Vault.jet | 455:5 | "vault recipient export provider boundary" |
-| Core | Core/DB/DB.jet | 6022:5 | "configure journal_mode pragma for crash-reopen test" |
-| Core | Core/DB/DB.jet | 6030:5 | "configure synchronous pragma for crash-reopen test" |
+| Core | Core/DB/DB.jet | 6025:5 | "configure journal_mode pragma for crash-reopen test" |
+| Core | Core/DB/DB.jet | 6033:5 | "configure synchronous pragma for crash-reopen test" |
 | Core | Core/DB/Query.jet | 292:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
 | Core | Core/DB/Query.jet | 308:5 | "dsl hook unit test" |
 | Core | Core/Data/Data.jet | 4934:5 | "inspect existing private Decode carriers only inside checked Core data source" |
@@ -13755,19 +13776,19 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Encoding/Stream.jet | 621:13 | "retain a validated number lexeme in the private event carrier until typed decoding" |
 | Core | Core/Encoding/Stream.jet | 853:9 | "transfer already validated UTF-8 storage to inspect its actual owned capacity" |
 | Core | Core/Encoding/Stream.jet | 863:9 | "the private numeric event is projected only into the matching typed tree carrier" |
-| Core | Core/Encoding/Stream.jet | 1898:5 | "the shared UTF-8 validator accepted this exact owned formatter buffer" |
-| Core | Core/Encoding/Stream.jet | 1913:13 | "every byte before the closing quote is printable ASCII, so it is whole UTF-8" |
-| Core | Core/Encoding/Stream.jet | 2077:13 | "retain a validated number lexeme in the private event carrier" |
-| Core | Core/Encoding/Stream.jet | 2082:13 | "project the native compiler-private Bytes carrier into its event" |
-| Core | Core/Encoding/Stream.jet | 2148:13 | "classify the private Bytes carrier without borrowing or exposing its payload" |
-| Core | Core/Encoding/Stream.jet | 2302:5 | "owned validated UTF-8 allocation transfers in the encoding source seam" |
-| Core | Core/Encoding/Stream.jet | 2338:5 | "exercise the typed Encode byte carrier at the JSON preflight boundary" |
+| Core | Core/Encoding/Stream.jet | 1893:5 | "the shared UTF-8 validator accepted this exact owned formatter buffer" |
+| Core | Core/Encoding/Stream.jet | 1908:13 | "every byte before the closing quote is printable ASCII, so it is whole UTF-8" |
+| Core | Core/Encoding/Stream.jet | 2072:13 | "retain a validated number lexeme in the private event carrier" |
+| Core | Core/Encoding/Stream.jet | 2077:13 | "project the native compiler-private Bytes carrier into its event" |
+| Core | Core/Encoding/Stream.jet | 2143:13 | "classify the private Bytes carrier without borrowing or exposing its payload" |
+| Core | Core/Encoding/Stream.jet | 2297:5 | "owned validated UTF-8 allocation transfers in the encoding source seam" |
+| Core | Core/Encoding/Stream.jet | 2333:5 | "exercise the typed Encode byte carrier at the JSON preflight boundary" |
 | Core | Core/Encoding/XMLEngine.jet | 275:5 | "the caller selected a scalar-aligned window of validated UTF-8 bytes" |
 | Core | Core/Encoding/XMLEngine.jet | 3428:5 | "attribute whitespace compaction preserves the already validated UTF-8 byte sequence" |
 | Core | Core/Encoding/YAML.jet | 607:5 | "inspect compiler-private Bytes and typed carriers; public Dyn variants are unchanged" |
 | Core | Core/Files/Data.jet | 272:9 | "native path bytes originate from the host environment and are split at ASCII boundaries" |
-| Core | Core/Files/Files.jet | 1341:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
-| Core | Core/Files/Files.jet | 1358:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
+| Core | Core/Files/Files.jet | 1356:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
+| Core | Core/Files/Files.jet | 1373:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
 | Core | Core/Files/Sealed.jet | 161:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
 | Core | Core/Files/Tests/PathGrammar.jet | 11:5 | "dsl hook unit test" |
 | Core | Core/HTTP/Client.jet | 881:5 | "checked resolver octets and port transferred into the socket carrier" |
@@ -13881,8 +13902,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/fx_line.jet | 13:5 | "probe: a raw write under the empty row" |
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/row_compose.jet | 21:9 | "probe: a raw write under the empty row" |
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/unsafe_callee.jet | 7:5 | "probe: a raw write in a callee" |
-| Docs | Docs/Spec/Reference/syntax-surface.jet | 630:1 | "reads through a raw pointer; addr must be live and valid" |
-| Docs | Docs/Spec/Reference/syntax-surface.jet | 633:5 | "addr is the address of a live Int on this frame" |
+| Docs | Docs/Spec/Reference/syntax-surface.jet | 649:1 | "reads through a raw pointer; addr must be live and valid" |
+| Docs | Docs/Spec/Reference/syntax-surface.jet | 652:5 | "addr is the address of a live Int on this frame" |
 | Examples | Examples/Concurrency/GlobalStateSafety.jet | 47:5 | "single-threaded setup of a raw word" |
 | Examples | Examples/Crypto/CryptoMigration.jet | 35:5 | "AES-256-GCM protocol interoperability" |
 | Examples | Examples/Crypto/CryptoSuite.jet | 40:5 | "known-answer check reads the RFC 7748 shared secret" |
@@ -14056,8 +14077,11 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Hardened/AliasedMutableWrite.fixture/main.jet | 17:5 | "lends the counter it took from the heap to one call" |
 | Tests | Tests/Cases/Hardened/DataRace.fixture/main.jet | 8:1 | "`address` is the word its parent shares with it" |
 | Tests | Tests/Cases/Hardened/DataRace.fixture/main.jet | 15:5 | "shares one raw word with a task" |
-| Tests | Tests/Cases/Hardened/DoubleRelease.fixture/main.jet | 6:5 | "releases the block once through each of two pointers" |
+| Tests | Tests/Cases/Hardened/DoubleRelease.fixture/main.jet | 7:5 | "releases the block once through each of two pointers" |
+| Tests | Tests/Cases/Hardened/ForeignAliasedMutableWrite.fixture/main.jet | 17:5 | "C reads the counter's bytes through the pointer it was given and keeps no pointer to it" |
+| Tests | Tests/Cases/Hardened/ForeignAliasedMutableWrite.fixture/main.jet | 24:5 | "lends the counter it took from the heap to one call" |
 | Tests | Tests/Cases/Hardened/ForeignOutOfBounds.fixture/main.jet | 14:5 | "C sums the block's bytes during the call, keeps no pointer to it, and it is released once" |
+| Tests | Tests/Cases/Hardened/ForeignUseAfterRelease.fixture/main.jet | 14:5 | "C sums the block's bytes during the call and keeps no pointer to it; the block is released once" |
 | Tests | Tests/Cases/Hardened/OutOfBounds.fixture/main.jet | 6:5 | "reads the one Int the arena allocated" |
 | Tests | Tests/Cases/Hardened/UninitializedRead.fixture/main.jet | 5:5 | "reads the word it took from the heap" |
 | Tests | Tests/Cases/Hardened/UseAfterRelease.fixture/main.jet | 7:5 | "reads the arena's cell after the arena is reset" |

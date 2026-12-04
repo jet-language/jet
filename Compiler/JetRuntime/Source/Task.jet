@@ -2,7 +2,8 @@
 // refs0 control8 mutex16 done24 stopKind32 ownedMeta40 resultSlot48 initialized56
 // env64 invoke72 release80 queueNext88 stack96 completionPark104
 // completionLo112/Hi120 identity128 group136 permit144 taken152 inlineSlot160..183
-// typedDeadline184 ownedWorld192 liveNext200 livePrev208 start216, then the
+// typedDeadline184 ownedWorld192 liveNext200 livePrev208 start216 gate224..280
+// (the spawn's #Unsafe gate, Sentry.jet sentry_gate_capture), then the
 // task's Context record (Context.jet) at TASK_CONTEXT. Result initializes only
 // after Propagate == 0. stack is the stack size of the fiber the task runs on
 // (Fiber.jet fiber_stack_class; 0, the default size): its group's, else the
@@ -13,7 +14,9 @@
 // queue (task_steal) and TASK_STARTED once a run began (task_start).
 TASK_START: I64{216}
 
-TASK_CONTEXT: I64{224}
+TASK_GATE: I64{224}
+
+TASK_CONTEXT: I64{280}
 
 // A grouped task its handle's join follows at once
 // (jet_rt_native_group_spawn_joined) is not submitted: the join runs it on
@@ -57,6 +60,13 @@ TaskStateLayout: struct {
     live_next: I64,
     live_prev: I64,
     start: I64,
+    gate_0: I64,
+    gate_1: I64,
+    gate_2: I64,
+    gate_3: I64,
+    gate_4: I64,
+    gate_5: I64,
+    gate_6: I64,
 }
 
 // JetTaskFailure (CoreEnumABI TASK_FAILURE_*): tag0 (ordinals 0/1/2), then
@@ -226,6 +236,7 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
     sentry_sync()
     child: jet_rt_alloc(task_state_bytes(), I64{8})
     thread_zero(child, task_state_bytes())
+    sentry_gate_capture(wrapping(child + TASK_GATE))
     control: scheduler_control_new()
     sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
     copied: coll_meta_copy(meta)
@@ -368,6 +379,10 @@ task_run: fn(child: I64) {
     sync_store(wrapping(base + I64{24}), I64{0})
     sync_store(wrapping(base + I64{32}), saved_wait + I64{1})
     sync_store(wrapping(base + I64{64}), I64{0})
+    // The body runs under its spawn's gate (Sentry.jet sentry_gate_capture),
+    // and its start is the task's first event under the hardened profile.
+    sentry_gate_swap(wrapping(child + TASK_GATE))
+    sentry_sync()
     jet_rt_observe_task_enter(sync_load(wrapping(control + I64{56})))
     // The body is the code its closure box holds at 8, as Game.jet's
     // callbacks are named: the invoke helper at 72 is one per result type,
@@ -421,6 +436,10 @@ task_run: fn(child: I64) {
         jet_rt_session_cleanup_leave(result_cleanup)
         sync_store(wrapping(child + I64{32}), jet_scheduler_native_status())
     }
+    // The task's last event under the hardened profile, before the done
+    // store a join waits for; the run's TCB gets its gate back.
+    sentry_sync()
+    sentry_gate_swap(wrapping(child + TASK_GATE))
     jet_rt_session_cleanup_leave(cleanup)
     jet_rt_observe_task_finish(sync_load(wrapping(control + I64{56})))
     perf_causal_task_end(child, causal_outer)
