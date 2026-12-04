@@ -1224,9 +1224,17 @@ sema_inline_rewrite_lambda: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrit
     updated
 }
 
+// A lone shorthand field that names a member type (`Type{Point}`) is a type,
+// not a field: once the bare name becomes the hoisted type's, it can no
+// longer read as `{Point: Point}`, so the body is the type it names.
 sema_inline_rewrite_typed_body: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, body: TypedLitBody) -> TypedLitBody {
     if body == {
-        .Fields(fields) -> return TypedLitBody.Fields{fields: sema_inline_rewrite_fields(^ast_names, ^tables, ^rewrite, fields)}
+        .Fields(fields) -> {
+            if fields.len() == 1 && sema_inline_shorthand_member_type(ast_names, tables, rewrite, fields[0]) {
+                return TypedLitBody.Value{value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, fields[0].value)}
+            }
+            return TypedLitBody.Fields{fields: sema_inline_rewrite_fields(^ast_names, ^tables, ^rewrite, fields)}
+        }
         .Elements(elements) -> return TypedLitBody.Elements{elements: sema_inline_rewrite_exprs(^ast_names, ^tables, ^rewrite, elements)}
         .Entries(entries) -> return TypedLitBody.Entries{entries: sema_inline_rewrite_pairs(^ast_names, ^tables, ^rewrite, entries)}
         .Value(value) -> return TypedLitBody.Value{value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)}
@@ -1236,6 +1244,22 @@ sema_inline_rewrite_typed_body: fn(ast_names: ^NameTable, tables: ^ASTTables, re
     // match), so an unchanged typed body is copied into the rebuilt program, while the caller's
     // program keeps the original.
     body.copy()
+}
+
+// Whether `field` is the bare shorthand `{Point}` (its value the field name's
+// own identifier and span) and the name is a member type the rewrite hoists.
+sema_inline_shorthand_member_type: fn(ast_names: NameTable, tables: ASTTables, rewrite: SemaInlineRewrite, field: ExprField) -> Bool {
+    if ast_expr_kind(tables, field.value) != .Ident { return false }
+    ident_view: ast_expr_ident(tables, field.value)
+    if ident_view.name != field.name || ident_view.span.start != field.name_span.start || ident_view.span.end != field.name_span.end {
+        return false
+    }
+    name: ast_name_text(ast_names, ident_view.name)
+    if sema_inline_is_local(rewrite, name) || sema_inline_value_of(rewrite.values, name) != None || name_find(rewrite.siblings, name) != None {
+        return false
+    }
+    if sema_inline_type_of(rewrite.types, name) == .Val(.Named(hoisted)) { return hoisted != name }
+    false
 }
 
 sema_inline_rewrite_enum_args: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, args: [EnumLitArg]) -> [EnumLitArg] {

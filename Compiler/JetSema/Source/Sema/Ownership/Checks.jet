@@ -4925,10 +4925,11 @@ sema_ownership_label_moves: fn(state: ^SemaOwnershipState, origin_span: Span, la
 // A written `^^name` argument ends `name` whatever its type. A copying type
 // (or a type parameter a copying type fills) records no move
 // (sema_ownership_mark_move_with_gap), so the take records one here, marked
-// so a later use names the `^^` and offers dropping it. Assigning the name
-// fills it again, as after any move.
+// so a later use names the `^^` and offers dropping it. Any other type has
+// already recorded its move as a take of the callee; the written mark is that
+// move, so a later use names the `^^` too (E0121), never an unwritten take.
+// Assigning the name fills it again, as after any move.
 sema_ownership_note_take_mark: fn(tables: ASTTables, own: ASTTables, program: SemaProgramTables, state: ^SemaOwnershipState, arg: CallArg, scopes: SemaScopeTable, callee: String, copy: Bool, ty: TypeID) {
-    if !copy { return }
     mark: arg.mark ?? return
     if mark.access != PlaceAccess.Take || ast_over_expr_kind(tables, own, arg.expr) != .Ident { return }
     span: ast_over_expr_span(tables, own, arg.expr)
@@ -4937,11 +4938,13 @@ sema_ownership_note_take_mark: fn(tables: ASTTables, own: ASTTables, program: Se
     loop index in 0..<state.moved.len() {
         if sema_ownership_span_same(state.moved[index].origin.span, span) {
             state.moved[index].origin.take_mark = Val(mark.span)
+            state.moved[index].origin.take_copy = copy
+            state.moved[index].origin.implicit_take = None
             state.moved[index].origin.label_span = Val(label)
             found = true
         }
     }
-    if found { return }
+    if found || !copy { return }
     binding: sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes) ?? return
     if binding.symbol.kind == SymbolKind.Function || binding.string_view { return }
     places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, arg.expr, scopes, state)
@@ -5255,12 +5258,12 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
                 diagnostics.push(sema_ownership_diag_take_twice(sema_ownership_argument_name(program.registration_graph.interner.names, tables, own, arg), callee, ast_over_expr_span(tables, own, arg.expr)))
                 skip
             }
-            // An unmarked name a take parameter receives
-            // moves like `name.move()` did; a later use reports the move into this
-            // call. A call never copies on its own.
+            // A name a take parameter receives moves like `name.move()` did;
+            // a later use reports the move into this call. A call never copies
+            // on its own.
             if !binder_rooted {
                 mark_implicit_take = true
-                if !sema_ownership_mark_implicit_take(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, callee, ^diagnostics) {
+                if !sema_ownership_mark_implicit_take(^type_delta, tables, own, program, environment, ^state, arg, scopes, callee, ^diagnostics) {
                     accepted = false
                 }
             }
@@ -5646,19 +5649,22 @@ sema_ownership_check_unbalanced_gaps: fn(state: ^SemaOwnershipState, scopes: Sem
     }
 }
 
-// The move of an eligible unmarked take argument: an exact move whose origin
-// names the callee, so a later use reports E0209 at the argument.
-sema_ownership_mark_implicit_take: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, callee: String, diagnostics: ^[Diagnostic]) -> Bool {
+// The move of an eligible take argument: an exact move whose origin names the
+// callee, so a later use of an unmarked one reports E0209 at the argument. A
+// written `^^name` is the move itself, so a later use names the mark (E0121,
+// sema_ownership_note_take_mark), as it does for a copying type.
+sema_ownership_mark_implicit_take: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, arg: CallArg, scopes: SemaScopeTable, callee: String, diagnostics: ^[Diagnostic]) -> Bool {
     before: state.moved.len()
-    if !sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
+    if !sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
         return false
     }
-    span: ast_over_expr_span(tables, own, expr)
+    span: ast_over_expr_span(tables, own, arg.expr)
     loop index in 0..<state.moved.len() {
         if sema_ownership_span_same(state.moved[index].origin.span, span) {
             state.moved[index].origin.implicit_take = Val(callee)
         }
     }
+    sema_ownership_note_take_mark(tables, own, program, ^state, arg, scopes, callee, false, TYPE_ID_UNIT)
     sema_ownership_check_defer_reads(program.registration_graph.interner, type_delta, ^state, before, ^diagnostics)
     true
 }

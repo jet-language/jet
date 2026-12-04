@@ -51,6 +51,7 @@ use jet_foundation.[
     TYPE_ID_TRAIT,
     TYPE_REFLECTION_TRAIT,
     comptime_value_remap_types,
+    comptime_type_id_row,
     type_id_remap,
     TypeTupleField,
     TypedLitBody,
@@ -886,6 +887,32 @@ sema_fact_reflection_field: fn(type_delta: ^[InternerDelta], type_table: Interne
     if type_is_none(field_ty) { return None }
     reference: TFieldRef{owner: None, name: member, ty: field_ty, boxed: false}
     Val(sema_tree_node(type_table, type_delta, field_ty, TExprKind.Field{receiver: base, field: reference}, span))
+}
+
+// `t.fields` and `t.variants` over a `Type` whose value the checker knows
+// (`Type{Point}.fields`, a prepared `Type`): the declared type's reflected
+// field rows and case rows, the `fields` and `cases` its `T.reflect()` folds
+// to (sema_fact_type_info_of), as one compile-time literal. A type with no
+// declared fields or cases answers an empty list. A `Type` the checker can't
+// name here has no declaration to read the rows from (E0956).
+sema_fact_type_members: fn(type_delta: ^[InternerDelta], base: TExpr, member: String, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
+    graph: program.registration_graph
+    record: if member == "fields" { "FieldInfo" } else { "CaseInfo" }
+    row_name: if member == "fields" { "fields" } else { "cases" }
+    unknown: sema_error("E0956", span, "this `Type`'s `{member}` isn't known while compiling", "the compiler reads a `Type`'s `{member}` from the type's declaration, so it needs to know which type this is where `.{member}` is read", "name the type at the read, as `Type{{Point}}.{member}`, or read `Point.reflect().{row_name}`")
+    known: sema_fact_constant_path_value(base, context) ?? {
+        diagnostics.push(unknown)
+        return None
+    }
+    row: comptime_type_id_row(known) ?? {
+        diagnostics.push(unknown)
+        return None
+    }
+    info: sema_fact_type_info_of(graph, ^type_delta, row, environment.module_identity)
+    listed: if info == .Val(reflected) { sema_fact_struct_field(reflected, row_name) } else { None }
+    rows: if listed == .Val(found) { sema_fact_declared_value(found) } else { TComptimeValue.List{values: [TComptimeValue]{}} }
+    ty: sema_fact_list_of(graph.interner, ^type_delta, record)
+    Val(sema_tree_node(graph.interner, type_delta, ty, TExprKind.CtLit{value: rows}, span))
 }
 
 sema_fact_path_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, base: ExprNode, member: String) -> String? {
