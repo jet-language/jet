@@ -191,7 +191,7 @@ core: "0.0.1"
 The value is an exact `major.minor.patch` version; any other value is E1215.
 Only the root manifest's `core:` selects Core; a dependency's `core:` field is
 ignored. A toolchain whose Core has another version refuses the project's
-`run`, `build`, `test`, `check`, `fill`, and `jobs` with E1364; pin a `jet:`
+`run`, `build`, `test`, `check`, `fill`, and `jobs` with E1365; pin a `jet:`
 toolchain that ships the wanted Core. With no `core:` field the project uses
 the running toolchain's Core.
 
@@ -208,7 +208,7 @@ bundle = "jet-a0.0.46"
 digest = "sha256:…"
 ```
 
-A `--locked` build refuses a Core other than the locked one with E1364.
+A `--locked` build refuses a Core other than the locked one with E1365.
 `jet inspect structure --core` names the Core package (`Package: core 0.0.1
 (<bundle>, <digest>)`; `core.package` in `--json`).
 
