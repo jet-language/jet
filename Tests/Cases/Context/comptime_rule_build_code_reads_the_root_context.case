@@ -1,0 +1,33 @@
+# One rule for compile-time code: it reaches no outside-world effect, and it
+# may read the task context (`Context.Read`, no grant), which is the build's
+# root context there: a `#run` value keeps thread 0 and no deadline, while
+# the task that runs the same function reads its own. A module value written
+# without `#run` that reads the context is E0643 on every tier.
+fixture: ComptimeRuleBuildCodeReadsTheRootContext.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step: jet check root.jet
+exit: 0
+step: jet run -O0 root.jet
+exit: 0
+stdout: = "build thread 0 deadline None; running thread 1 deadline true\n"
+step: jet run -O1 root.jet
+exit: 0
+stdout: = "build thread 0 deadline None; running thread 1 deadline true\n"
+step: jet run -O2 root.jet
+exit: 0
+stdout: = "build thread 0 deadline None; running thread 1 deadline true\n"
+step: jet check stored.jet
+exit: 1
+stderr: count "Error: " = 1 # exactly this many
+stderr: ~ "Jet.ModuleValueNotBuilt: `LIMIT` can't be computed while building: it reads `context`" # E0643 names the context read
+stderr: ~ "stored.jet:3:16" # at the read
+step: jet run -O0 stored.jet
+exit: 1
+stderr: ~ "it reads `context`, the task context of the code that runs it" # O0 refuses it
+step: jet run -O1 stored.jet
+exit: 1
+stderr: ~ "it reads `context`, the task context of the code that runs it" # O1 refuses it
+step: jet run -O2 stored.jet
+exit: 1
+stderr: ~ "it reads `context`, the task context of the code that runs it" # O2 refuses it

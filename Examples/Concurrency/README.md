@@ -38,6 +38,13 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [TaskStateDuty](TaskStateDuty.jet) — Task state and join duty are compiler facts.
 - [TaskTimeoutDeadline](TaskTimeoutDeadline.jet)
 
+## Context
+
+- [ReadFields](Context/ReadFields.jet) — Every `context` field read in source under `Context.Read`, outside and inside a block that sets it.
+- [ScratchBlock](Context/ScratchBlock.jet) — A `#Context(allocator: context.scratch)` block serves its values from the task's scratch arena; what leaves moves out first.
+- [Trace](Context/Trace.jet) — `context.trace` reads the calling task's frames, innermost first.
+- [TypedKeys](Context/TypedKeys.jet) — `#ContextKey` constants set by `#Context` blocks, read by `context.get` and inherited by spawned tasks.
+
 ## Parallel
 
 - [BoundedWorkers](Parallel/BoundedWorkers.jet)

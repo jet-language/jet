@@ -1085,9 +1085,13 @@ binding, and `#Persist NAME: Shared{value}` on a module `Shared` holder.
 `embed_file("path") -> String` embeds UTF-8 text, `embed_bytes("path") -> [U8]` embeds raw
 bytes, and `find("glob") -> [String]` returns sorted relative paths. `find` accepts the
 std-only glob forms `*`, `**`, `?`, `{a,b}`, and `[a-z]`. They are the sanctioned build-time
-I/O operations inside a compile-time binding; other comptime evaluation is pure,
-and like any pure code it may read the task context, which is the build's root
-context there.
+I/O operations inside a compile-time binding. Other compile-time evaluation
+reaches no outside-world effect; it may read the task context (`Context.Read`,
+which needs no grant), and there that context is the build's root context:
+`context.thread` is 0, `context.deadline` is `None` and every key holds its
+default. So `ROOT: #run root_thread()` keeps the build's thread 0, while a
+module value written without `#run` that reads the context is E0643 (above):
+the value it stored would be the build's context, not its reader's.
 A path or glob is any `String` the comptime code computes: a literal, or a value such
 as a path an earlier `find` returned. It resolves relative to the
 embedding file, never absolute and never escaping the project with `..` (E0957, which
@@ -4739,12 +4743,14 @@ unbuilt:
   inheritance are built and proven by
   [`Examples/Memory/Allocation/ContextAllocator.jet`](../../Examples/Memory/Allocation/ContextAllocator.jet),
   [`Examples/Memory/Allocation/ContextAllocatorRead.jet`](../../Examples/Memory/Allocation/ContextAllocatorRead.jet),
-  [`Examples/Concurrency/ContextKeys.jet`](../../Examples/Concurrency/ContextKeys.jet),
+  [`Examples/Concurrency/Context/ReadFields.jet`](../../Examples/Concurrency/Context/ReadFields.jet),
+  [`Examples/Concurrency/Context/ScratchBlock.jet`](../../Examples/Concurrency/Context/ScratchBlock.jet),
+  [`Examples/Concurrency/Context/TypedKeys.jet`](../../Examples/Concurrency/Context/TypedKeys.jet),
   [`Examples/Concurrency/ContextLogger.jet`](../../Examples/Concurrency/ContextLogger.jet),
   [`Examples/Concurrency/ContextPrintStyle.jet`](../../Examples/Concurrency/ContextPrintStyle.jet),
   [`Examples/Systems/Terminal/InteractionProvider.jet`](../../Examples/Systems/Terminal/InteractionProvider.jet),
   [`Examples/Concurrency/ContextOnStop.jet`](../../Examples/Concurrency/ContextOnStop.jet),
-  [`Examples/Concurrency/ContextTrace.jet`](../../Examples/Concurrency/ContextTrace.jet),
+  [`Examples/Concurrency/Context/Trace.jet`](../../Examples/Concurrency/Context/Trace.jet),
   [`Examples/Concurrency/ContextReads.jet`](../../Examples/Concurrency/ContextReads.jet),
   and [`Examples/Concurrency/ContextTaskInherit.jet`](../../Examples/Concurrency/ContextTaskInherit.jet).
 - **Cycles**: Jet has no tracing collector. A write that can close a strong

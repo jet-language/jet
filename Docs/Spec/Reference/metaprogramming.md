@@ -277,7 +277,7 @@ Compile-time effects are classified by what they can observe:
 
 | Tier | Allowed work | Reproducibility rule |
 |---|---|---|
-| 0 | Pure Jet values and effect-free Core calls | No external input is read. |
+| 0 | Pure Jet values, effect-free Core calls, and task-context reads | No external input is read. A context read (`Context.Read`) sees the build's root context: `context.thread` is 0, `context.deadline` is `None` and every key holds its default. |
 | 1 | `embed_file`, `embed_bytes`, `find(glob)`, and pinned `net.fetch(url, sha256:)` | File inputs and their hashes are recorded in `.jet/lock`, and a fetch's hash is the pin written in the source; equal inputs produce equal values. Each file read is an input of the build identity: editing it rebuilds under `jet build` and reruns under `jet dev`. |
 | 2 | Ambient filesystem, environment, process, clock, random, or unpinned network access | The source uses `#Impure("reason")`, and the build invocation grants `impure`. |
 
