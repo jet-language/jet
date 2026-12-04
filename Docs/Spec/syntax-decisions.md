@@ -598,6 +598,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-GPU-F32-STORAGE1` | A | `c0za6zza` |
 | `D-GPU-INDEXED-RESOURCE1` | A | `c0za6zza` |
 | `D-GPU-SHADER-SURFACE1` | B | `c0ce571w` |
+| `D-GUARD-ESCAPE1` | A | `c0mvk3ul` |
 | `D-HANDLE-NAV1` | B | `c0clpv28` |
 | `D-HOST-CAPS1` | A | `c0aocd58` |
 | `D-HOTSTATE1` | A | `c0tgtjtu` |
@@ -699,6 +700,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-REPLAYABLE-DROP1` | C | `c01iyhud` |
 | `D-RESUME1` | A | `c0tgtjtu` |
 | `D-RETAIN-BOUND1` | A | `c0q4s6en` |
+| `D-RETRY-MODULE1` | B | `c0odknr4` |
 | `D-ROLE-FACTS1` | A | `c000ls9h` |
 | `D-ROLLBACK-KEEP1` | B | `c08123r9` |
 | `D-ROUND-EVEN1` | A | `c0vhdiiv` |
@@ -743,10 +745,9 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-STACKBOUND1` | A | `c0tgtjtu` |
 | `D-STATE-EFFECT1` | A | `c0mvk3ul` |
 | `D-STATE-TEACH1` | B | `c0im9zg7` |
-| `D-STR-VIEW-RETIRE1` | A | `c0nnf642` |
 | `D-STR-VIEW-SPLIT1` | A | `c00rqc09` |
 | `D-STREAM-REGION1` | A | `c02vkuef` |
-| `D-STRING-ONE1` | A | `c0gtkt1o` |
+| `D-STRING-SLICE-NOCOW1` | A | `c000ls9h` |
 | `D-STRUCT-UPDATE1` | A | `c00ys8fj` |
 | `D-SYSSCHED1` | A | `c0tgtjtu` |
 | `D-TABLE-IT1` | A | `c0aq9dry` |
@@ -774,7 +775,6 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-WAIT-WITHIN1` | B | `c0mvk3ul` |
 | `D-WARM-SET1` | A | `c0ozl5j4` |
 | `D-WASISRV1` | A | `c0i0wm0m` |
-| `D-WEAK-STALE-WRITE1` | A | `c0nnf642` |
 | `D-WEB-CEILING1` | A | `c0j6lwuh` |
 | `D-WEB-IMAGE1` | A | `c0q6gm05` |
 | `D-WEB-RUNTIME-API1` | A | `c0y7zq8s` |

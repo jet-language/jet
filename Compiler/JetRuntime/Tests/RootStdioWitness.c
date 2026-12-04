@@ -26,7 +26,7 @@ extern char **environ;
 extern void jet_rt_host_main_arguments(int64_t, char **, char **);
 extern void jet_rt_host_init(void);
 extern int32_t jet_rt_main(void (*entry)(void));
-extern void jet_term_write_stdout_line(const Text *, uint8_t);
+extern void jet_term_write_stdout_line(const Text *, bool);
 extern void jet_rt_panic_message(const unsigned char *, int64_t);
 extern void jet_rt_entry_error_exit(const Text *);
 extern bool jet_rt_root_publish_rendered(const unsigned char *, int64_t, int64_t);

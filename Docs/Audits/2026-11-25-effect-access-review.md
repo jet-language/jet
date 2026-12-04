@@ -401,7 +401,7 @@ Each option's code was fixed so its strongest case is shown fairly. No
 missing option was found. A model where only boundaries are checked and
 hints are inferred is A restricted to boundaries, and Koka's precedent
 supports inferring on leaves. Owner direction is met as an end result: every
-behaviour other languages offer (MCP hints, HTTP retries, Stripe keys,
+behavior other languages offer (MCP hints, HTTP retries, Stripe keys,
 Terraform plans, add-only grants) is reachable, and the friction falls on
 rare cases only (`side_adds`, `at_least_once`, `#Repeatable(key:)`).
 

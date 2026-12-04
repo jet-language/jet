@@ -27,7 +27,7 @@ extern Text jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text,const void *,int64_t);
 extern void jet_rt_string_builder_push(Text,Text);
 extern void jet_rt_int_to_string_into(JetString *,int64_t);
-extern void jet_term_write_stdout_line(Text,uint8_t);
+extern void jet_term_write_stdout_line(Text,bool);
 extern void jet_rt_require_debug_string_into(JetString *,Text);
 extern int64_t jet_int_div_euclid(int64_t,int64_t,const void *,int64_t,int64_t);
 extern int64_t jet_int_rem_euclid(int64_t,int64_t,const void *,int64_t,int64_t);
@@ -36,7 +36,7 @@ extern void jet_rt_require_stop(int64_t,const uintptr_t *,Text,Text,Text,Text);
 #ifndef C_ABI_ALLOC_ONLY
 static const char file[]="main.jet", function[]="run", source[]="    #require_eq(total, 2)";
 static Text text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static void print_owned(Text value) { jet_term_write_stdout_line(value,1); jet_rt_string_drop(value); }
+static void print_owned(Text value) { jet_term_write_stdout_line(value,true); jet_rt_string_drop(value); }
 static void require_stop(int64_t kind,Text message,Text left,Text right,Text locals) {
     // Lower/Require.jet's eleven-word immutable descriptor. Context words0/0.
     const uintptr_t words[]={ (uintptr_t)file,sizeof(file)-1,3,

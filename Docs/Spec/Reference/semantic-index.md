@@ -10,7 +10,7 @@ check`, and `core.compiler` at build time) returns the typed
 `CompilerSemanticIndex` projection of the same checked index as its
 `semantic_index`. Other pages name this page instead of restating the number.
 
-Current version: 20
+Current version: 21
 
 The version changes when either document's fact shape changes incompatibly.
 It is the version of the index documents only. The status envelope

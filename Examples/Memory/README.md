@@ -37,7 +37,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
 - [ZeroCopyParser](ZeroCopyParser.jet) — A zero-copy parser and a borrowing deserializer hand back `View<U8>` tokens and fields into the caller's buffers, with no copy, raw pointer or lifetime syntax.
 
-## Relationship Capability Matrix
+## Relationship Matrix
 
 Every graph and shared-object relationship shape expressed in Jet's ratified `Slots<T>` / `ID<T>` and `Shared<T>` / `Shared.Weak<T>` model:
 

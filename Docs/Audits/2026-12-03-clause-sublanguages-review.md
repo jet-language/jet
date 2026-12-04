@@ -240,7 +240,7 @@ The body grammar matches the current state list: a state, a state with moves (`A
    - The marker declaration (`Prelude/Markers.jet:821`) is deleted.
    - Whether the current `$states` value shape (`StateInfo`/`TransitionInfo`, `Reflection.jet:585-618`) can be the DSL `Shape` unchanged was **not verified**. The build either unifies them or records why the read shape stays a projection of the DSL shape (R20).
 5. **Resolution.**
-   - The parser recognises the spelling `States` in type-body position only to know where the raw body ends. This is forced, because enum case and group names are declarations and the variant parser would otherwise claim the token (law 2).
+   - The parser recognizes the spelling `States` in type-body position only to know where the raw body ends. This is forced, because enum case and group names are declarations and the variant parser would otherwise claim the token (law 2).
    - The head's meaning comes from ordinary name resolution, as for every DSL head (`Spellings.jet:83`, "never by its spelling").
    - A head that does not resolve to Core's `States` is refused with a registered diagnostic.
    - The type-body site contributes exactly one fact, the owner's `StateDecl`. That contribution is the one compiler-known link to a Core declaration, of the same kind as the fact-read row that maps `$states` to `States`.
@@ -304,7 +304,7 @@ Each attack ends with the criterion or ballot it produces (§10, §11).
   - the special formatter path (`jfmt_fmt_state_section`).
 - **In:**
   - one site for a DSL member in a type body;
-  - the fixpoint law, which also generalises the existing one-round `ExpandItems` pass.
+  - the fixpoint law, which also generalizes the existing one-round `ExpandItems` pass.
 - I8's "1-in, 1-out" is met with room to spare.
 - → Rows R1, R2, R7.
 
@@ -634,7 +634,7 @@ In each:
 ### 9.7 Examples and goldens (I5, I9)
 
 1. `Examples/Types/TypeState.jet`, `StateLists.jet` and `StateMachine.jet` migrate. Their goldens print `T.$states` (states, arrows, groups, terminal and reachability facts) for one struct owner and for one enum owner with payload states. "ok" is not enough.
-2. A `freeze` golden shows `x.freeze()` snapshot behaviour (`Examples/Concurrency/FreezeCapture.jet` migrates).
+2. A `freeze` golden shows `x.freeze()` snapshot behavior (`Examples/Concurrency/FreezeCapture.jet` migrates).
 3. **Tiers:** `jet run` (O0), `-O1`, `jet build` (O2), and comptime (`#run` reading `$states`).
    - `Examples/Apps/Programs/FiniteState.jet` runs in `Tests/Cases/SuiteGoldens/user_story_suite_matches_expected_output.case:22-27`.
    - Whether it is in the web corpus was not checked, so the build must state whether web applies.

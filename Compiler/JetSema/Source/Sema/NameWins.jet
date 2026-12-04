@@ -18,14 +18,18 @@ use jet_foundation.[
     SymbolID,
     SymbolKind,
     TextEdit,
+    Type,
     TypeParam,
     diagnostic_with_edit_grade,
+    foundation_named_type,
+    foundation_number_family,
     foundation_size_alias,
     module_is_core,
     name_text_hash,
     owned_trait,
     sema_reserved_type_name,
 ]
+use jet_parser.[parser_apply_named_type]
 
 // Whether `byte` can appear inside a Jet identifier.
 sema_name_wins_ident_byte: fn(byte: U8) -> Bool {
@@ -276,16 +280,27 @@ sema_name_wins_suggest_type_name: fn(module_row: SemaRegistrationModule, existin
     "{name}2"
 }
 
-// Built-in type names a written type resolves by its head alone, beside the
-// reserved Core types (sema_reserved_type_name) and the size names
-// (`U8`, `F64`): a bare `Option`/`Result`/`Shared` is no applied built-in,
-// and the prelude's types and number families open in every file that keeps
-// the prelude.
-SEMA_NAME_WINS_BUILTIN_NAMED_TYPES: [String]{"Option", "Result", "Shared"}
-SEMA_NAME_WINS_PRELUDE_TYPES: [String]{"Clock", "Instant", "Date", "Path", "Signed", "Unsigned"}
-// The names the parser reads as built-in types wherever they are written
-// (foundation_named_type): no type parameter rebinds them.
-SEMA_NAME_WINS_PARSER_TYPES: [String]{"Int", "Float", "Bool", "String", "Char", "Never"}
+// Whether a written type parameter `name` is a built-in type name beyond the
+// reserved Core types (sema_reserved_type_name) and the size names (`U8`,
+// `F64`): a name the parser applies as a built-in (parser_apply_named_type:
+// a bare `Option`/`Result`/`Shared` is no applied built-in), or, in a file
+// that keeps the prelude, a capitalized prelude name (SEMA_CALL_PRELUDE_NAMES)
+// or a number family the prelude declares (foundation_number_family).
+sema_name_wins_builtin_type: fn(name: String, check_prelude: Bool) -> Bool {
+    if sema_reserved_type_name(name) || foundation_size_alias(name) != None { return true }
+    one: [Type]{Type.Int}
+    two: [Type]{Type.Int, Type.Int}
+    if parser_apply_named_type(name, one) != Type.Apply{name: name, args: one} || parser_apply_named_type(name, two) != Type.Apply{name: name, args: two} { return true }
+    if !check_prelude { return false }
+    capitalized: name.bytes().len() > 0 && name.bytes()[0] >= 65 && name.bytes()[0] <= 90
+    (capitalized && SEMA_CALL_PRELUDE_NAMES.contains(name)) || foundation_number_family(name)
+}
+
+// Whether the parser reads `name` as a built-in type wherever it is written
+// (foundation_named_type, beside the size names): no type parameter rebinds it.
+sema_name_wins_parser_type: fn(name: String) -> Bool {
+    foundation_size_alias(name) == None && foundation_named_type(name) != Type.Named{name: name}
+}
 
 // L0538 for a type parameter named like a built-in type, or None. A parser
 // type name (`Int`, `String`, …) always means the built-in, so the parameter
@@ -295,13 +310,13 @@ SEMA_NAME_WINS_PARSER_TYPES: [String]{"Int", "Float", "Bool", "String", "Char", 
 // `Option<…>` keeps naming the built-in and stays as written.
 sema_name_wins_type_param_builtin: fn(module_row: SemaRegistrationModule, name: String, name_span: Span, regions: [Span], check_prelude: Bool, existing_names: [String], extra_taken: [String]) -> Diagnostic? {
     suggested: sema_name_wins_suggest_type_name(module_row, existing_names, extra_taken, name, name)
-    if SEMA_NAME_WINS_PARSER_TYPES.contains(name) {
+    if sema_name_wins_parser_type(name) {
         what: "Type parameter `{name}` silently loses to the built-in type `{name}`"
         why: "`{name}` always names the built-in type, so no mention of `{name}` here is the parameter, and a reader cannot tell which one the signature means."
         base: sema_lint("L0538", name_span, what, why, "Rename `{name}` to `{suggested}` (or run `jet fix`).")
         return Val(sema_name_wins_with_edits(base, name_span, [Span]{}, name, suggested))
     }
-    if !sema_reserved_type_name(name) && foundation_size_alias(name) == None && !SEMA_NAME_WINS_BUILTIN_NAMED_TYPES.contains(name) && !(check_prelude && SEMA_NAME_WINS_PRELUDE_TYPES.contains(name)) {
+    if !sema_name_wins_builtin_type(name, check_prelude) {
         return None
     }
     bytes: module_row.source.bytes()

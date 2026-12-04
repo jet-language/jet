@@ -4125,11 +4125,10 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `Context` | reading the task context in source (`Context.Read`); needs no grant |
 | `Exec` | argv, process, command, pipeline, and process watchers; `Exec.Args` and `Exec.Exit` |
 | `GPU` | graphics and game operations |
-| `FFI` | calls through a foreign-language boundary; a kind of `Unsafe`, with one package kind per language (`c.FFI`) |
 | `Browser` | browser or DOM provider operations |
 | `Panic` | deny-only: code that can stop with a panic |
 | `Mem` | deny-only: allocation, reference counting, and stack use (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`) |
-| `Unsafe` | deny-only: reaching `#Unsafe` code or foreign code outside Core |
+| `Unsafe` | deny-only: reaching `#Unsafe` code or foreign code outside Core; its kind `FFI` marks a call through a foreign-language boundary and stays grantable, with one package kind per language (`c.FFI`) |
 | `DB` | database operations; queries refine to `DB.Read`, inserts to `DB.Add`, updates and deletes to `DB.Replace`, and migrations/schema changes (`execute_schema`, `db.migrate`) to `DB.Schema` |
 | `Log` | `core.log` operations |
 | `Secret` | decrypted repository-secret reads |
