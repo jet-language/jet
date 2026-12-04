@@ -221,12 +221,26 @@ pkg_fetch_locked_foreign: fn(roots: HangarRoots, root: String, package: LockedPa
         return Err(pkg_fetch_locked_error(package.name, "locked foreign output hash disagrees with its envelope"))
     }
     relative: files.join(files.join(SOURCE_ROOT_DIR, pkg_foreign_bindings_subdir(language)), "{package.name}.{FILE_EXT}")
-    stored: foundation_read_file_nofollow_at_root(output, relative, MAX_TREE_FILE_BYTES) !! return Err(pkg_fetch_locked_error(package.name, "locked generated binding unavailable: {err:Debug}"))
+    // Hangar dedupes object files through CAS hard links, so the stored
+    // binding is read without the single-link law that guards project files;
+    // its object was admitted by the Hangar envelope hash above.
+    stored: pkg_fetch_read_hangar_file(files.join(output, relative)) !! return Err(pkg_fetch_locked_error(package.name, "locked generated binding unavailable: {err:Debug}"))
     cached: foundation_read_file_nofollow_at_root(root, relative, MAX_TREE_FILE_BYTES) !! return Err(pkg_fetch_locked_error(package.name, "project binding cache unavailable: {err:Debug}"))
     if stored != cached {
         return Err(pkg_fetch_locked_error(package.name, "project binding cache disagrees with the locked Hangar binding"))
     }
     Ok(output)
+}
+
+// One regular file of an admitted Hangar object, opened without following a
+// final link and bounded like every tree file.
+pkg_fetch_read_hangar_file: fn(path: String) -[FS]> [U8] IOError! {
+    ^reader: files.open(path, links: .Refuse)!
+    info: reader.stat()!
+    if !info.is_file {
+        return Err(foundation_io_error(false, path, "Hangar object file is not a regular file"))
+    }
+    Ok(foundation_read_handle_bounded(^reader, MAX_TREE_FILE_BYTES, foundation_io_error(false, path, "file exceeds its read bound"))!)
 }
 
 pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoots, root: String, manifest: Manifest, lock: LockFile, package: LockedPackage, requirement: String) -[FS, Env, Exec, Net, Time, Time.Wait]> String PackageFetchError! {

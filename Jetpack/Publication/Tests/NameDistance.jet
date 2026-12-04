@@ -1,0 +1,97 @@
+// The registry name rule: a name within edit distance 1 of an existing name,
+// an exact confusable of one, or a name with a reserved suffix is refused; a
+// name at distance 2 is reported and the publish proceeds. Distance counts
+// Unicode scalars, and the rule is the same on the core and community tiers.
+use {
+    jetpack_publication.[
+        PUBLICATION_RESERVED_SUFFIXES,
+        PublicationNamePolicyDecision,
+        PublicationNamePolicyFinding,
+        publication_assess_name,
+        publication_edit_distance,
+        publication_edit_distance_at_most,
+        publication_name_diagnostic,
+        publication_name_is_blocked,
+    ]
+    files: core.files
+}
+
+#Test("Publication/publish_name_distance_one_is_refused") {
+    existing: [String]{"serde", "tokio"}
+    decision: publication_assess_name("serdo", existing)
+    assert_eq(decision, PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.EditDistance{existing: "serde", distance: 1}))
+    diagnostic: publication_name_diagnostic(decision, "serdo") ?? panic("distance-one diagnostic")
+    assert_eq(diagnostic.code, "E2608")
+    // Insertion and deletion are distance 1 as well as substitution.
+    assert(publication_name_is_blocked(publication_assess_name("serdee", existing)))
+    assert(publication_name_is_blocked(publication_assess_name("srde", existing)))
+}
+
+#Test("Publication/publish_name_distance_exact_confusable_is_refused") {
+    existing: [String]{"serde"}
+    // U+0455 CYRILLIC SMALL LETTER DZE for `s`.
+    assert_eq(publication_assess_name("ѕerde", existing), PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.Confusable{existing: "serde"}))
+    assert_eq(publication_assess_name("SERDE", existing), PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.Confusable{existing: "serde"}))
+    diagnostic: publication_name_diagnostic(publication_assess_name("ѕerde", existing), "ѕerde") ?? panic("confusable diagnostic")
+    assert_eq(diagnostic.code, "E2608")
+    // The package's own name is no lookalike of itself.
+    assert_eq(publication_assess_name("serde", existing), PublicationNamePolicyDecision.Allow)
+}
+
+#Test("Publication/publish_name_distance_reserved_suffix_is_refused") {
+    loop suffix in PUBLICATION_RESERVED_SUFFIXES {
+        assert_eq(publication_assess_name("serde{suffix}", [String]{"serde"}), PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.ReservedSuffix(suffix)))
+        assert_eq(publication_assess_name("unrelated{suffix}", [String]{}), PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.ReservedSuffix(suffix)))
+    }
+    // U+0456 CYRILLIC SMALL LETTER BYELORUSSIAN-UKRAINIAN I inside the suffix.
+    assert_eq(publication_assess_name("serde-fіxed", [String]{}), PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.ReservedSuffix("-fixed")))
+}
+
+#Test("Publication/publish_name_distance_two_is_reported_and_proceeds") {
+    decision: publication_assess_name("sedre", [String]{"serde"})
+    assert_eq(decision, PublicationNamePolicyDecision.Warn(PublicationNamePolicyFinding.EditDistance{existing: "serde", distance: 2}))
+    assert(!publication_name_is_blocked(decision))
+    diagnostic: publication_name_diagnostic(decision, "sedre") ?? panic("distance-two diagnostic")
+    assert_eq(diagnostic.code, "L2608")
+    assert_eq(publication_assess_name("tokio", [String]{"serde"}), PublicationNamePolicyDecision.Allow)
+}
+
+#Test("Publication/publish_name_distance_counts_scalars_not_bytes") {
+    // `жж` is two scalars and four UTF-8 bytes.
+    assert_eq(publication_edit_distance("abжж", "ab"), 2)
+    assert_eq(publication_edit_distance_at_most("abжж", "ab", 2), Val(2))
+    assert_eq(publication_assess_name("abжж", [String]{"ab"}), PublicationNamePolicyDecision.Warn(PublicationNamePolicyFinding.EditDistance{existing: "ab", distance: 2}))
+    assert_eq(publication_assess_name("abж", [String]{"ab"}), PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.EditDistance{existing: "ab", distance: 1}))
+}
+
+// The same rule through `jet registry publish` on both tiers: a distance-1
+// name is refused with E2608 before any registry mutation, and a distance-2
+// name is reported with L2608 and never refused by the name rule.
+#Test("Publication/publish_name_distance_rule_is_the_same_on_core_and_community") {
+    root: publish_harness_root("name-distance")
+    bare: publish_harness_registry(root, [String]{"serde", "sedre"})
+    seed: publish_harness_project(files.join(root, "serde"), "serde", "serde")
+    secrets: publish_harness_keygen(root, seed, bare)
+    seeded: publish_harness_publish(root, seed, bare)
+    assert(seeded.success, "seed publish failed: {seeded.errors}")
+    loop tier in ([String]{"core", "community"}) {
+        near: publish_harness_project(files.join(root, "serdo-{tier}"), "serdo", "near {tier}")
+        before: publish_harness_refs(root, bare)
+        refused: publish_harness_command(root, near, bare, [String]{"registry", "publish"}).env("JET_REGISTRY_TIER", tier).run() !! panic("distance-one publish")
+        publish_harness_assert_refused(root, bare, before, refused, "Jet.BlockedPackageName", secrets)
+        assert(refused.errors.contains("edit distance 1 from existing package `serde`"), refused.errors)
+    }
+    far: publish_harness_project(files.join(root, "sedre"), "sedre", "far core")
+    published: publish_harness_publish(root, far, bare)
+    assert(published.success, "a distance-two core publish must proceed: {published.errors}")
+    assert(published.errors.contains("Jet.RegistryNameLookalike"), published.errors)
+    assert(publish_harness_has(root, bare, "index/sedre/sedre.jsonl"))
+    // Community publication has further gates; the name rule only reports.
+    community: publish_harness_project(files.join(root, "sered"), "sered", "far community")
+    reported: publish_harness_command(root, community, bare, [String]{"registry", "publish"}).env("JET_REGISTRY_TIER", "community").run() !! panic("distance-two community publish")
+    assert(reported.errors.contains("Jet.RegistryNameLookalike"), reported.errors)
+    assert(!reported.errors.contains("Jet.BlockedPackageName"), reported.errors)
+    publish_harness_assert_no_checkout(root)
+    publish_harness_assert_redacted(reported, secrets)
+    files.remove_all(root) !! panic("cleanup")
+}

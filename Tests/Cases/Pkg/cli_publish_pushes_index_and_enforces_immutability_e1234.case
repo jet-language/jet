@@ -1,47 +1,47 @@
-# PORT tests/pkg.rs::cli_publish_pushes_index_and_enforces_immutability_e1234; original helpers172-293 preserved.
-# PENDING-SAME-HEAD; PENDING-GRAMMAR(batch-four); no runtime/reference proof.
-refused: package-tests
+# `jet registry publish` pushes the signed index entry, the artifact and its
+# OCI referrer to a core registry with an approved review, then refuses to
+# republish the same version with E1234.
 fixture: CLIPublishPushesIndexAndEnforcesImmutabilityE1234.fixture
 requires: tool:git
 mkdir: store
 step: git init --bare {work}/registry.git
-exit: any # Original helper status unasserted.
+exit: 0
 step: git init -b main
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: git config user.email test@jet.test
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: git config user.name "Jet Test"
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: git add .
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: git commit -m init
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: git --git-dir {work}/registry.git symbolic-ref HEAD refs/heads/main
-exit: any # Original helper status unasserted.
+exit: 0
 step: git clone file://{work}/registry.git {work}/review
-exit: any # Original helper status unasserted.
+exit: 0
 mkdir: review/reviews/textkit
 copy: reviews/textkit/1.2.0.review review/reviews/textkit/1.2.0.review
 step: git config user.email test@jet.test
 cwd: {work}/review
-exit: any # Original helper status unasserted.
+exit: 0
 step: git config user.name "Jet Test"
 cwd: {work}/review
-exit: any # Original helper status unasserted.
+exit: 0
 step: git add .
 cwd: {work}/review
-exit: any # Original helper status unasserted.
+exit: 0
 step: git commit -m "approve core package"
 cwd: {work}/review
-exit: any # Original helper status unasserted.
+exit: 0
 step: git push origin HEAD:main
 cwd: {work}/review
-exit: any # Original helper status unasserted.
+exit: 0
 remove: review
 step: jet registry publish
 cwd: {work}/proj
@@ -52,24 +52,21 @@ env: JET_KEYS_DIR={work}/keys
 exit: 0
 step: git --git-dir {work}/registry.git show HEAD:index/textkit/textkit.jsonl
 exit: 0
-stdout: ~ "\"name\":\"textkit\"" # Original contains predicate.
-stdout: ~ "\"version\":\"1.2.0\"" # Original contains predicate.
-stdout: ~ "\"yanked\":false" # Original contains predicate.
-capture: indexBytes = text stdout
-write: published-index.txt = "{cap:indexBytes}"
-step: jet test {root}/Jetpack/Publication/Tests/PkgIntegrationHandAdvisorySetup.jet --filter "S6 hand published index first parseable"
-env: S6_HAND_INDEX={work}/published-index.txt
-env: S6_HAND_HASH_OUT={work}/content-hash.txt
-exit: 0
-capture: contentHash = text file content-hash.txt
+stdout: ~ "\"name\":\"textkit\"" # the entry names the package
+stdout: ~ "\"version\":\"1.2.0\"" # and the published version
+stdout: ~ "\"yanked\":false" # a fresh release is not yanked
+capture: contentHash stdout doc $.content_hash
 step: git --git-dir {work}/registry.git cat-file -e HEAD:referrers/{cap:contentHash}/index.json
 exit: 0
+step: git --git-dir {work}/registry.git rev-parse HEAD
+exit: 0
+capture: publishedHead = text stdout
 step: git add .
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: git commit -m "snapshot api"
 cwd: {work}/proj
-exit: any # Original helper status unasserted.
+exit: 0
 step: jet registry publish
 cwd: {work}/proj
 env: JET_REGISTRY_URL=file://{work}/registry.git
@@ -77,4 +74,7 @@ env: JET_REGISTRY_CACHE_DIR={work}/cache
 env: JET_PACKAGE_STORE_DIR={work}/store
 env: JET_KEYS_DIR={work}/keys
 exit: nonzero
-stderr: ~ "Jet.VersionAlreadyPublished" # Original contains predicate.
+stderr: ~ "Jet.VersionAlreadyPublished" # E1234: a published version is immutable
+step: git --git-dir {work}/registry.git rev-parse HEAD
+exit: 0
+stdout: = "{cap:publishedHead}" # the refused republish leaves the registry head where it was
