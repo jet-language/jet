@@ -636,7 +636,14 @@ files and directories (`FS.Read`, through `core.files`). A client entry point
 therefore declares `-[Net, Time, Rand, Env.Read, FS.Read, State.Replace]>`,
 and a server one `-[Net, Time, Rand, State.Replace]>` (`FS.Read` too when a
 DTLS server loads client roots from a file). These are conservative static
-rows: a configuration with only in-memory roots keeps them. Denying one of
+rows: a configuration with only in-memory roots keeps them. A check of a key
+that runs before any connection seeds its generator from the key itself and
+draws no entropy: `ClientIdentity.from_pem`, the identity check of
+`app.bind(address, tls: server.tls(cert, key))`, and `core.app` push setup
+(`push.configure`, and the push services an app graph names as it binds). So
+`App.bind` is `-[Net, FS.Read, State]>`; a program that builds
+`server.tls(cert, key)` still reaches its handshake's `Time` and `Rand`, and
+each push draws OS entropy. Denying one of
 these effects (`--deny`, a package `authority` row, a dependency's grants)
 refuses the program at check time. A scoped `!FS.Read("…")` that covers a CA
 path stops the handshake at run time with a `PermissionDenied` error naming

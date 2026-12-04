@@ -184,7 +184,8 @@ HTTPServerTLS: struct {
 
 priv HTTPTLSOps: struct {
     // The bind-time identity check: "" or the reason the identity is unusable.
-    check: fn(String, String) -[Net, Rand]> String,
+    // It draws no entropy; each handshake does.
+    check: fn(String, String) -[]> String,
     // The server handshake over an accepted stream, within the budget; None
     // drops a failed handshake. A function value's parameters only read, so
     // the stream arrives as the one item of a shared list the handshake pops
@@ -986,7 +987,7 @@ priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, 
 // Docs/Spec/spec.md:1928-1931): the labeled `tls:` option serves HTTPS. Its
 // identity is checked here, so an unusable certificate or key fails the bind
 // instead of every handshake.
-priv server_bind: fn(addr: String, mux: HTTPMux, tls: HTTPServerTLS?, deadline: Duration?) -[Net, Rand]> HTTPServer HTTPError! {
+priv server_bind: fn(addr: String, mux: HTTPMux, tls: HTTPServerTLS?, deadline: Duration?) -[Net]> HTTPServer HTTPError! {
     if tls == .Val(identity) {
         ops: identity.__ops.guard_read()
         problem: ops.value.check(identity.cert_pem, identity.key_pem)
@@ -1066,8 +1067,8 @@ tls: fn(cert: String, key: String) -> HTTPServerTLS {
     HTTPServerTLS{cert_pem: cert, key_pem: key, __ops: Shared{HTTPTLSOps{check: tls_check, accept: tls_accept}}}
 }
 
-priv tls_check: fn(cert_pem: String, key_pem: String) -[Net, Rand]> String {
-    _: server_tls.server_tls_context(cert_pem, key_pem) !! return "{err:Debug}"
+priv tls_check: fn(cert_pem: String, key_pem: String) -[]> String {
+    _: server_tls.server_identity_check(cert_pem, key_pem) !! return "{err:Debug}"
     ""
 }
 
