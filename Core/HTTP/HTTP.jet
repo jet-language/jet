@@ -979,7 +979,7 @@ priv route_pattern_fields: fn(pattern: String) -> [String] {
     loop index in 1..<segments.len() {
         segment: segments[index]
         if segment.starts_with(":") || segment.starts_with("*") {
-            name: String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! ""
+            name: String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! panic("core.http.http.route_pattern_fields: Core-built text is not UTF-8: {err:Debug}")
             if name != "" { fields.push(name) }
         }
     }
@@ -1539,9 +1539,9 @@ headers_parse: fn(lines: [String]) -> Headers {
         if col <= 0 { skip }
         name_bytes: slice_b(raw, 0, col)
         value: slice_b(raw, col + 1, raw.len())
-        name: String.from_bytes(name_bytes) !! ""
+        name: String.from_bytes(name_bytes) !! panic("core.http.http.headers_parse: Core-built text is not UTF-8: {err:Debug}")
         if valid_header_name(name) && !has_ctl(value) {
-            h = headers_append(h, name, String.from_bytes(value) !! "")
+            h = headers_append(h, name, String.from_bytes(value) !! panic("core.http.http.headers_parse: Core-built text is not UTF-8: {err:Debug}"))
         }
     }
     h
@@ -1618,7 +1618,8 @@ body_multipart: fn(fields: [String:String]) -> Body {
     body_text(provider.client_multipart(pairs, provider.client_boundary(pairs)))
 }
 
-body_as_text: fn(body: Body) -> String { String.from_bytes(body_as_bytes(body)) !! "" }
+/// The body as UTF-8 text; bytes that are not UTF-8 are UnsupportedEncoding.
+body_as_text: fn(body: Body) -> String HTTPError! { body_text_of(body_as_bytes(body))! }
 
 // The bytes a body holds; for a body still on its connection, the bytes
 // read from it so far.
@@ -1737,7 +1738,7 @@ trim: fn(text: String) -> String {
         if n == 32 || n == 9 || n == 13 || n == 10 { end -= 1 } else { break }
     }
     if end <= start { return "" }
-    String.from_bytes(slice_b(raw, start, end)) !! ""
+    String.from_bytes(slice_b(raw, start, end)) !! panic("core.http.http.trim: Core-built text is not UTF-8: {err:Debug}")
 }
 
 get: fn(url: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -1935,13 +1936,13 @@ split_space_line: fn(text: String) -> [String] {
         n: Int{raw[i]}
         if n == 32 {
             if i == start { return [String]{} }
-            out.push(String.from_bytes(slice_b(raw, start, i)) !! "")
+            out.push(String.from_bytes(slice_b(raw, start, i)) !! panic("core.http.http.split_space_line: Core-built text is not UTF-8: {err:Debug}"))
             start = i + 1
         } else if n < 32 || n == 127 { return [String]{} }
         i += 1
     }
     if start == raw.len() { return [String]{} }
-    out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! "")
+    out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! panic("core.http.http.split_space_line: Core-built text is not UTF-8: {err:Debug}"))
     out
 }
 
@@ -1984,12 +1985,12 @@ split_lines: fn(text: String) -> [String] {
         if raw[i] == (U8{10}) {
             ^end: i
             if end > start && raw[end - 1] == (U8{13}) { end -= 1 }
-            out.push(String.from_bytes(slice_b(raw, start, end)) !! "")
+            out.push(String.from_bytes(slice_b(raw, start, end)) !! panic("core.http.http.split_lines: Core-built text is not UTF-8: {err:Debug}"))
             start = i + 1
         }
         i += 1
     }
-    if start < raw.len() { out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! "") }
+    if start < raw.len() { out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! panic("core.http.http.split_lines: Core-built text is not UTF-8: {err:Debug}")) }
     out
 }
 
@@ -2206,13 +2207,13 @@ priv utf8_replacing: fn(bytes: [U8]) -> String {
         }
         at += good
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.http.http.utf8_replacing: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // One form value, tolerant: never fails.
 form_component_decode: fn(text: String) -> String {
     raw: text.bytes()
-    form_scan(raw, 0, raw.len(), FormPolicy.Tolerant) !! ""
+    form_scan(raw, 0, raw.len(), FormPolicy.Tolerant) !! panic("core.http.form_component_decode: tolerant form decoding failed: {err:Debug}")
 }
 
 // One form value, strict: Escape or UTF8 instead of replacing.
@@ -2349,7 +2350,7 @@ cookies_parse: fn(header: String) -> [Cookie] {
     ^first: true
     loop i <= raw.len() {
         if i == raw.len() || raw[i] == (U8{59}) {
-            piece: trim(String.from_bytes(slice_b(raw, start, i)) !! "")
+            piece: trim(String.from_bytes(slice_b(raw, start, i)) !! panic("core.http.http.cookies_parse: Core-built text is not UTF-8: {err:Debug}"))
             eq: index_byte_str(piece, 61)
             if eq > 0 {
                 n: trim(slice_str(piece, 0, eq))
@@ -2463,7 +2464,7 @@ priv parse_content_length_value: fn(text: String) -> Int? {
     ^i: 0
     loop i <= raw.len() {
         if i == raw.len() || raw[i] == (U8{44}) {
-            token: trim(String.from_bytes(slice_b(raw, start, i)) !! "")
+            token: trim(String.from_bytes(slice_b(raw, start, i)) !! panic("core.http.http.parse_content_length_value: Core-built text is not UTF-8: {err:Debug}"))
             n: parse_decimal(token) ?? return None
             if first >= 0 && first != n { return None }
             first = n
@@ -2686,7 +2687,7 @@ priv base64_encode: fn(bytes: [U8]) -> String {
         if have_c { out.push(alphabet[block %% 64]) } else { out.push(U8{61}) }
         i += 3
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.http.http.base64_encode: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv hex_digit: fn(n: Int) -> U8 {
@@ -2744,7 +2745,7 @@ priv split_fragment: fn(text: String) -> FragmentSplit {
 priv contains_byte: fn(text: String, code: Int) -> Bool { index_byte(text.bytes(), code) >= 0 }
 
 priv slice_str: fn(text: String, start: Int, end: Int) -> String {
-    String.from_bytes(slice_b(text.bytes(), start, end)) !! ""
+    String.from_bytes(slice_b(text.bytes(), start, end)) !! panic("core.http.http.slice_str: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] { raw.slice(start, end) }

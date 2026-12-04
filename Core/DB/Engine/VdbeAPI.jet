@@ -138,8 +138,9 @@ wal_checkpoint_v2: fn(db: ^conn.Conn, name: [U8], e_mode: Int, n_log: ^Int, n_ck
     if name.len() > 0 { i_db = conn.find_db_name(db, name) }
     ^rc: base.OK
     if i_db < 0 {
+        // Error text only: the caller's name bytes show, U+FFFD for any that are not UTF-8.
         rc = base.ERROR
-        z: String.from_bytes(name) !! ""
+        z: String.from_bytes_lossy(name)
         aux.error_with_msg(^db, base.ERROR, "unknown database: {z}".bytes())
     } else {
         loop b in 0..<db.btrees.len() { db.btrees[b].pager.busy.n_busy = 0 }
@@ -949,7 +950,7 @@ api_test_stmt: fn(db: ^conn.Conn, ops: [{op: Int, p1: Int, p2: Int, p3: Int}], n
     s
 }
 
-text_of: fn(z: [U8]?) -> String { String.from_bytes(z ?? [U8]{}) !! "" }
+text_of: fn(z: [U8]?) -> String { String.from_bytes(z ?? [U8]{}) !! panic("core.db.engine.vdbeapi.text_of: Core-built text is not UTF-8: {err:Debug}") }
 
 #Test("a statement steps to its row, reads its columns and halts") {
     ^db: conn.conn_new()
@@ -1038,7 +1039,7 @@ text_of: fn(z: [U8]?) -> String { String.from_bytes(z ?? [U8]{}) !! "" }
     v.fctx.out = 0
     v.fctx.agg = 1
     result_text(db, v, "abc".bytes(), 2)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "ab")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.vdbeapi test: {err:Debug}"), "ab")
     result_int(v, 7)
     result_int_real(v)
     assert_eq(base.value_type(v.mem[0]), base.SQL_FLOAT)
@@ -1047,7 +1048,7 @@ text_of: fn(z: [U8]?) -> String { String.from_bytes(z ?? [U8]{}) !! "" }
     v.mem[0] = base.mem_null()
     result_error_code(db, v, base.CONSTRAINT)
     assert_eq(v.fctx.is_error, base.CONSTRAINT)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "constraint failed")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.vdbeapi test: {err:Debug}"), "constraint failed")
     db.limits[ast.LIMIT_LENGTH] = 4
     v.fctx.is_error = 0
     result_blob(db, v, [U8]{1, 2, 3, 4, 5}, 5)

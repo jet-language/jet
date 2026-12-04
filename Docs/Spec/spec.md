@@ -3818,8 +3818,8 @@ constant URL host needs `Net` scoped to that host. A path known only at run
 time names no scope and needs the bare effect.
 
 ```jet
-load: fn() -[FS.Read("assets/")]> String {
-    files.read("assets/logo.txt") !! ""
+load: fn() -[FS.Read("assets/")]> String IOError! {
+    files.read("assets/logo.txt")!
 }
 ```
 
@@ -3984,7 +3984,7 @@ use files: core.files
 
 run: fn() {
     #FX(FS, IO) {
-        text: files.read("x") !! ""
+        text: files.read("x") !! panic("cannot read x")
         print(text)
     }
 }
@@ -5620,7 +5620,7 @@ while direct or transitive writes to changeable module globals report **E1101**.
 one: task work()
 two: task { work_again() }
 results: (task.all { work_a(), work_b() }) !! []
-winner: (task.race { fast(), slow() }) !! 0
+winner: (task.race { fast(), slow() }) !! panic("every racer failed")
 first: (task.any { read_cache(), read_network() }) !! fallback
 ```
 
@@ -5717,10 +5717,10 @@ other than `.All`, `.Race`, `.Any` or `.Group`, is **E0003**.
 
 ```jet
 both: #Task { square(3), square(4) } !! panic("#Task failed")
-winner: #Task(.Race) { fast(), slow() } !! 0
+winner: #Task(.Race) { fast(), slow() } !! panic("every racer failed")
 #Task(.Group, limit: 2) {
     a: #Task square(11)
-    print(a.join() !! 0)
+    print(a.join() !! panic("square failed"))
 }
 g: #Task(.Group) {
     add_work(g, 41)

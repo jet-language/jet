@@ -857,7 +857,7 @@ priv sql_dsl_is_keyword: fn(word: String) -> Bool {
         c: Int{b}
         if c >= 97 && c <= 122 { up_bytes.push(U8{c - 32}) } else { up_bytes.push(b) }
     }
-    up: String.from_bytes(up_bytes) !! ""
+    up: String.from_bytes(up_bytes) !! panic("core.db.db.sql_dsl_is_keyword: Core-built text is not UTF-8: {err:Debug}")
     if up == {
         "SELECT" | "FROM" | "WHERE" | "INSERT" | "INTO" | "VALUES" | "UPDATE" | "SET" | "DELETE" | "CREATE" | "DROP" | "ALTER" | "TABLE" | "INDEX" | "VIEW" | "TRIGGER" | "VIRTUAL" | "USING" | "IF" | "NOT" | "EXISTS" | "AND" | "OR" | "IN" | "IS" | "NULL" | "AS" | "ON" | "JOIN" | "LEFT" | "RIGHT" | "INNER" | "OUTER" | "CROSS" | "FULL" | "ORDER" | "GROUP" | "BY" | "HAVING" | "LIMIT" | "OFFSET" | "ASC" | "DESC" | "DISTINCT" | "ALL" | "UNION" | "EXCEPT" | "INTERSECT" | "WITH" | "RECURSIVE" | "CASE" | "WHEN" | "THEN" | "ELSE" | "END" | "BEGIN" | "COMMIT" | "ROLLBACK" | "PRIMARY" | "KEY" | "FOREIGN" | "REFERENCES" | "UNIQUE" | "CHECK" | "DEFAULT" | "AUTOINCREMENT" | "STRICT" | "RETURNING" | "CONFLICT" | "DO" | "NOTHING" | "BETWEEN" | "LIKE" | "GLOB" | "ESCAPE" | "PRAGMA" | "EXPLAIN" | "QUERY" | "PLAN" | "FILTER" | "OVER" | "PARTITION" | "ROWS" | "RANGE" | "UNBOUNDED" | "PRECEDING" | "FOLLOWING" | "CURRENT" | "ROW" | "NULLS" | "FIRST" | "LAST" | "INTEGER" | "INT" | "TEXT" | "REAL" | "BLOB" | "NUMERIC" | "GENERATED" | "ALWAYS" | "STORED" | "COLLATE" | "AFTER" | "BEFORE" | "FOR" | "EACH" | "TRUE" | "FALSE" -> true
         else -> false
@@ -1064,13 +1064,13 @@ priv sql_lower: fn(byte: U8) -> U8 {
 priv sql_lower_text: fn(text: String) -> String {
     ^out: [U8]{}
     loop byte in text.bytes() { out.push(sql_lower(byte)) }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.db.db.sql_lower_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv bytes_text: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     loop at in start..<end { out.push(raw[at]) }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.db.db.bytes_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv sql_trimmed: fn(raw: [U8], start: Int, end: Int) -> String {
@@ -1141,7 +1141,7 @@ priv sql_tokens: fn(raw: [U8]) -> [SQLToken] {
                     word.push(sql_lower(raw[at]))
                     at += 1
                 }
-                tokens.push(SQLToken{start: start, end: at, word: String.from_bytes(word) !! ""})
+                tokens.push(SQLToken{start: start, end: at, word: String.from_bytes(word) !! panic("core.db.db.sql_tokens: Core-built text is not UTF-8: {err:Debug}")})
             }
             else -> { at += 1 }
         }
@@ -1337,7 +1337,7 @@ priv sql_is_migration_metadata: fn(raw: [U8]) -> Bool {
             }
         }
     }
-    text: String.from_bytes(out) !! ""
+    text: String.from_bytes(out) !! panic("core.db.db.sql_is_migration_metadata: Core-built text is not UTF-8: {err:Debug}")
     if text.starts_with("create table if not exists __jet_migrations") || text.starts_with("create table __jet_migrations") {
         return true
     }
@@ -2144,7 +2144,7 @@ priv table_policy_sql: fn(table_name: String, join: TablePolicyJoin, who: Who) -
                 values.push(.Text(caller.copy()))
             } else if col.source_kind == "int" {
                 terms.push("\"{alias}\".\"{col.join_col}\" = ?")
-                values.push(.Int(Int.parse(col.source_value) !! 0))
+                values.push(.Int(Int.parse(col.source_value) !! panic("core.db.table_policy_sql: the policy's int value for `{col.join_col}` is not an Int: {err:Debug}")))
             } else if col.source_kind == "bool" {
                 terms.push("\"{alias}\".\"{col.join_col}\" = ?")
                 values.push(.Bool(col.source_value == "true"))
@@ -2682,7 +2682,7 @@ priv table_fields: fn(row: Dyn) -> [{column: String, value: DBValue}] {
 priv table_columns: fn(driver: ^DBDriver, name: String, fields: [{column: String, value: DBValue}]) -> [{column: String, value: DBValue}] DBError! {
     known: __driver_query(^driver, "PRAGMA table_info(\"{name}\")", [DBValue]{}) !! return Err(err)
     ^names: [String]{}
-    loop column in known { names.push(row_text(column, "name") !! "") }
+    loop column in known { names.push(row_text(column, "name") !! return Err(err)) }
     ^kept: [{column: String, value: DBValue}]{}
     loop field in fields {
         if names.contains(field.column) {
@@ -3073,6 +3073,7 @@ priv db_job_keep: fn(state: Shared<DBState>, job: String, args: String, until: I
     _: __driver_execute(^guard.value.driver, "CREATE INDEX IF NOT EXISTS __jet_jobs_due ON __jet_jobs (due)", [DBValue]{}) !! return ""
     _: __driver_execute(^guard.value.driver, "INSERT INTO __jet_jobs (key, job, args, due) VALUES (lower(hex(randomblob(16))), ?, ?, ?)", [DBValue]{.Text(job.copy()), .Text(args.copy()), .Int(until)}) !! return ""
     found: if __driver_query_one(^guard.value.driver, "SELECT key FROM __jet_jobs WHERE rowid = last_insert_rowid()", [DBValue]{}) == { .Val(found) -> found, .None -> return "", .Err(_) -> return "" }
+    // The contract above: "" when keeping the job failed.
     row_text(found, "key") !! ""
 }
 
@@ -3132,7 +3133,11 @@ priv db_job_take: fn(state: Shared<DBState>, names: [String], now: Int, until: I
         job: row_text(row, "job") !! skip
         args: row_text(row, "args") !! skip
         runs: row_int(row, "runs") !! skip
-        changed: __driver_execute(^guard.value.driver, "UPDATE __jet_jobs SET due = ? WHERE key = ?", [DBValue]{.Int(until), .Text(key.copy())}) !! 0
+        changed: __driver_execute(^guard.value.driver, "UPDATE __jet_jobs SET due = ? WHERE key = ?", [DBValue]{.Int(until), .Text(key.copy())}) !! {
+            // An update that fails leaves the batch half-claimed: give it all back.
+            _: __driver_rollback(^guard.value.driver)
+            return Val([app.CallQueued]{})
+        }
         if changed == 1 { taken.push(app.CallQueued{key: key, name: job, args: args, runs: runs}) }
     }
     if !__driver_commit(^guard.value.driver) {
@@ -4313,7 +4318,7 @@ priv migration_apply: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBEr
         return Err(db_error("migration ledger uses a non-canonical schema"))
     }
     loop index in 0..<columns.len() {
-        column: row_text(columns[index], "name") !! ""
+        column: row_text(columns[index], "name") !! return Err(err)
         if column != canonical[index] {
             return Err(db_error("migration ledger uses a non-canonical schema"))
         }
@@ -4457,7 +4462,7 @@ priv hex16: fn(hash: U64) -> String {
         nibble: Int{(hash >> (60 - index * 4)) & U64{15}}
         out.push(digits[nibble])
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.db.db.hex16: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv migration_checksum: fn(name: String, steps: [SQL]) -> String {
@@ -5013,7 +5018,12 @@ priv driver_compile: fn(driver: ^DBDriver, sql: String) -> CachedStatement DBErr
         return Err(failure)
     }
     ^tables: [String]{}
-    loop name in prepared.tables { tables.push(String.from_bytes(name) !! "") }
+    loop name in prepared.tables {
+        tables.push(String.from_bytes(name) !! {
+            _: prep.finalize_stmt(^driver.database, prepared.stmt)
+            return Err(db_error("a table the statement reads has a name that is not UTF-8: {err:Debug}"))
+        })
+    }
     Ok(CachedStatement{stmt: prepared.stmt, sql: key, tables: tables})
 }
 
@@ -5153,7 +5163,10 @@ priv __driver_query: fn(driver: ^DBDriver, sql: String, params: [DBValue]) -> [[
     loop index in 0..<count {
         name: api.column_name(^driver.database, statement.stmt, index) ?? panic("Null pointer from sqlite3_column_name: Out of memory?")
         row_prefix += tagged_width(name.len())
-        names.push(String.from_bytes(name) !! "")
+        names.push(String.from_bytes(name) !! {
+            release(^driver, statement)
+            return Err(db_error("result column {index} has a name that is not UTF-8: {err:Debug}"))
+        })
     }
     loop {
         status: step_statement(^driver, statement.stmt)
@@ -5175,8 +5188,12 @@ priv __driver_query: fn(driver: ^DBDriver, sql: String, params: [DBValue]) -> [[
                 }
                 kind == base.SQL_TEXT -> {
                     text: api.column_text(^driver.database, statement.stmt, at) ?? [U8]{}
-                    // Invalid UTF-8 maps to "".
-                    value = DBValue.Text(String.from_bytes(text) !! "")
+                    // TEXT that is not UTF-8 is refused, never read as "": a BLOB read
+                    // (CAST(column AS BLOB)) keeps its bytes.
+                    value = DBValue.Text(String.from_bytes(text) !! {
+                        failure = Val(db_error("column `{names[at]}` holds TEXT that is not UTF-8: {err:Debug}"))
+                        break
+                    })
                 }
                 kind == base.SQL_BLOB -> {
                     value = DBValue.Blob(api.column_blob(^driver.database, statement.stmt, at))
@@ -5187,6 +5204,7 @@ priv __driver_query: fn(driver: ^DBDriver, sql: String, params: [DBValue]) -> [[
             if row.get(names[at]) == .Val(_) { duplicate = true }
             row[names[at].copy()] = value.move()
         }
+        if failure == .Val(_) { break }
         wire_rows += row_prefix
         if count > 100000 { column_overflow = true }
         rows.push(row)
@@ -5220,7 +5238,7 @@ priv __driver_health: fn(driver: ^DBDriver) -> Bool {
     row: [String:DBValue]{"number": DBValue.Int(42), "text": DBValue.Text("jet"), "zero": DBValue.Int(0), "one": DBValue.Int(1)}
     assert_eq(row_int(row, "number") !! -1, 42)
     assert_eq(row_float(row, "number") !! -1.0, 42.0)
-    assert_eq(row_text(row, "text") !! "", "jet")
+    assert_eq(row_text(row, "text") !! panic("core.db.db test: {err:Debug}"), "jet")
     assert_eq(row_bool(row, "zero") !! true, false)
     assert_eq(row_bool(row, "one") !! false, true)
     if row_value(row, "absent") == {
@@ -5265,16 +5283,19 @@ priv __driver_health: fn(driver: ^DBDriver) -> Bool {
     rows: __driver_query(^driver, "SELECT ? AS missing, ? AS largest, ? AS smallest, ? AS real, ? AS empty, ? AS text, ? AS flag, ? AS empty_blob, ? AS blob", bindings) !! panic("SQLite bindings failed")
     row: rows[0]
     assert((row_value(row, "missing") !! panic("missing null")).is_null())
-    assert_eq(row_int(row, "largest") !! 0, 9223372036854775807)
-    assert_eq(row_int(row, "smallest") !! 0, -9223372036854775808)
-    assert_eq(row_float(row, "real") !! 0.0, 1.25)
+    assert_eq(row_int(row, "largest") !! panic("core.db test: {err:Debug}"), 9223372036854775807)
+    assert_eq(row_int(row, "smallest") !! panic("core.db test: {err:Debug}"), -9223372036854775808)
+    assert_eq(row_float(row, "real") !! panic("core.db test: {err:Debug}"), 1.25)
     assert_eq(row_text(row, "empty") !! "not empty", "")
-    assert_eq(row_text(row, "text") !! "", "jet{nul_text()}λ")
-    assert_eq(row_int(row, "flag") !! 0, 1)
+    assert_eq(row_text(row, "text") !! panic("core.db.db test: {err:Debug}"), "jet{nul_text()}λ")
+    assert_eq(row_int(row, "flag") !! panic("core.db test: {err:Debug}"), 1)
     assert_eq((row_value(row, "empty_blob") !! panic("missing empty blob")).blob() !! [U8]{1}, [U8]{})
     assert_eq((row_value(row, "blob") !! panic("missing blob")).blob() !! [U8]{}, [U8]{0, 1, 255})
-    invalid_utf8: __driver_query(^driver, "SELECT CAST(X'ff' AS TEXT) AS value", [DBValue]{}) !! panic("SQLite text selection failed")
-    assert_eq(row_text(invalid_utf8[0], "value") !! "invalid", "")
+    // TEXT that is not UTF-8 is refused, never read as "".
+    if __driver_query(^driver, "SELECT CAST(X'ff' AS TEXT) AS value", [DBValue]{}) == {
+        .Ok(_) -> panic("TEXT that is not UTF-8 was read")
+        .Err(error) -> assert(error.message().contains("not UTF-8"))
+    }
     if __driver_query_one(^driver, "SELECT value FROM values_store WHERE value = 0", [DBValue]{}) == {
         .Val(_) -> { assert(false) }
         .None -> {}
@@ -5298,7 +5319,7 @@ priv __driver_health: fn(driver: ^DBDriver) -> Bool {
     due: __driver_query(^driver, "SELECT sequence FROM jobs INDEXED BY jobs_due WHERE queue = 'q1' AND state = 'ready' ORDER BY due", [DBValue]{}) !! panic("SQLite indexed select failed")
     assert_eq(due.map(fn(row) { row_int(row, "sequence") !! -1 }), [Int]{40, 34, 28, 22, 16, 10, 4})
     schema: __driver_query(^driver, "SELECT sql FROM sqlite_master WHERE name = 'jobs_due'", [DBValue]{}) !! panic("SQLite schema read failed")
-    assert_eq(row_text(schema[0], "sql") !! "", "CREATE INDEX jobs_due ON jobs (queue, state, due, sequence)")
+    assert_eq(row_text(schema[0], "sql") !! panic("core.db.db test: {err:Debug}"), "CREATE INDEX jobs_due ON jobs (queue, state, due, sequence)")
     if __driver_execute(^driver, "CREATE UNIQUE INDEX jobs_queue ON jobs (queue)", [DBValue]{}) == {
         .Ok(_) -> { assert(false) }
         .Err(error) -> assert(error.message().contains("UNIQUE constraint failed: jobs.queue"))
@@ -5551,11 +5572,11 @@ priv split_pipe: fn(line: String) -> [String] {
     ^cur: [U8]{}
     loop b in raw {
         if b == (U8{124}) {
-            parts.push(String.from_bytes(cur.copy()) !! "")
+            parts.push(String.from_bytes(cur.copy()) !! panic("core.db.db.split_pipe: Core-built text is not UTF-8: {err:Debug}"))
             cur = [U8]{}
         } else { cur.push(b) }
     }
-    parts.push(String.from_bytes(cur) !! "")
+    parts.push(String.from_bytes(cur) !! panic("core.db.db.split_pipe: Core-built text is not UTF-8: {err:Debug}"))
     parts
 }
 
@@ -5566,11 +5587,11 @@ priv parse_trace: fn(text: String) -> [VfsEvent] Err! {
     ^lines: [String]{}
     loop b in raw {
         if b == (U8{10}) {
-            if cur.len() > 0 { lines.push(String.from_bytes(cur.copy()) !! "") }
+            if cur.len() > 0 { lines.push(String.from_bytes(cur.copy()) !! panic("core.db.db.parse_trace: Core-built text is not UTF-8: {err:Debug}")) }
             cur = [U8]{}
         } else if b != (U8{13}) { cur.push(b) }
     }
-    if cur.len() > 0 { lines.push(String.from_bytes(cur) !! "") }
+    if cur.len() > 0 { lines.push(String.from_bytes(cur) !! panic("core.db.db.parse_trace: Core-built text is not UTF-8: {err:Debug}")) }
     loop line in lines {
         parts: split_pipe(line)
         if parts.len() < 3 { return Err("malformed trace line: {line}") }
@@ -6401,11 +6422,11 @@ priv split_lines: fn(text: String) -> [String] {
     ^cur: [U8]{}
     loop b in raw {
         if b == (U8{10}) {
-            if cur.len() > 0 { lines.push(String.from_bytes(cur.copy()) !! "") }
+            if cur.len() > 0 { lines.push(String.from_bytes(cur.copy()) !! panic("core.db.db.split_lines: Core-built text is not UTF-8: {err:Debug}")) }
             cur = [U8]{}
         } else if b != (U8{13}) { cur.push(b) }
     }
-    if cur.len() > 0 { lines.push(String.from_bytes(cur) !! "") }
+    if cur.len() > 0 { lines.push(String.from_bytes(cur) !! panic("core.db.db.split_lines: Core-built text is not UTF-8: {err:Debug}")) }
     lines
 }
 
@@ -6415,11 +6436,11 @@ priv crash_refusal_split_pipe: fn(line: String) -> [String] {
     ^cur: [U8]{}
     loop b in raw {
         if b == (U8{124}) {
-            parts.push(String.from_bytes(cur.copy()) !! "")
+            parts.push(String.from_bytes(cur.copy()) !! panic("core.db.db.crash_refusal_split_pipe: Core-built text is not UTF-8: {err:Debug}"))
             cur = [U8]{}
         } else { cur.push(b) }
     }
-    parts.push(String.from_bytes(cur) !! "")
+    parts.push(String.from_bytes(cur) !! panic("core.db.db.crash_refusal_split_pipe: Core-built text is not UTF-8: {err:Debug}"))
     parts
 }
 

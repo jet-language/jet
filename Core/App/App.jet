@@ -1377,6 +1377,7 @@ priv remote_invalid: fn(text: String) -> [FieldError] {
     ^index: 0
     loop {
         reason: live_json.at<String>(tree, "/invalid/{index}/reason") !! break
+        // A 422 entry need not name a path: the reason alone is the error.
         path: live_json.at<String>(tree, "/invalid/{index}/path") !! ""
         errors.push(FieldError{path: path, reason: reason})
         index += 1
@@ -7342,7 +7343,12 @@ priv app_window_watch: fn(waker: ^^sys.Fd?) -[Env, Time.Wait]> {
 priv app_window_relay: fn(changes: Receiver<Int>, waker: sys.Fd) -[Env, Time.Wait]> {
     loop {
         _: changes.receive() !! return
-        _: waker.write([U8]{1}, 0) !! 0
+        // A wait that runs out finds the pipe full, and a full pipe already
+        // holds a wake; any other failure (a closed reader) ends the relay.
+        _: waker.write([U8]{1}, 0) !! {
+            if err == .TimedOut(_) { skip }
+            return
+        }
     }
 }
 

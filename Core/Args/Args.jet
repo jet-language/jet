@@ -38,7 +38,7 @@ priv slice_str: fn(text: String, start: Int, end: Int) -> String {
     s: if start < 0 { 0 } else { start }
     e: if end > raw.len() { raw.len() } else { end }
     if e < s { return "" }
-    String.from_bytes(raw.slice(s, e)) !! ""
+    String.from_bytes(raw.slice(s, e)) !! panic("core.args.args.slice_str: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv drop_prefix: fn(text: String, count: Int) -> String { slice_str(text, count, text.bytes().len()) }
@@ -95,9 +95,9 @@ decode_argv: fn(argv: [String]) -> Dyn {
         }
         if starts(a, "-") && a.bytes().len() > 1 {
             // Clustered short flags: -abc. Repeated flags become counts.
-            raw: a.bytes()
-            loop k in 1..<raw.len() {
-                ch: String.from_bytes([U8]{raw[k]}) !! ""
+            chars: a.chars()
+            loop k in 1..<chars.len() {
+                ch: "{chars[k]}"
                 put_entry(^entries, ch, Dyn.Bool(true))
                 if ch == "h" { put_entry(^entries, "help", Dyn.Bool(true)) }
             }
@@ -606,7 +606,7 @@ cli_spec: fn(table: String, help: String, version: String, has_version: Bool, en
         if has_default { default = Val(cli_take(^cursor)) }
         ^choices: [String]{}
         if kind == CLI_CHOICE {
-            count: Int.parse(cli_take(^cursor)) !! 0
+            count: Int.parse(cli_take(^cursor)) !! panic("core.args.cli_spec: the spec table's choice count is not an Int: {err:Debug}")
             loop _ in 0..<count { choices.push(cli_take(^cursor)) }
         }
         ^env: String?{None}
@@ -744,7 +744,7 @@ priv cli_ascii_lower: fn(text: String) -> String {
     loop byte in text.bytes() {
         if byte >= 65 && byte <= 90 { out.push(byte + U8{32}) } else { out.push(byte) }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.args.args.cli_ascii_lower: Core-built text is not UTF-8: {err:Debug}")
 }
 
 is_int: fn(text: String) -> Bool {
@@ -1068,9 +1068,12 @@ cli_value: fn(parsed: CLIParsed, name: String) -> String? { cli_lookup(parsed.op
 // The decoded value of an input from its text, `value` (None when absent).
 text_of: fn(value: String?) -> String { value.copy() ?? "" }
 
-int_of: fn(value: String?) -> Int { Int.parse(text_of(value)) !! 0 }
+// The #CLI decoder passes only values that passed cli_parse's `is_int` or
+// `is_float` check (the same parse), so text that does not parse is a broken
+// caller and stops loudly instead of reading as 0.
+int_of: fn(value: String?) -> Int { Int.parse(text_of(value)) !! panic("core.args.int_of: `{text_of(value)}` is not an Int: {err:Debug}") }
 
-float_of: fn(value: String?) -> Float { Float.parse(text_of(value)) !! 0.0 }
+float_of: fn(value: String?) -> Float { Float.parse(text_of(value)) !! panic("core.args.float_of: `{text_of(value)}` is not a Float: {err:Debug}") }
 
 bool_of: fn(value: String?) -> Bool { cli_ascii_lower(text_of(value)) == "true" }
 

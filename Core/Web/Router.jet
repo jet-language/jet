@@ -426,15 +426,19 @@ priv json_unquote: fn(text: String) -> String? {
 }
 
 priv json_escape: fn(text: String) -> String {
-    ^out: ""
+    // Escapes replace ASCII bytes only, so every other byte copies through and
+    // each scalar of `text` stays whole.
+    ^out: [U8]{}
     loop b in text.bytes() {
-        if b == (U8{34}) { out = "{out}\\\"" } else if b == (U8{92}) { out = "{out}\\\\" } else if b == (U8{10}) {
-            out = "{out}\\n"
-        } else if b == (U8{13}) { out = "{out}\\r" } else if b == (U8{9}) { out = "{out}\\t" } else {
-            out = "{out}{String.from_bytes([U8]{b}) !! ""}"
+        escape: if b == (U8{34}) { U8{34} } else if b == (U8{92}) { U8{92} } else if b == (U8{10}) { U8{110} } else if b == (U8{13}) {
+            U8{114}
+        } else if b == (U8{9}) { U8{116} } else { U8{0} }
+        if escape == (U8{0}) { out.push(b) } else {
+            out.push(U8{92})
+            out.push(escape)
         }
     }
-    out
+    String.from_bytes(out) !! panic("core.web.router.json_escape: escaped UTF-8 text is not UTF-8: {err:Debug}")
 }
 
 priv trim_json: fn(text: String) -> String {
@@ -596,12 +600,12 @@ priv split_slash: fn(text: String) -> [String] {
     loop i in 0..<raw.len() {
         if raw[i] == (U8{47}) {
             if cur.len() > 0 {
-                out.push(String.from_bytes(cur) !! "")
+                out.push(String.from_bytes(cur) !! panic("core.web.router.split_slash: Core-built text is not UTF-8: {err:Debug}"))
                 cur = [U8]{}
             }
         } else { cur.push(raw[i]) }
     }
-    if cur.len() > 0 { out.push(String.from_bytes(cur) !! "") }
+    if cur.len() > 0 { out.push(String.from_bytes(cur) !! panic("core.web.router.split_slash: Core-built text is not UTF-8: {err:Debug}")) }
     out
 }
 
@@ -668,7 +672,7 @@ priv slice_text: fn(text: String, start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i < 0 || i >= end || i >= raw.len() { return String.from_bytes(out) !! "" }
+        if i < 0 || i >= end || i >= raw.len() { return String.from_bytes(out) !! panic("core.web.router.slice_text: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
@@ -681,7 +685,7 @@ priv percent_encode: fn(text: String) -> String {
     loop b in text.bytes() {
         n: Int{b}
         if (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 46 || n == 95 || n == 126 {
-            ch: String.from_bytes([U8]{b}) !! ""
+            ch: String.from_bytes([U8]{b}) !! panic("core.web.router.percent_encode: Core-built text is not UTF-8: {err:Debug}")
             out = "{out}{ch}"
         } else { out = "{out}%{hex_digit(n /% 16)}{hex_digit(n %% 16)}" }
     }

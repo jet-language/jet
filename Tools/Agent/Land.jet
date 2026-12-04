@@ -804,7 +804,9 @@ tagged_seconds: fn(message: String, marker: String) -> Float? {
                 skip
             }
         }
-        return Val(Float.parse(number) !! 0.0)
+        // A dotted run like `1.2.3` is no seconds tag.
+        seconds: Float.parse(number) !! skip
+        return Val(seconds)
     }
     None
 }
@@ -1560,7 +1562,7 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
     reached: areas_reached(all, sources, named)
     peaks_path: "{r14}/area-peaks.tsv"
     known: read_peaks(files.read(peaks_path) !! "")
-    forced: Int.parse(process.env_nonempty("CENSUS_AREA_CAP") ?? "") !! 0
+    forced: if process.env_nonempty("CENSUS_AREA_CAP") == .Val(cap) { Int.parse(cap) !! panic("CENSUS_AREA_CAP `{cap}` is not an Int") } else { 0 }
     ^caps: [Int]{}
     loop area in reached {
         caps.push(if forced > 0 { forced } else { area_cap(peak_of(known, area)) })
@@ -1776,8 +1778,10 @@ read_peaks: fn(text: String) -> [Setting] {
     ^out: [Setting]{}
     loop line in text.lines() {
         row: line.partition("\t")
-        if row.sep != "" && row.head != "" && (Int.parse(row.tail.trim()) !! 0) > 0 {
-            out = with_peak(out, row.head, Int.parse(row.tail.trim()) !! 0)
+        // A row whose count is not an Int records no peak.
+        peak: Int.parse(row.tail.trim()) !! skip
+        if row.sep != "" && row.head != "" && peak > 0 {
+            out = with_peak(out, row.head, peak)
         }
     }
     out
@@ -1785,7 +1789,7 @@ read_peaks: fn(text: String) -> [Setting] {
 
 peak_of: fn(peaks: [Setting], area: String) -> Int {
     loop row in peaks {
-        if row.name == area { return Int.parse(row.value) !! 0 }
+        if row.name == area { return Int.parse(row.value) !! panic("peak_of: read_peaks keeps only Int peaks") }
     }
     0
 }
@@ -4611,7 +4615,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
 }
 
 #Test("numstat -z rows give each path, and both sides of a rename") {
-    nul: String.from_bytes([U8]{U8{0}}) !! ""
+    nul: String.from_bytes([U8]{U8{0}}) !! panic("NUL is ASCII")
     fields: nul_fields("1\t2\ta.jet{nul}0\t0\t{nul}old.md{nul}new.md{nul}")
     assert_eq(fields, [String]{"1\t2\ta.jet", "0\t0\t", "old.md", "new.md"})
 }

@@ -151,8 +151,8 @@ dump: fn(value: Dyn) -> String EncodingError! { render_json(value, false)! }
 ///
 /// ```jet
 /// bytes: Codec.write(Dyn.Array([Dyn]{Dyn.Int(1)})) !! panic("{err}")
-/// (String.from_bytes(bytes) !! "") == "[1]" // => true
-/// (to_string(Codec.read(bytes) !! panic("{err}")) !! "") == "[1]" // => true
+/// (String.from_bytes(bytes) !! panic("{err}")) == "[1]" // => true
+/// (to_string(Codec.read(bytes) !! panic("{err}")) !! panic("{err}")) == "[1]" // => true
 /// ```
 Codec: struct {
     impl Format {
@@ -174,9 +174,9 @@ Codec: struct {
 #Test("the JSON format writes compact text and reads it back") {
     tree: parse("{{\"id\": 7, \"tags\": [\"a\"]}}") !! panic("JSON")
     bytes: Codec.write(tree) !! panic("write")
-    assert_eq(String.from_bytes(bytes) !! "", "{{\"id\":7,\"tags\":[\"a\"]}}")
+    assert_eq(String.from_bytes(bytes) !! panic("core.encoding.json test: {err:Debug}"), "{{\"id\":7,\"tags\":[\"a\"]}}")
     back: Codec.read(bytes) !! panic("read")
-    assert_eq(to_string(back) !! "", "{{\"id\":7,\"tags\":[\"a\"]}}")
+    assert_eq(to_string(back) !! panic("core.encoding.json test: {err:Debug}"), "{{\"id\":7,\"tags\":[\"a\"]}}")
     if Codec.read([U8]{255}) == {
         .Ok(_) -> { panic("bytes that are not UTF-8 read as JSON") }
         .Err(failure) -> assert_eq(failure.reason, "the bytes are not UTF-8")
@@ -197,7 +197,7 @@ canonical: fn(value: Dyn) -> String EncodingError! {
     ^out: [U8]{}
     ^path: [String]{}
     write_canonical(^out, value, ^path, 1) !! return Err(err)
-    Ok(stream.text_from_bytes(out) !! "")
+    Ok(stream.text_from_bytes(out) !! panic("core.encoding.json.canonical: Core-built text is not UTF-8: {err:Debug}"))
 }
 
 /// The text JavaScript's `JSON.stringify(value, null, indent)` writes for the
@@ -880,7 +880,7 @@ priv pointer_escape: fn(segment: String) -> String {
         }
         out.push(b)
     }
-    stream.text_from_bytes(out) !! ""
+    stream.text_from_bytes(out) !! panic("core.encoding.json.pointer_escape: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // Pointer text for the first `count` decoded steps.
@@ -903,7 +903,7 @@ priv pointer_segments: fn(path: String) -> [String] EncodingError! {
     loop i < raw.len() {
         b: raw[i]
         if b == (U8{47}) {
-            segments.push(stream.text_from_bytes(current) !! "")
+            segments.push(stream.text_from_bytes(current) !! panic("core.encoding.json.pointer_segments: Core-built text is not UTF-8: {err:Debug}"))
             current = [U8]{}
             i += 1
             skip
@@ -917,7 +917,7 @@ priv pointer_segments: fn(path: String) -> [String] EncodingError! {
                     loop k in 0..<(i + 2) {
                         if k < raw.len() { through.push(raw[k]) }
                     }
-                    return Err(value_error(EncodingErrorKind.Syntax, String.from_bytes(through) !! "", "`~` in a JSON Pointer must be `~0` or `~1`"))
+                    return Err(value_error(EncodingErrorKind.Syntax, String.from_bytes(through) !! panic("core.encoding.json.pointer_segments: Core-built text is not UTF-8: {err:Debug}"), "`~` in a JSON Pointer must be `~0` or `~1`"))
                 }
                 current.push(U8{47})
             }
@@ -927,7 +927,7 @@ priv pointer_segments: fn(path: String) -> [String] EncodingError! {
         current.push(b)
         i += 1
     }
-    segments.push(stream.text_from_bytes(current) !! "")
+    segments.push(stream.text_from_bytes(current) !! panic("core.encoding.json.pointer_segments: Core-built text is not UTF-8: {err:Debug}"))
     Ok(segments)
 }
 
@@ -2243,7 +2243,7 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
         }
     }
     excl_dyn: exclude(doc, [String]{"name", "address", "roles"}) !! Dyn.Null
-    assert_eq(to_string(excl_dyn) !! "", "{{\"account_id\":7,\"price\":1.50,\"exp\":1e400}}")
+    assert_eq(to_string(excl_dyn) !! panic("core.encoding.json test: {err:Debug}"), "{{\"account_id\":7,\"price\":1.50,\"exp\":1e400}}")
     assert_eq(to_string_excluding(doc, [String]{}) !! panic("excl empty"), "{{\"account_id\":7,\"name\":\"Ada\",\"address\":{{\"city\":\"London\",\"zip\":\"SW1\"}},\"price\":1.50,\"exp\":1e400,\"roles\":[\"admin\",\"owner\"]}}")
     assert_eq(to_string_excluding(doc, [String]{"name", "name", "missing", "address", "roles"}) !! panic("excl some"), "{{\"account_id\":7,\"price\":1.50,\"exp\":1e400}}")
     assert_eq(to_string_excluding(doc, [String]{"account_id", "name", "address", "price", "exp", "roles"}) !! panic("excl all"), "{{}}")
@@ -2257,13 +2257,13 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
     // Verify JSONDiff ops & error strings.
     b1: parse("{{\"drop\":1,\"keep\":2,\"edit\":3}}") !! panic("b1")
     a1: parse("{{\"keep\":2,\"edit\":4,\"add\":5}}") !! panic("a1")
-    assert_eq(to_string(diff(b1, a1) !! panic("d1")) !! "", "[{{\"op\":\"remove\",\"path\":\"/drop\"}},{{\"op\":\"replace\",\"path\":\"/edit\",\"value\":4}},{{\"op\":\"add\",\"path\":\"/add\",\"value\":5}}]")
+    assert_eq(to_string(diff(b1, a1) !! panic("d1")) !! panic("core.encoding.json test: {err:Debug}"), "[{{\"op\":\"remove\",\"path\":\"/drop\"}},{{\"op\":\"replace\",\"path\":\"/edit\",\"value\":4}},{{\"op\":\"add\",\"path\":\"/add\",\"value\":5}}]")
     b2: parse("[10,20,30,40]") !! panic("b2")
     a2: parse("[10,99]") !! panic("a2")
-    assert_eq(to_string(diff(b2, a2) !! panic("d2")) !! "", "[{{\"op\":\"replace\",\"path\":\"/1\",\"value\":99}},{{\"op\":\"remove\",\"path\":\"/3\"}},{{\"op\":\"remove\",\"path\":\"/2\"}}]")
+    assert_eq(to_string(diff(b2, a2) !! panic("d2")) !! panic("core.encoding.json test: {err:Debug}"), "[{{\"op\":\"replace\",\"path\":\"/1\",\"value\":99}},{{\"op\":\"remove\",\"path\":\"/3\"}},{{\"op\":\"remove\",\"path\":\"/2\"}}]")
     b3: parse("{{\"a/b\":1,\"m~n\":2}}") !! panic("b3")
     a3: parse("{{\"a/b\":3,\"m~n\":2,\"x/y~z\":4}}") !! panic("a3")
-    assert_eq(to_string(diff(b3, a3) !! panic("d3")) !! "", "[{{\"op\":\"replace\",\"path\":\"/a~1b\",\"value\":3}},{{\"op\":\"add\",\"path\":\"/x~1y~0z\",\"value\":4}}]")
+    assert_eq(to_string(diff(b3, a3) !! panic("d3")) !! panic("core.encoding.json test: {err:Debug}"), "[{{\"op\":\"replace\",\"path\":\"/a~1b\",\"value\":3}},{{\"op\":\"add\",\"path\":\"/x~1y~0z\",\"value\":4}}]")
 
     // Verify JSONMergePatch limit error strings.
     base: parse("{{\"a\":{{\"b\":1}}}}") !! panic("base")
@@ -2280,7 +2280,7 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
     } else { panic("expected total limit") }
 
     // Verify JSONMergeDiff patch & Unsupported error strings.
-    assert_eq(to_string(merge_diff(parse("{{\"cfg\":{{\"host\":\"a\",\"port\":80,\"debug\":true}}}}") !! panic("m1"), parse("{{\"cfg\":{{\"host\":\"a\",\"port\":443}}}}") !! panic("m2")) !! panic("md")) !! "", "{{\"cfg\":{{\"debug\":null,\"port\":443}}}}")
+    assert_eq(to_string(merge_diff(parse("{{\"cfg\":{{\"host\":\"a\",\"port\":80,\"debug\":true}}}}") !! panic("m1"), parse("{{\"cfg\":{{\"host\":\"a\",\"port\":443}}}}") !! panic("m2")) !! panic("md")) !! panic("core.encoding.json test: {err:Debug}"), "{{\"cfg\":{{\"debug\":null,\"port\":443}}}}")
     if merge_diff(parse("{{\"a\":1}}") !! panic("u1"), parse("{{\"a\":null}}") !! panic("u2")) == .Err(error) {
         assert_eq(error.path, "/a")
         assert_eq(error.reason, "RFC 7386 merge patch cannot set member `a` to null at `/a`")
@@ -2297,6 +2297,6 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
     // Verify json.update<Dyn> atomic semantics.
     cur: parse("{{\"name\":\"Ada\",\"count\":1}}") !! panic("cur")
     upd: update<Dyn>(cur, parse("{{\"count\":2}}") !! panic("patch")) !! panic("update dyn")
-    assert_eq(to_string(upd) !! "", "{{\"name\":\"Ada\",\"count\":2}}")
-    assert_eq(to_string(cur) !! "", "{{\"name\":\"Ada\",\"count\":1}}")
+    assert_eq(to_string(upd) !! panic("core.encoding.json test: {err:Debug}"), "{{\"name\":\"Ada\",\"count\":2}}")
+    assert_eq(to_string(cur) !! panic("core.encoding.json test: {err:Debug}"), "{{\"name\":\"Ada\",\"count\":1}}")
 }

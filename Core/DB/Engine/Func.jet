@@ -2836,7 +2836,7 @@ func_test_text: fn(id: Int, user_data: Int, args: [Mem]) -[DB]> String {
     builtin_call(^db, ^v, aux.FN_SFUNC)
     if base.value_type(v.mem[0]) == base.SQL_NULL { return "<null>" }
     _: mem.value_text(^v.mem[0], base.UTF8)
-    String.from_bytes(v.mem[0].z) !! ""
+    String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func.func_test_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
@@ -2895,7 +2895,7 @@ t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
     ^o: func_test_vdbe(cat.FI_ABS, 0, [Mem]{base.mem_int(base.I64_MIN)})
     builtin_call(db, o, aux.FN_SFUNC)
     assert_eq(o.fctx.is_error, base.ERROR)
-    assert_eq(String.from_bytes(o.mem[0].z) !! "", "integer overflow")
+    assert_eq(String.from_bytes(o.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "integer overflow")
     assert_eq(func_test_text(cat.FI_SIGN, 0, [Mem]{base.mem_real(-2.5)}), "-1")
     assert_eq(func_test_text(cat.FI_SIGN, 0, [Mem]{t("a")}), "<null>")
     assert_eq(func_test_text(cat.FI_TYPEOF, 0, [Mem]{base.mem_real(1.0)}), "real")
@@ -2918,7 +2918,7 @@ t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
     ^db: conn.conn_new()
     ^e: func_test_vdbe(cat.FI_LIKE, norm, [Mem]{t("a"), t("a"), t("xy")})
     builtin_call(db, e, aux.FN_SFUNC)
-    assert_eq(String.from_bytes(e.mem[0].z) !! "", "ESCAPE expression must be a single character")
+    assert_eq(String.from_bytes(e.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "ESCAPE expression must be a single character")
 }
 
 #Test("the compile options are those of the build") {
@@ -2926,7 +2926,7 @@ t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
     assert(compileoption_used("threadsafe=1".bytes()))
     assert(!compileoption_used("THREADSAFE=2".bytes()))
     assert(!compileoption_used("THREAD".bytes()))
-    assert_eq(String.from_bytes(compileoption_get(0) ?? [U8]{}) !! "", "ATOMIC_INTRINSICS=1")
+    assert_eq(String.from_bytes(compileoption_get(0) ?? [U8]{}) !! panic("core.db.engine.func test: {err:Debug}"), "ATOMIC_INTRINSICS=1")
     assert(compileoption_get(COMPILE_OPTIONS.len()) == None)
     assert_eq(func_test_text(cat.FI_SQLITE_VERSION, 0, [Mem]{}), "3.45.0")
 }
@@ -2953,14 +2953,14 @@ agg_run: fn(db: ^conn.Conn, id: Int, user_data: Int, rows: [[Mem]], last: Int) -
     assert_eq(agg_run(db, cat.FI_MINMAX_AGG, 0, rows, aux.FN_FINAL).mem[0].i, 1)
     assert_eq(agg_run(db, cat.FI_MINMAX_AGG, 1, rows, aux.FN_FINAL).mem[0].i, 4)
     g: agg_run(db, cat.FI_GROUP_CONCAT, 0, rows, aux.FN_FINAL)
-    assert_eq(String.from_bytes(g.mem[0].z) !! "", "1,2.5,4")
+    assert_eq(String.from_bytes(g.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1,2.5,4")
     sep: [[Mem]]{[Mem]{base.mem_int(1), t("; ")}, [Mem]{base.mem_real(2.5), t("; ")}, [Mem]{base.mem_int(4), t("; ")}}
     gs: agg_run(db, cat.FI_GROUP_CONCAT, 0, sep, aux.FN_FINAL)
-    assert_eq(String.from_bytes(gs.mem[0].z) !! "", "1; 2.5; 4")
+    assert_eq(String.from_bytes(gs.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1; 2.5; 4")
     over: [[Mem]]{[Mem]{base.mem_int(9223372036854775807)}, [Mem]{base.mem_int(1)}}
     o: agg_run(db, cat.FI_SUM, 0, over, aux.FN_FINAL)
     assert_eq(o.fctx.is_error, base.ERROR)
-    assert_eq(String.from_bytes(o.mem[0].z) !! "", "integer overflow")
+    assert_eq(String.from_bytes(o.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "integer overflow")
     back: [[Mem]]{[Mem]{base.mem_int(9223372036854775807)}, [Mem]{base.mem_int(1)}, [Mem]{base.mem_real(-1.0)}}
     assert_eq(agg_run(db, cat.FI_SUM, 0, back, aux.FN_FINAL).mem[0].r, 9223372036854775808.0)
     big: [[Mem]]{[Mem]{base.mem_real(1e308)}, [Mem]{base.mem_real(1e308)}, [Mem]{base.mem_real(-1e308)}}
@@ -2972,12 +2972,12 @@ agg_run: fn(db: ^conn.Conn, id: Int, user_data: Int, rows: [[Mem]], last: Int) -
     ^v: func_test_vdbe(cat.FI_GROUP_CONCAT, 0, [Mem]{base.mem_int(1), t("-")})
     builtin_call(db, v, aux.FN_STEP)
     builtin_call(db, v, aux.FN_VALUE)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "1")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1")
     v.mem[2] = base.mem_int(2)
     v.mem[3] = t("++")
     builtin_call(db, v, aux.FN_STEP)
     builtin_call(db, v, aux.FN_VALUE)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "1++2")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1++2")
     v.mem[2] = base.mem_int(1)
     v.mem[3] = t("-")
     builtin_call(db, v, aux.FN_INVERSE)
@@ -2985,7 +2985,7 @@ agg_run: fn(db: ^conn.Conn, id: Int, user_data: Int, rows: [[Mem]], last: Int) -
     v.mem[3] = t("")
     builtin_call(db, v, aux.FN_STEP)
     builtin_call(db, v, aux.FN_VALUE)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "23")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "23")
     v.mem[2] = base.mem_int(2)
     v.mem[3] = t("++")
     builtin_call(db, v, aux.FN_INVERSE)
@@ -2993,7 +2993,7 @@ agg_run: fn(db: ^conn.Conn, id: Int, user_data: Int, rows: [[Mem]], last: Int) -
     v.mem[3] = t("::")
     builtin_call(db, v, aux.FN_STEP)
     builtin_call(db, v, aux.FN_VALUE)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "3::4")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "3::4")
 }
 
 #Test("case_sensitive_like makes like() the connection's own") {
@@ -3021,7 +3021,7 @@ jsonb_test_hex: fn(s: String) -[DB]> String {
         out.push(digits[c >> 4])
         out.push(digits[c & 15])
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.db.engine.func.jsonb_test_hex: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // json() of jsonb() of JSON text s.
@@ -3076,7 +3076,7 @@ json_test_text: fn(s: String) -[DB]> String {
     v.fctx.i_op = aux.add_op4(db, v, opc.OP_FUNCTION, 0, 0, 0, conn.P4.FuncDef(def))
     builtin_call(db, v, aux.FN_SFUNC)
     assert_eq(v.fctx.is_error, base.ERROR)
-    assert_eq(String.from_bytes(v.mem[0].z) !! "", "The SQL function json_array() is not supported in this build")
+    assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "The SQL function json_array() is not supported in this build")
 }
 
 #Test("PRAGMA table_info names its columns and other pragmas do nothing") {
@@ -3086,8 +3086,8 @@ json_test_text: fn(s: String) -[DB]> String {
     none: ast.SQLTok{z: -1, n: 0}
     pragma(p, a, ast.SQLTok{z: 7, n: 10}, ast.SQLTok{z: 0, n: 0}, none, 0)
     assert_eq(p.f.v.n_res_column, 6)
-    assert_eq(String.from_bytes(p.f.v.col_names[0].z) !! "", "cid")
-    assert_eq(String.from_bytes(p.f.v.col_names[5].z) !! "", "pk")
+    assert_eq(String.from_bytes(p.f.v.col_names[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "cid")
+    assert_eq(String.from_bytes(p.f.v.col_names[5].z) !! panic("core.db.engine.func test: {err:Debug}"), "pk")
     ^h: cg.CodegenTestGen{calls: 0}
     ^q: cg.parse_new(conn.conn_new(), h)
     ^b: ast.stmt_ast("PRAGMA foreign_keys")
@@ -3123,7 +3123,7 @@ pragma_test_rows: fn(v: conn.Vdbe) -> String {
             loop b in z { out.push(b) }
         }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.db.engine.func.pragma_test_rows: Core-built text is not UTF-8: {err:Debug}")
 }
 
 #Test("PRAGMA table_info lists a table's columns as SQLite does") {

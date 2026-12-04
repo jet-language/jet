@@ -565,7 +565,7 @@ priv push_deliver_apns: fn<R: RNG>(token: String, key: String, title: String, bo
     }
     response: client.__h2_request("POST", request.url, fields, request.body, PUSH_SEND_MS) !! return push_failed("APNs: {err:Debug}")
     if response.status == 200 { return PushOutcome{reason: "", gone: false} }
-    answer: response.text() !! ""
+    answer: response.text() !! "(an unreadable body: {err:Debug})"
     if answer.contains("ExpiredProviderToken") {
         ^held: PUSH_SENDERS.guard_edit()
         held.value.apns_token = ""
@@ -582,7 +582,8 @@ priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, bod
         exchange: push_fcm_token_request(fcm.client_email, fcm.token_uri, now, senders.fcm_key, ^rng) !! return push_failed(err.reason)
         granted: push_post(exchange) !! return push_failed("the FCM token exchange: {err:Debug}")
         if granted.status != 200 {
-            return push_failed("the FCM token exchange answered {granted.status} {granted.text() !! ""}")
+            answered: granted.text() !! "(an unreadable body: {err:Debug})"
+            return push_failed("the FCM token exchange answered {granted.status} {answered}")
         }
         grant: granted.json<PushFCMGrant>() !! return push_failed("the FCM token exchange's answer: {err:Debug}")
         bearer = grant.access_token.copy()
@@ -593,7 +594,7 @@ priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, bod
     request: push_fcm_request(fcm.origin, fcm.project, bearer, token, key, title, body, open)
     response: push_post(request) !! return push_failed("FCM: {err:Debug}")
     if response.status == 200 { return PushOutcome{reason: "", gone: false} }
-    answer: response.text() !! ""
+    answer: response.text() !! "(an unreadable body: {err:Debug})"
     if response.status == 401 {
         ^held: PUSH_SENDERS.guard_edit()
         held.value.fcm_token = ""
@@ -613,7 +614,7 @@ priv push_deliver_web: fn<R: RNG>(endpoint: String, p256dh: String, auth: String
     if response.status >= 200 && response.status < 300 {
         return PushOutcome{reason: "", gone: false}
     }
-    answer: response.text() !! ""
+    answer: response.text() !! "(an unreadable body: {err:Debug})"
     PushOutcome{reason: "Web Push answered {response.status} {answer}", gone: response.status == 404 || response.status == 410}
 }
 
@@ -943,13 +944,13 @@ priv push_test_serve: fn(listener: net.TCPListener, statuses: [Int], bodies: [St
             if head < 0 {
                 head = push_test_head_end(input)
                 if head >= 0 {
-                    length = push_test_content_length(String.from_bytes(cipher.bytes_of(input, 0, head)) !! "")
+                    length = push_test_content_length(String.from_bytes(cipher.bytes_of(input, 0, head)) !! panic("core.app.push.push_test_serve: Core-built text is not UTF-8: {err:Debug}"))
                 }
             }
         }
         // A Web Push body is sealed bytes, so only a text body is kept.
-        head_text: String.from_bytes(cipher.bytes_of(input, 0, head)) !! ""
-        seen.push("{head_text}{String.from_bytes(cipher.bytes_of(input, head, input.len() - head)) !! ""}")
+        head_text: String.from_bytes(cipher.bytes_of(input, 0, head)) !! panic("core.app.push.push_test_serve: Core-built text is not UTF-8: {err:Debug}")
+        seen.push("{head_text}{String.from_bytes(cipher.bytes_of(input, head, input.len() - head)) !! panic("core.app.push.push_test_serve: Core-built text is not UTF-8")}")
         reply: "HTTP/1.1 {statuses[index]} X\r\ncontent-type: application/json\r\ncontent-length: {bodies[index].len()}\r\nconnection: close\r\n\r\n{bodies[index]}".bytes()
         ^sent: 0
         loop sent < reply.len() {
@@ -1027,7 +1028,7 @@ priv push_test_h2_serve: fn(listener: net.TCPListener, statuses: [Int]) -[Net, T
         loop sent < reply.len() {
             sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err:Debug}")
         }
-        seen.push("{request}{String.from_bytes(body) !! ""}")
+        seen.push("{request}{String.from_bytes(body) !! panic("core.app.push.push_test_h2_serve: Core-built text is not UTF-8")}")
     }
     seen
 }

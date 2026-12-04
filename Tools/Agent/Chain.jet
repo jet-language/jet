@@ -693,7 +693,7 @@ stage_key: fn(name: String) -> Bool {
 // The `bytes=N` row of a store entry's meta, 0 when it has none.
 meta_bytes: fn(meta: String) -> Int {
     loop line in meta.split("\n") {
-        if line.starts_with("bytes=") { return Int.parse(line.removeprefix("bytes=")) !! 0 }
+        if line.starts_with("bytes=") { return Int.parse(line.removeprefix("bytes=")) !! panic("meta_bytes: `{line}` is not an Int") }
     }
     0
 }
@@ -840,9 +840,9 @@ memory_bytes: fn(text: String) -> Int {
     loop at in 0..<units.len() {
         if !text.ends_with(units[at]) { skip }
         scale: 1 << (10 * (at + 1))
-        return (Int.parse(text.removesuffix(units[at])) !! 0) * scale
+        return (Int.parse(text.removesuffix(units[at])) !! panic("memory_bytes: `{text}` is not a byte count")) * scale
     }
-    Int.parse(text) !! 0
+    Int.parse(text) !! panic("memory_bytes: `{text}` is not a byte count")
 }
 
 // `4-9,20-25` as the CPUs it names.
@@ -1645,7 +1645,7 @@ peak_mb: fn(c: Chain) -> Int {
     loop row in c.rows {
         cells: row.split("\t").to_list()
         if cells[1] == "REUSED" { skip }
-        value: Int.parse(cells[4]) !! 0
+        value: Int.parse(cells[4]) !! panic("peak_mb: stage row peak `{cells[4]}` is not an Int")
         if value > peak { peak = value }
     }
     peak
@@ -1839,7 +1839,7 @@ mem_available_gb: fn() -[FS]> Int {
     text: files.read("/proc/meminfo") !! return 0
     loop line in text.split("\n") {
         if !line.starts_with("MemAvailable:") { skip }
-        return (Int.parse(line.removeprefix("MemAvailable:").trim().partition(" ").head) !! 0) /% 1048576
+        return (Int.parse(line.removeprefix("MemAvailable:").trim().partition(" ").head) !! 0) /% 1048576  // a malformed /proc row reads as no free memory, like an unreadable file
     }
     0
 }
@@ -1849,7 +1849,7 @@ io_pressure: fn() -[FS]> Int {
     text: files.read("/proc/pressure/io") !! return 0
     loop line in text.split("\n") {
         if !line.starts_with("some ") { skip }
-        return Int.parse(line.partition("avg10=").tail.partition(".").head) !! 0
+        return Int.parse(line.partition("avg10=").tail.partition(".").head) !! 0  // a malformed /proc row reads as no pressure, like an unreadable file
     }
     0
 }
@@ -1864,7 +1864,7 @@ disk_ms: fn() -[FS]> Int {
             if cell != "" { cells.push(cell.copy()) }
         }
         if cells.len() < 13 || !cells[2].starts_with("nvme") || cells[2].contains("p") { skip }
-        total += Int.parse(cells[12]) !! 0
+        total += Int.parse(cells[12]) !! 0  // a malformed diskstats cell counts no time, like an unreadable file
     }
     total
 }

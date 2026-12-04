@@ -210,7 +210,7 @@ priv strip_comment: fn(line: String) -> String {
         } else if n == 34 || n == 39 {
             in_quote = true
             q = n
-        } else if n == 35 || n == 59 { return String.from_bytes(slice_b(raw, 0, i)) !! "" }
+        } else if n == 35 || n == 59 { return String.from_bytes(slice_b(raw, 0, i)) !! panic("core.encoding.ini.strip_comment: Core-built text is not UTF-8: {err:Debug}") }
         i += 1
     }
     line.copy()
@@ -251,15 +251,20 @@ priv ini_value: fn(text: String) -> String {
         i += 1
     }
     if !quote { return text.copy() }
-    ^out: "\""
+    // Escapes replace ASCII bytes only, so every other byte copies through and
+    // each scalar of `text` stays whole.
+    ^out: [U8]{U8{34}}
     loop b in raw {
-        if b == (U8{92}) { out = "{out}\\\\" } else if b == (U8{10}) { out = "{out}\\n" } else if b == (U8{13}) {
-            out = "{out}\\r"
-        } else if b == (U8{9}) { out = "{out}\\t" } else if b == (U8{34}) { out = "{out}\\\"" } else {
-            out = "{out}{String.from_bytes([U8]{b}) !! ""}"
+        escape: if b == (U8{92}) { U8{92} } else if b == (U8{10}) { U8{110} } else if b == (U8{13}) { U8{114} } else if b == (U8{9}) {
+            U8{116}
+        } else if b == (U8{34}) { U8{34} } else { U8{0} }
+        if escape == (U8{0}) { out.push(b) } else {
+            out.push(U8{92})
+            out.push(escape)
         }
     }
-    "{out}\""
+    out.push(U8{34})
+    String.from_bytes(out) !! panic("core.encoding.ini.ini_value: escaped UTF-8 text is not UTF-8: {err:Debug}")
 }
 
 priv split_lines: fn(text: String) -> [String] {
@@ -271,12 +276,12 @@ priv split_lines: fn(text: String) -> [String] {
         if raw[i] == (U8{10}) {
             ^end: i
             if end > start && raw[end - 1] == (U8{13}) { end -= 1 }
-            out.push(String.from_bytes(slice_b(raw, start, end)) !! "")
+            out.push(String.from_bytes(slice_b(raw, start, end)) !! panic("core.encoding.ini.split_lines: Core-built text is not UTF-8: {err:Debug}"))
             start = i + 1
         }
         i += 1
     }
-    if start <= raw.len() { out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! "") }
+    if start <= raw.len() { out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! panic("core.encoding.ini.split_lines: Core-built text is not UTF-8: {err:Debug}")) }
     out
 }
 
@@ -292,7 +297,7 @@ priv trim: fn(text: String) -> String {
         n: raw[b - 1]
         if n == 32 || n == 9 { b -= 1 } else { break }
     }
-    String.from_bytes(slice_b(raw, a, b)) !! ""
+    String.from_bytes(slice_b(raw, a, b)) !! panic("core.encoding.ini.trim: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv index_of: fn(raw: [U8], code: Int) -> Int {

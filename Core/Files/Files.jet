@@ -212,7 +212,7 @@ priv replacement_name: fn(raw: [U8]) -> String {
             shown.push(U8{189})
         }
     }
-    String.from_bytes(shown) !! ""
+    String.from_bytes(shown) !! panic("core.files.files.replacement_name: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv unicode_basename: fn(raw: [U8]) -> String? { Val(String.from_bytes(raw) !! return None) }
@@ -1612,7 +1612,7 @@ priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! "" }
+        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! panic("core.files.files.slice: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
@@ -1754,7 +1754,7 @@ priv temp_prefix: fn(prefix: String) -> String {
         ascii: (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
         out.push(if ascii { byte } else { U8{95} })
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.files.files.temp_prefix: Core-built text is not UTF-8: {err:Debug}")
 }
 
 mktemp: fn(prefix: String) -[FS, Env, Time]> String {
@@ -2930,7 +2930,7 @@ priv slice_path: fn(text: String, start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! "" }
+        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! panic("core.files.files.slice_path: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
@@ -2990,7 +2990,9 @@ commonprefix: fn(paths: [String]) -> String {
 
 expandvars: fn(path: String) -[Env]> String IOError! {
     raw: path.bytes()
-    ^out: ""
+    // Bytes copy one at a time and `$` names are ASCII, so every scalar of
+    // `path` and of each value stays whole.
+    ^out: [U8]{}
     ^i: 0
     loop i < raw.len() {
         if raw[i] == (U8{36}) {
@@ -3011,13 +3013,13 @@ expandvars: fn(path: String) -[Env]> String IOError! {
             key: slice_path(path, start, i)
             if braced && i < raw.len() && raw[i] == (U8{125}) { i += 1 }
             val: sys.get(key) ?? ""
-            out = "{out}{val}"
+            loop byte in val.bytes() { out.push(byte) }
             skip
         }
-        out = "{out}{String.from_bytes([U8]{raw[i]}) !! ""}"
+        out.push(raw[i])
         i += 1
     }
-    Ok(out)
+    Ok(String.from_bytes(out) !! panic("core.files.expandvars: expanded UTF-8 text is not UTF-8: {err:Debug}"))
 }
 
 move: fn(from: String, to: String) -[FS]> IOError! { rename(from, to)! }

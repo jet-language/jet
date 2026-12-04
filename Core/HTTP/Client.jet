@@ -628,7 +628,7 @@ priv slice_text: fn(text: String, start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i < 0 || i >= end || i >= raw.len() { return String.from_bytes(out) !! "" }
+        if i < 0 || i >= end || i >= raw.len() { return String.from_bytes(out) !! panic("core.http.client.slice_text: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
@@ -1465,7 +1465,7 @@ priv client_component: fn(text: String) -> String {
             out.push(hex[n % 16])
         }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.http.client.client_component: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // The first `jet-http-boundary-%016x` whose suffix no field contains.
@@ -1480,7 +1480,7 @@ priv client_boundary: fn(pairs: [http.Header]) -> String {
             ^at: 0
             loop at + span <= raw.len() {
                 if build_slice(raw, at, at + prefix.len()) == prefix {
-                    suffix: ascii_lower(String.from_bytes(build_slice(raw, at + prefix.len(), at + span)) !! "")
+                    suffix: ascii_lower(String.from_bytes(build_slice(raw, at + prefix.len(), at + span)) !! panic("core.http.client.client_boundary: Core-built text is not UTF-8: {err:Debug}"))
                     if client_hex16(suffix) { used.push(suffix) }
                 }
                 at += 1
@@ -1517,7 +1517,7 @@ priv client_hex: fn(value: Int) -> String {
         out.insert(0, digits[rest % 16])
         rest = rest /% 16
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.http.client.client_hex: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv client_multipart: fn(pairs: [http.Header], boundary: String) -> String {
@@ -1642,7 +1642,7 @@ priv client_redirect_url: fn(base: ClientURL, location: String) -> String HTTPEr
     raw: path.bytes()
     ^slash: raw.len() - 1
     loop slash >= 0 && raw[slash] != (U8{47}) { slash -= 1 }
-    directory: if slash >= 0 { "{String.from_bytes(build_slice(raw, 0, slash)) !! ""}/" } else { "/" }
+    directory: if slash >= 0 { "{String.from_bytes(build_slice(raw, 0, slash)) !! panic("core.http.client.client_redirect_url: Core-built text is not UTF-8")}/" } else { "/" }
     Ok("{base.scheme}://{authority}{directory}{location}")
 }
 
@@ -2236,7 +2236,8 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
     if stage < 0 || sends < 0 || size < 0 || size > record.len() - 24 {
         return Err(.IO{operation: "transport"})
     }
-    ending: String.from_bytes(build_slice(record, 24 + size, record.len())) !! ""
+    // A recorded ending that is not UTF-8 is a record this run cannot hold.
+    ending: String.from_bytes(build_slice(record, 24 + size, record.len())) !! return Err(.IO{operation: "transport"})
     if stage < C_CLIENT_STAGE_HANDSHAKE {
         if ending == "timed_out" { return Err(.Timeout{phase: "transport"}) }
         if stage == C_CLIENT_STAGE_RESOLVE { return Err(.Resolve{host: "<redacted>"}) }
@@ -2606,11 +2607,11 @@ priv client_trim_ows: fn(text: String) -> String {
     ^to: raw.len()
     loop from < to && (raw[from] == (U8{32}) || raw[from] == (U8{9})) { from += 1 }
     loop to > from && (raw[to - 1] == (U8{32}) || raw[to - 1] == (U8{9})) { to -= 1 }
-    String.from_bytes(build_slice(raw, from, to)) !! ""
+    String.from_bytes(build_slice(raw, from, to)) !! panic("core.http.client.client_trim_ows: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv build_slice_text: fn(text: String, start: Int, end: Int) -> String {
-    String.from_bytes(build_slice(text.bytes(), start, end)) !! ""
+    String.from_bytes(build_slice(text.bytes(), start, end)) !! panic("core.http.client.build_slice_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 #Test("A send's phase deadline counts from when the send reads the clock, not from a reading the build kept") {
@@ -2662,7 +2663,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     loop sent < reply.len() {
         sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err:Debug}")
     }
-    "{request}{String.from_bytes(body) !! ""}"
+    "{request}{String.from_bytes(body) !! panic("core.http.client.client_test_h2_serve: Core-built text is not UTF-8")}"
 }
 
 #Test("An HTTP/2 send over cleartext posts its request and reads the response") {
@@ -2725,22 +2726,22 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
         ^puts: 0
         ^posts: 0
         if build_net.tcp_accept(listener) == .Ok(s1) {
-            _: s1.read(4096) !! ""
+            _: s1.read(4096) !! panic("core.http.client test: {err:Debug}")
             puts += 1
             build_net.tcp_close(s1) !! ()
         }
         if build_net.tcp_accept(listener) == .Ok(s2) {
-            _: s2.read(4096) !! ""
+            _: s2.read(4096) !! panic("core.http.client test: {err:Debug}")
             puts += 1
             build_net.tcp_reply(s2, "200 OK", "put ok") !! ()
         }
         if build_net.tcp_accept(listener) == .Ok(s3) {
-            _: s3.read(4096) !! ""
+            _: s3.read(4096) !! panic("core.http.client test: {err:Debug}")
             posts += 1
             build_net.tcp_close(s3) !! ()
         }
         if build_net.tcp_accept(listener) == .Ok(s4) {
-            req4: s4.read(4096) !! ""
+            req4: s4.read(4096) !! panic("core.http.client test: {err:Debug}")
             if req4.starts_with("POST ") { posts += 1 }
             build_net.tcp_reply(s4, "200 OK", "{puts}|{posts}") !! ()
         }
@@ -2749,7 +2750,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     url_base: "http://127.0.0.1:{addr.port}"
     s: session_retries(session(), 1)
     put_summary: if session_put(s, "{url_base}/put", "body") == {
-        .Ok(resp) -> "{resp.status()}:{resp.text() !! ""}"
+        .Ok(resp) -> "{resp.status()}:{resp.text() !! panic("core.http.client test text is not UTF-8")}"
         .Err(_) -> "err"
     }
     post_was_io: if session_post(s, "{url_base}/post", "body") == {
@@ -2757,10 +2758,10 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
         .Ok(_) | .Err(_) -> false
     }
     done_text: if get("{url_base}/done") == {
-        .Ok(resp) -> resp.text() !! ""
+        .Ok(resp) -> resp.text() !! panic("core.http.client test: {err:Debug}")
         .Err(_) -> "err"
     }
-    seen: server.join() !! ""
+    seen: server.join() !! panic("core.http.client test: {err:Debug}")
     assert_eq(put_summary, "200:put ok")
     assert(post_was_io)
     assert_eq(done_text, "2|1")

@@ -453,8 +453,8 @@ store_validates_complete_closure: fn(verification: StoreVerification, roots: Han
             if !store_path_starts_with(output, "/nix/store") { return false }
             root: files.join(files.join(roots.hangar_dir(), record.id), STORE_NIX_GC_ROOT)
             if !files.exists(root) { return false }
-            rooted: files.canonicalize(root) !! ""
-            resolved: files.canonicalize(output) !! ""
+            rooted: files.canonicalize(root) !! return false
+            resolved: files.canonicalize(output) !! return false
             rooted == resolved
         }
         else -> false
@@ -686,8 +686,10 @@ store_journal_next_sequence: fn(journal: String) -> Int StoreError! {
     ^highest: 0
     loop path in store_journal_transaction_paths(journal)! {
         name: files.basename(path)
-        if name.bytes().len() < 20 { skip }
-        sequence: store_parse_decimal(pkg_bytes_text(name.bytes(), 0, 20)) ?? skip
+        raw: name.bytes()
+        // A 20-digit sequence prefix is ASCII; a name cut inside a scalar has none.
+        if raw.len() < 20 || (raw.len() > 20 && ((Int{raw[20]}) & 192) == 128) { skip }
+        sequence: store_parse_decimal(pkg_bytes_text(raw, 0, 20)) ?? skip
         if sequence > highest { highest = sequence }
     }
     Ok(highest + 1)

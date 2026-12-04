@@ -552,7 +552,7 @@ priv render_recipe: fn(parts: [URLPart], path: Bool, data: Bool) -> String {
         } else if part.hole && path && (part.text == "." || part.text == "..") {
             loop _ in part.text.bytes() { out = "{out}%2E" }
         } else if part.hole { out = "{out}{percent_encode(part.text)}" } else if path {
-            out = "{out}{encode_component(part.text, true, false)}"
+            out = "{out}{encode_component(part.text.bytes(), true, false)}"
         } else { out = "{out}{render_authority_literal(part.text)}" }
     }
     out
@@ -687,7 +687,7 @@ priv encode_query: fn(pairs: [[String]]) -> String {
     out
 }
 
-percent_encode: fn(text: String) -> String { encode_component(text, false, false) }
+percent_encode: fn(text: String) -> String { encode_component(text.bytes(), false, false) }
 
 percent_decode: fn(text: String) -> String URLError! {
     raw: text.bytes()
@@ -730,7 +730,7 @@ unparse: fn(url: URL) -> String {
     }
     ^path: url.path_text
     if authority.bytes().len() > 0 && path.bytes().len() == 0 { path = "/" }
-    path_text: if url.path_recipe.len() > 0 { render_recipe(url.path_recipe, true, scheme == "data" && url.host_text == "") } else if scheme == "data" { path } else { encode_component(path, true, false) }
+    path_text: if url.path_recipe.len() > 0 { render_recipe(url.path_recipe, true, scheme == "data" && url.host_text == "") } else if scheme == "data" { path } else { encode_component(path.bytes(), true, false) }
     ^query_text: ""
     if url.query_text.bytes().len() > 0 { query_text = "?{url.query_text}" }
     ^fragment_text: ""
@@ -851,7 +851,7 @@ priv escape_query: fn(text: String) -> String {
             out.push(hex_nibble(n %% 16))
         }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.url.escape_query: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // Lowercase-ASCII host to its ASCII form: labels with non-ASCII bytes become
@@ -953,7 +953,7 @@ priv punycode: fn(points: [Int]) -> String {
         delta += 1
         n += 1
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.url.punycode: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv punycode_digit: fn(d: Int) -> U8 {
@@ -1006,13 +1006,12 @@ split_fragment: fn(url: String) -> {fragment: String, url: String} {
     {fragment: slice(raw, i + 1, raw.len()), url: slice(raw, 0, i)}
 }
 
-quote: fn(text: String) -> String { encode_component(text, true, false) }
+quote: fn(text: String) -> String { encode_component(text.bytes(), true, false) }
 
-quote_from_bytes: fn(data: [U8]) -> String {
-    encode_component(String.from_bytes(data) !! "", true, false)
-}
+// Every byte of `data` is quoted as it is, UTF-8 or not.
+quote_from_bytes: fn(data: [U8]) -> String { encode_component(data, true, false) }
 
-quote_plus: fn(text: String) -> String { encode_component(text, false, true) }
+quote_plus: fn(text: String) -> String { encode_component(text.bytes(), false, true) }
 
 unquote: fn(text: String) -> String URLError! { percent_decode(text)! }
 
@@ -1040,9 +1039,9 @@ urldefrag: fn(text: String) -> {url: String, fragment: String} {
 
 parse_qs: fn(query: String) -> [[String]] URLError! { parse_qsl(query)! }
 
-priv encode_component: fn(text: String, allow_slash: Bool, plus_space: Bool) -> String {
+priv encode_component: fn(raw: [U8], allow_slash: Bool, plus_space: Bool) -> String {
     ^out: [U8]{}
-    loop b in text.bytes() {
+    loop b in raw {
         n: Int{b}
         if plus_space && n == 32 { out.push(U8{43}) } else if unreserved(b) || (allow_slash && n == 47) {
             out.push(b)
@@ -1052,7 +1051,7 @@ priv encode_component: fn(text: String, allow_slash: Bool, plus_space: Bool) -> 
             out.push(hex_nibble(n %% 16))
         }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.url.encode_component: percent-encoded text is not ASCII: {err:Debug}")
 }
 
 priv form_to_percent: fn(text: String) -> String {
@@ -1064,7 +1063,7 @@ priv form_to_percent: fn(text: String) -> String {
             out.push(U8{48})
         } else { out.push(b) }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.url.form_to_percent: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv form_percent_decode: fn(text: String) -> String URLError! { percent_decode(form_to_percent(text))! }
@@ -1096,7 +1095,7 @@ priv ascii_lower: fn(text: String) -> String {
         n: Int{b}
         if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.url.ascii_lower: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv valid_scheme: fn(text: String) -> Bool {
@@ -1277,7 +1276,7 @@ priv last_index: fn(raw: [U8], b: Int) -> Int {
 }
 
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
-    String.from_bytes(slice_bytes(raw, start, end)) !! ""
+    String.from_bytes(slice_bytes(raw, start, end)) !! panic("core.net.url.slice: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {

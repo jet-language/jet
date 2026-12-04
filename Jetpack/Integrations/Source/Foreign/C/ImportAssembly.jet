@@ -104,7 +104,7 @@ pkg_cffi_count_parameter: fn(parameter: String) -> Bool {
 
 // The pointer/count fact the header's `jet-ffi-*` markers declare for one
 // `(pointer, count)` parameter pair.
-pkg_cffi_marked_pointer_count: fn(source: String, pointer: String, count: String) -> PointerCountFact {
+pkg_cffi_marked_pointer_count: fn(source: String, pointer: String, count: String) -> PointerCountFact ForeignBridgeError! {
     unit_marker: pkg_cffi_marker_value(source, "jet-ffi-count-unit") ?? ""
     unit: if {
         unit_marker == "bytes" -> CountUnit.Bytes
@@ -117,22 +117,27 @@ pkg_cffi_marked_pointer_count: fn(source: String, pointer: String, count: String
         "prefix" -> CountMeaning.Prefix
         else -> CountMeaning.Unknown
     }
-    width_text: pkg_cffi_marker_value(source, "jet-ffi-count-width") ?? ""
-    parsed: Int.parse(width_text) !! 0
-    width: if parsed >= 0 && parsed <= 65535 { parsed } else { 0 }
+    // An absent width marker leaves the width undeclared (0); a present one must be valid.
+    ^width: 0
+    if pkg_cffi_marker_value(source, "jet-ffi-count-width") == .Val(width_text) {
+        width = Int.parse(width_text) !! return Err(pkg_bridge_error("`jet-ffi-count-width: {width_text}` is not an integer"))
+        if width < 0 || width > 65535 {
+            return Err(pkg_bridge_error("`jet-ffi-count-width: {width_text}` must be between 0 and 65535"))
+        }
+    }
     retention_marker: pkg_cffi_marker_value(source, "jet-ffi-retention") ?? ""
     retention: if retention_marker == {
         "borrowed-for-call" -> PointerRetention.BorrowedForCall
         "may-retain" -> PointerRetention.MayRetain
         else -> PointerRetention.Unknown
     }
-    PointerCountFact.new(pointer, count, unit, meaning, width, retention)
+    Ok(PointerCountFact.new(pointer, count, unit, meaning, width, retention))
 }
 
 // The binding operation the header evidence declares for one bound C
 // function: its prototype, result type, pointer/count pair, and the
 // `jet-ffi-*` adaptation markers.
-pkg_cffi_automatic_operation: fn(name: String, source: String) -> BindingOperation {
+pkg_cffi_automatic_operation: fn(name: String, source: String) -> BindingOperation ForeignBridgeError! {
     call: "{name}("
     ^declaration: ""
     loop raw in pkg_bridge_text_lines(source) {
@@ -169,7 +174,7 @@ pkg_cffi_automatic_operation: fn(name: String, source: String) -> BindingOperati
             }
             if pointer == .Val(pointer_name) {
                 if count == .Val(count_name) {
-                    operation = operation.with_pointer_count(pkg_cffi_marked_pointer_count(source, pointer_name, count_name))
+                    operation = operation.with_pointer_count(pkg_cffi_marked_pointer_count(source, pointer_name, count_name)!)
                 }
             }
         }
@@ -186,7 +191,7 @@ pkg_cffi_automatic_operation: fn(name: String, source: String) -> BindingOperati
     operation.copies = pkg_cffi_marker_value(source, "jet-ffi-copies") ?? "none"
     operation.placement = pkg_cffi_marker_value(source, "jet-ffi-placement") ?? "caller"
     operation.cleanup = pkg_cffi_marker_value(source, "jet-ffi-cleanup") ?? "none"
-    operation
+    Ok(operation)
 }
 
 // One `jet-ffi-obligation: name=…; basis=…; checker=…; assumptions=a|b`
@@ -243,7 +248,7 @@ pkg_cffi_automatic_header_facade_from_result: fn(header_source: String, header_p
     ^planned: [String]{}
     loop name in names {
         if planned.contains(name) { skip }
-        plan: BindingPlan.resolve(contract, pkg_cffi_automatic_operation(name, header_source), inputs, BindingShape.Automatic) !! skip
+        plan: BindingPlan.resolve(contract, pkg_cffi_automatic_operation(name, header_source)!, inputs, BindingShape.Automatic) !! skip
         planned.push(name)
         facade = "{facade}{plan.render_facade()}\n"
     }

@@ -1,0 +1,57 @@
+package: {
+    name: "core_decode_failures"
+    version: "0.1.0"
+    authority: { allow: [DB] }
+}
+
+// Core no longer reads external bytes or numbers it cannot decode as "" or 0:
+// each case below used to answer with fabricated text and now gives the real
+// error (or, for raw bytes, keeps them).
+use {
+    db: core.db
+    db_query: core.db.query
+    http: core.http
+    math: core.math
+    url: core.net.url
+}
+
+Reading: struct {
+    name: String,
+    samples: [Float],
+}
+
+run: fn() {
+    // A TEXT column whose bytes are not UTF-8 is a DBError, not "".
+    conn: db.open_memory()
+    policy: db.policy("readings", "true") !! panic("policy")
+    scoped: conn.with_policy(policy, "owner")
+    if scoped.query(SQL{SELECT CAST(X'FF' AS TEXT) AS t}) == {
+        .Ok(rows) -> print("db text read: {rows.len()} row")
+        .Err(error) -> print("db text refused: {error.message()}")
+    }
+
+    // An HTTP body that is not UTF-8 is UnsupportedEncoding, not "".
+    if http.body_as_text(http.body_bytes([U8]{104, 105, 255})) == {
+        .Ok(text) -> print("http body read as `{text}`")
+        .Err(error) -> print("http body refused: {error:Debug}")
+    }
+    if http.body_as_text(http.body_bytes([U8]{104, 105})) == {
+        .Ok(text) -> print("http body `{text}`")
+        .Err(error) -> print("http body refused: {error:Debug}")
+    }
+
+    // quote_from_bytes quotes every byte, UTF-8 or not, instead of quoting "".
+    print("quoted `{url.quote_from_bytes([U8]{106, 255, 116})}`")
+
+    // A number JSON cannot hold (a NaN sample) cannot compare: the query fails
+    // instead of comparing the field as "".
+    rows: [Reading]{
+        Reading{name: "ok", samples: [Float]{1.5}},
+        Reading{name: "bad", samples: [Float]{math.NAN}},
+    }
+    if rows.query(SQL{SELECT * FROM readings ORDER BY samples}) == {
+        .Ok(_) -> print("nan sample compared")
+        .Err(errors) -> print("nan sample refused: {errors[0].reason}")
+    }
+    _closed: scoped.close()
+}

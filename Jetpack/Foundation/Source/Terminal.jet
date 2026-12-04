@@ -47,7 +47,7 @@ TERMINAL_SPINNER_FRAMES: [String]{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦
 
 // ESC, which opens every ANSI control sequence. Jet string literals have no
 // hex escape, so the byte is built here once.
-terminal_esc: fn() -> String { String.from_bytes([U8]{U8{27}}) !! "" }
+terminal_esc: fn() -> String { String.from_bytes([U8]{U8{27}}) !! panic("terminal_esc: ESC is ASCII") }
 
 // The explicit color choice a user made on the command line.
 ColorChoice: enum {
@@ -315,7 +315,7 @@ terminal_utf8_length: fn(lead: Int) -> Int {
 
 terminal_bytes_text: fn(raw: [U8], start: Int, end: Int) -> String {
     if end <= start { return "" }
-    String.from_bytes(raw[start..<end]) !! ""
+    String.from_bytes(raw[start..<end]) !! panic("terminal_bytes_text: slice {start}..<{end} splits a UTF-8 sequence")
 }
 
 // The byte after the ANSI control sequence starting at `start`: CSI ends at
@@ -343,7 +343,11 @@ terminal_ansi_sequence_end: fn(raw: [U8], start: Int) -> Int {
             }
             raw.len()
         }
-        else -> if start + 2 < raw.len() { start + 2 } else { raw.len() }
+        else -> {
+            // A two-byte escape's second half is one whole scalar (Meta + `é`).
+            end: start + 1 + terminal_utf8_length(kind)
+            if end < raw.len() { end } else { raw.len() }
+        }
     }
 }
 
@@ -388,7 +392,7 @@ terminal_fit_line: fn(input: String, width: Int) -> String {
         visible += character_width
         index = end
     }
-    ^fitted: String.from_bytes(output) !! ""
+    ^fitted: String.from_bytes(output) !! panic("terminal_fit_line: whole scalars and escapes keep UTF-8 valid")
     fitted = "{fitted}…"
     esc: terminal_esc()
     if input.contains(esc) { fitted = "{fitted}{esc}[0m" }

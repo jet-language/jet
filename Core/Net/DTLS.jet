@@ -247,11 +247,12 @@ DTLSSession: struct {
     }
 
     // Maximum application payload length for a single outgoing DTLS datagram,
-    // or 0 on a closed session.
+    // or 0 on a closed session or one whose MTU leaves no room for payload.
     max_payload: fn(self) -> Int {
         state: session_state(self) ?? return 0
         guard: state.guard_edit()
         if guard.value.closed { return 0 }
+        // An MTU too small for the record overhead leaves no room: 0.
         ssltls.ssl_get_max_out_record_payload(guard.value.ssl) !! 0
     }
 
@@ -899,8 +900,8 @@ priv dtls_ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
 }
 
 priv dtls_load_system_roots: fn(context: ^DTLSContext, required: Bool) DTLSFailure! {
-    file: dtls_env_text("SSL_CERT_FILE")
-    dirs: dtls_env_text("SSL_CERT_DIR")
+    file: dtls_env_text("SSL_CERT_FILE")!
+    dirs: dtls_env_text("SSL_CERT_DIR")!
     if {
         file != "" || dirs != "" -> {
             if file != "" && !dtls_has_nul(file) { _: dtls_ca_file(^context.ca, file) }
@@ -922,9 +923,11 @@ priv dtls_load_system_roots: fn(context: ^DTLSContext, required: Bool) DTLSFailu
     Ok()
 }
 
-priv dtls_env_text: fn(name: String) -> String {
-    bytes: net_rt.tls_env_value(name) ?? return ""
-    String.from_bytes(bytes) !! ""
+// The environment variable's value, "" when it is unset; a value that is not
+// UTF-8 is refused rather than read as unset.
+priv dtls_env_text: fn(name: String) -> String DTLSFailure! {
+    bytes: net_rt.tls_env_value(name) ?? return Ok("")
+    Ok(String.from_bytes(bytes) !! return Err(dtls_fail("{name} is not UTF-8: {err:Debug}")))
 }
 
 priv dtls_system_root_files: fn() -> [String] {
@@ -944,11 +947,11 @@ priv dtls_split_colon: fn(text: String) -> [String] {
     ^start: 0
     loop at in 0..<raw.len() {
         if raw[at] == (U8{58}) {
-            parts.push(String.from_bytes(dtls_byte_range(raw, start, at)) !! "")
+            parts.push(String.from_bytes(dtls_byte_range(raw, start, at)) !! panic("core.net.dtls.dtls_split_colon: Core-built text is not UTF-8: {err:Debug}"))
             start = at + 1
         }
     }
-    parts.push(String.from_bytes(dtls_byte_range(raw, start, raw.len())) !! "")
+    parts.push(String.from_bytes(dtls_byte_range(raw, start, raw.len())) !! panic("core.net.dtls.dtls_split_colon: Core-built text is not UTF-8: {err:Debug}"))
     parts
 }
 
@@ -1504,7 +1507,7 @@ priv dtls_hex: fn(value: Int, width: Int) -> String {
         at -= 1
         out.push(digits[at])
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.dtls.dtls_hex: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv dtls_byte_range: fn(raw: [U8], start: Int, end: Int) -> [U8] {
@@ -1626,7 +1629,7 @@ priv dtls_escaped: fn(bytes: [U8]) -> String {
             }
         }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.net.dtls.dtls_escaped: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv dtls_unix_ms: fn(time: x509.X509Time) -> Int {

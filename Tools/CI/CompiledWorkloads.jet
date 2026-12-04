@@ -965,7 +965,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
             return Err(problem("measurement policy value is invalid: {metric}"))
         }
         if row[8] != "1.00" { return Err(problem("peer ratio law drifted: {metric}")) }
-        if (Int.parse(row[3]) !! 0) > (Int.parse(row[2]) !! 0) {
+        if (Int.parse(row[3]) !! panic("measurement policy minimum `{row[3]}` passed `[1-9][0-9]*`")) > (Int.parse(row[2]) !! panic("measurement policy samples `{row[2]}` passed `[1-9][0-9]*`")) {
             return Err(problem("measurement policy minimum exceeds samples: {metric}"))
         }
         policy_tolerance[metric.copy()] = row[8].copy()
@@ -1560,7 +1560,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if !has(contract.metric_unit, metric) || row[6] != at(contract.metric_unit, metric) {
             return Err(problem("sample unit is invalid: {id}/{metric}"))
         }
-        if !full("[1-9][0-9]*", row[4]) || (Int.parse(row[4]) !! 0) > (Int.parse(at(contract.policy_samples, metric)) !! 0) {
+        if !full("[1-9][0-9]*", row[4]) || (Int.parse(row[4]) !! panic("sample number `{row[4]}` passed `[1-9][0-9]*`")) > (Int.parse(at(contract.policy_samples, metric)) !! panic("policy samples for {metric} passed `[1-9][0-9]*`")) {
             return Err(problem("sample number is invalid: {id}/{language}/{metric}"))
         }
         if !is_decimal(row[5]) || row[7] == "" {
@@ -2988,7 +2988,7 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
     ^sample_count: [String:Int]{}
     ^tolerance: [String:String]{}
     loop row in policy_rows {
-        sample_count[row[1].copy()] = Int.parse(row[2]) !! 0
+        sample_count[row[1].copy()] = Int.parse(row[2]) !! panic("measurement policy samples `{row[2]}` is not an Int")
         tolerance[row[1].copy()] = row[8].copy()
     }
     ^outcomes: [String]{OUTCOME_HEADER}
@@ -3509,7 +3509,7 @@ clean_text: fn(value: String) -> String {
         gap = false
         out.push(byte)
     }
-    text: String.from_bytes(out) !! ""
+    text: String.from_bytes(out) !! panic("clean_text: collapsing ASCII blanks keeps UTF-8 valid")
     text.trim().copy()
 }
 
@@ -3772,13 +3772,13 @@ linux_processes: fn() -[FS]> [ProcessRss] {
             if pair.head == "PPid" && all_digits(value) { ppid = Int.parse(value) !! -1 } else if (pair.head == "VmHWM" || pair.head == "VmRSS") && value.ends_with(" kB") {
                 kb: value.removesuffix(" kB").trim()
                 if all_digits(kb) {
-                    bytes: (Int.parse(kb) !! 0) * 1024
+                    bytes: (Int.parse(kb) !! panic("linux_processes: all_digits `{kb}` is an Int")) * 1024
                     if bytes > rss { rss = bytes }
                 }
             }
         }
         if ppid < 0 { skip }
-        out.push(ProcessRss{pid: Int.parse(entry.name) !! 0, ppid: ppid, rss: rss})
+        out.push(ProcessRss{pid: Int.parse(entry.name) !! panic("linux_processes: all_digits pid `{entry.name}` is an Int"), ppid: ppid, rss: rss})
     }
     out
 }
@@ -3792,7 +3792,7 @@ ps_processes: fn() -[Env, Exec, FS, Time, Time.Wait]> [ProcessRss] {
         if fields.len() != 3 || !all_digits(fields[0]) || !all_digits(fields[1]) || !all_digits(fields[2]) {
             skip
         }
-        out.push(ProcessRss{pid: Int.parse(fields[0]) !! 0, ppid: Int.parse(fields[1]) !! 0, rss: (Int.parse(fields[2]) !! 0) * 1024})
+        out.push(ProcessRss{pid: Int.parse(fields[0]) !! panic("ps_processes: all_digits fields are Ints"), ppid: Int.parse(fields[1]) !! panic("ps_processes: all_digits fields are Ints"), rss: (Int.parse(fields[2]) !! panic("ps_processes: all_digits fields are Ints")) * 1024})
     }
     out
 }
@@ -3806,7 +3806,7 @@ powershell_processes: fn(shell: String) -[Env, Exec, FS, Time, Time.Wait]> [Proc
         if fields.len() != 3 || !all_digits(fields[0]) || !all_digits(fields[1]) || !all_digits(fields[2]) {
             skip
         }
-        out.push(ProcessRss{pid: Int.parse(fields[0]) !! 0, ppid: Int.parse(fields[1]) !! 0, rss: Int.parse(fields[2]) !! 0})
+        out.push(ProcessRss{pid: Int.parse(fields[0]) !! panic("powershell_processes: all_digits fields are Ints"), ppid: Int.parse(fields[1]) !! panic("powershell_processes: all_digits fields are Ints"), rss: Int.parse(fields[2]) !! panic("powershell_processes: all_digits fields are Ints")})
     }
     Val(out)
 }
@@ -4175,7 +4175,7 @@ scrub_code: fn(text: String) -> String {
         } else { out.push(blank) }
         index += 1
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("scrub_code: blanking literals keeps UTF-8 valid")
 }
 
 source_effort: fn(source: String) -[FS]> Int Problem! {
@@ -4692,7 +4692,7 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     }
     ^counts: [String]{}
     loop row in policy_rows { counts.push(js_float(num(at(row, "samples")))) }
-    sample_count: if counts.len() == 0 { 0 } else { Int.parse(counts[0]) !! 0 }
+    sample_count: if counts.len() == 0 { 0 } else { Int.parse(counts[0]) !! return Err(problem("measurement policy samples `{counts[0]}` is not a whole number")) }
     if distinct_count(counts) != 1 || sample_count < 1 {
         return Err(problem("measurement policy must use one positive sample count"))
     }

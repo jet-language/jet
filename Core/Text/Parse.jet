@@ -294,7 +294,7 @@ priv slice_b: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i >= raw.len() { return String.from_bytes(out) !! "" }
+        if i >= end || i >= raw.len() { return String.from_bytes(out) !! panic("core.text.parse.slice_b: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
@@ -752,19 +752,19 @@ unescape_c: fn(text: String) -> String {
 }
 
 escape_c: fn(text: String) -> String {
-    ^out: ""
+    // Escapes replace ASCII bytes only, so every other byte copies through and
+    // each scalar of `text` stays whole.
+    ^out: [U8]{}
     loop b in text.bytes() {
-        n: b
-        if {
-            n == 10 -> { out = "{out}\\n" }
-            n == 9 -> { out = "{out}\\t" }
-            n == 13 -> { out = "{out}\\r" }
-            n == 92 -> { out = "{out}\\\\" }
-            n == 34 -> { out = "{out}\\\"" }
-            else -> { out = "{out}{String.from_bytes([U8]{b}) !! ""}" }
+        escape: if b == (U8{10}) { U8{110} } else if b == (U8{9}) { U8{116} } else if b == (U8{13}) { U8{114} } else if b == (U8{92}) {
+            U8{92}
+        } else if b == (U8{34}) { U8{34} } else { U8{0} }
+        if escape == (U8{0}) { out.push(b) } else {
+            out.push(U8{92})
+            out.push(escape)
         }
     }
-    out
+    String.from_bytes(out) !! panic("core.text.parse.escape_c: escaped UTF-8 text is not UTF-8: {err:Debug}")
 }
 
 // The byte-oriented padding contract retains the first fill byte, or a space.

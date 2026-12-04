@@ -676,7 +676,12 @@ pager_delsuper: fn(super: String) -[DB]> Int {
     ^at: 0
     loop at < n {
         name: c_string(content.slice(at, n))
-        child_path: String.from_bytes(name) !! ""
+        // Child journal names are UTF-8 paths this engine wrote; other bytes are
+        // a corrupt super-journal.
+        child_path: String.from_bytes(name) !! {
+            file.file_close(^sup)
+            return base.CORRUPT
+        }
         if file.file_exists(child_path) {
             ^child: file.file_closed()
             rc = file.file_open(^child, child_path, flags)
@@ -733,7 +738,9 @@ playback_journal: fn(p: ^Pager, is_hot: Bool, sz_j: ^Int, res: ^Bool) -[DB]> Int
     sz_j = size
     ^name: [U8]{}
     rc = read_super_journal(^p.jfd, ^name, os.MAX_PATHNAME + 1)
-    if rc == base.OK && name.len() > 0 { res = file.file_exists(String.from_bytes(name) !! "") }
+    // A super-journal name that is not UTF-8 was never written by this engine:
+    // the journal is corrupt, never "no super-journal".
+    if rc == base.OK && name.len() > 0 { res = file.file_exists(String.from_bytes(name) !! return base.CORRUPT) }
     if rc != base.OK || !res { return rc }
     p.journal_off = 0
     ^need_reset: is_hot
@@ -793,7 +800,9 @@ pager_playback: fn(p: ^Pager, is_hot: Bool) -[DB]> Int {
     }
     if rc == base.OK { rc = pager_end_transaction(^p, super.len() > 0, false) }
     if rc == base.OK && super.len() > 0 && res {
-        rc = pager_delsuper(String.from_bytes(super) !! "")
+        // This engine writes only UTF-8 super-journal names: other bytes are a
+        // corrupt journal.
+        rc = if String.from_bytes(super) == { .Ok(path) -> pager_delsuper(path), .Err(_) -> base.CORRUPT }
     }
     set_sector_size(^p)
     rc

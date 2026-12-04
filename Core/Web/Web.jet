@@ -1103,7 +1103,9 @@ priv C_APP_DEFAULT_PORT: 8080
 #Builtin.Role(.AppPortEnv) priv __app_port: fn(requested: Int?, at: SourceLocation) -> AppPort {
     asked: if requested == .Val(port) { "serve(port: {port})" } else { "" }
     raw: sys_rt.env_value("JET_APP_PORT") ?? return AppPort{port: requested ?? C_APP_DEFAULT_PORT, source: if asked == "" { "the default, with no JET_APP_PORT and no serve port" } else { asked }}
-    text: String.from_bytes(raw) !! ""
+    // The value only shows in E2809; 0 is outside 1..65535, so text that is
+    // not a port (or not UTF-8) stops below instead of falling back.
+    text: String.from_bytes_lossy(raw)
     port: Int.parse(text) !! 0
     if port < 1 || port > 65535 {
         app_stop("E2809", "The web app can't listen on JET_APP_PORT=`{text}`: a TCP port is a number from 1 to 65535.", "", at)
@@ -1115,7 +1117,8 @@ priv C_APP_DEFAULT_PORT: 8080
 // restarts the program on every change, and the served pages reload.
 #Builtin.Role(.AppDevEnv) priv __app_dev: fn() -> Bool {
     raw: sys_rt.env_value("JET_DEV") ?? return false
-    (String.from_bytes(raw) !! "") == "1"
+    // Bytes that are not UTF-8 are not "1" either way.
+    String.from_bytes_lossy(raw) == "1"
 }
 
 // Under `jet dev` the table gains the live-reload row and layer. Every GET
@@ -1331,7 +1334,7 @@ priv app_navigation: fn(app: App) -> AppNavigation {
 
 // The document a page answer holds.
 priv app_response_text: fn(answered: HTTPResponse) -[Net]> String {
-    answered.body.text(1073741824) !! ""
+    answered.body.text(1073741824) !! panic("core.web.app_response_text: a page answer's body is not readable text: {err:Debug}")
 }
 
 // The page answer a settling navigation gets (`App.settle`).
@@ -3002,7 +3005,11 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
         return app_upload_refused(app_limited(wait_ns))
     }
     max: app_upload_max(endpoint.upload)
-    if (Int.parse(request.header("content-length") ?? "0") !! 0) > max {
+    declared: request.header("content-length") ?? "0"
+    // The server admits only a decimal Content-Length; any other is refused
+    // here too rather than read as an empty upload.
+    length: Int.parse(declared) !! return app_upload_refused(app_json(400, app_error_json("an upload's Content-Length `{declared}` is not a byte count")))
+    if length > max {
         return app_upload_refused(app_json(413, app_error_json("an upload to `{request.path}` is at most {max} bytes")))
     }
     args: app_upload_query(request, "args", "[]") !! return app_upload_refused(app_json(422, app_invalid_json(err)))
@@ -3867,7 +3874,7 @@ priv app_trim_slashes: fn(prefix: String) -> String {
     raw: prefix.bytes()
     ^end: raw.len()
     loop end > 0 && raw[end - 1] == (U8{47}) { end -= 1 }
-    String.from_bytes(raw.slice(0, end)) !! ""
+    String.from_bytes(raw.slice(0, end)) !! panic("core.web.web.app_trim_slashes: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv app_push: fn(out: ^[U8], text: String) {
@@ -3895,7 +3902,7 @@ priv app_json_string: fn(value: String) -> String {
         } else { out.push(byte) }
     }
     out.push(U8{34})
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.web.web.app_json_string: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv app_html_attr: fn(value: String) -> String {
@@ -3906,7 +3913,7 @@ priv app_html_attr: fn(value: String) -> String {
             app_push(^out, "&gt;")
         } else if n == 34 { app_push(^out, "&quot;") } else { out.push(byte) }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.web.web.app_html_attr: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // JSON inside a `<script>` element: every `<` as `\u003c`.
@@ -3915,7 +3922,7 @@ priv app_script_safe: fn(text: String) -> String {
     loop byte in text.bytes() {
         if byte == (U8{60}) { app_push(^out, "\\u003c") } else { out.push(byte) }
     }
-    String.from_bytes(out) !! ""
+    String.from_bytes(out) !! panic("core.web.web.app_script_safe: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv app_json_list: fn(values: [String]) -> String {
@@ -3945,7 +3952,7 @@ priv app_route_identity: fn(path: String, handler: String) -> String {
     loop byte in bytes { hash = wrapping((hash ~ U64{Int{byte}}) * U64{1099511628211}) }
     ^out: [U8]{}
     loop index in 0..<16 { out.push(app_hex_digit(Int{(hash >> (60 - index * 4)) & U64{15}})) }
-    "route-{String.from_bytes(out) !! ""}"
+    "route-{String.from_bytes(out) !! panic("core.web.web.app_route_identity: Core-built text is not UTF-8")}"
 }
 
 // One route field of the binding sema serialized: `p:<name>=<Type>` is a
@@ -3960,7 +3967,7 @@ priv app_search_field_json: fn(item: String, codec: String) -> String {
     if parts.len() != 2 { panic("invalid app search field binding `{item}`") }
     raw: parts[1].bytes()
     optional: raw.len() > 0 && raw[raw.len() - 1] == (U8{63})
-    ty: if optional { String.from_bytes(raw.slice(0, raw.len() - 1)) !! "" } else { parts[1].copy() }
+    ty: if optional { String.from_bytes(raw.slice(0, raw.len() - 1)) !! panic("core.web.web.app_search_field_json: Core-built text is not UTF-8: {err:Debug}") } else { parts[1].copy() }
     app_field_json(parts[0], ty, codec, !optional)
 }
 
@@ -3971,12 +3978,12 @@ priv app_route_facts_json: fn(route: AppRoute) -> String {
     loop item in route.binding.split(";") {
         if item == "" || item == "d" { skip }
         if item.starts_with("p:") {
-            field: String.from_bytes(item.bytes().slice(2, item.bytes().len())) !! ""
+            field: String.from_bytes(item.bytes().slice(2, item.bytes().len())) !! panic("core.web.web.app_route_facts_json: Core-built text is not UTF-8: {err:Debug}")
             parts: field.split("=").to_list()
             if parts.len() != 2 { panic("invalid app path binding `{item}`") }
             path_params.push(app_field_json(parts[0], parts[1], "path", true))
         } else if item.starts_with("s=") {
-            spec: String.from_bytes(item.bytes().slice(2, item.bytes().len())) !! ""
+            spec: String.from_bytes(item.bytes().slice(2, item.bytes().len())) !! panic("core.web.web.app_route_facts_json: Core-built text is not UTF-8: {err:Debug}")
             pieces: spec.split(":").to_list()
             if pieces.len() != 2 { panic("invalid app search binding `{item}`") }
             search_codec = pieces[0].copy()
@@ -4486,7 +4493,7 @@ priv openapi_operation_id: fn(name: String, path: String) -> String {
     loop byte in bytes { hash = wrapping((hash ~ U64{Int{byte}}) * U64{1099511628211}) }
     ^out: [U8]{}
     loop index in 0..<16 { out.push(app_hex_digit(Int{(hash >> (60 - index * 4)) & U64{15}})) }
-    "jet_{name}_{String.from_bytes(out) !! ""}"
+    "jet_{name}_{String.from_bytes(out) !! panic("core.web.web.openapi_operation_id: Core-built text is not UTF-8")}"
 }
 
 priv openapi_compare_lists: fn(left: [String], right: [String]) -> Ordering {
