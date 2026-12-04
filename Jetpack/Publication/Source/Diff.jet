@@ -6,7 +6,8 @@
 //
 // What breaks (the spec's publish section lists the same rules): a removed or
 // changed row, except a fn whose solved effect row only narrowed and a `cap`
-// whose `#FX(…)` ceiling only narrowed; a `variant` added to an existing
+// whose `#FX(…)` ceiling only narrowed (each keeping every denial, a bounded
+// one at a bound no higher); a `variant` added to an existing
 // enum; a `require` added to an existing trait; a `field` without a default
 // added to an existing struct whose row is not sealed (`{ .. }`). Every other
 // added row is compatible, a new `cap` included.
@@ -233,17 +234,52 @@ publication_api_effects: fn(signature: String) -> PublicationAPIEffects? {
 }
 
 // A fn whose effect row only lost effects still runs in every caller's
-// context; a widened row (or a newly maximal `*` one) does not.
+// context; a widened row (or a newly maximal `*` one) does not. Its `!Mem.*`
+// denials are promises a caller's own denial leans on: the row narrows only
+// while it keeps each one (publication_api_denials_kept), so adding a denial
+// or lowering its bound is compatible and dropping or raising one breaks.
 publication_api_effects_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool {
     if old.kind != "fn" { return false }
     before: publication_api_effects(old.signature) ?? return false
     after: publication_api_effects(new.signature) ?? return false
     if before.rest != after.rest { return false }
+    if !publication_api_denials_kept(publication_api_denials(before.effects), publication_api_denials(after.effects)) { return false }
     if before.effects.contains("*") { return true }
     loop name in after.effects {
-        if !before.effects.contains(name) { return false }
+        if !name.starts_with("!") && !before.effects.contains(name) { return false }
     }
     true
+}
+
+// The denials of a row's entries (`!Mem.Rc` as `Mem.Rc`).
+publication_api_denials: fn(names: [String]) -> [String] {
+    [loop name in names { if name.starts_with("!") { name.removeprefix("!") } else { skip } }]
+}
+
+// Whether `after` keeps every denial of `before`: the same denial, or for a
+// bounded one (`Mem.Alloc(above: N)`, `Mem.Stack(above: N)`) one of its
+// family with a bound no higher; `Mem.Alloc`, no allocation at all, keeps
+// every `Mem.Alloc(above: N)`.
+publication_api_denials_kept: fn(before: [String], after: [String]) -> Bool {
+    loop name in before {
+        if after.contains(name) { skip }
+        family: name.split_once("(above:") ?? return false
+        bound: publication_api_denial_bound(name) ?? return false
+        ^kept: false
+        loop other in after {
+            if family.before == "Mem.Alloc" && other == "Mem.Alloc" { kept = true }
+            if other.starts_with("{family.before}(above:") && publication_api_denial_bound(other) == .Val(tighter) && tighter <= bound { kept = true }
+        }
+        if !kept { return false }
+    }
+    true
+}
+
+// The `N` of a bounded denial `Mem.Alloc(above: N)`.
+publication_api_denial_bound: fn(name: String) -> Int? {
+    parts: name.split_once("(above:") ?? return None
+    bytes: Int.parse(parts.after.removesuffix(")").trim()) !! return None
+    Val(bytes)
 }
 
 // `cap Receipt #FX(IO, !FS)` as its ceiling (the allowed effects, `Panic`
@@ -266,17 +302,16 @@ publication_api_cap: fn(signature: String) -> PublicationAPICap? {
     Val(cap)
 }
 
-// A cap that keeps every denial and allows nothing it did not still holds
-// every dependent's assumption about the code under it. An empty ceiling
-// bounds nothing: giving it effects narrows the cap, and emptying a ceiling
-// widens it.
+// A cap that keeps every denial (publication_api_denials_kept: a bounded one
+// may lower its bound) and allows nothing it did not still holds every
+// dependent's assumption about the code under it. An empty ceiling bounds
+// nothing: giving it effects narrows the cap, and emptying a ceiling widens
+// it.
 publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool {
     if old.kind != "cap" || new.kind != "cap" { return false }
     before: publication_api_cap(old.signature) ?? return false
     after: publication_api_cap(new.signature) ?? return false
-    loop name in before.denied {
-        if !after.denied.contains(name) { return false }
-    }
+    if !publication_api_denials_kept(before.denied, after.denied) { return false }
     if before.allowed.len() == 0 { return true }
     if after.allowed.len() == 0 { return false }
     loop name in after.allowed {

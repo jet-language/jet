@@ -378,6 +378,39 @@ publication_diff_test_cap: fn(entries: String) -> PublicAPIItem {
     assert_eq(publication_diff_test_breaks([io], [publication_diff_test_item("struct", "Receipt", "struct Receipt")]), ["Receipt"])
 }
 
+publication_diff_test_bump: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> PublicationBumpKind {
+    publication_classify_api_change(publication_api_changes(old, new))
+}
+
+// A public fn's `!Mem.*` denial and its bound are part of its row: adding a
+// denial or lowering a bound is a compatible (minor) change, and dropping a
+// denial or raising a bound breaks callers whose own denials lean on it.
+#Test("publication api diff memory denials may tighten but never loosen") {
+    plain: publication_diff_test_function("fill", "fn fill() -[IO]> Int")
+    no_rc: publication_diff_test_function("fill", "fn fill() -[!Mem.Rc, IO]> Int")
+    no_alloc: publication_diff_test_function("fill", "fn fill() -[!Mem.Alloc, IO]> Int")
+    above_64: publication_diff_test_function("fill", "fn fill() -[!Mem.Alloc(above: 64), IO]> Int")
+    above_32: publication_diff_test_function("fill", "fn fill() -[!Mem.Alloc(above: 32), IO]> Int")
+    stack_256: publication_diff_test_function("fill", "fn fill() -[!Mem.Stack(above: 256), IO]> Int")
+    stack_512: publication_diff_test_function("fill", "fn fill() -[!Mem.Stack(above: 512), IO]> Int")
+    // Adding a denial, lowering a bound, or `!Mem.Alloc` for a bounded one narrows.
+    assert_eq(publication_diff_test_bump([plain], [no_rc]), PublicationBumpKind.Minor)
+    assert_eq(publication_diff_test_bump([above_64], [above_32]), PublicationBumpKind.Minor)
+    assert_eq(publication_diff_test_bump([above_64], [no_alloc]), PublicationBumpKind.Minor)
+    assert_eq(publication_diff_test_bump([stack_512], [stack_256]), PublicationBumpKind.Minor)
+    // Dropping a denial or raising a bound breaks.
+    assert_eq(publication_diff_test_breaks([no_rc], [plain]), ["fill"])
+    assert_eq(publication_diff_test_breaks([above_32], [above_64]), ["fill"])
+    assert_eq(publication_diff_test_breaks([no_alloc], [above_64]), ["fill"])
+    assert_eq(publication_diff_test_breaks([stack_256], [stack_512]), ["fill"])
+    assert_eq(publication_diff_test_breaks([no_rc], [no_alloc]), ["fill"])
+    // A tighter denial does not hide a widened effect row.
+    assert_eq(publication_diff_test_breaks([above_64], [publication_diff_test_function("fill", "fn fill() -[!Mem.Alloc, IO, Net]> Int")]), ["fill"])
+    // A cap's bounded denial tightens and loosens the same way.
+    assert_eq(publication_diff_test_breaks([publication_diff_test_cap("IO, !Mem.Alloc(above: 64)")], [publication_diff_test_cap("IO, !Mem.Alloc(above: 32)")]).len(), 0)
+    assert_eq(publication_diff_test_breaks([publication_diff_test_cap("IO, !Mem.Alloc(above: 32)")], [publication_diff_test_cap("IO, !Mem.Alloc(above: 64)")]), ["Receipt"])
+}
+
 #Test("publication api diff distinct range and unit scale changes break") {
     meters: publication_diff_test_item("distinct", "Meters", "distinct Meters: Float in 0.0..1000.0")
     wider: publication_diff_test_item("distinct", "Meters", "distinct Meters: Float in 0.0..2000.0")

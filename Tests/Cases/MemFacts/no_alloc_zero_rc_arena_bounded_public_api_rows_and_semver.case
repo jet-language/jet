@@ -1,0 +1,170 @@
+# A public function's `!Mem.Alloc`, `!Mem.Rc` and `!Mem.Alloc(above: N)`
+# denials are part of its API row, with their bounds: `jet inspect exports`
+# shows them and `jet registry publish` freezes them into the snapshot. Adding
+# a denial or lowering a bound is a minor change (E2612 under a patch bump,
+# passes under a minor one); dropping a denial or raising a bound breaks
+# callers (E1218 under a minor bump, passes under a major one).
+fixture: NoAllocZeroRcArenaBoundedPublicAPI.fixture
+requires: tool:git
+env: NO_COLOR=1
+mkdir: store
+step exports: jet inspect exports run.jet
+cwd: {work}/proj
+exit: 0
+stdout: ~ "fn sum_to(limit: Int) -[!Mem.Alloc]> Int" # no_alloc is part of the row
+stdout: ~ "fn label(count: Int) -[!Mem.Rc]> String" # zero_rc is part of the row
+stdout: ~ "fn reserve() -[!Mem.Alloc(above: 64), Mem]> Int" # arena_bounded keeps its bound
+step: git init --bare {work}/registry.git
+exit: 0
+step: git init -b main
+cwd: {work}/proj
+exit: 0
+step: git config user.email test@jet.test
+cwd: {work}/proj
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/proj
+exit: 0
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m init
+cwd: {work}/proj
+exit: 0
+step: git --git-dir {work}/registry.git symbolic-ref HEAD refs/heads/main
+exit: 0
+step: git clone file://{work}/registry.git {work}/review
+exit: 0
+mkdir: review/reviews/memkit
+copy: reviews/memkit/1.0.0.review review/reviews/memkit/1.0.0.review
+copy: reviews/memkit/1.1.0.review review/reviews/memkit/1.1.0.review
+copy: reviews/memkit/2.0.0.review review/reviews/memkit/2.0.0.review
+step: git config user.email test@jet.test
+cwd: {work}/review
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/review
+exit: 0
+step: git add .
+cwd: {work}/review
+exit: 0
+step: git commit -m "approve core package"
+cwd: {work}/review
+exit: 0
+step: git push origin HEAD:main
+cwd: {work}/review
+exit: 0
+remove: review
+step first: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 0
+stdout: ~ "Semver: first release" # the gate's progress line; the rest is the publish log
+step snapshot: git --git-dir {work}/registry.git show HEAD:apis/memkit/1.0.0.api
+exit: 0
+stdout: ~ "\nfn label(count: Int) -[!Mem.Rc]> String\n" # the frozen row keeps zero_rc
+stdout: ~ "\nfn reserve() -[!Mem.Alloc(above: 64), Mem]> Int\n" # the frozen row keeps the arena bound
+stdout: ~ "\nfn sum_to(limit: Int) -[!Mem.Alloc]> Int\n" # the frozen row keeps no_alloc
+# `sum_to` adds `!Mem.Rc` and `reserve` lowers its bound to 32: a minor
+# change, so a patch release is E2612 and the registry is untouched.
+copy: run-tight.jet proj/run.jet
+copy: package-1.0.1.jet proj/package.jet
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "tighten denials in 1.0.1"
+cwd: {work}/proj
+exit: 0
+step tighten_patch: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 1
+stderr: ~ "Jet.CompatibleChangeNotMinor" # a tightened denial is new API, too much for a patch
+stderr: ~ "public fn `sum_to` narrowed\n   | was: fn sum_to(limit: Int) -[!Mem.Alloc]> Int\n   | now: fn sum_to(limit: Int) -[!Mem.Alloc, !Mem.Rc]> Int" # an added denial narrows
+stderr: ~ "public fn `reserve` narrowed\n   | was: fn reserve() -[!Mem.Alloc(above: 64), Mem]> Int\n   | now: fn reserve() -[!Mem.Alloc(above: 32), Mem]> Int" # a lowered bound narrows
+stderr: ~ "Bump to 1.1.0" # the smallest release that may add API
+stderr: !~ "Jet.BreakingChangeNotMajor" # tightening breaks no caller
+step: git --git-dir {work}/registry.git cat-file -e HEAD:apis/memkit/1.0.1.api
+exit: nonzero
+copy: package-1.1.0.jet proj/package.jet
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "tighten denials in 1.1.0"
+cwd: {work}/proj
+exit: 0
+step tighten_minor: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 0
+stdout: ~ "Semver: OK — public API compatible with v1.0.0 (minor change)" # tightening is a minor change
+# `label` drops `!Mem.Rc`: a caller under its own `!Mem.Rc` breaks, so a
+# minor release is E1218.
+copy: run-drop-rc.jet proj/run.jet
+copy: package-1.2.0.jet proj/package.jet
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "drop zero_rc in 1.2.0"
+cwd: {work}/proj
+exit: 0
+step drop_denial: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 1
+stderr: ~ "Jet.BreakingChangeNotMajor" # a dropped denial breaks callers
+stderr: ~ "breaks the public API item `label`" # the denial's function is named
+stderr: ~ "   | was: fn label(count: Int) -[!Mem.Rc]> String\n   | now: fn label(count: Int) -[]> String" # the row lost its denial
+step: git --git-dir {work}/registry.git cat-file -e HEAD:apis/memkit/1.2.0.api
+exit: nonzero
+# `reserve` raises its bound back to 64 while `label` keeps `!Mem.Rc`: a
+# raised bound breaks callers too.
+copy: run-raise-bound.jet proj/run.jet
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "raise the arena bound in 1.2.0"
+cwd: {work}/proj
+exit: 0
+step raise_bound: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 1
+stderr: ~ "Jet.BreakingChangeNotMajor" # a raised bound breaks callers
+stderr: ~ "breaks the public API item `reserve`" # the bounded function is named
+stderr: ~ "   | was: fn reserve() -[!Mem.Alloc(above: 32), Mem]> Int\n   | now: fn reserve() -[!Mem.Alloc(above: 64), Mem]> Int" # the row's bound rose
+stderr: !~ "item `label`" # label kept its denial
+step: git --git-dir {work}/registry.git cat-file -e HEAD:apis/memkit/1.2.0.api
+exit: nonzero
+# Both loosenings under a major release publish as a breaking release.
+copy: run-loose.jet proj/run.jet
+copy: package-2.0.0.jet proj/package.jet
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "loosen denials in 2.0.0"
+cwd: {work}/proj
+exit: 0
+step loosen_major: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 0
+stdout: ~ "v2.0.0 is a breaking release after v1.1.0 (2 breaking change(s))" # the dropped denial and the raised bound

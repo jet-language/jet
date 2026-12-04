@@ -3123,9 +3123,11 @@ sibling methods it calls on `self`; any other use of the whole `self` makes it
 the whole record. A receiver may state it, `^self.log` or `^self.[log, hits]`;
 the stated set must name stored fields and cover the body (E0231). Public
 methods publish the footprint (stated, else inferred) in the API snapshot as
-`; footprint = self.[a, b]`. Calls still count as touching the whole receiver
-until the native emitter keeps disjoint field borrows of one local across
-statements.
+`; footprint = self.[a, b]`. A call touches only its method's footprint, not
+the whole receiver: a view into one field stays live across a call whose
+footprint leaves that field alone (`head: world.bodies[0..<2]` then
+`world.log_hit(7)`), while a call whose footprint reaches the viewed field, or
+a method that uses the whole `self`, is E0212 while the view is still used.
 
 ### Block footprints
 
@@ -3572,6 +3574,14 @@ integrate: fn(e: ^Entity, dt: Float) -[!Mem.Alloc]> {
     e.pos += e.vel * dt
 }
 ```
+
+A public function's `!Mem.*` denial and its bound are part of its published
+API row, like its effect row (`fn fill() -[!Mem.Alloc(above: 64), IO]> Int`):
+callers' own denials lean on them. Removing a denial or raising its bound under
+a non-major release is E1218, and adding one or lowering its bound
+(`!Mem.Alloc` is lower than any `!Mem.Alloc(above: N)`) is a minor change,
+E2612 under a patch release. `jet inspect expand --facts memory` lists each
+denial, its bound and its proof.
 
 `!Mem.Stack(above: N)` bounds the stack every call path may take, in bytes. Sema bounds each frame by a fixed allowance for call linkage
 and saved registers plus two slots for every parameter and checked value, each

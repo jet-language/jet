@@ -2,7 +2,8 @@
 // dependent can name, with the canonical signature `jet registry publish`
 // snapshots and diffs for the SemVer gate (E1218). Effects come from the
 // solved rows, so a body that starts to need a new capability is a contract
-// change even when its written signature is not; a written `#FX(…)` cap is a
+// change even when its written signature is not; a written `!Mem.*` denial
+// joins the row with its bound; a written `#FX(…)` cap is a
 // `cap` row of the type, trait or module it bounds. Rows sort by kind, name
 // and signature, so one API always renders as one snapshot.
 use jet_foundation.[
@@ -526,19 +527,39 @@ priv sema_public_api_declared_effects: fn(declared: [EffectRowEntry]) -> String 
     sema_public_api_effects_owned([loop entry in declared { entry.name.copy() }])
 }
 
-// The solved effect row of the checked body this declaration produced; a
-// body with no known row is maximal.
+// The solved effect row of the checked body this declaration produced, with
+// the `!Mem.*` denials it writes (sema_public_api_memory_denials); a body
+// with no known row is maximal.
 sema_public_api_solved_effects: fn(function: Func, functions: [FnBody]) -> String {
     loop body in functions {
         if body.source_span == function.span {
-            if body.effects.maximal { return " -[*]>" }
-            return sema_public_api_effects(body.effects.solved)
+            ^row: if body.effects.maximal { [String]{"*"} } else { [loop name in body.effects.solved { name.copy() }] }
+            sema_public_api_memory_denials(function, ^row)
+            return sema_public_api_effects_owned(row)
         }
     }
     if function.declared_effects == .Val(declared) {
         return sema_public_api_declared_effects(declared)
     }
     " -[*]>"
+}
+
+// The `!Mem.*` denials `function` writes, spelled as its memory facts are
+// (`!Mem.Alloc`, `!Mem.Rc`, `!Mem.Alloc(above: N)`, `!Mem.Stack(above: N)`).
+// Sema proves each over every call path (sema_effect_check_memory_denials),
+// so callers' own denials lean on it: a denial and its bound are part of the
+// row, and the SemVer gate reads removing one or raising its bound as
+// breaking, adding one or lowering its bound as a compatible change.
+sema_public_api_memory_denials: fn(function: Func, row: ^[String]) {
+    if function.declared_effects == .Val(declared) {
+        loop entry in declared {
+            if !entry.name.starts_with("!") { skip }
+            name: sema_effect_parse_name(entry.name.slice(1, entry.name.len())) ?? skip
+            if sema_effect_root(name) != "Mem" { skip }
+            spelled: if sema_effect_stack_bound(name) == .Val(bytes) { "!Mem.Stack(above: {bytes})" } else { sema_effect_memory_fact(name) ?? "!{name}" }
+            if !row.contains(spelled) { row.push(spelled) }
+        }
+    }
 }
 
 // The receiver footprint published for a public method (`; footprint = self.[a, b]`):

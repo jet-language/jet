@@ -76,9 +76,10 @@ info` shows it as `Example coverage: <covered> of <public> public functions`.
 
 `jet registry publish` holds each release to the public API snapshot of the
 highest published version below it and classifies the change from the API and
-effect rows: a removed or changed item, or a widened effect row or cap, is a
-major change; an added item, or a narrowed effect row or cap, is a minor
-change; no row change is a patch. A version below the smallest release of that
+effect rows: a removed or changed item, a widened effect row or cap, or a
+removed `!Mem.*` denial or raised denial bound, is a major change; an added
+item, a narrowed effect row or cap, or an added denial or lowered bound, is a
+minor change; no row change is a patch. A version below the smallest release of that
 class refuses: `E1218` for a major change and `E2612` for a minor change, each
 naming the smallest release that covers it (the next major release, or the
 next minor release below 1.0 for a breaking change; the next minor release for
