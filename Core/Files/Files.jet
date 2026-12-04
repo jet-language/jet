@@ -19,7 +19,7 @@ use {
     host_path: __core_files_path_components
     access_codes.[access_check, advice_code, map_advice_code]
     raw_names.[raw_held_name]
-    scope_reads.[scope_roots, scope_has_parent, scope_part_name, scope_input_error, scope_read_at]
+    scope_reads.[scope_roots, scope_has_parent, scope_part_name, scope_input_error, scope_target, scope_bytes_at, scope_stat_at, scope_list_at]
     process_rt: jet.runtime.process
     path_syntax: __core_files_syntax_path
 }
@@ -341,11 +341,29 @@ WalkEntry: struct {
     depth: Int,
 }
 
+// An opaque, non-widening file scope: only `scope` makes one, and nothing
+// outside core.files reads or replaces the authority behind it.
 FileScope: struct {
-    authority: Authority,
+    priv authority: Authority,
 
-    /// Read only through the authority's descriptor-relative no-follow roots.
+    // Every method reaches `path` only below one of the authority's
+    // `FS.Read("<root>")` roots: a relative path below each root in turn, an
+    // absolute one below each absolute root it starts with. The root and every
+    // part below it are opened from their held parent without following a
+    // link, and a path outside every root is `IOError.PermissionDenied`.
+
+    /// The text of the regular file at `path` below a root.
     read: fn(self, path: String) -[FS.Read]> String IOError! { scoped_read(self, path)! }
+
+    /// The bytes of the regular file at `path` below a root.
+    read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! { scoped_read_bytes(self, path)! }
+
+    /// Describe the entry `path` below a root without following a final link.
+    stat: fn(self, path: String) -[FS.Read]> Stat IOError! { scoped_stat(self, path)! }
+
+    /// The entries of the directory `path` below a root, as `Directory.list`
+    /// gives them; `"."` names the root itself.
+    list: fn(self, path: String) -[FS.Read]> [DirectoryEntry] IOError! { scoped_list(self, path)! }
 
     // A scope keeps its authority for one owner. Its drop releases the
     // authority after this close, so the close has nothing left to do.
@@ -3311,19 +3329,20 @@ priv scope_denied: fn(path: String) -> IOError {
     )
 }
 
-priv scope_relative: fn(path: host_path.OSPath, requested: String) -> String IOError! {
+// `path`'s plain parts joined by its separator ("" when it has none), or None
+// when a part is a `..`, a prefix or a root.
+priv scope_relative: fn(path: host_path.OSPath) -> String? {
     ^cursor: host_path.components(path)
     ^normalized: [U8]{}
     loop {
         part: host_path.next(path, ^cursor) ?? break
         if part.kind != .CurDir {
-            if part.kind != .Normal { return Err(scope_denied(requested)) }
+            if part.kind != .Normal { return None }
             if normalized.len() > 0 { normalized.push(host_path.main_separator(path.platform)) }
             loop i in part.span.start..<part.span.end { normalized.push(path.encoded[i]) }
         }
     }
-    if normalized.len() == 0 { return Err(scope_denied(requested)) }
-    Ok(String.from_bytes(normalized) !! panic("UTF-8 relative path components"))
+    Val(String.from_bytes(normalized) !! panic("UTF-8 relative path components"))
 }
 
 // One read root of a file scope. Only an `FS.Read("<path>")` right names one,
@@ -3375,11 +3394,20 @@ priv scope_reads: module {
         IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(requested), os_code: None, cause: Val(why)})
     }
 
-    // Read `relative` (normalized by scope_relative) below `root`. The root and
-    // every part below it are opened from their held parent without following a
-    // link, and the bytes come from that same opened regular file.
-    scope_read_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
-        ^directories: [Directory]{}
+    // `requested` below `root`, as scope_relative gives it ("" for the root
+    // itself), or None when it does not lie below `root`: an absolute request
+    // lies only below an absolute root it starts with.
+    scope_target: fn(root: ScopeRoot, requested: host_path.OSPath) -> String? {
+        if !host_path.is_absolute(requested) { return scope_relative(requested) }
+        if !root.absolute { return None }
+        root_path: host_path.OSPath{encoded: root.encoded, platform: requested.platform}
+        extent: host_path.strip_prefix_span(requested, root_path) ?? return None
+        scope_relative(host_path.owned_span(requested, extent))
+    }
+
+    // Hold `root` and the directories `parts[..<depth]` below it, each opened
+    // from its held parent without following a link, the deepest one last.
+    scope_parents: fn(root: ScopeRoot, parts: [String], depth: Int, platform: host_path.PathPlatform, requested: String, directories: ^[Directory]) -[FS.Read]> IOError! {
         directories.push(open_directory(if root.absolute { "/" } else { "." })!)
         root_path: host_path.OSPath{encoded: root.encoded, platform: platform}
         ^cursor: host_path.components(root_path)
@@ -3391,10 +3419,22 @@ priv scope_reads: module {
                 directories.push(directories[directories.len() - 1].open_directory(name)!)
             }
         }
-        parts: relative.split(if platform == .Windows { "\\" } else { "/" }).to_list()
-        loop index in 0..<(parts.len() - 1) {
+        loop index in 0..<depth {
             directories.push(directories[directories.len() - 1].open_directory(parts[index])!)
         }
+        Ok()
+    }
+
+    scope_parts: fn(relative: String, platform: host_path.PathPlatform) -> [String] {
+        relative.split(if platform == .Windows { "\\" } else { "/" }).to_list()
+    }
+
+    // The bytes of the regular file `relative` (from scope_target, not "")
+    // below `root`, read from that same opened file.
+    scope_bytes_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
+        parts: scope_parts(relative, platform)
+        ^directories: [Directory]{}
+        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
         ^reader: directories[directories.len() - 1].open(parts[parts.len() - 1])!
         opened: reader.stat()!
         if !opened.is_file {
@@ -3415,40 +3455,88 @@ priv scope_reads: module {
         }
         Ok(bytes)
     }
+
+    // The entry `relative` (from scope_target, not "") below `root`, its
+    // final link described, never followed.
+    scope_stat_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
+        parts: scope_parts(relative, platform)
+        ^directories: [Directory]{}
+        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
+        directories[directories.len() - 1].entry_stat(parts[parts.len() - 1])!
+    }
+
+    // The entries of the directory `relative` (from scope_target; "" is
+    // `root` itself), held without following a link.
+    scope_list_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
+        ^directories: [Directory]{}
+        if relative == "" {
+            scope_parents(root, [String]{}, 0, platform, requested, ^directories)!
+            return Ok(directories[directories.len() - 1].list()!)
+        }
+        parts: scope_parts(relative, platform)
+        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
+        listed: directories[directories.len() - 1].open_directory(parts[parts.len() - 1])!
+        listed.list()!
+    }
 }
 
 scoped_read: fn(scope: FileScope, path: String) -[FS.Read]> String IOError! {
+    bytes: scoped_read_bytes(scope, path)!
+    Ok(String.from_bytes(bytes) !! return Err(io_err("read", path, file_utf8_error(bytes))))
+}
+
+// Each method tries the roots in the authority's sorted right order and
+// answers from the first that reaches `path`; when none does, the last
+// root's failure is the answer, and with no root below which `path` lies it
+// is the scope's PermissionDenied.
+scoped_read_bytes: fn(scope: FileScope, path: String) -[FS.Read]> [U8] IOError! {
     file_fault("FS.Read", .Read, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
-    absolute: host_path.is_absolute(requested)
     ^last: scope_denied(path)
     loop root in scope_roots(scope, platform) {
-        ^relative: Val(requested)
-        if absolute {
-            relative = None
-            if root.absolute {
-                root_path: host_path.OSPath{encoded: root.encoded, platform: platform}
-                if host_path.strip_prefix_span(requested, root_path) == .Val(extent) {
-                    relative = Val(host_path.owned_span(requested, extent))
-                }
-            }
-        }
-        if relative == .Val(selected) {
-            relative_text: scope_relative(selected, path)!
-            if scope_read_at(root, relative_text, platform, path) == {
-                .Err(error) -> { last = error }
-                .Ok(bytes) -> {
-                    text: String.from_bytes(bytes) !! return Err(io_err("read", path, file_utf8_error(bytes)))
-                    return Ok(text)
-                }
-            }
+        relative: scope_target(root, requested) ?? skip
+        if relative == "" { skip }
+        if scope_bytes_at(root, relative, platform, path) == {
+            .Err(error) -> { last = error }
+            .Ok(bytes) -> return Ok(bytes)
         }
     }
     Err(last)
 }
 
-#Test("a file scope reads only below its FS.Read roots and never through a link") {
+scoped_stat: fn(scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
+    file_fault("FS.Read", .Read, path)!
+    platform: file_path_platform()
+    requested: host_path.from_text(path, platform)
+    ^last: scope_denied(path)
+    loop root in scope_roots(scope, platform) {
+        relative: scope_target(root, requested) ?? skip
+        if relative == "" { skip }
+        if scope_stat_at(root, relative, platform, path) == {
+            .Err(error) -> { last = error }
+            .Ok(info) -> return Ok(info)
+        }
+    }
+    Err(last)
+}
+
+scoped_list: fn(scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry] IOError! {
+    file_fault("FS.Read", .Read, path)!
+    platform: file_path_platform()
+    requested: host_path.from_text(path, platform)
+    ^last: scope_denied(path)
+    loop root in scope_roots(scope, platform) {
+        relative: scope_target(root, requested) ?? skip
+        if scope_list_at(root, relative, platform, path) == {
+            .Err(error) -> { last = error }
+            .Ok(entries) -> return Ok(entries)
+        }
+    }
+    Err(last)
+}
+
+#Test("a file scope reads, describes and lists only below its FS.Read roots and never through a link") {
     platform: file_path_platform()
     root: mktemp("file-scope-read")
     create_dir_all(join(root, "inner")) !! panic("scope root")
@@ -3461,7 +3549,24 @@ scoped_read: fn(scope: FileScope, path: String) -[FS.Read]> String IOError! {
     assert(scope_has_parent(host_path.from_text("a/../b", platform)))
     assert(!scope_has_parent(host_path.from_text("a/b", platform)))
     assert_eq(scope_part_name(host_path.from_text("ab", platform), host_path.PathComponent{kind: .Normal, span: host_path.span(0, 2)}, "ab") !! panic("part name"), "ab")
-    assert_eq(scope_read_at(roots[0], "inner/note.txt", platform, "note") !! panic("held read"), "scoped".bytes())
+    assert_eq(scope_bytes_at(roots[0], "inner/note.txt", platform, "note") !! panic("held read"), "scoped".bytes())
+    assert_eq(scope_target(roots[0], host_path.from_text(join(root, "inner/./note.txt"), platform)), Val("inner/note.txt"))
+    assert_eq(scope_target(roots[0], host_path.from_text(root, platform)), Val(""))
+    assert_eq(scope_target(roots[0], host_path.from_text(join(root, "../x"), platform)), None)
+    assert_eq(scope_target(roots[0], host_path.from_text("/etc/hostname", platform)), None)
+    assert_eq(here.read_bytes(join(root, "inner/note.txt")) !! panic("bytes inside the root"), "scoped".bytes())
+    assert((here.stat(join(root, "inner/note.txt")) !! panic("stat inside the root")).is_file)
+    assert((here.stat(join(root, "link.txt")) !! panic("stat of a link inside the root")).is_symlink)
+    assert_eq([loop entry in here.list(root) !! panic("list the root") { entry.name }], [String]{"inner", "link.txt"})
+    assert_eq([loop entry in here.list(join(root, "inner")) !! panic("list inside the root") { entry.name }], [String]{"note.txt"})
+    if here.list("/etc") == {
+        .Ok(_) -> { panic("a scoped list left its root") }
+        .Err(_) -> {}
+    }
+    if here.stat(join(root, "link.txt/x")) == {
+        .Ok(_) -> { panic("a scoped stat went through a link") }
+        .Err(_) -> {}
+    }
     assert_eq(here.read(join(root, "inner/note.txt")) !! panic("absolute read inside the root"), "scoped")
     assert_eq(scoped_read(here, join(root, "inner/note.txt")) !! panic("scoped read inside the root"), "scoped")
     if scoped_read(here, join(root, "link.txt")) == {
@@ -3528,17 +3633,12 @@ priv file_utf8_error: fn(bytes: [U8]) -> String {
     assert_eq(file_utf8_error([U8]{240, 144, 128}), "incomplete utf-8 byte sequence from index 0")
 }
 
-#Test("scoped lexical policy rejects parents and empty names before OS work") {
+#Test("scoped lexical policy rejects parents before OS work and names the root with an empty path") {
     unix: host_path.PathPlatform.Unix
-    assert_eq(scope_relative(host_path.from_text("./a//./b", unix), "x") !! panic("normal path"), "a/b")
-    if scope_relative(host_path.from_text("a/../b", unix), "x") == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
-    }
-    if scope_relative(host_path.from_text(".", unix), "x") == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
-    }
+    assert_eq(scope_relative(host_path.from_text("./a//./b", unix)), Val("a/b"))
+    assert_eq(scope_relative(host_path.from_text("a/../b", unix)), None)
+    assert_eq(scope_relative(host_path.from_text("/a", unix)), None)
+    assert_eq(scope_relative(host_path.from_text(".", unix)), Val(""))
 }
 
 // The existing BufReader owns refill/position and retries Interrupted reads;

@@ -1011,6 +1011,27 @@ sema_authority_call_argument_escape: fn(type_table: Interner, type_delta: ^[Inte
     }
 }
 
+// A loop header binds each item of its collection or range to the loop
+// variable, so every header expression, the step included, is a value
+// position for a derived Authority.
+sema_authority_derived_for_header_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, kind: ForKind, handle: String, aliases: [String]) -> Span? {
+    ^step: ExprNode?{None}
+    if kind == {
+        .Range(start, end, range_step, _) -> {
+            found: sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{start, end}, handle, aliases)
+            if found != None { return found }
+            step = range_step
+        }
+        .In(collection, in_step, _) | .InMut(collection, in_step, _) -> {
+            found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, collection, handle, aliases)
+            if found != None { return found }
+            step = in_step
+        }
+    }
+    if step == .Val(step_value) { return sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, step_value, handle, aliases) }
+    None
+}
+
 sema_authority_derived_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, init: ExprNode, name: String, handle: String, aliases: ^[String]) -> Span? {
     if sema_authority_narrowing_chain(ast_names, tables, init, handle, aliases) || sema_authority_bound_spec(ast_names, tables, init, handle, aliases) {
         if name != "_" { aliases.push(name.copy()) }
@@ -1083,7 +1104,10 @@ sema_authority_derived_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
+            kind: for_view.kind
             body: for_view.body
+            header: sema_authority_derived_for_header_escape(type_table, ^type_delta, ast_names, tables, kind, handle, aliases)
+            if header != None { return header }
             sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body, handle, aliases)
         }
         .Switch -> {
@@ -1122,13 +1146,19 @@ sema_authority_derived_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
             init: counted_loop_view.init
             condition: counted_loop_view.cond
+            step: counted_loop_view.step
             body: counted_loop_view.body
             ^scoped: aliases
             found: sema_authority_derived_binding(type_table, ^type_delta, ast_names, tables, init.init, ast_name_text(ast_names, init.name), handle, ^scoped)
             if found != None { return found }
             in_cond: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, condition, handle, scoped)
             if in_cond != None { return in_cond }
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body, handle, scoped)
+            in_body: sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body, handle, scoped)
+            if in_body != None { return in_body }
+            if step == .Val(step_statement) {
+                return sema_authority_derived_stmt(type_table, ^type_delta, ast_names, tables, step_statement, handle, ^scoped)
+            }
+            None
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, statement)
