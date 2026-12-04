@@ -151,13 +151,38 @@ tasks by `#Context(interaction: provider) { ... }`.
 
 - `core.term.ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`,
   and `progress` all delegate to `context.interaction`.
-- `core.term.prompt_guided(name, help, choices)` (called by `#CLI` parsers in
-  [`CLI.jet`](../../../Core/CLI/CLI.jet)
-  for missing required non-flag inputs) returns `Ok(None)` when running
-  non-interactively on `TerminalInteraction` so piped CI runs keep exit-2
-  refusals, and delegates to `context.interaction.choose` / `ask` whenever a
-  custom provider (scripted harness, GUI dialog, or agent tool-call bridge) is
-  installed or when connected to a real TTY.
+- `core.term.guided_page(title, fields, check, submit)` asks for one page of
+  typed fields and returns `Submit(values)`, `Back`, `Cancel` or `Ended`.
+  `guided_mode()` picks how: `Editor` (a terminal on both standard input and
+  standard error) edits the page as a form in place below the cursor, in raw
+  mode with bracketed paste and never the alternate screen; `Lines` (a `dumb`
+  or unnamed `TERM`, or any installed provider) asks one labeled question per
+  field on standard error, or through the provider's `ask`, `choose`,
+  `confirm` and `secret`; `Closed` (no terminal, `CI` set, or machine output)
+  asks nothing and never reads standard input. Prompts never touch standard
+  output, so a guided program composes in a pipeline.
+- The editor's keys: Enter moves to the next field and submits on the last;
+  Tab and Shift-Tab move; Esc goes back a page; Ctrl-C cancels (as the
+  terminal's interrupt when it sends one, exit 130); Ctrl-D ends input;
+  Alt-Enter (or a pasted line break) starts a new line in a multiline field;
+  Left/Right, Home/End (Ctrl-A/Ctrl-E), Backspace, Delete, Ctrl-U and Ctrl-K
+  edit by grapheme cluster; Space or Left/Right changes a toggle or a choice.
+  A field checks on every change once edited, on Enter, and every field again
+  on submit; a refused value stays in the field with its correction under it.
+  A long line scrolls horizontally with `…` markers and never splits a wide
+  or combined character; a multiline field shows at most six lines around the
+  cursor.
+- `#CLI` parsers ask through `core.args.cli_guided` when a parse only lacks
+  inputs (a missing required input, or a bare command program): a command
+  page, then the root inputs and the command's own that argv did not type,
+  each starting at its environment value or default and labeled with its
+  `#Doc` help. `#Arg(secret: true)` and `#Arg(multiline: true)` present a
+  `String` or `Path` field. The answers become argv words for the same parse,
+  so a guided run accepts exactly what argv would; `next time:` on standard
+  error shows the equivalent command with secrets masked. A canceled run
+  exits 130 before the entry runs; ended input or a closed mode keeps the
+  parse's own exit-2 refusal. See
+  [`Examples/Systems/Terminal/GuidedPrompt.jet`](../../../Examples/Systems/Terminal/GuidedPrompt.jet).
 - See [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet)
   for default, scripted, nested, task-inherited, and agent-runner JSON
   tool-call providers.

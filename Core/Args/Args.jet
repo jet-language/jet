@@ -13,6 +13,7 @@ use {
     core: core
     log: core.log
     rt: jet.runtime.process
+    term: core.term
 }
 
 // core.args — argv decoding against a declarative spec.
@@ -495,6 +496,7 @@ priv CLI_BOOL: 4
 // One `--flag` (a presence flag) or `--name VALUE` option. A positional input
 // also fills from bare argv in declaration order. `env` is the
 // value of the input's environment variable when it names one that is set.
+// `help`, `secret` and `multiline` present the input on a guided page.
 priv CLIInput: struct {
     name: String,
     short: String,
@@ -505,6 +507,9 @@ priv CLIInput: struct {
     env: String?,
     required: Bool,
     positional: Bool,
+    help: String,
+    secret: Bool,
+    multiline: Bool,
 }
 
 // One command word: a method or bound function of the program struct. `help`
@@ -545,6 +550,8 @@ priv CLIValues: struct {
 // other status prints `message` to stderr and exits with it. `explicit` names
 // the inputs argv gave by name, and `by_position` those it gave by position:
 // neither holds an input an environment variable or a default filled.
+// `incomplete` marks a parse that only lacks inputs: a required input argv
+// left out, or a command program run bare.
 CLIParsed: struct {
     flag_names: [String],
     flags: [Bool],
@@ -555,6 +562,7 @@ CLIParsed: struct {
     command: String,
     status: Int,
     message: String,
+    incomplete: Bool,
 }
 
 priv CLITableCursor: struct {
@@ -581,6 +589,8 @@ priv cli_take: fn(cursor: ^CLITableCursor) -> String {
 // then `f`, `r`, `p`, `d` and `e` (or `-`) for flag, required, positional,
 // has-default and names-a-variable, then its name, its short name, its default
 // when it has one and, for a choice, the number of choices and each choice.
+// `h` presents the input before it on a guided page: `s` and `m` (or `-`) for
+// secret and multiline, then its help text.
 // Each text field is its decimal byte length, `:` and the bytes. `envs` holds
 // the environment value of each input that names a variable, in table order.
 cli_spec: fn(table: String, help: String, version: String, has_version: Bool, envs: [String?]) -> CLISpec {
@@ -593,6 +603,25 @@ cli_spec: fn(table: String, help: String, version: String, has_version: Bool, en
             name: cli_take(^cursor)
             command_help: cli_take(^cursor)
             spec.commands.push(CLICommand{name: name, help: command_help, inputs: [CLIInput]{}})
+            skip
+        }
+        if cursor.raw[cursor.at] == (U8{104}) {
+            secret: cursor.raw[cursor.at + 1] == (U8{115})
+            multiline: cursor.raw[cursor.at + 2] == (U8{109})
+            cursor.at += 3
+            input_help: cli_take(^cursor)
+            last: spec.commands.len() - 1
+            if last < 0 {
+                at: spec.inputs.len() - 1
+                spec.inputs[at].help = input_help
+                spec.inputs[at].secret = secret
+                spec.inputs[at].multiline = multiline
+            } else {
+                at: spec.commands[last].inputs.len() - 1
+                spec.commands[last].inputs[at].help = input_help
+                spec.commands[last].inputs[at].secret = secret
+                spec.commands[last].inputs[at].multiline = multiline
+            }
             skip
         }
         kind: Int{cursor.raw[cursor.at + 1]} - 48
@@ -616,7 +645,7 @@ cli_spec: fn(table: String, help: String, version: String, has_version: Bool, en
             env = envs[env_index].copy()
             env_index += 1
         }
-        input: CLIInput{name: name, short: short, flag: flag, kind: kind, choices: choices, default: default, env: env, required: required, positional: positional}
+        input: CLIInput{name: name, short: short, flag: flag, kind: kind, choices: choices, default: default, env: env, required: required, positional: positional, help: "", secret: false, multiline: false}
         last: spec.commands.len() - 1
         if last < 0 { spec.inputs.push(input) } else { spec.commands[last].inputs.push(input) }
     }
@@ -725,7 +754,7 @@ priv cli_mark: fn(parsed: ^CLIParsed, name: String) {
 }
 
 priv cli_parsed: fn(status: Int, message: String) -> CLIParsed {
-    CLIParsed{flag_names: [String]{}, flags: [Bool]{}, options: CLIValues{names: [String]{}, values: [String]{}}, explicit: [String]{}, by_position: [String]{}, positionals: [String]{}, command: "", status: status, message: message.copy()}
+    CLIParsed{flag_names: [String]{}, flags: [Bool]{}, options: CLIValues{names: [String]{}, values: [String]{}}, explicit: [String]{}, by_position: [String]{}, positionals: [String]{}, command: "", status: status, message: message.copy(), incomplete: false}
 }
 
 priv cli_failed: fn(message: String) -> CLIParsed { cli_parsed(2, message) }
@@ -928,7 +957,16 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
             }
             if command_index >= 0 {
                 command: level.commands[command_index].copy()
-                nested: cli_parse_level(spec, cli_command_level(spec, level.program, command), argv, i + 1, float_ok)
+                ^nested: cli_parse_level(spec, cli_command_level(spec, level.program, command), argv, i + 1, float_ok)
+                if nested.incomplete {
+                    // The inputs argv gave before the command word stay given.
+                    loop name in out.explicit { cli_mark(^nested, name) }
+                    loop name in out.by_position {
+                        if !nested.by_position.contains(name) { nested.by_position.push(name.copy()) }
+                    }
+                    nested.command = command.name.copy()
+                    return nested
+                }
                 if nested.status >= 0 { return nested }
                 loop (index, name) in nested.flag_names {
                     if nested.explicit.contains(name) || cli_slot(out.flag_names, name) < 0 {
@@ -991,13 +1029,23 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
     }
     asked_help: cli_get_flag(out, "help") ?? false
     if missing.len() > 0 && !root_help && !asked_help {
-        return cli_failed("{format_missing_refusal(missing)}\n\n{cli_usage(level)}")
+        return cli_lacking(^^out, "{format_missing_refusal(missing)}\n\n{cli_usage(level)}")
     }
     loop input in all {
         if input.required && !input.flag && cli_slot(out.options.names, input.name) < 0 && !root_help && !asked_help {
-            return cli_failed("missing required option `--{input.name}`\n\n{cli_usage(level)}")
+            return cli_lacking(^^out, "missing required option `--{input.name}`\n\n{cli_usage(level)}")
         }
     }
+    out
+}
+
+// A parse that only lacks inputs: refused with `message` as status 2, and
+// still naming the inputs argv gave, so guided input asks for the rest.
+priv cli_lacking: fn(parsed: ^^CLIParsed, message: String) -> CLIParsed {
+    ^out: parsed
+    out.status = 2
+    out.message = message.copy()
+    out.incomplete = true
     out
 }
 
@@ -1026,6 +1074,7 @@ priv cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool) 
     if spec.commands.len() > 0 && parsed.command.bytes().len() == 0 {
         parsed.status = 0
         parsed.message = cli_usage(root)
+        parsed.incomplete = true
         return parsed
     }
     // Environment and default values decode like argv values.
@@ -1057,6 +1106,217 @@ cli_parse_spec: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
 
 cli_parse_spec_float: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
     cli_parse(spec, argv, fn(text: String) { is_float(text) })
+}
+
+// Whether the parse only lacks inputs (`CLIParsed.incomplete`).
+cli_incomplete: fn(parsed: CLIParsed) -> Bool { parsed.incomplete }
+
+// Parses argv like `cli_parse_spec` (`cli_parse_spec_float` when `float`).
+// When the parse only lacks inputs and a person can answer
+// (core.term.guided_mode), asks for them on guided pages derived from the
+// same spec: the command when a command program ran bare, then the root's
+// inputs and the command's own that argv did not type, each starting at its
+// environment value or default. The answers become argv words for the same
+// parse, so a guided run accepts exactly what argv would. Nothing runs
+// before the caller dispatches the returned parse: a canceled run returns
+// status 130, input that ends returns the first parse, and a read that
+// fails returns status 1.
+cli_guided: fn(spec: CLISpec, argv: [String], float: Bool) -[IO, Time.Wait]> CLIParsed {
+    float_ok: fn(text: String) { float && is_float(text) }
+    parsed: cli_parse(spec, argv, float_ok)
+    if !parsed.incomplete || term.guided_mode() == .Closed { return parsed }
+    cli_guide(spec, argv, parsed, float)
+}
+
+priv cli_guide: fn(spec: CLISpec, argv: [String], parsed: CLIParsed, float: Bool) -[IO, Time.Wait]> CLIParsed {
+    float_ok: fn(text: String) { float && is_float(text) }
+    program: program_name(if argv.len() > 0 { argv[0].copy() } else { "" })
+    first: if parsed.command.is_empty() && spec.commands.len() > 0 { 0 } else { 1 }
+    ^command: parsed.command.copy()
+    ^answers: CLIValues{names: [String]{}, values: [String]{}}
+    ^page: first
+    ^forward: true
+    loop page < 3 {
+        if page < first { return cli_parsed(130, "canceled; nothing ran") }
+        ^fields: [term.GuidedField]{}
+        ^inputs: [CLIInput]{}
+        ^title: "{program}: choose a command"
+        if page == 0 {
+            names: [loop entry in spec.commands { entry.name.copy() }]
+            fields.push(term.GuidedField{label: "command", help: "", value: command.copy(), choices: names, toggle: false, secret: false, multiline: false})
+        } else {
+            inputs = cli_guide_inputs(spec, parsed, command, page)
+            if inputs.len() == 0 {
+                page = if forward { page + 1 } else { page - 1 }
+                skip
+            }
+            title = if page == 1 { program.copy() } else { "{program} {command}" }
+            loop input in inputs { fields.push(cli_guide_field(input, answers)) }
+        }
+        last: page == 2 || (page == 1 && cli_guide_inputs(spec, parsed, command, 2).len() == 0)
+        asked: inputs.copy()
+        known: answers.copy()
+        chosen: command.copy()
+        check: fn(at: Int, value: String) {
+            if asked.len() == 0 { if value.is_empty() { "choose a command" } else { "" } } else { cli_guide_check(asked[at], value, float) }
+        }
+        submit: fn(values: [String]) {
+            if !last || asked.len() == 0 { term.GuidedIssue?{None} } else { cli_guide_submit(spec, argv, parsed, chosen, known, asked, values, float) }
+        }
+        end: term.guided_page(title, fields, check, submit) !! return cli_parsed(1, "cannot read guided input: {err:Debug}")
+        if end == {
+            .Submit(values) -> {
+                if page == 0 { command = values[0].copy() }
+                loop (k, input) in inputs { cli_store(^answers, input.name, values[k]) }
+                page += 1
+                forward = true
+            }
+            .Back -> {
+                page -= 1
+                forward = false
+            }
+            .Cancel -> return cli_parsed(130, "canceled; nothing ran")
+            .Ended -> return parsed.copy()
+        }
+    }
+    words: cli_guide_argv(spec, argv, parsed, command, answers, false)
+    result: cli_parse(spec, words, float_ok)
+    if result.status < 0 {
+        shown: cli_guide_argv(spec, argv, parsed, command, answers, true)
+        ^line: "next time: {program}"
+        loop (k, word) in shown {
+            if k > 0 { line = "{line} {cli_guide_quote(word)}" }
+        }
+        term.eprint(line)
+    }
+    result
+}
+
+// The inputs guided page `page` asks for: 1 the root's own after the
+// standard verbose, quiet and color inputs, 2 the command's own; never one
+// argv typed.
+priv cli_guide_inputs: fn(spec: CLISpec, parsed: CLIParsed, command: String, page: Int) -> [CLIInput] {
+    ^pool: [CLIInput]{}
+    if page == 1 {
+        first: if spec.version != None { 3 } else { 0 }
+        loop (k, input) in spec.inputs {
+            if k >= first { pool.push(input.copy()) }
+        }
+    } else {
+        loop entry in spec.commands {
+            if entry.name == command { pool = cli_command_level(spec, "", entry).local.copy() }
+        }
+    }
+    ^inputs: [CLIInput]{}
+    loop input in pool {
+        if !cli_typed(parsed, input.name) { inputs.push(input.copy()) }
+    }
+    inputs
+}
+
+// What the parse fills an input with when argv leaves it out.
+priv cli_guide_prefill: fn(input: CLIInput) -> String {
+    if input.flag { return "false" }
+    if input.env == .Val(value) { return value.copy() }
+    if input.default == .Val(value) { return value.copy() }
+    ""
+}
+
+priv cli_guide_field: fn(input: CLIInput, answers: CLIValues) -> term.GuidedField {
+    ^choices: [String]{}
+    if input.kind == CLI_CHOICE { choices = input.choices.copy() }
+    if input.kind == CLI_BOOL && !input.flag { choices = [String]{"true", "false"} }
+    value: cli_lookup(answers, input.name) ?? cli_guide_prefill(input)
+    term.GuidedField{label: input.name.copy(), help: input.help.copy(), value: value, choices: choices, toggle: input.flag, secret: input.secret, multiline: input.multiline}
+}
+
+// The refusal the parse gives `value` for `input`, without the help text;
+// "" when it accepts it. An empty value is the input left out.
+priv cli_guide_check: fn(input: CLIInput, value: String, float: Bool) -> String {
+    if input.flag { return "" }
+    if value.is_empty() {
+        if input.positional { return format_missing_refusal([String]{input.name.copy()}) }
+        if input.required { return "missing required option `--{input.name}`" }
+        return ""
+    }
+    refusal: cli_store_error(input, value, fn(text: String) { float && is_float(text) })
+    if !refusal.is_empty() { return refusal }
+    if input.kind == CLI_BOOL && !is_bool(value) { return "invalid value for --{input.name}: `{value}` is not true or false" }
+    ""
+}
+
+// The argv word of one answer: a set flag, or a value other than the one
+// the parse fills by itself; "" gives no word, as argv leaving it out.
+// `mask` shows a secret value as `<secret>`.
+priv cli_guide_word: fn(input: CLIInput, answer: String, mask: Bool) -> String {
+    if input.flag { return if answer == "true" { "--{input.name}" } else { "" } }
+    if answer.is_empty() || answer == cli_guide_prefill(input) { return "" }
+    if mask && input.secret { return "--{input.name}=<secret>" }
+    "--{input.name}={answer}"
+}
+
+// The argv of a guided run: argv up to any `--`, the chosen command when
+// argv named none, the answers' words, then `--` and the words after it.
+priv cli_guide_argv: fn(spec: CLISpec, argv: [String], parsed: CLIParsed, command: String, answers: CLIValues, mask: Bool) -> [String] {
+    ^words: [String]{}
+    if argv.len() == 0 { words.push("") }
+    ^at: 0
+    loop at < argv.len() && (at == 0 || argv[at] != "--") {
+        words.push(argv[at].copy())
+        at += 1
+    }
+    if parsed.command.is_empty() && !command.is_empty() { words.push(command.copy()) }
+    loop page in 1..<3 {
+        loop input in cli_guide_inputs(spec, parsed, command, page) {
+            answer: cli_lookup(answers, input.name) ?? skip
+            word: cli_guide_word(input, answer, mask)
+            if !word.is_empty() { words.push(word) }
+        }
+    }
+    loop at < argv.len() {
+        words.push(argv[at].copy())
+        at += 1
+    }
+    words
+}
+
+// The whole page's check: the same parse over the argv the answers make. A
+// refusal goes to the field it names, else to the page.
+priv cli_guide_submit: fn(spec: CLISpec, argv: [String], parsed: CLIParsed, command: String, known: CLIValues, inputs: [CLIInput], values: [String], float: Bool) -> term.GuidedIssue? {
+    float_ok: fn(text: String) { float && is_float(text) }
+    ^answers: known.copy()
+    loop (k, input) in inputs { cli_store(^answers, input.name, values[k]) }
+    result: cli_parse(spec, cli_guide_argv(spec, argv, parsed, command, answers, false), float_ok)
+    if result.status <= 0 { return None }
+    Val(cli_guide_issue(result.message, inputs))
+}
+
+priv cli_guide_issue: fn(message: String, inputs: [CLIInput]) -> term.GuidedIssue {
+    cut: index_of(message, "\n\nUsage:")
+    text: if cut >= 0 { slice_str(message, 0, cut) } else { message.copy() }
+    ^names: [String]{}
+    if starts(text, "missing required argument") {
+        loop name in slice_str(text, index_of(text, ": ") + 2, text.bytes().len()).split(", ") { names.push(name.copy()) }
+    }
+    ^field: -1
+    loop (k, input) in inputs {
+        named: text.contains("`--{input.name}`") || text.contains("--{input.name}:") || text.contains("--{input.name} ") || names.contains(input.name)
+        if named && field < 0 { field = k }
+    }
+    term.GuidedIssue{field: field, message: text}
+}
+
+// `word` as a POSIX shell reads it back.
+priv cli_guide_quote: fn(word: String) -> String {
+    ^plain: !word.is_empty()
+    loop byte in word.bytes() {
+        b: Int{byte}
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 43 || b == 44 || b == 45 || b == 46 || b == 47 || b == 58 || b == 61 || b == 64 || b == 95) {
+            plain = false
+        }
+    }
+    if plain { return word.copy() }
+    "'{word.replace("'", "'\\''")}'"
 }
 
 cli_status: fn(parsed: CLIParsed) -> Int { parsed.status }
@@ -1092,6 +1352,148 @@ cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
     assert(cli_typed(named, "input"))
     assert(cli_typed(named, "out"))
     assert(!cli_typed(named, "mode"))
+}
+
+#Test("guided answers become argv words that parse exactly as the same values typed") {
+    // `target` a choice with a default and help, `count` an Int an
+    // environment variable fills, `force` a flag, `name` a required
+    // positional, `token` a required secret option.
+    table: "i3---d-6:target0:7:staging1:27:staging4:prodh--19:where it deploys toi1----e5:count0:i4f----5:force1:fi0-rp--4:name0:i0-r---5:token0:hs-0:"
+    spec: cli_spec(table, "", "", false, [String?]{Val("3")})
+    assert_eq(spec.inputs[0].help, "where it deploys to")
+    assert(spec.inputs[4].secret && !spec.inputs[4].multiline && !spec.inputs[0].secret)
+    bare: cli_parse_spec(spec, [String]{"deploy"})
+    assert(cli_incomplete(bare))
+    assert_eq(cli_status(bare), 2)
+    assert(cli_message(bare).starts_with("missing required argument: name"))
+    assert_eq(cli_guide_inputs(spec, bare, "", 1).len(), 5)
+    ^answers: CLIValues{names: [String]{}, values: [String]{}}
+    loop (k, value) in [String]{"prod", "3", "true", "web", "s3cr3t"} { cli_store(^answers, spec.inputs[k].name, value) }
+    words: cli_guide_argv(spec, [String]{"deploy"}, bare, "", answers, false)
+    assert_eq(words, [String]{"deploy", "--target=prod", "--force", "--name=web", "--token=s3cr3t"})
+    guided: cli_parse_spec(spec, words)
+    typed: cli_parse_spec(spec, [String]{"deploy", "web", "--target", "prod", "-f", "--token", "s3cr3t"})
+    assert_eq(cli_status(guided), -1)
+    assert_eq(cli_status(typed), -1)
+    loop name in [String]{"target", "count", "name", "token"} { assert_eq(cli_value(guided, name), cli_value(typed, name)) }
+    assert(cli_flag(guided, "force") && cli_flag(typed, "force"))
+    shown: cli_guide_argv(spec, [String]{"deploy"}, bare, "", answers, true)
+    assert_eq(cli_guide_quote(shown[4]), "'--token=<secret>'")
+    assert_eq(cli_guide_quote("it's"), "'it'\\''s'")
+    assert_eq(cli_guide_quote("--name=web"), "--name=web")
+    // A typed input is never asked again, and its word stays as typed.
+    partial: cli_parse_spec(spec, [String]{"deploy", "--", "web"})
+    assert(cli_incomplete(partial))
+    assert_eq(cli_guide_inputs(spec, partial, "", 1).len(), 4)
+    assert_eq(cli_guide_argv(spec, [String]{"deploy", "--", "web"}, partial, "", answers, false), [String]{"deploy", "--target=prod", "--force", "--token=s3cr3t", "--", "web"})
+}
+
+#Test("guided checks give the parser's own refusals and map a whole-page refusal to its field") {
+    table: "i3---d-6:target0:7:staging1:27:staging4:prodi1-----5:count0:i4-----4:fast0:i0-rp--4:name0:i0-r---5:token0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    assert_eq(cli_guide_check(spec.inputs[0], "qa", false), format_choice_refusal("target", "qa", "staging, prod"))
+    assert_eq(cli_guide_check(spec.inputs[1], "x", false), format_int_refusal("count", "x"))
+    assert_eq(cli_guide_check(spec.inputs[1], "", false), "")
+    assert_eq(cli_guide_check(spec.inputs[2], "maybe", false), "invalid value for --fast: `maybe` is not true or false")
+    assert_eq(cli_guide_check(spec.inputs[3], "", false), "missing required argument: name")
+    assert_eq(cli_guide_check(spec.inputs[4], "", false), "missing required option `--token`")
+    assert_eq(cli_guide_field(spec.inputs[2], CLIValues{names: [String]{}, values: [String]{}}).choices, [String]{"true", "false"})
+    token: cli_guide_issue("missing required option `--token`\n\nUsage: deploy", spec.inputs)
+    assert_eq(token.field, 4)
+    assert_eq(token.message, "missing required option `--token`")
+    assert_eq(cli_guide_issue("missing required arguments: name, other", spec.inputs).field, 3)
+    assert_eq(cli_guide_issue("something else", spec.inputs).field, -1)
+}
+
+#Test("a bare command program and a command missing an input are incomplete, keeping what argv typed") {
+    table: "i4f----7:dry-run0:c6:deploy0:i0-r---6:region0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    bare: cli_parse_spec(spec, [String]{"tool"})
+    assert_eq(cli_status(bare), 0)
+    assert(cli_incomplete(bare))
+    nested: cli_parse_spec(spec, [String]{"tool", "--dry-run", "deploy"})
+    assert_eq(cli_status(nested), 2)
+    assert(cli_incomplete(nested))
+    assert_eq(cli_command_name(nested), "deploy")
+    assert(cli_typed(nested, "dry-run"))
+    assert_eq(cli_guide_inputs(spec, nested, "deploy", 1).len(), 0)
+    assert_eq(cli_guide_inputs(spec, nested, "deploy", 2).len(), 1)
+    assert(!cli_incomplete(cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu", "--nope"})))
+    ^answers: CLIValues{names: [String]{}, values: [String]{}}
+    cli_store(^answers, "region", "eu")
+    words: cli_guide_argv(spec, [String]{"tool"}, bare, "deploy", answers, false)
+    assert_eq(words, [String]{"tool", "deploy", "--region=eu"})
+    guided: cli_parse_spec(spec, words)
+    typed: cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu"})
+    assert_eq(cli_status(guided), -1)
+    assert_eq(cli_command_name(guided), cli_command_name(typed))
+    assert_eq(cli_value(guided, "region"), cli_value(typed, "region"))
+}
+
+#Test("a guided #CLI parse asks only what argv lacks, asks a refused answer again, and parses the answers as argv") {
+    table: "i4f----7:dry-run0:c6:deploy0:i0-r---6:region0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    state: Shared{GuidedScriptState{answers: [String]{"deploy", "", "eu"}, at: 0, asked: [String]{}}}
+    #Context(interaction: GuidedScript{state: state.copy()}) {
+        guided: cli_guided(spec, [String]{"tool"}, false)
+        typed: cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu"})
+        assert_eq(cli_status(guided), -1)
+        assert_eq(cli_command_name(guided), cli_command_name(typed))
+        assert_eq(cli_value(guided, "region"), cli_value(typed, "region"))
+        assert_eq(cli_flag(guided, "dry-run"), cli_flag(typed, "dry-run"))
+        // A complete parse asks nothing; a refused one that lacks no input
+        // keeps the parser's refusal.
+        done: cli_guided(spec, [String]{"tool", "deploy", "--region", "us"}, false)
+        assert_eq(cli_value(done, "region") ?? "", "us")
+        wrong: cli_guided(spec, [String]{"tool", "deploy", "--region", "eu", "--nope"}, false)
+        assert_eq(cli_status(wrong), 2)
+    }
+    assert_eq(state.guard_read().value.asked, [String]{"choose:command: [deploy]", "confirm:dry-run: ", "ask:region: ", "ask:region: "})
+}
+
+priv GuidedScriptState: struct {
+    answers: [String],
+    at: Int,
+    asked: [String],
+}
+
+// A scripted person for guided-parse tests: logs each question and gives
+// the next scripted answer.
+priv GuidedScript: struct {
+    state: Shared<GuidedScriptState>,
+
+    impl term.Interaction {
+        ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! { Ok(guided_script_reply(self.state, "ask:{prompt}")) }
+
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+            Ok(guided_script_reply(self.state, "choose:{prompt}[{options.join(",")}]"))
+        }
+
+        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
+            _: guided_script_log(self.state, "confirm:{prompt}")
+            false
+        }
+
+        secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! { Ok(guided_script_reply(self.state, "secret:{prompt}")) }
+
+        progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
+            _: guided_script_log(self.state, "progress:{label}")
+            Ok()
+        }
+    }
+}
+
+priv guided_script_log: fn(state: Shared<GuidedScriptState>, event: String) -> Int {
+    ^guard: state.guard_edit()
+    guard.value.asked.push(event.copy())
+    guard.value.at
+}
+
+priv guided_script_reply: fn(state: Shared<GuidedScriptState>, event: String) -> String {
+    at: guided_script_log(state, event)
+    ^guard: state.guard_edit()
+    guard.value.at += 1
+    guard.value.answers[at].copy()
 }
 
 cli_value: fn(parsed: CLIParsed, name: String) -> String? { cli_lookup(parsed.options, name) }

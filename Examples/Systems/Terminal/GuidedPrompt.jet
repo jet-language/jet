@@ -1,0 +1,91 @@
+package: {
+    name: "guided_prompt"
+    authority: { allow: [IO, Time.Wait] }
+}
+
+use args: core.args
+use term: core.term
+
+// Guided input from #CLI: argv parses these inputs, and a run that lacks one
+// asks for it on a guided page derived from this same declaration, then
+// parses the answers as the same argv would. On a terminal the page is a
+// form edited in place (`TERM=dumb`: one labeled line per field); with no
+// terminal, in CI, or with stdin piped in, nothing is asked and the missing
+// input is the parse's ordinary refusal. An installed `Interaction`
+// provider answers the same labeled questions, as a scripted person here.
+#CLI
+Deploy: struct {
+    #Doc("where to deploy") target: String,
+    #Doc("skip the checks") force: Bool,
+    #[Doc("access token"), Arg(secret: true)] token: String?,
+}
+
+Answers: struct {
+    replies: [String],
+    at: Int,
+    log: [String],
+}
+
+// A scripted person: each question takes the next reply and is logged with
+// its label. A blank reply leaves the field as it was.
+Script: struct {
+    state: Shared<Answers>,
+
+    impl term.Interaction {
+        ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+            ^guard: self.state.guard_edit()
+            guard.value.log.push("ask({prompt})")
+            reply: guard.value.replies[guard.value.at].copy()
+            guard.value.at += 1
+            Ok(reply)
+        }
+
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+            ^guard: self.state.guard_edit()
+            guard.value.log.push("choose({prompt}, [{options.join(", ")}])")
+            Ok(options[0].copy())
+        }
+
+        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
+            ^guard: self.state.guard_edit()
+            guard.value.log.push("confirm({prompt})")
+            false
+        }
+
+        secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+            ^guard: self.state.guard_edit()
+            guard.value.log.push("secret({prompt})")
+            reply: guard.value.replies[guard.value.at].copy()
+            guard.value.at += 1
+            Ok(reply)
+        }
+
+        progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
+            ^guard: self.state.guard_edit()
+            guard.value.log.push("progress({label})")
+            Ok()
+        }
+    }
+}
+
+mode_name: fn() -[IO]> String {
+    if term.guided_mode() == {
+        .Editor -> "editor"
+        .Lines -> "lines"
+        .Closed -> "closed"
+    }
+}
+
+run: fn() -[IO, Time.Wait]> IOError! {
+    print("guided mode with no terminal: {mode_name()}")
+    // The first reply is blank, so the required target is asked again.
+    state: Shared{Answers{replies: [String]{"", "staging", "s3cret"}, at: 0, log: [String]{}}}
+    script: Script{state: state.copy()}
+    #Context(interaction: script) {
+        print("guided mode with a provider: {mode_name()}")
+        deploy: args.decode<Deploy>() !! panic("the guided answers parse")
+        print("target={deploy.target} force={deploy.force} token_len={(deploy.token ?? "").len()}")
+    }
+    loop entry in state.guard_read().value.log { print("asked: {entry}") }
+    Ok()
+}

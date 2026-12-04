@@ -336,24 +336,79 @@ input_secret: fn(prompt: String) -[IO, Time.Wait]> String IOError! {
     context.interaction.secret(prompt)!
 }
 
-// Guided prompt for a missing required CLI input: returns `None` when running
-// non-interactively on the default terminal provider (preserving exit-2 CLI
-// refusals), otherwise delegates to the active `Interaction` provider.
-prompt_guided: fn(name: String, help: String, choices: [String]) -[IO, Time.Wait]> String? IOError! {
-    provider: context.interaction
-    interactive: if provider == {
-        .TerminalInteraction(_) -> rt.terminal8_stdin_tty() && rt.terminal8_stdout_tty()
-        else -> true
+/// How `guided_page` asks. `Editor` edits the page as a form in place on the
+/// terminal: raw mode, redrawn below the cursor, never the alternate screen.
+/// `Lines` asks one labeled question per line: on a terminal whose `TERM` is
+/// `dumb` or unset (the accessible mode a screen reader or a plain console
+/// reads), and through any `Interaction` provider a program installs.
+/// `Closed` asks nothing: standard input or standard error is not a
+/// terminal, `CI` is set, or the output is for a machine. A closed page never
+/// reads standard input, so piped input stays the program's data.
+GuidedMode: enum {
+    Editor,
+    Lines,
+    Closed,
+}
+
+/// One field of a guided page. `value` is the text it starts with. A field
+/// with `choices` picks one of them; a `toggle` holds `true` or `false`; a
+/// `secret` field never shows its text; a `multiline` field takes line
+/// breaks (Alt-Enter or a paste). Every other field is one line of text.
+GuidedField: struct {
+    label: String,
+    help: String,
+    value: String,
+    choices: [String],
+    toggle: Bool,
+    secret: Bool,
+    multiline: Bool,
+}
+
+/// A correction a page's submit check reports: the field it is about
+/// (`field`, or -1 for the whole page) and the message shown under it.
+GuidedIssue: struct {
+    field: Int,
+    message: String,
+}
+
+/// How a guided page ended: `Submit` with each field's text in field order;
+/// `Back` (Esc), so the caller shows the page before or cancels on the first;
+/// `Cancel` (Ctrl-C); or `Ended`: the input ended (Ctrl-D) or the page could
+/// not ask (`GuidedMode.Closed`).
+GuidedEnd: enum {
+    Submit([String]),
+    Back,
+    Cancel,
+    Ended,
+}
+
+/// The mode `guided_page` asks in now, from the active `context.interaction`
+/// provider, the standard streams and the environment.
+guided_mode: fn() -[IO]> GuidedMode {
+    terminal: if context.interaction == {
+        .TerminalInteraction(_) -> true
+        else -> false
     }
-    if !interactive { return Ok(None) }
-    label: if help.is_empty() { "{name}: " } else { "{name} ({help}): " }
-    if choices.len() > 0 {
-        chosen: provider.choose(label, choices)!
-        return Ok(Val(chosen))
-    }
-    answer: provider.ask(label)!
-    if answer.trim().is_empty() { return Ok(None) }
-    Ok(Val(answer))
+    if !terminal { return GuidedMode.Lines }
+    guided_mode_for(rt.terminal8_stdin_tty(), rt.terminal8_stderr_tty(), rt.terminal8_machine_output(), rt.terminal8_env("CI"), rt.terminal8_env("TERM"))
+}
+
+/// Asks for one page of `fields` in the current `guided_mode`. Every prompt
+/// goes to standard error, so standard output stays the program's own.
+/// `check(index, value)` is "" when a field's value is acceptable, else the
+/// correction shown under it: it runs on each change of a field the user
+/// edited, on Enter, and on every field at submit. A value that fails stays in
+/// the field to be corrected. `submit(values)` then judges the whole page; an
+/// issue keeps the page open on the field it names. The editor reads keys as
+/// the terminal keyboard model does (Enter next or submit, Tab and Shift-Tab
+/// move, Esc back, Ctrl-C cancel, Ctrl-D end of input) and restores the
+/// terminal on every exit.
+guided_page: fn(title: String, fields: [GuidedField], check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -[IO, Time.Wait]> GuidedEnd IOError! {
+    if fields.len() == 0 { return Ok(GuidedEnd.Submit([String]{})) }
+    mode: guided_mode()
+    if mode == .Closed { return Ok(GuidedEnd.Ended) }
+    if mode == .Editor { return guided_editor(title, fields, check, submit)! }
+    guided_lines(title, fields, check, submit)!
 }
 
 read_all_input: fn() -[IO, Time.Wait]> String IOError! {
@@ -1071,8 +1126,8 @@ priv TestAgentProvider: struct {
         assert_eq(secret("Token: ") !! panic("secret"), "tok-1")
         assert_eq(input_secret("Backup: ") !! panic("input_secret"), "tok-2")
         progress("Uploading") !! panic("progress")
-        assert_eq(prompt_guided("region", "AWS region", [String]{}) !! panic("guided ask"), "us-east")
-        assert_eq(prompt_guided("tier", "Release tier", [String]{"stable", "canary"}) !! panic("guided choose"), "canary")
+        assert_eq(test_guided_one("region", "AWS region", [String]{}) !! panic("guided ask"), "us-east")
+        assert_eq(test_guided_one("tier", "Release tier", [String]{"stable", "canary"}) !! panic("guided choose"), "canary")
         // Nested #Context shadows the outer provider and restores it on exit.
         #Context(interaction: inner) {
             assert_eq(ask("Nested: ") !! panic("nested ask"), "inner-override")
@@ -1126,11 +1181,11 @@ priv TestAgentProvider: struct {
         assert_eq(secret("Deploy key: ") !! panic("agent secret"), "k-live-99")
         progress("Rollout 50%") !! panic("agent progress")
         ^guided_service: String?{None}
-        if prompt_guided("service", "Service name", [String]{})! == .Val(g) {
+        if test_guided_one("service", "Service name", [String]{})! == .Val(g) {
             guided_service = Val(g)
         }
         assert_eq(guided_service, Val("billing"))
-        assert_eq(prompt_guided("mode", "Rollout mode", [String]{"rolling", "blue-green"}) !! panic("agent guided choose"), "blue-green")
+        assert_eq(test_guided_one("mode", "Rollout mode", [String]{"rolling", "blue-green"}) !! panic("agent guided choose"), "blue-green")
     }
     calls: agent_state.guard_read().value.calls.copy()
     assert_eq(calls.len(), 7)
@@ -1141,4 +1196,1034 @@ priv TestAgentProvider: struct {
     assert_eq(calls[4], "{{\"tool\":\"interaction.progress\",\"label\":\"Rollout 50%\"}}")
     assert_eq(calls[5], "{{\"tool\":\"interaction.ask\",\"prompt\":\"service (Service name): \"}}")
     assert_eq(calls[6], "{{\"tool\":\"interaction.choose\",\"prompt\":\"mode (Rollout mode): \",\"options\":[\"rolling\",\"blue-green\"]}}")
+}
+
+// ---------------------------------------------------------------------------
+// Guided pages: the mode table, the Lines questions, and the Editor form.
+
+// The mode of the terminal provider: Closed unless standard input and
+// standard error are terminals, nothing asks for machine output and `CI` is
+// unset or empty; Lines on a dumb or unnamed terminal; else Editor.
+priv guided_mode_for: fn(stdin_tty: Bool, stderr_tty: Bool, machine: Bool, ci: String?, term: String?) -> GuidedMode {
+    if machine || !stdin_tty || !stderr_tty || !(ci ?? "").is_empty() { return GuidedMode.Closed }
+    name: term ?? ""
+    if name.is_empty() || name == "dumb" { return GuidedMode.Lines }
+    GuidedMode.Editor
+}
+
+// Prompts and the form go to standard error; a write fault is the page's
+// IOError.
+priv guided_say: fn(text: String) -[IO, Time.Wait]> IOError! {
+    terminal_write_preflight("stderr")!
+    cause: rt.terminal8_write_stderr(text, true)
+    if cause != None { return Err(terminal_other(.Write, Val("stderr"), cause)) }
+    Ok()
+}
+
+// The prompt a provider is asked with: the label, then its help.
+priv guided_label: fn(field: GuidedField) -> String {
+    if field.help.is_empty() { "{field.label}: " } else { "{field.label} ({field.help}): " }
+}
+
+// The non-empty lines of a correction.
+priv guided_message_lines: fn(message: String) -> [String] {
+    ^lines: [String]{}
+    loop line in message.split("\n") {
+        if !line.trim().is_empty() { lines.push(line.copy()) }
+    }
+    lines
+}
+
+// The page's own refusal of a value the caller's check accepted: a toggle
+// holds only `true` or `false`, and a choice only one of its choices.
+priv guided_problem: fn(field: GuidedField, value: String, checked: String) -> String {
+    if !checked.is_empty() { return checked.copy() }
+    if field.toggle && value != "true" && value != "false" { return "answer y or n" }
+    if field.choices.len() > 0 && !value.is_empty() && !field.choices.contains(value) {
+        return "choose one of: {field.choices.join(", ")}"
+    }
+    ""
+}
+
+// One question per field: labeled lines on the terminal, or the installed
+// provider's own prompts. A refused answer is reported and asked again; a
+// provider gets ten tries, as `choose` does.
+priv guided_lines: fn(title: String, fields: [GuidedField], check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -[IO, Time.Wait]> GuidedEnd IOError! {
+    provider: context.interaction
+    terminal: if provider == {
+        .TerminalInteraction(_) -> true
+        else -> false
+    }
+    ^values: [loop field in fields { field.value.copy() }]
+    if terminal && !title.is_empty() { guided_say("{title}\n")! }
+    ^at: 0
+    ^tries: 0
+    loop at < fields.len() {
+        ^answer: String?{None}
+        if terminal {
+            answer = guided_line_answer(fields[at], values[at], at, fields.len())!
+        } else {
+            answer = Val(guided_provider_answer(provider, fields[at], values[at])!)
+        }
+        text: answer ?? return Ok(GuidedEnd.Ended)
+        ^problem: guided_problem(fields[at], text, check(at, text))
+        if problem.is_empty() {
+            values[at] = text.copy()
+            at += 1
+            if at == fields.len() {
+                if submit(values) == .Val(issue) {
+                    problem = issue.message.copy()
+                    at = if issue.field >= 0 && issue.field < fields.len() { issue.field } else { 0 }
+                }
+            }
+        }
+        if !problem.is_empty() {
+            tries += 1
+            if !terminal && tries > 10 {
+                return Err(terminal_invalid("no acceptable answer for {fields[at].label} after 10 tries"))
+            }
+            if terminal { guided_say("error: {guided_message_lines(problem).join("\n  ")}\n")! }
+        }
+    }
+    Ok(GuidedEnd.Submit(values))
+}
+
+// One labeled terminal question, numbered within its page. An empty answer
+// keeps `current`; None is the end of input.
+priv guided_line_answer: fn(field: GuidedField, current: String, at: Int, count: Int) -[IO, Time.Wait]> String? IOError! {
+    hint: if field.help.is_empty() { "" } else { " ({field.help})" }
+    head: "[{at + 1}/{count}] {field.label}{hint}"
+    if field.toggle {
+        guided_say("{head} [{if current == "true" { "Y/n" } else { "y/N" }}]: ")!
+        line: terminal_line()! ?? return Ok(None)
+        answer: ascii_lower(line.trim())
+        if answer.is_empty() { return Ok(Val(current.copy())) }
+        if answer == "y" || answer == "yes" { return Ok(Val("true")) }
+        if answer == "n" || answer == "no" { return Ok(Val("false")) }
+        return Ok(Val(line.trim().copy()))
+    }
+    if field.choices.len() > 0 {
+        guided_say(choose_menu(head, field.choices))!
+        shown: if current.is_empty() { "" } else { " [{current}]" }
+        guided_say("choose 1-{field.choices.len()}{shown}: ")!
+        line: terminal_line()! ?? return Ok(None)
+        answer: line.trim().copy()
+        if answer.is_empty() { return Ok(Val(current.copy())) }
+        index: choose_index(answer) ?? 0
+        if index > 0 && index <= field.choices.len() { return Ok(Val(field.choices[index - 1].copy())) }
+        return Ok(Val(answer))
+    }
+    if field.secret {
+        shown: if current.is_empty() { "" } else { " [set; Enter keeps it]" }
+        guided_say("{head}{shown}: ")!
+        if !rt.terminal8_mode_enter(false) {
+            return Err(terminal_other(.Read, Val("stdin"), "could not disable terminal echo"))
+        }
+        result: terminal_secret_read()
+        guided_say("\n")!
+        if result.cause != None { return Err(terminal_other(.Read, Val("stdin"), result.cause ?? "")) }
+        if result.eof { return Ok(None) }
+        answer: chomp(result.line)
+        if answer.is_empty() { return Ok(Val(current.copy())) }
+        return Ok(Val(answer))
+    }
+    if field.multiline {
+        keep: if current.is_empty() { "" } else { "; a `.` first keeps the current text" }
+        guided_say("{head}: end with a line holding only `.`{keep}\n")!
+        ^lines: [String]{}
+        loop true {
+            line: terminal_line()! ?? return Ok(None)
+            if line == "." { break }
+            lines.push(line)
+        }
+        if lines.len() == 0 { return Ok(Val(current.copy())) }
+        return Ok(Val(lines.join("\n")))
+    }
+    shown: if current.is_empty() { "" } else { " [{current}]" }
+    guided_say("{head}{shown}: ")!
+    line: terminal_line()! ?? return Ok(None)
+    if line.is_empty() { return Ok(Val(current.copy())) }
+    Ok(Val(line))
+}
+
+// One field asked through an installed provider. A blank answer keeps
+// `current`.
+priv guided_provider_answer: fn(provider: Interaction, field: GuidedField, current: String) -[IO, Time.Wait]> String IOError! {
+    label: guided_label(field)
+    if field.toggle { return Ok(if provider.confirm(label) { "true" } else { "false" }) }
+    if field.choices.len() > 0 { return Ok(provider.choose(label, field.choices)!) }
+    answer: if field.secret { provider.secret(label)! } else { provider.ask(label)! }
+    if answer.trim().is_empty() { return Ok(current.copy()) }
+    Ok(answer)
+}
+
+// A field's text as grapheme clusters (core.text.graphemes) with the cursor
+// between two of them, so no edit or view splits a code point or a cluster.
+priv GuidedEdit: struct {
+    units: [String],
+    at: Int,
+}
+
+priv guided_edit: fn(text: String) -> GuidedEdit {
+    units: core.text.graphemes(text)
+    count: units.len()
+    GuidedEdit{units: units, at: count}
+}
+
+// Typed or pasted text as a field takes it: CR LF, CR and LF are one line
+// break, or a space in a one-line field; a tab is a space; other control
+// bytes are dropped.
+priv guided_clean: fn(text: String, multiline: Bool) -> String {
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        b: Int{raw[i]}
+        if b == 13 || b == 10 {
+            out.push(if multiline { U8{10} } else { U8{32} })
+            if b == 13 && i + 1 < raw.len() && Int{raw[i + 1]} == 10 { i += 1 }
+        } else if b == 9 {
+            out.push(U8{32})
+        } else if b >= 32 && b != 127 {
+            out.push(raw[i])
+        }
+        i += 1
+    }
+    String.from_bytes(out) !! ""
+}
+
+// Inserts `text` at the cursor. The clusters are found again over the whole
+// text, so a combining mark joins the cluster before it, and the cursor
+// lands after the inserted text.
+priv guided_insert: fn(edit: ^GuidedEdit, text: String, multiline: Bool) {
+    clean: guided_clean(text, multiline)
+    if clean.is_empty() { return }
+    left: edit.units.slice(0, edit.at).join("")
+    right: edit.units.slice(edit.at, edit.units.len()).join("")
+    target: left.bytes().len() + clean.bytes().len()
+    units: core.text.graphemes("{left}{clean}{right}")
+    ^at: 0
+    ^bytes: 0
+    loop bytes < target && at < units.len() {
+        bytes += units[at].bytes().len()
+        at += 1
+    }
+    edit.units = units
+    edit.at = at
+}
+
+priv guided_cut: fn(edit: ^GuidedEdit, from: Int, to: Int) {
+    if from >= to { return }
+    ^units: edit.units.slice(0, from)
+    units.extend(edit.units.slice(to, edit.units.len()))
+    edit.units = units
+    edit.at = from
+}
+
+priv guided_line_start: fn(units: [String], from: Int) -> Int {
+    ^at: from
+    loop at > 0 && units[at - 1] != "\n" { at -= 1 }
+    at
+}
+
+priv guided_line_end: fn(units: [String], from: Int) -> Int {
+    ^at: from
+    loop at < units.len() && units[at] != "\n" { at += 1 }
+    at
+}
+
+// The terminal cells a cluster takes: one for each masked cluster.
+priv guided_unit_width: fn(unit: String, secret: Bool) -> Int {
+    if unit == "\n" { return 0 }
+    if secret { return 1 }
+    core.text.display_width(unit)
+}
+
+// Moves the cursor one line up or down in a multiline field, to the column
+// nearest its own; false on the first or last line.
+priv guided_vertical: fn(edit: ^GuidedEdit, down: Bool) -> Bool {
+    start: guided_line_start(edit.units, edit.at)
+    ^column: 0
+    loop k in start..<edit.at { column += guided_unit_width(edit.units[k], false) }
+    ^target: 0
+    if down {
+        end: guided_line_end(edit.units, edit.at)
+        if end >= edit.units.len() { return false }
+        target = end + 1
+    } else {
+        if start == 0 { return false }
+        target = guided_line_start(edit.units, start - 1)
+    }
+    ^used: 0
+    loop target < edit.units.len() && edit.units[target] != "\n" {
+        next: used + guided_unit_width(edit.units[target], false)
+        if next > column { break }
+        used = next
+        target += 1
+    }
+    edit.at = target
+    true
+}
+
+// The visible part of one line of clusters in `width` cells. A cursor
+// (`cursor` >= 0) stays in view: the line scrolls so the clusters before it,
+// the cluster at it (or its own cell at the end) and the marker after it
+// fit, and `…` marks text scrolled off either side. A cluster that does not
+// fit whole is never cut; it waits behind the marker.
+priv GuidedClip: struct {
+    text: String,
+    col: Int,
+}
+
+priv guided_clip: fn(units: [String], cursor: Int, width: Int, secret: Bool) -> GuidedClip {
+    widths: [loop unit in units { guided_unit_width(unit, secret) }]
+    ^start: 0
+    if cursor > 0 {
+        ^before: 0
+        loop k in 0..<cursor { before += widths[k] }
+        at_cursor: if cursor < units.len() { widths[cursor] } else { 1 }
+        after: if cursor + 1 < units.len() { 1 } else { 0 }
+        loop start < cursor {
+            marker: if start > 0 { 1 } else { 0 }
+            if marker + before + at_cursor + after <= width { break }
+            before -= widths[start]
+            start += 1
+        }
+    }
+    ^text: if start > 0 { "…" } else { "" }
+    ^used: if start > 0 { 1 } else { 0 }
+    ^col: used
+    loop k in start..<units.len() {
+        limit: if k + 1 < units.len() { width - 1 } else { width }
+        if used + widths[k] > limit {
+            text = "{text}…"
+            break
+        }
+        if k < cursor { col += widths[k] }
+        shown: if secret { "*" } else { units[k].copy() }
+        text = "{text}{shown}"
+        used += widths[k]
+    }
+    GuidedClip{text: text, col: col}
+}
+
+// `text` cut to `width` cells at a cluster boundary, `…` marking the cut.
+priv guided_fit: fn(text: String, width: Int) -> String {
+    if core.text.display_width(text) <= width { return text.copy() }
+    ^out: ""
+    ^used: 0
+    loop unit in core.text.graphemes(text) {
+        cells: core.text.display_width(unit)
+        if used + cells > width - 1 { break }
+        out = "{out}{unit}"
+        used += cells
+    }
+    "{out}…"
+}
+
+priv guided_paint: fn(text: String, code: String, color: Bool) -> String {
+    if !color { return text.copy() }
+    "\u{1b}[{code}m{text}\u{1b}[0m"
+}
+
+// The editor colors unless `--color never` or NO_COLOR says otherwise; it
+// only runs with standard error on a terminal.
+priv guided_color: fn() -[IO]> Bool {
+    mode: rt.terminal8_color_mode()
+    if mode == 1 { return true }
+    if mode == 2 { return false }
+    !rt.terminal8_env_has("NO_COLOR")
+}
+
+// The keys the editor acts on, decoded from raw terminal bytes. `Enter` is
+// CR or LF, as the terminal may turn Enter's CR into LF on input; `Newline`
+// is Alt-Enter; `Paste` is one bracketed paste.
+priv GuidedKey: enum {
+    Text(String),
+    Paste(String),
+    Enter,
+    Newline,
+    Tab,
+    BackTab,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    KillStart,
+    KillEnd,
+    Escape,
+    Cancel,
+    EOF,
+}
+
+// Bytes a read left pending (part of an escape sequence or of a code point)
+// and an open bracketed paste carry over to the next read.
+priv GuidedDecoder: struct {
+    keys: [GuidedKey],
+    pending: [U8],
+    pasting: Bool,
+    paste: [U8],
+}
+
+priv guided_decoder: fn() -> GuidedDecoder {
+    GuidedDecoder{keys: [GuidedKey]{}, pending: [U8]{}, pasting: false, paste: [U8]{}}
+}
+
+priv GUIDED_PASTE_END: [U8]{27, 91, 50, 48, 49, 126}
+
+// Whether `pattern` starts at `at`, or (`partial`) the bytes from `at` to the
+// end are a proper start of it.
+priv guided_bytes_at: fn(bytes: [U8], at: Int, pattern: [U8], partial: Bool) -> Bool {
+    left: bytes.len() - at
+    if !partial && left < pattern.len() { return false }
+    if partial && left >= pattern.len() { return false }
+    count: if partial { left } else { pattern.len() }
+    loop k in 0..<count {
+        if bytes[at + k] != pattern[k] { return false }
+    }
+    true
+}
+
+// The end of the whole code points in bytes[from..to]: a code point whose
+// last bytes have not arrived starts the pending tail.
+priv guided_utf8_whole: fn(bytes: [U8], from: Int, to: Int) -> Int {
+    ^at: to - 1
+    loop at >= from && at >= to - 4 {
+        b: Int{bytes[at]}
+        if b < 128 { return to }
+        if b >= 192 {
+            need: if b >= 240 { 4 } else if b >= 224 { 3 } else { 2 }
+            if to - at < need { return at }
+            return to
+        }
+        at -= 1
+    }
+    to
+}
+
+priv guided_control: fn(b: Int) -> GuidedKey? {
+    if b == 13 || b == 10 { return Val(GuidedKey.Enter) }
+    if b == 9 { return Val(GuidedKey.Tab) }
+    if b == 127 || b == 8 { return Val(GuidedKey.Backspace) }
+    if b == 3 { return Val(GuidedKey.Cancel) }
+    if b == 4 { return Val(GuidedKey.EOF) }
+    if b == 21 { return Val(GuidedKey.KillStart) }
+    if b == 11 { return Val(GuidedKey.KillEnd) }
+    if b == 1 { return Val(GuidedKey.Home) }
+    if b == 5 { return Val(GuidedKey.End) }
+    if b == 2 { return Val(GuidedKey.Left) }
+    if b == 6 { return Val(GuidedKey.Right) }
+    if b == 14 { return Val(GuidedKey.Down) }
+    if b == 16 { return Val(GuidedKey.Up) }
+    None
+}
+
+// A CSI or SS3 sequence's key; None for one the editor ignores, so an unknown
+// key never changes the input.
+priv guided_csi: fn(params: String, final: Int) -> GuidedKey? {
+    if final == 65 { return Val(GuidedKey.Up) }
+    if final == 66 { return Val(GuidedKey.Down) }
+    if final == 67 { return Val(GuidedKey.Right) }
+    if final == 68 { return Val(GuidedKey.Left) }
+    if final == 72 { return Val(GuidedKey.Home) }
+    if final == 70 { return Val(GuidedKey.End) }
+    if final == 90 { return Val(GuidedKey.BackTab) }
+    if final == 126 {
+        if params == "1" || params == "7" { return Val(GuidedKey.Home) }
+        if params == "4" || params == "8" { return Val(GuidedKey.End) }
+        if params == "3" { return Val(GuidedKey.Delete) }
+    }
+    None
+}
+
+priv guided_decode: fn(decoder: ^GuidedDecoder, bytes: [U8]) {
+    ^buf: decoder.pending.copy()
+    buf.extend(bytes.copy())
+    decoder.pending = [U8]{}
+    ^i: 0
+    loop i < buf.len() {
+        b: Int{buf[i]}
+        if decoder.pasting {
+            if b == 27 && guided_bytes_at(buf, i, GUIDED_PASTE_END, false) {
+                decoder.keys.push(GuidedKey.Paste(String.from_bytes(decoder.paste) !! ""))
+                decoder.paste = [U8]{}
+                decoder.pasting = false
+                i += GUIDED_PASTE_END.len()
+                skip
+            }
+            if b == 27 && guided_bytes_at(buf, i, GUIDED_PASTE_END, true) {
+                decoder.pending = buf.slice(i, buf.len())
+                return
+            }
+            decoder.paste.push(buf[i])
+            i += 1
+            skip
+        }
+        if b == 27 {
+            if i + 1 >= buf.len() {
+                decoder.keys.push(GuidedKey.Escape)
+                i += 1
+                skip
+            }
+            next: Int{buf[i + 1]}
+            if next == 91 || next == 79 {
+                ^j: i + 2
+                loop j < buf.len() && Int{buf[j]} >= 32 && Int{buf[j]} < 64 { j += 1 }
+                if j >= buf.len() {
+                    decoder.pending = buf.slice(i, buf.len())
+                    return
+                }
+                params: String.from_bytes(buf.slice(i + 2, j)) !! ""
+                final: Int{buf[j]}
+                i = j + 1
+                if params == "200" && final == 126 {
+                    decoder.pasting = true
+                    skip
+                }
+                if guided_csi(params, final) == .Val(key) { decoder.keys.push(key) }
+                skip
+            }
+            if next == 13 || next == 10 {
+                decoder.keys.push(GuidedKey.Newline)
+                i += 2
+                skip
+            }
+            decoder.keys.push(GuidedKey.Escape)
+            i += 1
+            skip
+        }
+        if b < 32 || b == 127 {
+            if guided_control(b) == .Val(key) { decoder.keys.push(key) }
+            i += 1
+            skip
+        }
+        ^j: i
+        loop j < buf.len() && Int{buf[j]} >= 32 && Int{buf[j]} != 127 { j += 1 }
+        end: if j == buf.len() { guided_utf8_whole(buf, i, j) } else { j }
+        if end > i {
+            text: String.from_bytes(buf.slice(i, end)) !! ""
+            if !text.is_empty() { decoder.keys.push(GuidedKey.Text(text)) }
+        }
+        if end < j {
+            decoder.pending = buf.slice(end, j)
+            return
+        }
+        i = j
+    }
+}
+
+// One page being edited: each field's text, its correction, whether the user
+// has edited it (live checks start then), the focused field, and a
+// correction for the page as a whole.
+priv GuidedForm: struct {
+    title: String,
+    fields: [GuidedField],
+    edits: [GuidedEdit],
+    errors: [String],
+    touched: [Bool],
+    focus: Int,
+    notice: String,
+}
+
+priv guided_form: fn(title: String, fields: [GuidedField]) -> GuidedForm {
+    ^edits: [GuidedEdit]{}
+    ^errors: [String]{}
+    ^touched: [Bool]{}
+    loop field in fields {
+        edits.push(guided_edit(field.value))
+        errors.push("")
+        touched.push(false)
+    }
+    GuidedForm{title: title.copy(), fields: fields.copy(), edits: edits, errors: errors, touched: touched, focus: 0, notice: ""}
+}
+
+priv guided_value: fn(form: GuidedForm, at: Int) -> String { form.edits[at].units.join("") }
+
+priv guided_values: fn(form: GuidedForm) -> [String] {
+    [loop at in 0..<form.fields.len() { guided_value(form, at) }]
+}
+
+// What one key did to the page.
+priv GUIDED_GOING: 0
+
+priv GUIDED_SUBMIT: 1
+
+priv GUIDED_BACK: 2
+
+priv GUIDED_CANCEL: 3
+
+priv GUIDED_ENDED: 4
+
+priv guided_focus: fn(form: ^GuidedForm, to: Int) {
+    last: form.fields.len() - 1
+    form.focus = if to < 0 { 0 } else if to > last { last } else { to }
+}
+
+priv guided_set: fn(form: ^GuidedForm, at: Int, text: String) {
+    form.edits[at] = guided_edit(text)
+}
+
+// Applies one key. A change to a field runs `check` on it at once, and the
+// value stays as typed whatever the check says.
+priv guided_apply: fn(form: ^GuidedForm, key: GuidedKey, check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -> Int {
+    at: form.focus
+    field: form.fields[at].copy()
+    if key == {
+        .Cancel -> return GUIDED_CANCEL
+        .EOF -> return GUIDED_ENDED
+        .Escape -> return GUIDED_BACK
+        .Enter -> return guided_enter(^form, check, submit)
+        .Tab -> {
+            guided_focus(^form, at + 1)
+            return GUIDED_GOING
+        }
+        .BackTab -> {
+            guided_focus(^form, at - 1)
+            return GUIDED_GOING
+        }
+        .Up -> {
+            if !field.multiline {
+                guided_focus(^form, at - 1)
+                return GUIDED_GOING
+            }
+        }
+        .Down -> {
+            if !field.multiline {
+                guided_focus(^form, at + 1)
+                return GUIDED_GOING
+            }
+        }
+        .Text(_) | .Paste(_) | .Newline | .Left | .Right | .Home | .End | .Backspace | .Delete | .KillStart | .KillEnd -> {}
+    }
+    current: guided_value(form, at)
+    ^changed: false
+    if field.toggle {
+        flipped: if current == "true" { "false" } else { "true" }
+        ^next: current.copy()
+        if key == {
+            .Text(text) -> {
+                typed: ascii_lower(text)
+                if typed == " " || typed == "x" { next = flipped.copy() }
+                if typed == "y" { next = "true" }
+                if typed == "n" { next = "false" }
+            }
+            .Left -> { next = flipped.copy() }
+            .Right -> { next = flipped.copy() }
+            .Paste(_) | .Enter | .Newline | .Tab | .BackTab | .Up | .Down | .Home | .End | .Backspace | .Delete | .KillStart | .KillEnd | .Escape | .Cancel | .EOF -> {}
+        }
+        if next != current {
+            guided_set(^form, at, next)
+            changed = true
+        }
+    } else if field.choices.len() > 0 {
+        count: field.choices.len()
+        ^index: -1
+        loop (k, choice) in field.choices {
+            if choice == current { index = k }
+        }
+        ^pick: index
+        if key == {
+            .Left -> { pick = if index <= 0 { count - 1 } else { index - 1 } }
+            .Right -> { pick = if index < 0 || index + 1 >= count { 0 } else { index + 1 } }
+            .Text(text) -> {
+                typed: ascii_lower(text)
+                if typed == " " {
+                    pick = if index < 0 || index + 1 >= count { 0 } else { index + 1 }
+                } else {
+                    // Typing jumps to the next choice that starts with it.
+                    loop step in 1..<(count + 1) {
+                        k: (index + step + count) % count
+                        if ascii_lower(field.choices[k]).starts_with(typed) {
+                            pick = k
+                            break
+                        }
+                    }
+                }
+            }
+            .Paste(_) | .Enter | .Newline | .Tab | .BackTab | .Up | .Down | .Home | .End | .Backspace | .Delete | .KillStart | .KillEnd | .Escape | .Cancel | .EOF -> {}
+        }
+        if pick != index && pick >= 0 {
+            guided_set(^form, at, field.choices[pick])
+            changed = true
+        }
+    } else {
+        ^edit: form.edits[at].copy()
+        ^move: 0
+        if key == {
+            .Text(text) -> { guided_insert(^edit, text, field.multiline) }
+            .Paste(text) -> { guided_insert(^edit, text, field.multiline) }
+            .Newline -> {
+                if field.multiline { guided_insert(^edit, "\n", true) }
+            }
+            .Backspace -> {
+                if edit.at > 0 { guided_cut(^edit, edit.at - 1, edit.at) }
+            }
+            .Delete -> {
+                if edit.at < edit.units.len() { guided_cut(^edit, edit.at, edit.at + 1) }
+            }
+            .Left -> {
+                if edit.at > 0 { edit.at -= 1 }
+            }
+            .Right -> {
+                if edit.at < edit.units.len() { edit.at += 1 }
+            }
+            .Home -> { edit.at = guided_line_start(edit.units, edit.at) }
+            .End -> { edit.at = guided_line_end(edit.units, edit.at) }
+            .KillStart -> { guided_cut(^edit, guided_line_start(edit.units, edit.at), edit.at) }
+            .KillEnd -> { guided_cut(^edit, edit.at, guided_line_end(edit.units, edit.at)) }
+            .Up -> {
+                if !guided_vertical(^edit, false) { move = -1 }
+            }
+            .Down -> {
+                if !guided_vertical(^edit, true) { move = 1 }
+            }
+            .Enter | .Tab | .BackTab | .Escape | .Cancel | .EOF -> {}
+        }
+        changed = edit.units != form.edits[at].units
+        form.edits[at] = edit
+        if move != 0 { guided_focus(^form, at + move) }
+    }
+    if changed {
+        form.touched[at] = true
+        value: guided_value(form, at)
+        form.errors[at] = guided_problem(field, value, check(at, value))
+    }
+    GUIDED_GOING
+}
+
+// Enter: a field that fails its check keeps the focus with its correction;
+// else the next field takes it; on the last field every field is checked and
+// then the page as a whole, and the first failure takes the focus.
+priv guided_enter: fn(form: ^GuidedForm, check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -> Int {
+    at: form.focus
+    value: guided_value(form, at)
+    problem: guided_problem(form.fields[at], value, check(at, value))
+    form.touched[at] = true
+    form.errors[at] = problem.copy()
+    if !problem.is_empty() { return GUIDED_GOING }
+    if at + 1 < form.fields.len() {
+        form.focus = at + 1
+        return GUIDED_GOING
+    }
+    ^first: -1
+    loop k in 0..<form.fields.len() {
+        text: guided_value(form, k)
+        found: guided_problem(form.fields[k], text, check(k, text))
+        form.errors[k] = found.copy()
+        if !found.is_empty() && first < 0 { first = k }
+    }
+    if first >= 0 {
+        form.focus = first
+        return GUIDED_GOING
+    }
+    if submit(guided_values(form)) == .Val(issue) {
+        if issue.field >= 0 && issue.field < form.fields.len() {
+            form.errors[issue.field] = issue.message.copy()
+            form.focus = issue.field
+            form.notice = ""
+        } else { form.notice = issue.message.copy() }
+        return GUIDED_GOING
+    }
+    form.notice = ""
+    GUIDED_SUBMIT
+}
+
+// One drawing of the page: its rows, each cut to the terminal width so none
+// wraps, and the cursor's row and column.
+priv GuidedFrame: struct {
+    rows: [String],
+    row: Int,
+    col: Int,
+}
+
+// A multiline field shows at most this many lines around the cursor.
+priv GUIDED_VIEW_ROWS: 6
+
+priv guided_controls: fn(field: GuidedField, last: Bool) -> String {
+    enter: if last { "Enter: submit" } else { "Enter: next" }
+    own: if field.toggle { "Space: toggle  " } else if field.choices.len() > 0 { "Left/Right: choose  " } else if field.multiline { "Alt-Enter: new line  " } else { "" }
+    "{own}{enter}  Tab/Shift-Tab: move  Esc: back  Ctrl-C: cancel"
+}
+
+priv guided_frame: fn(form: GuidedForm, width: Int, color: Bool, active: Bool) -> GuidedFrame {
+    room: if width > 9 { width - 1 } else { 8 }
+    ^rows: [String]{}
+    ^row: 0
+    ^col: 0
+    if !form.title.is_empty() { rows.push(guided_paint(guided_fit(form.title, room), "1", color)) }
+    loop line in guided_message_lines(form.notice) { rows.push(guided_paint(guided_fit("! {line}", room), "31", color)) }
+    loop (at, field) in form.fields {
+        focused: active && at == form.focus
+        mark: if focused { "> " } else { "  " }
+        head: "{mark}{field.label}: "
+        head_width: core.text.display_width(head)
+        edit: form.edits[at].copy()
+        value: edit.units.join("")
+        if field.toggle {
+            box: if value == "true" { "[x]" } else { "[ ]" }
+            if focused {
+                row = rows.len()
+                col = head_width + 1
+            }
+            rows.push(guided_fit("{head}{box}", room))
+        } else if field.choices.len() > 0 {
+            shown: if value.is_empty() { "choose" } else { value.copy() }
+            ^place: ""
+            loop (k, choice) in field.choices {
+                if choice == value { place = " ({k + 1}/{field.choices.len()})" }
+            }
+            if focused {
+                row = rows.len()
+                col = head_width + 1
+            }
+            rows.push(guided_fit("{head}[{shown} v]{place}", room))
+        } else if field.multiline {
+            ^starts: [Int]{0}
+            loop (k, unit) in edit.units {
+                if unit == "\n" { starts.push(k + 1) }
+            }
+            ^line_at: 0
+            loop (k, start) in starts {
+                if start <= edit.at { line_at = k }
+            }
+            top: if line_at >= GUIDED_VIEW_ROWS { line_at - GUIDED_VIEW_ROWS + 1 } else { 0 }
+            bottom: if top + GUIDED_VIEW_ROWS < starts.len() { top + GUIDED_VIEW_ROWS } else { starts.len() }
+            span: if starts.len() > GUIDED_VIEW_ROWS { " (line {line_at + 1} of {starts.len()})" } else { "" }
+            rows.push(guided_fit("{mark}{field.label}:{span}", room))
+            loop k in top..<bottom {
+                start: starts[k]
+                end: guided_line_end(edit.units, start)
+                cursor: if focused && k == line_at { edit.at - start } else { -1 }
+                clip: guided_clip(edit.units.slice(start, end), cursor, room - 4, field.secret)
+                if cursor >= 0 {
+                    row = rows.len()
+                    col = 4 + clip.col
+                }
+                rows.push("    {clip.text}")
+            }
+        } else {
+            cursor: if focused { edit.at } else { -1 }
+            area: if room - head_width > 4 { room - head_width } else { 4 }
+            clip: guided_clip(edit.units, cursor, area, field.secret)
+            if focused {
+                row = rows.len()
+                col = head_width + clip.col
+            }
+            rows.push("{head}{clip.text}")
+        }
+        if focused && !field.help.is_empty() { rows.push(guided_paint(guided_fit("    {field.help}", room), "2", color)) }
+        loop line in guided_message_lines(form.errors[at]) { rows.push(guided_paint(guided_fit("    ! {line}", room), "31", color)) }
+    }
+    if active {
+        last: form.focus + 1 == form.fields.len()
+        rows.push(guided_paint(guided_fit(guided_controls(form.fields[form.focus], last), room), "2", color))
+    }
+    GuidedFrame{rows: rows, row: row, col: col}
+}
+
+// The bytes that redraw the page in place: back to the top row of the last
+// drawing (`drawn` rows, the cursor on row `at_row`), clear to the end of the
+// screen, the rows, then the cursor to its field. The final drawing leaves
+// the cursor on the line below the page. Nothing switches to the alternate
+// screen or touches the rows above the page.
+priv guided_draw: fn(frame: GuidedFrame, drawn: Int, at_row: Int, active: Bool) -> String {
+    ^out: "\u{1b}[?25l"
+    if drawn > 0 {
+        if at_row > 0 { out = "{out}\u{1b}[{at_row}A" }
+        out = "{out}\r"
+    }
+    out = "{out}\u{1b}[J{frame.rows.join("\r\n")}"
+    if active {
+        up: frame.rows.len() - 1 - frame.row
+        if up > 0 { out = "{out}\u{1b}[{up}A" }
+        out = "{out}\r"
+        if frame.col > 0 { out = "{out}\u{1b}[{frame.col}C" }
+    } else { out = "{out}\r\n" }
+    "{out}\u{1b}[?25h"
+}
+
+// The Editor: raw mode and bracketed paste for the page's life, both undone
+// on every exit. A terminal that refuses raw mode gets the Lines questions.
+priv guided_editor: fn(title: String, fields: [GuidedField], check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -[IO, Time.Wait]> GuidedEnd IOError! {
+    terminal_write_preflight("stderr")!
+    if !rt.terminal8_mode_enter(true) { return guided_lines(title, fields, check, submit)! }
+    #Defer {
+        _: rt.terminal8_write_stderr("\u{1b}[?2004l\u{1b}[?25h", true)
+        rt.terminal8_mode_leave()
+    }
+    ^form: guided_form(title, fields)
+    color: guided_color()
+    ^decoder: guided_decoder()
+    ^drawn: 0
+    ^at_row: 0
+    guided_say("\u{1b}[?2004h")!
+    ^outcome: GUIDED_GOING
+    loop outcome == GUIDED_GOING {
+        frame: guided_frame(form, terminal_width(), color, true)
+        guided_say(guided_draw(frame, drawn, at_row, true))!
+        drawn = frame.rows.len()
+        at_row = frame.row
+        bytes: take_bytes(64)!
+        if bytes.len() == 0 {
+            outcome = GUIDED_ENDED
+            break
+        }
+        guided_decode(^decoder, bytes)
+        keys: decoder.keys.copy()
+        decoder.keys = [GuidedKey]{}
+        loop key in keys {
+            outcome = guided_apply(^form, key, check, submit)
+            if outcome != GUIDED_GOING { break }
+        }
+    }
+    final: guided_frame(form, terminal_width(), color, false)
+    guided_say(guided_draw(final, drawn, at_row, false))!
+    if outcome == GUIDED_SUBMIT { return Ok(GuidedEnd.Submit(guided_values(form))) }
+    if outcome == GUIDED_BACK { return Ok(GuidedEnd.Back) }
+    if outcome == GUIDED_CANCEL { return Ok(GuidedEnd.Cancel) }
+    Ok(GuidedEnd.Ended)
+}
+
+#Test("guided mode closes without terminals, in CI and for machines, and asks line by line on a dumb terminal") {
+    xterm: String?{Val("xterm-256color")}
+    assert(guided_mode_for(true, true, false, None, xterm) == .Editor)
+    assert(guided_mode_for(true, true, false, Val(""), xterm) == .Editor)
+    assert(guided_mode_for(true, true, false, None, Val("dumb")) == .Lines)
+    assert(guided_mode_for(true, true, false, None, None) == .Lines)
+    assert(guided_mode_for(true, true, false, Val("true"), xterm) == .Closed)
+    assert(guided_mode_for(false, true, false, None, xterm) == .Closed)
+    assert(guided_mode_for(true, false, false, None, xterm) == .Closed)
+    assert(guided_mode_for(true, true, true, None, xterm) == .Closed)
+}
+
+#Test("guided editing moves by grapheme cluster and never splits a code point") {
+    ^edit: guided_edit("")
+    guided_insert(^edit, "a界👍🏽e", false)
+    guided_insert(^edit, "\u{301}", false)
+    assert_eq(edit.units, [String]{"a", "界", "👍🏽", "e\u{301}"})
+    assert_eq(edit.at, 4)
+    guided_cut(^edit, edit.at - 1, edit.at)
+    assert_eq(edit.units.join(""), "a界👍🏽")
+    edit.at = 1
+    guided_insert(^edit, "x\r\ny\tz", false)
+    assert_eq(edit.units.join(""), "ax y z界👍🏽")
+    assert_eq(edit.at, 6)
+    ^lines: guided_edit("")
+    guided_insert(^lines, "ab\r\n界界界\nc", true)
+    assert_eq(lines.units.join(""), "ab\n界界界\nc")
+    lines.at = 2
+    assert(guided_vertical(^lines, true))
+    assert_eq(lines.at, 4)
+    assert(guided_vertical(^lines, true))
+    assert_eq(lines.at, 8)
+    assert(!guided_vertical(^lines, true))
+    assert(guided_vertical(^lines, false))
+    assert_eq(lines.at, 3)
+}
+
+#Test("guided views scroll whole clusters and keep the cursor and the visible text") {
+    units: core.text.graphemes("界界界界ab")
+    whole: guided_clip(units, -1, 20, false)
+    assert_eq(whole.text, "界界界界ab")
+    // Seven cells: the view never cuts a wide cluster in half.
+    head: guided_clip(units, 0, 7, false)
+    assert_eq(head.text, "界界界…")
+    assert_eq(head.col, 0)
+    tail: guided_clip(units, 6, 7, false)
+    assert_eq(tail.text, "…界ab")
+    assert_eq(tail.col, 5)
+    middle: guided_clip(units, 3, 7, false)
+    assert_eq(middle.text, "…界界ab")
+    assert_eq(middle.col, 3)
+    hidden: guided_clip(core.text.graphemes("p界ss"), 4, 10, true)
+    assert_eq(hidden.text, "****")
+    assert_eq(hidden.col, 4)
+    assert_eq(guided_fit("ab界界", 5), "ab界…")
+}
+
+#Test("guided keys read CR and LF as Enter and Alt-Enter as a new line, and keep split code points and pastes whole") {
+    ^decoder: guided_decoder()
+    snow: "界".bytes()
+    guided_decode(^decoder, [U8]{104, snow[0], snow[1]})
+    assert_eq(decoder.keys, [GuidedKey]{GuidedKey.Text("h")})
+    guided_decode(^decoder, [U8]{snow[2], 13, 10, 27, 13, 27, 91, 90, 27, 91})
+    guided_decode(^decoder, [U8]{68, 3, 4, 27})
+    assert_eq(decoder.keys, [GuidedKey]{GuidedKey.Text("h"), GuidedKey.Text("界"), GuidedKey.Enter, GuidedKey.Enter, GuidedKey.Newline, GuidedKey.BackTab, GuidedKey.Left, GuidedKey.Cancel, GuidedKey.EOF, GuidedKey.Escape})
+    ^paste: guided_decoder()
+    guided_decode(^paste, [U8]{27, 91, 50, 48, 48, 126, 97, 13, 10, 98, 27, 91, 50})
+    guided_decode(^paste, [U8]{48, 49, 126, 27, 91, 53, 126})
+    assert_eq(paste.keys, [GuidedKey]{GuidedKey.Paste("a\r\nb")})
+}
+
+#Test("a guided form checks on change and on submit, keeps the refused value and reports the page's correction") {
+    fields: [GuidedField]{
+        GuidedField{label: "count", help: "how many", value: "", choices: [String]{}, toggle: false, secret: false, multiline: false},
+        GuidedField{label: "force", help: "", value: "false", choices: [String]{}, toggle: true, secret: false, multiline: false},
+        GuidedField{label: "mode", help: "", value: "fast", choices: [String]{"fast", "safe"}, toggle: false, secret: false, multiline: false},
+    }
+    check: fn(at: Int, value: String) {
+        if at == 0 && value.is_empty() { "missing count" } else if at == 0 && value.contains("x") { "count must be a whole number" } else { "" }
+    }
+    submit: fn(values: [String]) {
+        if values[2] == "fast" && values[1] == "true" { GuidedIssue?{Val(GuidedIssue{field: 2, message: "a forced run must be safe"})} } else { GuidedIssue?{None} }
+    }
+    ^form: guided_form("deploy", fields)
+    assert_eq(guided_apply(^form, GuidedKey.Text("1x"), check, submit), GUIDED_GOING)
+    assert_eq(form.errors[0], "count must be a whole number")
+    assert_eq(guided_value(form, 0), "1x")
+    assert_eq(guided_apply(^form, GuidedKey.Enter, check, submit), GUIDED_GOING)
+    assert_eq(form.focus, 0)
+    assert_eq(guided_value(form, 0), "1x")
+    _: guided_apply(^form, GuidedKey.Backspace, check, submit)
+    assert_eq(form.errors[0], "")
+    _: guided_apply(^form, GuidedKey.Enter, check, submit)
+    _: guided_apply(^form, GuidedKey.Text(" "), check, submit)
+    assert_eq(guided_value(form, 1), "true")
+    _: guided_apply(^form, GuidedKey.Down, check, submit)
+    assert_eq(form.focus, 2)
+    assert_eq(guided_apply(^form, GuidedKey.Enter, check, submit), GUIDED_GOING)
+    assert_eq(form.errors[2], "a forced run must be safe")
+    _: guided_apply(^form, GuidedKey.Right, check, submit)
+    assert_eq(guided_value(form, 2), "safe")
+    assert_eq(guided_apply(^form, GuidedKey.Enter, check, submit), GUIDED_SUBMIT)
+    assert_eq(guided_values(form), [String]{"1", "true", "safe"})
+    assert_eq(guided_apply(^form, GuidedKey.Escape, check, submit), GUIDED_BACK)
+    assert_eq(guided_apply(^form, GuidedKey.Cancel, check, submit), GUIDED_CANCEL)
+    assert_eq(guided_apply(^form, GuidedKey.EOF, check, submit), GUIDED_ENDED)
+}
+
+#Test("a guided frame labels every field, fits the width and redraws in place without the alternate screen") {
+    fields: [GuidedField]{
+        GuidedField{label: "target", help: "where it goes", value: "staging", choices: [String]{"staging", "prod"}, toggle: false, secret: false, multiline: false},
+        GuidedField{label: "note", help: "", value: "", choices: [String]{}, toggle: false, secret: false, multiline: true},
+        GuidedField{label: "token", help: "", value: "s3", choices: [String]{}, toggle: false, secret: true, multiline: false},
+    }
+    ^form: guided_form("deploy (page 1 of 1)", fields)
+    form.errors[2] = "too short\n\nfix: use 4 characters"
+    frame: guided_frame(form, 30, false, true)
+    assert_eq(frame.rows, [String]{"deploy (page 1 of 1)", "> target: [staging v] (1/2)", "    where it goes", "  note:", "    ", "  token: **", "    ! too short", "    ! fix: use 4 characters", "Left/Right: choose  Enter: n…"})
+    assert_eq(frame.row, 1)
+    assert_eq(frame.col, 11)
+    loop row in frame.rows { assert(core.text.display_width(row) <= 29) }
+    first: guided_draw(frame, 0, 0, true)
+    again: guided_draw(frame, frame.rows.len(), frame.row, true)
+    assert(!first.contains("\u{1b}[?1049h"))
+    assert(again.starts_with("\u{1b}[?25l\u{1b}[1A\r\u{1b}[J"))
+    done: guided_draw(guided_frame(form, 30, false, false), frame.rows.len(), frame.row, false)
+    assert(done.ends_with("\r\n\u{1b}[?25h"))
+    assert(!done.contains("Esc: back"))
+}
+
+// A one-field guided page, as a program asks one value.
+priv test_guided_one: fn(label: String, help: String, choices: [String]) -[IO, Time.Wait]> String? IOError! {
+    field: GuidedField{label: label, help: help, value: "", choices: choices, toggle: false, secret: false, multiline: false}
+    end: guided_page("", [GuidedField]{field}, fn(at: Int, value: String) { "" }, fn(values: [String]) { GuidedIssue?{None} })!
+    if end == .Submit(values) {
+        if !values[0].is_empty() { return Ok(Val(values[0].copy())) }
+    }
+    Ok(None)
 }

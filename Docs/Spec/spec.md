@@ -5571,11 +5571,16 @@ provider) { ... }` installs any type implementing `core.term.Interaction`
 bridge) for the block and any tasks spawned inside it, and restores the
 enclosing provider on normal exit or early return. `core.term.ask`,
 `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress`
-all delegate to `context.interaction`. `core.term.prompt_guided` (used by
-`#CLI` parsers for missing required non-flag inputs) returns `Ok(None)` when
-running non-interactively on `TerminalInteraction` so piped runs preserve
-exit-2 refusals, and delegates to `context.interaction` whenever a custom
-provider is installed or on an interactive terminal. Stateful providers
+all delegate to `context.interaction`. `core.term.guided_page` asks for a
+page of typed fields: as an in-place form on a terminal (`Editor`), one
+labeled question per line on a `dumb` or unnamed terminal and through any
+installed provider (`Lines`), and not at all (`Closed`, returning `Ended`)
+when standard input or standard error is not a terminal, `CI` is set or the
+output is for a machine. A `#CLI` parse that only lacks inputs asks for
+them this way (`core.args.cli_guided`): the pages derive from the same spec,
+and the answers become argv words for the same parse, so a guided run
+accepts exactly what argv would and nothing runs before the entry
+dispatches. Stateful providers
 implement the immutable `self` methods with a `Shared<State>` cell so prompt
 state stays synchronized across copies and spawned tasks. A program that
 spells `context.interaction` or `#Context(interaction: ...)` loads `core.term`.
@@ -6830,7 +6835,7 @@ run: fn(args: ServeArgs) {
 `#CLI` is a sibling derive of `#Codable`. `#Doc` on a struct describes the
 program, on a field describes its option, and on a callable member describes
 its command. Descriptions preserve embedded line breaks. `#Arg(flag_only:,
-short:, env:)` is the one command-input field marker. `#CLI(Standard)` additionally registers
+short:, env:, secret:, multiline:)` is the one command-input field marker. `#CLI(Standard)` additionally registers
 `--verbose`/`-v`, `--quiet`/`-q`, `--color auto|always|never`, and `--version`.
 Plain `#CLI` always registers `--help`.
 
@@ -6870,6 +6875,18 @@ duplicate short names are E1318; `#Arg` outside a `#CLI` struct and
 `env:` on a presence-only bool are E1319. Nested `#CLI` structs are deliberately not
 supported in this contract; grouped prefix decoding would require its own
 shape and diagnostics.
+
+A parse that only lacks inputs (a missing required input, or a program with
+commands run without one) asks for them on guided pages when a person can
+answer (`core.term.guided_mode`): the command, then the root inputs and the
+command's own that the command line left out, each starting at its
+environment value or default and labeled with its `#Doc`. The answers become
+command-line words for the same parse, so a guided run accepts exactly what
+the command line would, and no command runs before the entry dispatches.
+`#Arg(secret: true)` shows a `String` or `Path` field's text masked and
+`#Arg(multiline: true)` lets it take line breaks; either on another field is
+E1319. With no terminal, in CI, or with piped standard input nothing is
+asked, and the missing input is the ordinary refusal.
 
 ### Program commands and Output
 

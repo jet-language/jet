@@ -1,0 +1,30 @@
+# A small guided prompt composes in a shell pipeline: with stdin and stderr
+# on the terminal and stdout piped on, the questions go to the terminal and
+# only the program's output reaches the next program, with no full-screen
+# view. Fed by a pipe instead, it asks nothing and refuses without blocking.
+requires: os:unix
+fixture: Fixtures/GuidedInput
+env: NO_COLOR=1
+unset: CI
+normalize: replace "\r" ""
+step: jet build -O2 main.jet
+exit: 0
+step: sh -c '{work}/.jet/build/main rollback | tr a-z A-Z > {work}/out.txt; printf "\nPIPE_DONE\n"'
+pty: true
+pty-send: "\r" after 400ms
+pty-send: "7\r" after 200ms
+exit: 0
+stdout: ~ "[1/1] region (deployment region) [eu]: " # the question, on the terminal
+stdout: ~ "[1/1] release: " # the prompt is labeled
+stdout: ~ "next time: main rollback --release=7" # human replay, on the terminal
+stdout: ~ "PIPE_DONE" # the pipeline's own output still arrives
+stdout: !~ "ROLLBACK" # the machine output went down the pipe
+stdout: !~ "rollback release=" # the run is not reached
+file: out.txt = "ROLLBACK RELEASE=7 REGION=EU\n" # only the program's output, no prompt
+step: sh -c 'printf "7\n" | {work}/.jet/build/main rollback > {work}/closed.txt; echo "status $?"'
+pty: true
+exit: 0
+stdout: ~ "missing required argument: release" # stdin is data, not a person: no question
+stdout: ~ "status 2" # a refused prompt ends with status 2
+stdout: !~ "release: " # no prompt is shown
+file: closed.txt = ""

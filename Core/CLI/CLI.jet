@@ -365,12 +365,16 @@ priv WritableCLIReceiver: struct {
 
 /// `#Arg` on a field of a `#CLI` struct describes its command-line option:
 /// `flag_only` takes no value, `short` gives a one-letter flag, and `env`
-/// names an environment variable that supplies it. On a struct that is not
-/// `#CLI` it is refused.
+/// names an environment variable that supplies it. `secret` and `multiline`
+/// present a `String` or `Path` field on a guided page: a secret field never
+/// shows its text and asks only on a terminal, and a multiline field takes
+/// line breaks. On a struct that is not `#CLI` it is refused.
 Arg: struct {
     flag_only: Bool{false},
     short: String?{None},
     env: String?{None},
+    secret: Bool{false},
+    multiline: Bool{false},
 
     impl Marker {
         sites: [.Field],
@@ -464,6 +468,7 @@ CLI: struct {
             ^cli_field_is_path: [Bool]{}
             ^cli_field_defaults: [String?]{}
             ^cli_field_has_default: [Bool]{}
+            ^cli_field_hints: [String]{}
             ^cli_field_pos_index: [Int]{}
             ^cli_ctor_fields: [String]{}
             ^cli_pos_cursor: 0
@@ -509,6 +514,9 @@ CLI: struct {
                 ^cli_env_span: cli_field.span
                 ^cli_has_short_arg: false
                 ^cli_has_env_arg: false
+                ^cli_secret: false
+                ^cli_multiline: false
+                ^cli_present_span: cli_field.span
 
                 loop cli_fm in cli_field.markers {
                     if cli_fm.name == "Doc" && cli_fm.args.len() > 0 {
@@ -535,6 +543,14 @@ CLI: struct {
                                 cli_has_env_arg = true
                                 cli_env_val = cli_fa.value
                                 cli_env_span = cli_fa.span
+                            }
+                            if cli_fa.name == "secret" && cli_fa.value == true {
+                                cli_secret = true
+                                cli_present_span = cli_fa.span
+                            }
+                            if cli_fa.name == "multiline" && cli_fa.value == true {
+                                cli_multiline = true
+                                cli_present_span = cli_fa.span
                             }
                         }
                     }
@@ -574,6 +590,19 @@ CLI: struct {
                             fix_text: "Remove `env:`, or use it on an `Int`, `Float`, `String`, `Path`, or optional value field",
                         },
                         at: cli_env_span,
+                    )
+                }
+
+                if (cli_secret || cli_multiline) && cli_kind != 0 {
+                    cli_has_errors = true
+                    reject(
+                        UnmappedCLIMarker{
+                            marker: if cli_secret { "#Arg(secret:)" } else { "#Arg(multiline:)" },
+                            field: cli_field.name,
+                            why_text: "Guided input presents only text as secret or multiline; this field's value is a flag or a number.",
+                            fix_text: "Remove the argument, or use it on a `String`, `Path`, `String?` or `Path?` field",
+                        },
+                        at: cli_present_span,
                     )
                 }
 
@@ -640,6 +669,13 @@ CLI: struct {
                 cli_field_is_path.push(cli_is_path)
                 cli_field_defaults.push(cli_def_lit)
                 cli_field_has_default.push(cli_has_def)
+                if cli_field_doc.len() > 0 || cli_secret || cli_multiline {
+                    cli_hs: if cli_secret { "s" } else { "-" }
+                    cli_hm: if cli_multiline { "m" } else { "-" }
+                    cli_field_hints.push("h{cli_hs}{cli_hm}{cli_field_doc.bytes().len()}:{cli_field_doc}")
+                } else {
+                    cli_field_hints.push("")
+                }
                 if cli_is_pos {
                     cli_field_pos_index.push(cli_pos_cursor)
                     cli_pos_cursor += 1
@@ -927,6 +963,7 @@ CLI: struct {
                 if cli_field_defaults[cli_ti] == .Val(cli_tdv) {
                     cli_spec_table = "{cli_spec_table}{cli_tdv.bytes().len()}:{cli_tdv}"
                 }
+                cli_spec_table = "{cli_spec_table}{cli_field_hints[cli_ti]}"
             }
 
             // Append method commands to `cli_spec_table`.
@@ -1522,11 +1559,7 @@ CLI: struct {
                             }
                         }
                         cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
-                        #if cli_has_float {
-                            cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, argv)
-                        } else {
-                            cli_parsed_val: args.cli_parse_spec(cli_spec_val, argv)
-                        }
+                        cli_parsed_val: args.cli_guided(cli_spec_val, argv, #{cli_has_float})
                         cli_status_val: args.cli_status(cli_parsed_val)
                         if cli_status_val == 0 {
                             print(args.cli_message(cli_parsed_val))
@@ -1612,11 +1645,7 @@ CLI: struct {
                                 }
                             }
                             cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
-                            #if cli_has_float {
-                                cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, args.raw_argv())
-                            } else {
-                                cli_parsed_val: args.cli_parse_spec(cli_spec_val, args.raw_argv())
-                            }
+                            cli_parsed_val: args.cli_guided(cli_spec_val, args.raw_argv(), #{cli_has_float})
                             cli_status_val: args.cli_status(cli_parsed_val)
                             if cli_status_val == 0 {
                                 print(args.cli_message(cli_parsed_val))
@@ -1844,11 +1873,7 @@ CLI: struct {
                             }
                         }
                         cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
-                        #if cli_has_float {
-                            cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, args.raw_argv())
-                        } else {
-                            cli_parsed_val: args.cli_parse_spec(cli_spec_val, args.raw_argv())
-                        }
+                        cli_parsed_val: args.cli_guided(cli_spec_val, args.raw_argv(), #{cli_has_float})
                         cli_status_val: args.cli_status(cli_parsed_val)
                         if cli_status_val == 0 {
                             print(args.cli_message(cli_parsed_val))
@@ -1938,6 +1963,9 @@ CLI: struct {
                             } else {
                                 cli_parsed_val: args.cli_parse_spec(cli_spec_val, args.raw_argv())
                             }
+                            // argv alone lacks inputs only when guided input supplied
+                            // them, so every value of `parsed` was given explicitly.
+                            if args.cli_incomplete(cli_parsed_val) { return Ok(parsed.copy()) }
                             cli_status_val: args.cli_status(cli_parsed_val)
                             if cli_status_val == 0 {
                                 print(args.cli_message(cli_parsed_val))
