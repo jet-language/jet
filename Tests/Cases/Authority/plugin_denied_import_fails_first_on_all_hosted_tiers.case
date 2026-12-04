@@ -1,0 +1,23 @@
+# Claim: a denied host import in a sandboxed component fails before the
+# external operation starts. The load authority holds FS.Read below `granted`.
+# The reader's FS.Read import reads `granted/note.txt`; its read of
+# `outside/pipe`, a named pipe with no writer, fails as PluginError.Denied
+# with no guest frames and the step finishes, so the host never opened the
+# pipe (an open would wait for a writer until the step's timeout). The same
+# handle reads the note again. The writer's FS.Replace import, which the
+# package needs but the authority does not hold, is denied at load: its core
+# start function, which calls the import and then traps, never runs, and no
+# file is written. On jet run and jet run --release.
+fixture: PluginDeniedImportFailsFirstOnAllHostedTiers.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step: mkfifo outside/pipe
+exit: 0
+step: jet run main.jet
+timeout: 120s
+exit: 0
+stdout: = "note: 13 bytes\noutside: denied at outside with 0 frames\ndenied-authority:plugin call `outside`: plugin host import `read` rejected path `outside/pipe`: path `outside/pipe` is outside the granted FS.Read roots\nnote again: 13 bytes\nwriter: denied at load with 0 frames\ndenied-authority:plugin `granted/writer.wat` host-import preflight failed: plugin host import `write` denied: missing `FS.Replace`\nwritten.txt exists: false\nhost still running\n"
+step: jet run --release main.jet
+timeout: 120s
+exit: 0
+stdout: = "note: 13 bytes\noutside: denied at outside with 0 frames\ndenied-authority:plugin call `outside`: plugin host import `read` rejected path `outside/pipe`: path `outside/pipe` is outside the granted FS.Read roots\nnote again: 13 bytes\nwriter: denied at load with 0 frames\ndenied-authority:plugin `granted/writer.wat` host-import preflight failed: plugin host import `write` denied: missing `FS.Replace`\nwritten.txt exists: false\nhost still running\n"

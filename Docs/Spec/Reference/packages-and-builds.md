@@ -278,8 +278,14 @@ on every tier. The loading package is the entry package whose root the
 artifact path is read under; a package with no `needs` loads only import-free
 components. Unknown, wrong-shape, or missing imports fail closed before guest
 code runs too. A guest with no declared imports has an explicit empty
-capability set, never an ambient fallback. Registered imports re-check
-the same typed decision at the call edge and retain resource scope. Failure is a
+capability set, never an ambient fallback. The host runs only `FS.Read`
+imports (`read`, which returns a file's Text): an import whose right the
+authority admits but the host has no adapter for, such as a `connect` that
+would resolve a name, fails the load as `Guest` with export `load` before
+guest code runs. Registered imports re-check
+the same typed decision at the call edge and retain resource scope: a `read`
+opens only below a granted `FS.Read` root, never follows a symlink, does not
+wait on a named pipe or device, and reads only a regular file. Failure is a
 clean `Err`, not a host crash. Guest-local `Mem` effects support Component text
 ABI values but do not grant host capabilities.
 The narrowed authority crosses the host boundary as its wire text (the sorted
@@ -305,7 +311,9 @@ a load without `limits:`, or a field it leaves out, takes the default
 - `.Time`: `timeout` of wall-clock time per call (default 1 second), measured
   from the call's start. The deadline is checked each time the call has spent
   another 4,096 units of fuel, and a call found past it stops there with its
-  guest frames; the host keeps running and the plugin keeps serving calls.
+  guest frames; the host keeps running and the plugin keeps serving calls. A
+  host import's `read` checks it before opening the file and before each read
+  of at most 64 KiB, and fails as `.Time` once the call is past it.
 - `.Memory`: `memory_bytes` for each linear memory over the component's life
   (default 16,777,216, 256 pages of 64 KiB), in whole pages.
 - `.Table`: `table_elements` for each table over the component's life
@@ -313,7 +321,8 @@ a load without `limits:`, or a field it leaves out, takes the default
 - `.Wire`: 1,048,576 bytes for each string argument or result crossing the
   boundary. An argument over it fails before the guest's `realloc` is asked
   for room, and a result over it fails before the host copies it out. Neither
-  failure has guest frames.
+  failure has guest frames. A host import's `read` stops once the file passes
+  the budget and fails as `.Wire` instead of reading the rest.
 
 A field of zero or less, or `memory_bytes` above 4 GiB (4,294,967,296), fails
 the load as `Guest` with export `load` before the component is read. A fault

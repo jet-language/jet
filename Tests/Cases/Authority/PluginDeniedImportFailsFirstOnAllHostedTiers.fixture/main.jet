@@ -1,0 +1,40 @@
+use {
+    files: core.files
+    plugin: core.plugin
+}
+
+// The load authority holds FS.Read below `granted` and nothing else. The
+// reader's FS.Read import reads `granted/note.txt`; its read of
+// `outside/pipe`, a named pipe with no writer, is denied before the host
+// opens it, because opening it would wait for a writer that never comes. The
+// writer's FS.Replace import is denied at load, before its core start
+// function (which calls the import and then traps) runs, so nothing is
+// written.
+report: fn(label: String, result: Int plugin.PluginError!) {
+    if result == {
+        .Ok(value) -> { print("{label}: {value} bytes") }
+        .Err(error) -> {
+            if error == {
+                .Denied(fault) -> {
+                    print("{label}: denied at {fault.export} with {fault.frames.len()} frames")
+                    print(fault.message)
+                }
+                .Guest(fault) -> { print("{label}: guest failure: {fault.message}") }
+                .Budget(_, fault) -> { print("{label}: budget failure: {fault.message}") }
+                .Defect(fault) -> print("{label}: defect: {fault.message}")
+            }
+        }
+    }
+}
+
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\"granted\")"])
+    reader: plugin.load("granted/reader.wat", policy)
+    report("note", reader.note())
+    report("outside", reader.outside())
+    report("note again", reader.note())
+    writer: plugin.load("granted/writer.wat", policy)
+    report("writer", writer.seven())
+    print("written.txt exists: {files.exists("written.txt")}")
+    print("host still running")
+}

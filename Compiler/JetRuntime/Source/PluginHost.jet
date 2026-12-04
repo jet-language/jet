@@ -115,6 +115,8 @@ PG_TRAP_USER: I64{7}
 
 PG_TRAP_TIME: I64{8}
 
+PG_TRAP_WIRE: I64{9}
+
 // Budgets the load's limits do not set: trap frames and the bytes one string
 // argument or result may carry across the wire. Fuel is handed out in slices:
 // the instance's fuel word holds the current slice and the reserve the rest;
@@ -737,6 +739,12 @@ pg_root_text: fn(root: I64) -> I64 {
     root
 }
 
+// A scoped read that passed its byte limit (EFBIG) or its call's deadline
+// (ETIME); pg_scoped_read reports either as the matching Budget failure.
+PG_READ_OVER_LIMIT: I64{-27}
+
+PG_READ_PAST_DEADLINE: I64{-62}
+
 pg_errno_text: fn(errno: I64) -> I64 {
     if (errno == I64{-40}) {
         return rt_static_text("file authority path contains a symlink")
@@ -750,39 +758,74 @@ pg_errno_text: fn(errno: I64) -> I64 {
     if (errno == I64{-13}) {
         return rt_static_text("Permission denied (os error 13)")
     }
+    if (errno == PG_READ_PAST_DEADLINE) {
+        return rt_static_text("time budget exhausted before the file was read")
+    }
     text: jet_rt_string_builder_new()
+    if (errno == PG_READ_OVER_LIMIT) {
+        jet_rt_string_builder_push(text, rt_static_text("the file is over the "))
+        rt_text_push_number(text, PG_MAX_WIRE)
+        jet_rt_string_builder_push(text, rt_static_text("-byte wire budget"))
+        return text
+    }
     jet_rt_string_builder_push(text, rt_static_text("os error "))
     rt_text_push_number(text, I64{0} - errno)
     text
 }
 
-// Reads all of `fd` into a fresh Text, or returns 0 (errno in `error`).
-pg_read_fd: fn(fd: I64, error: I64) -> I64 {
+// Reads `fd` into a fresh Text, or returns 0 (errno in `error`). A `limit` of
+// 0 or more reads at most `limit` + 1 bytes and fails with PG_READ_OVER_LIMIT
+// past `limit`; the monotonic `deadline` is checked before every read(2), so
+// a read that outlives it fails with PG_READ_PAST_DEADLINE. Each read(2)
+// asks for at most 64 KiB of a regular file, the one blocking step the
+// deadline cannot interrupt.
+pg_read_fd: fn(fd: I64, error: I64, limit: I64, deadline: I64) -> I64 {
     text: jet_rt_string_builder_new()
     chunk: jet_rt_alloc(I64{65536}, I64{8})
     loop {
-        count: trap_syscall(I64{0}, fd, chunk, I64{65536}, I64{0}, I64{0}, I64{0})
-        if (count > I64{0}) { rt_text_append(text, chunk, count) } else if (count == I64{0}) {
-            jet_rt_free(chunk, I64{65536}, I64{8})
-            return text
-        } else if (count != I64{-4}) {
+        ^failure: I64{0}
+        ^want: I64{65536}
+        if (limit >= I64{0} && limit + I64{1} - rt_text_len(text) < want) {
+            want = limit + I64{1} - rt_text_len(text)
+        }
+        if (deadline != PG_I64_MAX && time_host_monotonic_i64() > deadline) {
+            failure = PG_READ_PAST_DEADLINE
+        } else {
+            count: trap_syscall(I64{0}, fd, chunk, want, I64{0}, I64{0}, I64{0})
+            if (count > I64{0}) {
+                rt_text_append(text, chunk, count)
+                if (limit >= I64{0} && rt_text_len(text) > limit) { failure = PG_READ_OVER_LIMIT }
+            } else if (count == I64{0}) {
+                jet_rt_free(chunk, I64{65536}, I64{8})
+                return text
+            } else if (count != I64{-4}) { failure = count }
+        }
+        if (failure != I64{0}) {
             jet_rt_free(chunk, I64{65536}, I64{8})
             jet_rt_string_drop(text)
-            pg_store(error, count)
+            pg_store(error, failure)
             return I64{0}
         }
     }
 }
 
 // Linux x86-64 open flags for the rooted read: O_CLOEXEC, O_NOFOLLOW,
-// O_DIRECTORY, and openat2's RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS.
+// O_DIRECTORY, O_NONBLOCK, and openat2's RESOLVE_BENEATH |
+// RESOLVE_NO_SYMLINKS.
 PG_O_CLOEXEC: I64{524288}
 
 PG_O_NOFOLLOW: I64{131072}
 
 PG_O_DIRECTORY: I64{65536}
 
+PG_O_NONBLOCK: I64{2048}
+
 PG_RESOLVE_BENEATH_NO_SYMLINKS: I64{12}
+
+// st_mode's file-type bits and a regular file's type.
+PG_S_IFMT: I64{61440}
+
+PG_S_IFREG: I64{32768}
 
 // An owned NUL-terminated copy of `path` (length + 1 bytes), or 0 when the
 // text holds a NUL byte.
@@ -816,23 +859,35 @@ pg_open_dir: fn(path: I64) -> I64 {
 }
 
 // openat2(2) of `name` below `dir`, read-only, refusing every symlink and
-// any escape from `dir`. `how` is 24 writable scratch bytes.
+// any escape from `dir`. O_NONBLOCK keeps the open of a named pipe or device
+// from waiting; pg_read_below then refuses anything but a regular file.
+// `how` is 24 writable scratch bytes.
 pg_open_beneath: fn(dir: I64, name: I64, how: I64) -> I64 {
-    rt_text_store(how, PG_O_NOFOLLOW | PG_O_CLOEXEC)
+    rt_text_store(how, PG_O_NOFOLLOW | PG_O_CLOEXEC | PG_O_NONBLOCK)
     rt_text_store(wrapping(how + I64{8}), I64{0})
     rt_text_store(wrapping(how + I64{16}), PG_RESOLVE_BENEATH_NO_SYMLINKS)
     trap_syscall(I64{437}, dir, name, how, I64{24}, I64{0}, I64{0})
 }
 
-// Opens `relative` below `root` without following any symlink and reads it.
-// Returns the bytes, or 0 with an owned message in `error`.
-pg_read_below: fn(root: I64, relative: I64, error: I64) -> I64 {
+// Opens `relative` below `root` without following any symlink and, when it
+// is a regular file, reads it under pg_read_fd's `limit` and `deadline`.
+// Returns the bytes, or 0 with an owned message in `error` and the failing
+// errno (0 for a policy refusal) in `error + 8`.
+pg_read_below: fn(root: I64, relative: I64, error: I64, limit: I64, deadline: I64) -> I64 {
+    pg_store(wrapping(error + I64{8}), I64{0})
     root_path: pg_cpath(root)
     name: pg_cpath(relative)
     if (root_path == I64{0} || name == I64{0}) {
         if (root_path != I64{0}) { jet_rt_free(root_path, rt_text_len(root) + I64{1}, I64{1}) }
         if (name != I64{0}) { jet_rt_free(name, rt_text_len(relative) + I64{1}, I64{1}) }
         pg_store(error, rt_static_text("file authority path contains a NUL byte"))
+        return I64{0}
+    }
+    if (deadline != PG_I64_MAX && time_host_monotonic_i64() > deadline) {
+        jet_rt_free(root_path, rt_text_len(root) + I64{1}, I64{1})
+        jet_rt_free(name, rt_text_len(relative) + I64{1}, I64{1})
+        pg_store(error, pg_errno_text(PG_READ_PAST_DEADLINE))
+        pg_store(wrapping(error + I64{8}), PG_READ_PAST_DEADLINE)
         return I64{0}
     }
     scratch: jet_rt_alloc(I64{32}, I64{8})
@@ -847,21 +902,36 @@ pg_read_below: fn(root: I64, relative: I64, error: I64) -> I64 {
     if (file < I64{0}) {
         jet_rt_free(scratch, I64{32}, I64{8})
         pg_store(error, pg_errno_text(file))
+        pg_store(wrapping(error + I64{8}), file)
+        return I64{0}
+    }
+    mode: files_fd_mode(file)
+    if (mode < I64{0} || (mode & PG_S_IFMT) != PG_S_IFREG) {
+        pg_close(file)
+        jet_rt_free(scratch, I64{32}, I64{8})
+        pg_store(error, if (mode < I64{0}) { pg_errno_text(mode) } else { rt_static_text("file authority path is not a regular file") })
+        pg_store(wrapping(error + I64{8}), if (mode < I64{0}) { mode } else { I64{0} })
         return I64{0}
     }
     pg_store(scratch, I64{0})
-    bytes: pg_read_fd(file, scratch)
+    bytes: pg_read_fd(file, scratch, limit, deadline)
     pg_close(file)
-    if (bytes == I64{0}) { pg_store(error, pg_errno_text(pg_word(scratch))) }
+    if (bytes == I64{0}) {
+        pg_store(error, pg_errno_text(pg_word(scratch)))
+        pg_store(wrapping(error + I64{8}), pg_word(scratch))
+    }
     jet_rt_free(scratch, I64{32}, I64{8})
     bytes
 }
 
 // The scoped read behind the guest's FS.Read import: the file below the first
-// `{family}("root")` right that admits `path`, read without following symlinks.
-// Returns the bytes, or 0 with an owned message in `error` and the failure
-// kind in `error + 8` (Denied for policy, Guest for the read itself).
-pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64) -> I64 {
+// `{family}("root")` right that admits `path`, read without following symlinks
+// under pg_read_fd's `limit` and `deadline`. Returns the bytes, or 0 with an
+// owned message in `error`, the failure kind in `error + 8` (Denied for
+// policy, Budget past `limit` or `deadline`, Guest for the read itself) and a
+// Budget's PluginLimit in `error + 16`. `error` is 24 writable bytes.
+pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64, limit: I64, deadline: I64) -> I64 {
+    pg_store(wrapping(error + I64{16}), I64{0})
     data_value: rt_text_data(wire)
     length: rt_text_len(wire)
     prefix: jet_rt_string_builder_new()
@@ -906,19 +976,30 @@ pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64) -> I64 {
                 jet_rt_free(refusal, I64{8}, I64{8})
                 if (relative != I64{0}) {
                     root: pg_root_text(root_raw)
-                    failure: jet_rt_alloc(I64{8}, I64{8})
-                    bytes: pg_read_below(root, relative, failure)
+                    failure: jet_rt_alloc(I64{16}, I64{8})
+                    bytes: pg_read_below(root, relative, failure, limit, deadline)
                     jet_rt_string_drop(relative)
                     if (bytes != I64{0}) {
-                        jet_rt_free(failure, I64{8}, I64{8})
+                        jet_rt_free(failure, I64{16}, I64{8})
                         jet_rt_string_drop(root_raw)
                         jet_rt_string_drop(prefix)
                         jet_rt_string_drop(last)
                         return bytes
                     }
+                    code: pg_word(wrapping(failure + I64{8}))
+                    if (code == PG_READ_OVER_LIMIT || code == PG_READ_PAST_DEADLINE) {
+                        pg_store(error, pg_word(failure))
+                        pg_store(wrapping(error + I64{8}), PLUGIN_ERROR_BUDGET)
+                        pg_store(wrapping(error + I64{16}), if (code == PG_READ_OVER_LIMIT) { PG_LIMIT_WIRE } else { PG_LIMIT_TIME })
+                        jet_rt_free(failure, I64{16}, I64{8})
+                        jet_rt_string_drop(root_raw)
+                        jet_rt_string_drop(prefix)
+                        jet_rt_string_drop(last)
+                        return I64{0}
+                    }
                     jet_rt_string_drop(last)
                     last = pg_word(failure)
-                    jet_rt_free(failure, I64{8}, I64{8})
+                    jet_rt_free(failure, I64{16}, I64{8})
                 }
                 jet_rt_string_drop(root_raw)
             } else { jet_rt_string_drop(right) }
@@ -984,8 +1065,11 @@ pg_separator: fn(byte: I64) -> Bool {
 pg_is: fn(text: I64, other: I64) -> Bool { jet_rt_string_eq(text, other) }
 
 // Import preflight: every import names a right family that the loading
-// package's `authority.needs` declares and the load authority holds, before
-// anything runs.
+// package's `authority.needs` declares and the load authority holds, and that
+// the host has an adapter for, before anything runs. Only FS.Read imports have
+// one: an import of any other family (a `connect`, whose name resolution
+// would block, a `write` or a `run`) is refused here as unsupported, so no
+// guest code, start functions included, can reach it.
 pg_preflight: fn(plugin: I64, desc: I64, path: I64) -> I64 {
     wire: wrapping(plugin + PG_PLUGIN_WIRE)
     needs: pg_desc_text(desc, I64{23})
@@ -1017,6 +1101,13 @@ pg_preflight: fn(plugin: I64, desc: I64, path: I64) -> I64 {
             jet_rt_string_builder_push(detail, right)
             rt_text_push_word(detail, I64{96}, I64{1})
             kind = PLUGIN_ERROR_DENIED
+        } else if !pg_is(right, rt_static_text("FS.Read")) {
+            jet_rt_string_builder_push(detail, rt_static_text("plugin host import `"))
+            jet_rt_string_builder_push(detail, name)
+            jet_rt_string_builder_push(detail, rt_static_text("` is unsupported: this host has no adapter for `"))
+            jet_rt_string_builder_push(detail, right)
+            jet_rt_string_builder_push(detail, rt_static_text("`; only `FS.Read` imports run"))
+            kind = PLUGIN_ERROR_GUEST
         }
         jet_rt_string_drop(name)
         if (kind >= I64{0}) {
@@ -1193,15 +1284,17 @@ pg_load: fn(plugin: I64, path: I64, wire: I64) -> I64 {
     if !pg_holds_family(wire, rt_static_text("FS.Read")) {
         return pg_load_failure(PLUGIN_ERROR_DENIED, rt_static_text("plugin load requires an FS.Read authority"))
     }
-    error: jet_rt_alloc(I64{16}, I64{8})
-    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error)
+    // The host program names the artifact, so its read has no byte limit or
+    // deadline; the bytes must still equal the built artifact.
+    error: jet_rt_alloc(I64{24}, I64{8})
+    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, I64{-1}, PG_I64_MAX)
     if (bytes == I64{0}) {
         kind: pg_word(wrapping(error + I64{8}))
         detail: pg_word(error)
-        jet_rt_free(error, I64{16}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
         return pg_load_failure(kind, detail)
     }
-    jet_rt_free(error, I64{16}, I64{8})
+    jet_rt_free(error, I64{24}, I64{8})
     built: pg_desc(desc, I64{6})
     same: rt_text_len(bytes) == built && rt_text_equal_bytes(rt_text_data(bytes), wrapping(desc + pg_desc(desc, I64{5})), built)
     jet_rt_string_drop(bytes)
@@ -1455,7 +1548,7 @@ pg_trap_failure: fn(instance: I64, kind: I64, name: I64, call: Bool) -> I64 {
     }
     jet_rt_string_builder_push(detail, message)
     jet_rt_string_drop(message)
-    keep_value: kind == PG_TRAP_GUEST || kind == PG_TRAP_FUEL || kind == PG_TRAP_TIME || kind == PG_TRAP_MEMORY || kind == PG_TRAP_TABLE
+    keep_value: kind == PG_TRAP_GUEST || kind == PG_TRAP_FUEL || kind == PG_TRAP_TIME || kind == PG_TRAP_WIRE || kind == PG_TRAP_MEMORY || kind == PG_TRAP_TABLE
     count: if keep_value { pg_word(wrapping(instance + PG_INST_FRAME_COUNT)) } else { I64{0} }
     frames: jet_rt_record_seq_list_rec_plugin_frame_new(count)
     desc: pg_word(wrapping(instance + PG_INST_DESC))
@@ -1472,7 +1565,7 @@ pg_trap_failure: fn(instance: I64, kind: I64, name: I64, call: Bool) -> I64 {
         at += I64{1}
     }
     error_kind: if (kind == PG_TRAP_DENIED) { PLUGIN_ERROR_DENIED } else if (kind == PG_TRAP_DEFECT) { PLUGIN_ERROR_DEFECT } else if (kind == PG_TRAP_GUEST || kind == PG_TRAP_USER) { PLUGIN_ERROR_GUEST } else { PLUGIN_ERROR_BUDGET }
-    limit: if (kind == PG_TRAP_MEMORY) { PG_LIMIT_MEMORY } else if (kind == PG_TRAP_TABLE) { PG_LIMIT_TABLE } else if (kind == PG_TRAP_TIME) { PG_LIMIT_TIME } else { PG_LIMIT_FUEL }
+    limit: if (kind == PG_TRAP_MEMORY) { PG_LIMIT_MEMORY } else if (kind == PG_TRAP_TABLE) { PG_LIMIT_TABLE } else if (kind == PG_TRAP_TIME) { PG_LIMIT_TIME } else if (kind == PG_TRAP_WIRE) { PG_LIMIT_WIRE } else { PG_LIMIT_FUEL }
     export_name: if call { name } else { rt_static_text("load") }
     pg_failure(error_kind, if (error_kind == PLUGIN_ERROR_BUDGET) { limit } else { I64{0} }, export_name, call, detail, frames)
 }
@@ -1962,31 +2055,35 @@ pg_host_import: fn(plugin: I64, instance: I64, record: I64, name: I64, right: I6
     if (!pg_in_bounds(pointer, length, pg_word(wrapping(memory + I64{8}))) || !env_utf8(wrapping(pg_word(memory) + pointer), length)) {
         return pg_import_refusal(instance, PG_TRAP_USER, name, rt_static_text("` requires a Text path"), rt_static_text(""), rt_static_text(""))
     }
+    // A string result is lowered through realloc to the trailing return
+    // pointer; an import that cannot take one is refused before the read.
+    realloc: pg_word(wrapping(record + I64{48}))
+    if (pg_word(wrapping(record + I64{32})) != I64{12} || realloc < I64{0} || count < I64{3}) {
+        return pg_import_refusal(instance, PG_TRAP_USER, name, rt_static_text("` must return Text or list<u8>"), rt_static_text(""), rt_static_text(""))
+    }
     path: rt_text_copy(wrapping(pg_word(memory) + pointer), length)
-    error: jet_rt_alloc(I64{16}, I64{8})
-    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error)
+    // The read is bounded by the call: at most the wire budget, and nothing
+    // after the call's deadline.
+    error: jet_rt_alloc(I64{24}, I64{8})
+    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, PG_MAX_WIRE, pg_word(wrapping(instance + PG_INST_DEADLINE)))
     if (bytes == I64{0}) {
         detail: pg_word(error)
         kind: pg_word(wrapping(error + I64{8}))
-        jet_rt_free(error, I64{16}, I64{8})
+        limit: pg_word(wrapping(error + I64{16}))
+        jet_rt_free(error, I64{24}, I64{8})
         lead: jet_rt_string_builder_new()
         jet_rt_string_builder_push(lead, rt_static_text("` rejected path `"))
         jet_rt_string_builder_push(lead, path)
         jet_rt_string_builder_push(lead, rt_static_text("`: "))
-        _: pg_import_refusal(instance, if (kind == PLUGIN_ERROR_DENIED) { PG_TRAP_DENIED } else { PG_TRAP_USER }, name, lead, detail, rt_static_text(""))
+        trap: if (kind == PLUGIN_ERROR_DENIED) { PG_TRAP_DENIED } else if (kind == PLUGIN_ERROR_BUDGET) { if (limit == PG_LIMIT_WIRE) { PG_TRAP_WIRE } else { PG_TRAP_TIME } } else { PG_TRAP_USER }
+        _: pg_import_refusal(instance, trap, name, lead, detail, rt_static_text(""))
         jet_rt_string_drop(lead)
         jet_rt_string_drop(detail)
         jet_rt_string_drop(path)
         return I64{0}
     }
-    jet_rt_free(error, I64{16}, I64{8})
+    jet_rt_free(error, I64{24}, I64{8})
     jet_rt_string_drop(path)
-    // A string result is lowered through realloc to the trailing return pointer.
-    realloc: pg_word(wrapping(record + I64{48}))
-    if (pg_word(wrapping(record + I64{32})) != I64{12} || realloc < I64{0} || count < I64{3}) {
-        jet_rt_string_drop(bytes)
-        return pg_import_refusal(instance, PG_TRAP_USER, name, rt_static_text("` must return Text or list<u8>"), rt_static_text(""), rt_static_text(""))
-    }
     if !env_utf8(rt_text_data(bytes), rt_text_len(bytes)) {
         jet_rt_string_drop(bytes)
         return pg_import_refusal(instance, PG_TRAP_USER, name, rt_static_text("` returned non-UTF-8 data for Text"), rt_static_text(""), rt_static_text(""))
@@ -2005,9 +2102,11 @@ pg_host_import: fn(plugin: I64, instance: I64, record: I64, name: I64, right: I6
         return I64{0}
     }
     size: pg_word(wrapping(memory + I64{8}))
+    // The guest's realloc and return pointer place the result, so a place
+    // outside its memory is the guest's fault, as for an export argument.
     if (!pg_in_bounds(target, rt_text_len(bytes), size) || !pg_in_bounds(retptr, I64{8}, size)) {
         jet_rt_string_drop(bytes)
-        return pg_import_refusal(instance, PG_TRAP_DEFECT, name, rt_static_text("` result lowering left guest memory"), rt_static_text(""), rt_static_text(""))
+        return pg_import_refusal(instance, PG_TRAP_USER, name, rt_static_text("` result lowering left guest memory"), rt_static_text(""), rt_static_text(""))
     }
     rt_text_bytes_copy(wrapping(pg_word(memory) + target), rt_text_data(bytes), rt_text_len(bytes))
     pg_put_u32(wrapping(pg_word(memory) + retptr), target)
