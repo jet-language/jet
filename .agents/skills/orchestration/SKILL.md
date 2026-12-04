@@ -40,7 +40,8 @@ matches the work:
   workers on the first unfinished epoch and one Closer burning down open cards
   across any epoch, ranked smallest-first by estimated remaining workload (never
   criteria count). The orchestrator may also delegate the rolling landing cycle
-  of `references/intake.md` to one Lander within the same 3-subagent cap. Tower
+  of `references/intake.md` (`jet Tools/Agent/Land.jet cycle`, the only
+  landing loop) to one Lander within the same 3-subagent cap. Tower
   writes, owner gates, and dispatch stay with the orchestrator.
 
 ## Standing work order: implement, then batch-verify

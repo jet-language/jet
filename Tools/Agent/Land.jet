@@ -1,16 +1,15 @@
-// Land patches on a checkout, queue them for the landing service, run that
-// service, publish what it landed, and run the collect-all census that admits
+// Land patches on a checkout, queue them for the landing cycle, run that
+// cycle, publish what it landed, and run the collect-all census that admits
 // compiler commits and expensive launches.
 //
 //   jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...
 //   jet Tools/Agent/Land.jet queue LANE BASE...
 //   jet Tools/Agent/Land.jet census [FILE]...
-//   jet Tools/Agent/Land.jet precommit FILE...
-//   jet Tools/Agent/Land.jet prescreen PATCH [EARLIER_PATCH]...
+//   jet Tools/Agent/Land.jet precommit [--census] FILE...
 //   jet Tools/Agent/Land.jet receipt identity TREE
 //   jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR
 //   jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR
-//   jet Tools/Agent/Land.jet serve
+//   jet Tools/Agent/Land.jet cycle [--once]
 //   jet Tools/Agent/Land.jet batch LIST
 //   jet Tools/Agent/Land.jet publish latest | base COMMIT | jetpack COMMIT
 //   jet Tools/Agent/Land.jet release-train SHA
@@ -24,15 +23,15 @@
 // or a failed check, puts the worktree back as it was and leaves HEAD where
 // it was. The lane check covers the whole compiler and Jetpack's assembly
 // when a patch touches Compiler, Core, Jetpack or a sources.list, and
-// otherwise every .jet file the patches leave behind. The landing service
-// (`serve`) runs the full census before it commits; `land`
-// is the direct path for a checkout with no service, such as a fresh clone.
+// otherwise every .jet file the patches leave behind. The landing cycle
+// (`cycle`) runs the full census before it commits; `land`
+// is the direct path for a checkout with no landing cycle, such as a fresh clone.
 //
 // `--scratch-copy DIR` clones the checkout into DIR first (DIR must not
 // exist), copies the checkout's git user.name and user.email into the clone,
 // and lands there. The checkout itself is not touched.
 //
-// `queue` adds land jobs for the landing service: each BASE names BASE.patch
+// `queue` adds land jobs for the landing cycle: each BASE names BASE.patch
 // and BASE.msg, queued in order as one lane's stack. The stack must apply in
 // order on HEAD of $JET_DEV_WORKTREE (else this checkout); that is checked in
 // a temporary index, so the worktree is not touched. Speed lanes must carry a
@@ -79,7 +78,12 @@
 // (CHECK_MEMORY, BUILD_MEMORY, GUARD_MEMORY, CORE_MEMORY). CENSUS_BUILD=0
 // skips the build and what needs it, CENSUS_SELFCHECK=0 phase B. Output:
 // $JET_SCRATCH_ROOT/discovery/r14/{snap,census}, with census/phases.tsv
-// (phase, seconds, rc, peak MiB, note; one row per area). Only a census whose
+// (phase, seconds, rc, peak MiB, note; one row per area) and
+// census/snapshot.tree, the git tree of the snapshot (a commit of HEAD with
+// the named files holds it), which the landing cycle compares with the tree
+// it landed. The guards' line names the compiler they ran on and why: the
+// snapshot's jet once the build made it and its runtime pack, else the
+// seed. Only a census whose
 // every row is clean, every RECEIPT_PASSES pass among them, writes the
 // snapshot's preflight receipt, which lists every row and which
 // `Tools/Agent/Chain.jet TREE full` and Tools/Release `admit` and `build`
@@ -87,7 +91,8 @@
 //
 // `precommit` runs the census for a commit touching FILE... when one of them
 // is a compiler input (or a runtime, backend, Core or Jetpack source or a
-// sources.list), with every pass, then, for every commit, the repository
+// sources.list), or whatever they are with `--census`, with every pass, then,
+// for every commit, the repository
 // ratchets `--check` in the worktree with the seed, RATCHET_JOBS at once
 // (RATCHETS: the unsafe-region baseline in Docs/Spec/safety.md, the
 // script-pairing guard, the Core coverage list, the language-surface
@@ -105,11 +110,6 @@
 // `ratchets` prints RATCHETS, one tool per line, for a lander that runs them
 // itself.
 //
-// `prescreen` is the lander's admission check of one job: PATCH, after the
-// EARLIER_PATCHes already admitted, applied to an export of HEAD, then the
-// seed's keep-going `jet check Compiler/JetCLI` when the patches touch a
-// compiler input. Exit: 0 clean; 1 check rows (printed); 3 does not apply.
-//
 // `receipt` reads preflight receipts ($JET_STATE_ROOT/preflight/<sha256 of
 // the source identity>.json). `identity` prints TREE's compiler source
 // identity (Tools/Agent/CompilerPackages.jet identity); `check` admits a
@@ -119,24 +119,37 @@
 // neither. Each prints `LAUNCHER: admitted by ...` (exit 0) or the refusal,
 // which names the census to run (exit 1); exit 2 is a setup failure.
 //
-// `serve` is the landing service, run from the tools checkout. Every minute
-// it takes the jobs `queue` wrote, admits each one (`prescreen`: all at once
-// when HEAD with every queued patch checks clean, else one by one after the
-// ones admitted before it), lands the admitted jobs as one `batch` and, when
+// `cycle` is the landing loop, run from the tools checkout; each cycle starts
+// as soon as the last one ends. It takes every job `queue` wrote and lands
+// them as one `batch` with the full census (`precommit --census`) and, when
 // the batch fails, bisects it: every clean half lands, and a failing job, or
 // the rest of its lane's stack, goes back to its lane. Each job's verdict is
 // $JET_RUN_ROOT/land-results/<job>.result (LANDED <sha>, STALE or REJECTED
-// with the rows); the service log is $JET_RUN_ROOT/lander.log. It waits while
-// the dev worktree has tracked changes and exits when
-// $JET_RUN_ROOT/lander.stop exists.
+// with the rows). Then the landed tip's batch compiler: the census build when
+// the tip's tree is the census snapshot's tree, else the build of a census of
+// the tip (`precommit --census`), which publishes it; the cycle log names
+// which, with both trees. On it, on an export of the tip, the landed jobs'
+// `tests` lines (but whole CYCLE_PROFILES runs) and each CYCLE_PROFILES
+// profile (Tools/Agent/Suite.jet) run; their failing rows are
+// $JET_RUN_ROOT/cycles/<id>/fails.txt (SUITE<TAB>PATH<TAB>TIER<TAB>VERDICT),
+// new.txt and fixed.txt the rows that fail now and did not in the previous
+// cycle, and the reverse. Each new row names its candidate jobs (those that
+// list its failing line, else those that change a file of its path stem,
+// else every job the cycle landed), and their result files get it. The
+// cycle's log, cycles/<id>/cycle.log, ends up in $JET_RUN_ROOT/lander.log.
+// It waits while the dev worktree has tracked changes and exits when
+// $JET_RUN_ROOT/lander.stop exists; `--once` runs at most one cycle and
+// exits with its code (5: the landed tip's suite could not run).
 //
 // `batch` lands the jobs of LIST (`LANE<TAB>MSG<TAB>PATCH[<TAB>NAME]` lines,
 // absolute paths) on $JET_DEV_WORKTREE under $JET_RUN_ROOT/commit.lock with
 // one verification, by the train speed rules
 // (.agents/skills/orchestration/references/intake.md, "Train speed"):
 // every patch that applies (a patch already on dev is skipped; a lane's later
-// patches are left once one does not apply) and the runtime generator
-// outputs; the gate, the seed's keep-going check of every
+// patches are left once one does not apply; one whose only conflicts are in
+// whole generated files applies without their hunks, and their generators
+// write them: see generator_of) and the runtime generator outputs; the gate,
+// the seed's keep-going check of every
 // touched package from an empty directory; one build, the seed `precommit`
 // of every path; then the affected test rows (each job's `tests` lines, its
 // own first, plus the whole ui and golden profiles once for a compiler
@@ -151,8 +164,9 @@
 // rows from setting the job aside). Patches that share a file land as one
 // commit. The commits are built in a private index and published with one
 // compare-and-swap of HEAD; a failed precommit or commit leaves HEAD and the
-// worktree as they were. A landed batch is then published (`publish latest`,
-// then `publish base` of HEAD) and handed to the release train. The report is
+// worktree as they were. A landed batch whose tree is the census snapshot's
+// is then published (`publish latest`, then `publish base` of HEAD), and
+// handed to the release train. The report is
 // $JET_RUN_ROOT/batch-land.log; it ends in the stage table. Exit: 0 landed or
 // nothing applied; 2 setup failure; 3 the worktree has tracked changes; 5
 // precommit failed, or red rows no job owns; 6 the commits could not be made.
@@ -216,12 +230,11 @@ TEST_INPUT_MARKS: [String]{".fixture/", "/fixtures/"}
 // Every heavy pass: its memory capped in its own systemd scope (the whole
 // process tree, the runtime pack's steps among them, shares the cap; an
 // address-space limit would count the fibers' reserved stacks, not memory),
-// low priority, pinned CPUs and the compiler's 1 GiB stack. HEAVY_MEMORY is
-// a lone pass's cap; the census runs its passes at once, each under its own
+// low priority, pinned CPUs and the compiler's 1 GiB stack. The census runs
+// its passes at once, each under its own
 // cap (measured peaks, the census-snap6 dry run of 2026-11-11: the seed's
 // check 6.6G, its build 8.5G, a guard shard under 1G, the Core self-check
 // 2.3G; guard shard 4 of 4 has since grown to a 4.8G peak, 2026-11-23).
-HEAVY_MEMORY: "32G"
 
 CHECK_MEMORY: "12G"
 
@@ -230,8 +243,6 @@ BUILD_MEMORY: "16G"
 GUARD_MEMORY: "6G"
 
 CORE_MEMORY: "8G"
-
-HEAVY_CPUS: "16-27"
 
 // The census's concurrent passes share these CPUs.
 CENSUS_CPUS: "8-31"
@@ -315,9 +326,8 @@ run: fn() {
         "census" -> census_main(rest)
         "precommit" -> precommit_main(rest)
         "ratchets" -> ratchets_main(rest)
-        "prescreen" -> prescreen_main(rest)
         "receipt" -> receipt_main(rest)
-        "serve" -> serve_main(rest)
+        "cycle" -> cycle_main(rest)
         "batch" -> batch_main(rest)
         "publish" -> publish_main(rest)
         "release-train" -> release_train_main(rest)
@@ -327,7 +337,7 @@ run: fn() {
 }
 
 usage: fn() -[Exec, IO]> Never {
-    process.fail(64, "usage: jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...\n       jet Tools/Agent/Land.jet queue LANE BASE...\n       jet Tools/Agent/Land.jet census [FILE]...\n       jet Tools/Agent/Land.jet precommit FILE...\n       jet Tools/Agent/Land.jet ratchets\n       jet Tools/Agent/Land.jet prescreen PATCH [EARLIER_PATCH]...\n       jet Tools/Agent/Land.jet receipt identity TREE\n       jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR\n       jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR\n       jet Tools/Agent/Land.jet serve\n       jet Tools/Agent/Land.jet batch LIST\n       jet Tools/Agent/Land.jet publish latest | base COMMIT | golden-worker | golden-run | jetpack COMMIT\n       jet Tools/Agent/Land.jet release-train SHA | --run")
+    process.fail(64, "usage: jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...\n       jet Tools/Agent/Land.jet queue LANE BASE...\n       jet Tools/Agent/Land.jet census [FILE]...\n       jet Tools/Agent/Land.jet precommit [--census] FILE...\n       jet Tools/Agent/Land.jet ratchets\n       jet Tools/Agent/Land.jet receipt identity TREE\n       jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR\n       jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR\n       jet Tools/Agent/Land.jet cycle [--once]\n       jet Tools/Agent/Land.jet batch LIST\n       jet Tools/Agent/Land.jet publish latest | base COMMIT | golden-worker | golden-run | jetpack COMMIT\n       jet Tools/Agent/Land.jet release-train SHA | --run")
 }
 
 // --- processes --------------------------------------------------------------
@@ -1077,7 +1087,7 @@ AreaLane: struct {
 }
 
 census_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
-    census(args, Passes{build: (process.env_nonempty("CENSUS_BUILD") ?? "1") != "0", selfcheck: (process.env_nonempty("CENSUS_SELFCHECK") ?? "1") != "0"})
+    census(process.env_nonempty("CENSUS_COMMIT") ?? "HEAD", args, Passes{build: (process.env_nonempty("CENSUS_BUILD") ?? "1") != "0", selfcheck: (process.env_nonempty("CENSUS_SELFCHECK") ?? "1") != "0"})
 }
 
 // The collect-all census: every pass runs and reports, whatever an earlier
@@ -1087,8 +1097,8 @@ census_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
 // shards at once; then the codegen gate (about two seconds) and the lane
 // check's tree checks run alone; phase B runs the self-check, the Core
 // self-check and the Jetpack area lanes. Each pass's seconds (and each area's
-// peak) go to OUT/phases.tsv.
-census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+// peak) go to OUT/phases.tsv, and the snapshot's git tree to OUT/snapshot.tree.
+census: fn(commit: String, named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     worktree: dev_worktree()
     if worktree == "" {
         print("census: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
@@ -1119,7 +1129,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
         print("census: {compiler_dir} has no IDENTITY")
         return 2
     }
-    parsed: git(worktree, [String]{"rev-parse", "--verify", "{process.env_nonempty("CENSUS_COMMIT") ?? "HEAD"}^{{commit}}"})
+    parsed: git(worktree, [String]{"rev-parse", "--verify", "{commit}^{{commit}}"})
     if parsed.code != 0 {
         print("EXPORT FAILED: {first_line(parsed)}")
         return 2
@@ -1146,6 +1156,15 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
             return 2
         }
     }
+    // What a commit of the snapshot would hold: the tree a lander compares
+    // with the tree it landed before it takes this census's build as that
+    // tree's compiler.
+    tree: worktree_tree(worktree, head, named, "{out}/snapshot.index")
+    files.write("{out}/snapshot.tree", "{tree}\n") !! {
+        print("census: {out}/snapshot.tree cannot be written: {err:Debug}")
+        return 2
+    }
+    print("census snapshot tree {tree} ({short_sha(head)} + {named.len()} named file(s))")
     // The receipt's key: the snapshot's source identity before any pass writes into it.
     source_identity: compiler_source_identity(snap) !! {
         print("SOURCE IDENTITY FAILED: {err.message}")
@@ -1176,11 +1195,12 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     self_jet: "{snap}/Compiler/JetCLI/.jet/build/jet"
     built: passes.build && pass_clean(runs, "build")
     native_key: if built { (files.read("{snap}/Compiler/JetCLI/.jet/build/jet-runtime/native.key") !! "").trim() } else { "" }
+    guard: guard_jet(passes.build, built, native_key, self_jet, seed_jet)
     if native_key == "" {
         if built {
             runs.push(PassRun{name: "runtime-pack", rc: 1, seconds: 0, peak: 0, note: "", lines: [String]{"runtime rc=1 (the build made no runtime pack beside {self_jet})"}})
         }
-        runs.push(guards_by(snap, out, seed_jet, identity))
+        runs.push(guards_by(snap, out, guard, identity))
         return census_finish(runs, out)
     }
     runs.push(PassRun{name: "runtime-pack", rc: 0, seconds: 0, peak: 0, note: "", lines: [String]{"runtime rc=0 native.key {native_key}"}})
@@ -1188,7 +1208,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     // Phase B. The guards start first, so the areas size their lanes with
     // the guards' memory already in use.
     task.group phase_b(limit: 4) {
-        guarding: task guards_by(snap, out, self_jet, identity)
+        guarding: task guards_by(snap, out, guard, identity)
         runs.push(core_bodies_pass(out, self_jet, identity))
         runs.push(codegen_pass(snap, out, self_jet, identity))
         loop name in LANE_CHECKS { runs.push(lane_check_pass(snap, out, self_jet, identity, name)) }
@@ -1404,8 +1424,10 @@ build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out
 }
 
 // Every guard: GUARD_SHARDS shards of Tests/Guards and each GUARD_PACKAGES
-// package at once, run by `jet`, the compiler under test, as one pass.
-guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun {
+// package at once, run by the compiler under test `guard` (guard_jet), as
+// one pass.
+guards_by: fn(snap: String, out: String, guard: GuardJet, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun {
+    jet: guard.jet
     ^shard_runs: [PassRun]{}
     task.group guarding(limit: GUARD_SHARDS + GUARD_PACKAGES.len()) {
         shards: [loop at in 0..<GUARD_SHARDS { task guard_shard(snap, out, jet, identity, at + 1) }]
@@ -1413,7 +1435,25 @@ guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, 
         loop shard in shards { shard_runs.push(shard.join() !! lost_pass("guards")) }
         loop package in packages { shard_runs.push(package.join() !! lost_pass("guards")) }
     }
-    guards_run(shard_runs)
+    guards_run(shard_runs, guard)
+}
+
+// The jet the guards run and why: the snapshot's own build once it made jet
+// and its runtime pack, so a guard that runs the compiler (the machine
+// doors) judges the snapshot's output; else the seed.
+GuardJet: struct {
+    jet: String,
+    why: String,
+}
+
+guard_jet: fn(build_ran: Bool, built: Bool, native_key: String, self_jet: String, seed_jet: String) -> GuardJet {
+    if built && native_key != "" { return GuardJet{jet: self_jet.copy(), why: "the snapshot's build"} }
+    why: if {
+        built -> "the seed: the snapshot's build made no runtime pack"
+        build_ran -> "the seed: the snapshot's build failed"
+        else -> "the seed: CENSUS_BUILD=0 skips the build"
+    }
+    GuardJet{jet: seed_jet.copy(), why: why}
 }
 
 // Shard `shard` of GUARD_SHARDS of Tests/Guards, run by `jet` behind the
@@ -1460,8 +1500,9 @@ guard_failures: fn(text: String) -> [String] {
     out
 }
 
-// The guard shards as one pass: the longest shard's seconds, every failure.
-guards_run: fn(shards: [PassRun]) -> PassRun {
+// The guard shards as one pass: the longest shard's seconds, every failure,
+// and the jet they ran on.
+guards_run: fn(shards: [PassRun], guard: GuardJet) -> PassRun {
     ^lines: [String]{}
     ^seconds: 0
     ^rc: 0
@@ -1473,7 +1514,7 @@ guards_run: fn(shards: [PassRun]) -> PassRun {
             lines.extend(shard.lines.copy())
         }
     }
-    ^head: [String]{"guards rc={rc} shards={shards.len()}"}
+    ^head: [String]{"guards rc={rc} shards={shards.len()} jet={guard.jet} ({guard.why})"}
     head.extend(first_of(lines, 40))
     PassRun{name: "guards", rc: rc, seconds: seconds, peak: 0, note: "{shards.len()} shards", lines: head}
 }
@@ -2000,20 +2041,25 @@ source_file: fn(tree: String, package_dirs: [String], path: String) -[FS]> Strin
     ""
 }
 
-// --- precommit and prescreen ------------------------------------------------
+// --- precommit --------------------------------------------------------------
 
 precommit_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+    ^paths: [String]{}
+    ^forced: false
+    loop arg in args {
+        if arg == "--census" { forced = true } else { paths.push(arg.copy()) }
+    }
     worktree: dev_worktree()
-    inputs: compiler_input_paths(worktree, args) !! {
+    inputs: compiler_input_paths(worktree, paths) !! {
         print("PRECOMMIT: the compiler packages cannot be read: {err.message}")
         print("PRECOMMIT FAILED")
         return 1
     }
-    ^needed: inputs.len() > 0
-    loop path in args {
+    ^needed: forced || inputs.len() > 0
+    loop path in paths {
         if census_source(path) { needed = true }
     }
-    census_failed: needed && census(args, Passes{build: true, selfcheck: true}) != 0
+    census_failed: needed && census("HEAD", paths, Passes{build: true, selfcheck: true}) != 0
     ratchets_failed: ratchets(worktree) != 0
     if census_failed || ratchets_failed {
         print("PRECOMMIT FAILED")
@@ -2072,99 +2118,10 @@ ratchets: fn(worktree: String) -[Exec, Env, FS, IO, Time.Wait]> Int {
     failed
 }
 
-prescreen_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
-    if args.len() == 0 { usage() }
-    patch: absolute(args[0])
-    ^earlier: [String]{}
-    loop path in args[1..<args.len()] { earlier.push(absolute(path)) }
-    worktree: dev_worktree()
-    if worktree == "" {
-        print("prescreen: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
-        return 2
-    }
-    tree: "{scratch_root()}/discovery/prescreen.{sys.pid()}"
-    files.remove_all(tree) !! ()
-    code: prescreen(worktree, tree, patch, earlier)
-    files.remove_all(tree) !! ()
-    code
-}
-
-prescreen: fn(worktree: String, tree: String, patch: String, earlier: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
-    export_tree(worktree, "HEAD", tree, [String]{}) !! {
-        print("prescreen: HEAD cannot be exported: {err.message}")
-        return 2
-    }
-    // An earlier job that no longer applies is the lander's to report.
-    loop path in earlier { git(tree, [String]{"apply", path}) }
-    if git(tree, [String]{"apply", patch}).code != 0 {
-        print("prescreen: does not apply to HEAD {git(worktree, [String]{"rev-parse", "--short", "HEAD"}).output.trim()}")
-        return 3
-    }
-    ^touched: [String]{}
-    ^patches: earlier.copy()
-    patches.push(patch.copy())
-    loop path in patches {
-        loop name in touched_paths(tree, path) {
-            if !touched.contains(name) { touched.push(name) }
-        }
-    }
-    // Unreadable packages count every path as an input.
-    ^needed: true
-    if compiler_input_paths(worktree, touched) == .Ok(inputs) { needed = inputs.len() > 0 }
-    if !needed {
-        print("prescreen: clean (no compiler inputs; apply check only)")
-        return 0
-    }
-    seed: seed_dir()
-    code: run_heavy(tree, 1200, HEAVY_MEMORY, HEAVY_CPUS, [String]{"{seed}/jet", "check", "--keep-going", "--threads", "10", "Compiler/JetCLI"}, compile_env(read_identity(seed), tree), "{tree}/check")
-    rows: error_rows(files.read("{tree}/check.err") !! "")
-    if code == 0 && rows.len() == 0 {
-        print("prescreen: clean")
-        return 0
-    }
-    print("prescreen: check rc={code} errors={rows.len()}")
-    show(counted(rows), 20)
-    1
-}
-
-// Each `Error...` line of a check's output with the location on the line after it.
-error_rows: fn(text: String) -> [String] {
-    ^lines: [String]{}
-    loop line in text.lines() { lines.push(line.copy()) }
-    ^rows: [String]{}
-    loop at in 0..<lines.len() {
-        if !lines[at].starts_with("Error") { skip }
-        ^words: [String]{}
-        if at + 1 < lines.len() {
-            loop word in lines[at + 1].split(" ") {
-                if word != "" { words.push(word.copy()) }
-            }
-        }
-        place: if words.len() > 1 { words[1].copy() } else { "" }
-        rows.push("{lines[at]} {place}")
-    }
-    rows
-}
-
-// Equal rows once each, sorted, after their count.
-counted: fn(rows: [String]) -> [String] {
-    ^sorted: rows.copy()
-    sorted.sort()
-    ^out: [String]{}
-    ^at: 0
-    loop at < sorted.len() {
-        ^count: 1
-        loop at + count < sorted.len() && sorted[at + count] == sorted[at] { count += 1 }
-        out.push("{count} {sorted[at]}")
-        at += count
-    }
-    out
-}
-
-// --- the landing service ----------------------------------------------------
+// --- landing ----------------------------------------------------------------
 
 // A land job: a lane's patch and its commit message, and its queue name (""
-// outside the service).
+// outside the landing cycle).
 Job: struct {
     lane: String,
     message: String,
@@ -2172,10 +2129,12 @@ Job: struct {
     name: String,
 }
 
-// A job that applied, with the paths its patch touches.
+// A job that applied, with the paths its patch touches and the generated
+// files whose hunks it applied without (compose).
 Applied: struct {
     job: Job,
     paths: [String],
+    dropped: [String],
 }
 
 // A path and its modification time, for newest-first listings.
@@ -2424,7 +2383,7 @@ batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
         term.eprint("batch: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
         return 2
     }
-    batch(tools_checkout(), worktree, read_jobs(text))
+    batch(tools_checkout(), worktree, read_jobs(text), false)
 }
 
 // Land `jobs` on the worktree `dir` with one verification, by the train speed
@@ -2435,12 +2394,14 @@ batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
 // the gate, the build or its rows is set aside (`SET ASIDE` in the report),
 // with the jobs whose patches no longer apply without it, and the rest lands
 // on the same build; the build reruns only when
-// a job set aside after it changed a compiler input. The report is
+// a job set aside after it changed a compiler input. `census_always` runs the
+// census whatever the jobs change (`precommit --census`), so its build is the
+// batch's compiler. The report is
 // $JET_RUN_ROOT/batch-land.log; it ends in the stage table (rule 8). Exit: 0
 // landed (or nothing applied); 2 setup failure; 3 the worktree has tracked
 // changes; 5 the precommit failed, or red rows no job owns; 6 the commits
 // could not be made. 5 and 6 leave HEAD and the worktree as they were.
-batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+batch: fn(tools: String, dir: String, jobs: [Job], census_always: Bool) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     run: run_root()
     files.create_dir_all(run) !! ()
     log: "{run}/batch-land.log"
@@ -2498,16 +2459,17 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     }
 
     // Rule 2: one build. Rows it attributes set their jobs aside and the
-    // build runs once more; anything else fails the batch.
+    // build runs again on the rest (each run sets one more job aside, so it
+    // ends); a failure with no row in a job's file fails the batch.
     ^rebuilt: false
     ^built: false
     loop {
         started = epoch()
-        checked: precommit_batch(dir, composed, log)
+        checked: precommit_batch(dir, composed, census_always, log)
         stages.push(Stage{name: if rebuilt { "rebuild" } else { "build" }, seconds: epoch() - started})
         built = checked.census
         if checked.code == 0 { break }
-        red: if checked.census && !rebuilt { census_red(composed.applied, log) } else { [String]{} }
+        red: if checked.census { census_red(composed.applied, log) } else { [String]{} }
         if red.len() == 0 {
             say(log, "PRECOMMIT FAILED for the batch; reverting")
             revert_batch(dir, composed.applied, composed.all, log)
@@ -2527,7 +2489,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     // Rules 3, 4 and 7: the affected rows on a sealed export, each job's own
     // first; a red row sets its jobs aside and the rest land on this build.
     started = epoch()
-    from: if built { "{scratch_root()}/discovery/r14/snap/Compiler/JetCLI/.jet/build" } else { seed_dir() }
+    from: if built { census_build_dir() } else { seed_dir() }
     tested: train_tests(dir, pre, composed, work, log, from)
     stages.push(Stage{name: "tests", seconds: epoch() - started})
     if tested.unowned > 0 {
@@ -2557,7 +2519,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
         // the ratchets always rerun on what is left.
         ^rechecked_code: 0
         if compiler {
-            rebuilt_checked: precommit_batch(dir, composed, log)
+            rebuilt_checked: precommit_batch(dir, composed, census_always, log)
             rechecked_code = rebuilt_checked.code
             built = rebuilt_checked.census
         } else { rechecked_code = ratchets(dir) }
@@ -2570,7 +2532,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     }
     if built {
         started = epoch()
-        s1_dir: "{scratch_root()}/discovery/r14/snap/Compiler/JetCLI/.jet/build"
+        s1_dir: census_build_dir()
         probe: batch_s2_probe(dir, pre, composed, work, s1_dir, log)
         stages.push(Stage{name: "s2-probe", seconds: epoch() - started})
         if !probe.ok {
@@ -2649,19 +2611,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
         loop path in extra {
             if !candidates.contains(path) { candidates.push(path.copy()) }
         }
-        tracked: nul_paths(git_paths(dir, "", [String]{"ls-tree", "-r", "-z", "--name-only", pre}, candidates))
-        ^verified: [String]{}
-        loop path in candidates {
-            if on_disk(dir, path) || tracked.contains(path) { verified.push(path.copy()) }
-        }
-        full: "{index}.full"
-        files.remove(full) !! ()
-        ^want: ""
-        if git_index(dir, full, [String]{"read-tree", pre}).code == 0 && git_paths(dir, full, [String]{"add", "-A"}, verified).code == 0 {
-            written: git_index(dir, full, [String]{"write-tree"})
-            if written.code == 0 { want = written.output.trim() }
-        }
-        files.remove(full) !! ()
+        want: worktree_tree(dir, pre, candidates, "{index}.full")
         chained: git(dir, [String]{"rev-parse", "{tip}^{{tree}}"}).output.trim()
         if want == "" || want != chained {
             shown_want: if want == "" { "none" } else { want.copy() }
@@ -2698,15 +2648,48 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     }
     say(log, "cleanup: {unstick(dir)}")
     head: git(dir, [String]{"rev-parse", "HEAD"}).output.trim()
-    latest: publish_latest(dir)
-    say(log, latest.line)
-    // The published compiler is kept as base/<sha> for lanes (with its golden
-    // census and jetpack, and seeded into the chain store).
-    if latest.ok { say(log, publish_base(tools, dir, head).line) }
+    // The census build is HEAD's compiler only when HEAD's tree is the tree
+    // the census built: a job set aside after the census leaves them apart,
+    // and the landing cycle then builds HEAD itself.
+    choice: batch_compiler(git(dir, [String]{"rev-parse", "HEAD^{{tree}}"}).output.trim(), census_tree(), census_build_dir())
+    say(log, choice.line)
+    if {
+        built && choice.census -> {
+            latest: publish_latest(dir)
+            say(log, latest.line)
+            // The published compiler is kept as base/<sha> for lanes (with its golden
+            // census and jetpack, and seeded into the chain store).
+            if latest.ok { say(log, publish_base(tools, dir, head).line) }
+        }
+        else -> {
+            say(log, "publish: not this batch's census build (HEAD's tree is not the census snapshot's)")
+        }
+    }
     say(log, "DONE HEAD {git(dir, [String]{"rev-parse", "--short", "HEAD"}).output.trim()}")
     say(log, release_train(tools, head))
     stages.push(Stage{name: "land", seconds: epoch() - started})
     finish(log, stages, 0)
+}
+
+// The git tree of `base` with the worktree `dir`'s `paths` as they are on
+// disk (a path neither on disk nor tracked by `base` is left out), written
+// through the private index `index`; "" when git fails.
+worktree_tree: fn(dir: String, base: String, paths: [String], index: String) -[Exec, FS, Time.Wait]> String {
+    files.remove(index) !! ()
+    ^kept: [String]{}
+    if paths.len() > 0 {
+        tracked: nul_paths(git_paths(dir, "", [String]{"ls-tree", "-r", "-z", "--name-only", base}, paths))
+        loop path in paths {
+            if on_disk(dir, path) || tracked.contains(path) { kept.push(path.copy()) }
+        }
+    }
+    ^tree: ""
+    if git_index(dir, index, [String]{"read-tree", base}).code == 0 && (kept.len() == 0 || git_paths(dir, index, [String]{"add", "-A"}, kept).code == 0) {
+        written: git_index(dir, index, [String]{"write-tree"})
+        if written.code == 0 { tree = written.output.trim() }
+    }
+    files.remove(index) !! ()
+    tree
 }
 
 // --- the train rules (`batch`) ----------------------------------------------
@@ -2744,6 +2727,16 @@ CENSUS_PASSES: [String]{"check", "build", "selfcheck", "selfcheck-core"}
 TIME_UNITS: [String]{"ms", "µs", "us", "ns", "s"}
 
 PATH_MARKS: [String]{"`", "'", "\"", "(", ")", "[", "]", ","}
+
+// A whole generated file names its generator in its first
+// GENERATED_HEADER_LINES lines (`generated by TOOL`; see generator_of).
+GENERATED_HEADER_LINES: 5
+
+// The endings of the `git apply --check` errors that name a path that does
+// not apply (`error: patch failed: PATH:LINE` is read apart).
+APPLY_FAILURES: [String]{": patch does not apply", ": already exists in working directory", ": does not exist in index", ": No such file or directory"}
+
+RUNTIME_GENERATORS: "Tools/Agent/RuntimeGenerators.jet"
 
 Stage: struct {
     name: String,
@@ -2825,12 +2818,17 @@ minutes: fn(seconds: Int) -> String {
 }
 
 // Apply `jobs` but the `aside` ones on the worktree `dir` (a lane's later
-// patches are left once one does not apply), then regenerate the runtime
-// generators' outputs.
+// patches are left once one does not apply), then rewrite the generated
+// files whose hunks were dropped, and regenerate the runtime generators'
+// outputs. A patch whose every conflict is in a whole generated file
+// (generator_of) applies without those files' hunks, and their generators
+// write them from the composed sources; a conflict in a hand-written file
+// leaves the patch for its lane.
 compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env, FS, IO, Time.Wait]> Composed {
     ^applied: [Applied]{}
     ^all: [String]{}
     ^broken: [String:String]{}
+    ^generators: [String]{}
     loop job in jobs {
         if aside.contains(job_key(job)) { skip }
         name: files.basename(job.patch)
@@ -2842,8 +2840,41 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
             say(log, "SKIP (already on dev) {job.lane} {name}")
             skip
         }
-        if git(dir, [String]{"apply", "--check", job.patch}).code != 0 || git(dir, [String]{"apply", job.patch}).code != 0 {
-            say(log, "DOES NOT APPLY {job.lane} {name} - left for its lane")
+        checked: git(dir, [String]{"apply", "--check", job.patch})
+        ^dropped: [String]{}
+        ^tools: [String]{}
+        ^hand: [String]{}
+        if checked.code != 0 {
+            failing: apply_failures(both(checked))
+            loop path in failing {
+                tool: file_generator(dir, path)
+                if tool == "" {
+                    hand.push(path.copy())
+                    skip
+                }
+                dropped.push(path.copy())
+                if !tools.contains(tool) { tools.push(tool) }
+            }
+            if failing.len() == 0 { hand.push("(git named no path)") }
+        }
+        ^excluded: [String]{}
+        loop path in dropped { excluded.push("--exclude={path}") }
+        ^ok: hand.len() == 0
+        if ok && dropped.len() > 0 {
+            ^trial: [String]{"apply", "--check"}
+            trial.extend(excluded.copy())
+            trial.push(job.patch.copy())
+            ok = git(dir, trial).code == 0
+        }
+        if ok {
+            ^applying: [String]{"apply"}
+            applying.extend(excluded.copy())
+            applying.push(job.patch.copy())
+            ok = git(dir, applying).code == 0
+        }
+        if !ok {
+            shown: if hand.len() > 0 { " (hand-written: {hand.join(" ")})" } else { "" }
+            say(log, "DOES NOT APPLY {job.lane} {name} - left for its lane{shown}")
             broken[job.lane] = name
             skip
         }
@@ -2851,14 +2882,27 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
         loop path in paths {
             if !all.contains(path) { all.push(path.copy()) }
         }
+        if dropped.len() > 0 {
+            say(log, "REGENERATE {job.lane} {name}: {dropped.join(" ")} conflicts only in generated files; their hunks are dropped and {tools.join(" ")} rewrites them")
+            loop tool in tools {
+                if !generators.contains(tool) { generators.push(tool) }
+            }
+        }
         say(log, "APPLIED {job.lane} {name} ({paths.len()} files)")
-        applied.push(Applied{job: job.copy(), paths: paths})
+        applied.push(Applied{job: job.copy(), paths: paths, dropped: dropped})
     }
     if applied.len() == 0 {
         return Composed{ok: true, applied: applied, all: all, regenerated: [String]{}}
     }
+    loop tool in generators {
+        if tool == RUNTIME_GENERATORS { skip }
+        ^args: [String]{tool.copy()}
+        args.extend(generator_write(files.read(files.join(dir, tool)) !! ""))
+        wrote: seed_run(dir, args, 900)
+        say(log, "{args.join(" ")} rc={wrote.code} {both(wrote).trim_end().last_lines(2).join(" ")}")
+    }
     // The runtime generators' outputs (stop exports, lifecycle) for the batch's runtime sources.
-    generated: seed_run(dir, [String]{"Tools/Agent/RuntimeGenerators.jet"}, 900)
+    generated: seed_run(dir, [String]{RUNTIME_GENERATORS}, 900)
     say(log, "RuntimeGenerators rc={generated.code} {both(generated).trim_end().last_lines(2).join(" ")}")
     ^regenerated: [String]{}
     loop path in dirty_paths(dir) {
@@ -2867,6 +2911,62 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
     shown_regenerated: if regenerated.len() > 0 { regenerated.join(" ") } else { "none" }
     say(log, "regenerated: {shown_regenerated}")
     Composed{ok: true, applied: applied, all: all, regenerated: regenerated}
+}
+
+// The paths `git apply --check` `errors` name as not applying, once each.
+apply_failures: fn(errors: String) -> [String] {
+    ^paths: [String]{}
+    loop line in errors.lines() {
+        if !line.starts_with("error: ") { skip }
+        body: line.removeprefix("error: ")
+        ^path: ""
+        if body.starts_with("patch failed: ") {
+            path = body.removeprefix("patch failed: ").rpartition(":").head.copy()
+        }
+        loop ending in APPLY_FAILURES {
+            if body.ends_with(ending) { path = body.removesuffix(ending).copy() }
+        }
+        if path != "" && !paths.contains(path) { paths.push(path) }
+    }
+    paths
+}
+
+// The generator of the whole generated file `path` of the worktree `dir`, or "".
+file_generator: fn(dir: String, path: String) -[FS]> String {
+    text: files.read(files.join(dir, path)) !! return ""
+    generator_of(text)
+}
+
+// The RATCHETS generator a file's `text` names in a header line, among its
+// first GENERATED_HEADER_LINES, that says `generated by TOOL` (a backtick or
+// `jet ` may come before the tool's path), or "". A `BEGIN GENERATED` line
+// opens a generated region of a hand-written file, not a generated file. Only
+// a RATCHETS generator counts: every commit keeps its outputs current, so its
+// run on the composed sources writes the file's one right content.
+generator_of: fn(text: String) -> String {
+    loop (index, line) in text.lines() {
+        if index >= GENERATED_HEADER_LINES { break }
+        if line.lower().contains("begin generated") { skip }
+        words: line.split(" ").to_list()
+        loop at in 1..<words.len() {
+            if words[at].lower() != "by" || words[at - 1].lower() != "generated" { skip }
+            ^next: at + 1
+            if next < words.len() && words[next].removeprefix("`") == "jet" { next += 1 }
+            if next >= words.len() { skip }
+            cut: words[next].removeprefix("`").partition(".jet")
+            if cut.sep == "" { skip }
+            tool: "{cut.head}.jet"
+            if RATCHETS.contains(tool) || tool == RUNTIME_GENERATORS { return tool }
+        }
+    }
+    ""
+}
+
+// How a generator writes its outputs, from its `source`: with `--write` when
+// it takes that flag, else by a plain run.
+generator_write: fn(source: String) -> [String] {
+    if source.contains("\"--write\"") { return [String]{"--write"} }
+    [String]{}
 }
 
 // `aside` plus the `red` jobs of `applied`. A job that depends on a red one is
@@ -3011,9 +3111,11 @@ row_owners: fn(applied: [Applied], file: String) -> [String] {
     owners
 }
 
-// Rule 2's build: the `precommit` of every path the composition changed.
-precommit_batch: fn(dir: String, composed: Composed, log: String) -[Exec, Env, FS, IO, Time.Wait]> Checked {
+// Rule 2's build: the `precommit` of every path the composition changed,
+// with the census whatever they are when `census_always`.
+precommit_batch: fn(dir: String, composed: Composed, census_always: Bool, log: String) -[Exec, Env, FS, IO, Time.Wait]> Checked {
     ^args: [String]{"Tools/Agent/Land.jet", "precommit"}
+    if census_always { args.push("--census") }
     args.extend(composed.all.copy())
     args.extend(composed.regenerated.copy())
     checked: seed_run(dir, args, 0)
@@ -3031,7 +3133,8 @@ precommit_batch: fn(dir: String, composed: Composed, log: String) -[Exec, Env, F
 }
 
 // The jobs a failed census's rows name, every row in a file one of them
-// changes; none when a row names no job's file or the census left no rows.
+// changes; a row in no job's file is reported and holds no job back. None
+// when no row names a job's file or the census left no rows.
 census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]> [String] {
     r14: "{scratch_root()}/discovery/r14"
     snap: "{r14}/snap"
@@ -3048,7 +3151,7 @@ census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]>
             owners: row_owners(applied, row_file(row))
             if owners.len() == 0 {
                 say(log, "build row no job changes: {row}")
-                return [String]{}
+                skip
             }
             say(log, "build RED {owners.join(", ")}: {row}")
             loop key in owners {
@@ -3085,24 +3188,31 @@ seal: fn(dir: String, pre: String, composed: Composed, work: String, from: Strin
     export_tree(dir, pre, "{sealed}/base", [String]{}) !! return err.message
     // The batch's compiler (the directory `from`: the census s1 and its
     // runtime pack when this batch built one, as `publish latest` takes them,
-    // else the seed), with the seed's C/C++ toolchain pack beside it.
-    seed: seed_dir()
-    jet: "{sealed}/jet"
-    files.create_dir_all(jet) !! return "{jet}: {err:Debug}"
-    files.copy("{from}/jet", "{jet}/jet") !! return "{from}/jet: {err:Debug}"
-    files.set_mode("{jet}/jet", 0o755) !! return "{jet}/jet: {err:Debug}"
+    // else the seed).
+    copied: copy_compiler(from, "{sealed}/jet")
+    if copied != "" { return copied }
+    files.set_mode(sealed, 0o555) !! return "{sealed} cannot be sealed: {err:Debug}"
+    ""
+}
+
+// The compiler of the directory `from` (jet, its DWARF jet.debug, its runtime
+// pack) copied to the new directory `to`, with the seed's C/C++ toolchain
+// pack beside it; "" or what failed.
+copy_compiler: fn(from: String, to: String) -[Env, FS]> String {
+    files.create_dir_all(to) !! return "{to}: {err:Debug}"
+    files.copy("{from}/jet", "{to}/jet") !! return "{from}/jet: {err:Debug}"
+    files.set_mode("{to}/jet", 0o755) !! return "{to}/jet: {err:Debug}"
     // jet's DWARF, which its `.gnu_debuglink` names for `jet debug`.
     if files.is_file("{from}/jet.debug") {
-        files.copy("{from}/jet.debug", "{jet}/jet.debug") !! return "{from}/jet.debug: {err:Debug}"
+        files.copy("{from}/jet.debug", "{to}/jet.debug") !! return "{from}/jet.debug: {err:Debug}"
     }
     if files.is_dir("{from}/jet-runtime") {
-        files.copy_dir("{from}/jet-runtime", "{jet}/jet-runtime") !! return "{from}/jet-runtime: {err:Debug}"
+        files.copy_dir("{from}/jet-runtime", "{to}/jet-runtime") !! return "{from}/jet-runtime: {err:Debug}"
     }
-    pack: "{seed}/jet-cc-pack-x86_64-linux.tar.zst"
+    pack: "{seed_dir()}/jet-cc-pack-x86_64-linux.tar.zst"
     if files.is_file(pack) {
-        files.copy(pack, "{jet}/jet-cc-pack-x86_64-linux.tar.zst") !! return "{pack}: {err:Debug}"
+        files.copy(pack, "{to}/jet-cc-pack-x86_64-linux.tar.zst") !! return "{pack}: {err:Debug}"
     }
-    files.set_mode(sealed, 0o555) !! return "{sealed} cannot be sealed: {err:Debug}"
     ""
 }
 
@@ -3117,26 +3227,9 @@ seal: fn(dir: String, pre: String, composed: Composed, work: String, from: Strin
 // otherwise its jobs are red. A whole-profile row goes to the jobs that change
 // a file of its path stem; a row no job owns is counted.
 train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log: String, from: String) -[Exec, Env, FS, IO, Time.Wait]> Tested {
-    ^lines: [TestLine]{}
+    ^lines: job_test_lines(composed.applied, [String]{})
     ^compiler: false
     loop item in composed.applied {
-        key: job_key(item.job)
-        text: files.read(job_side(item.job, "tests")) !! ""
-        loop raw in text.lines() {
-            line: raw.trim()
-            if line == "" || line.starts_with("#") || line.contains("LaneCheck") { skip }
-            ^at: -1
-            loop k in 0..<lines.len() {
-                if lines[k].line == line { at = k }
-            }
-            if at < 0 {
-                lines.push(TestLine{line: line.copy(), owners: [String]{key.copy()}, train: false, code: -1})
-                skip
-            }
-            ^entry: lines[at].copy()
-            if !entry.owners.contains(key) { entry.owners.push(key.copy()) }
-            lines[at] = entry
-        }
         loop path in item.paths {
             if compiler_input(path) { compiler = true }
         }
@@ -3680,9 +3773,12 @@ chain_commit: fn(dir: String, index: String, tip: String, what: String, paths: [
 // worktree still dirty after that stops the landing service.
 revert_batch: fn(dir: String, applied: [Applied], all: [String], log: String) -[Exec, Env, FS, IO, Time.Wait]> {
     loop step in 0..<applied.len() {
-        patch: applied[applied.len() - 1 - step].job.patch
-        if git(dir, [String]{"apply", "-R", patch.copy()}).code != 0 {
-            say(log, "reverse-apply failed (restoring paths instead): {files.basename(patch)}")
+        item: applied[applied.len() - 1 - step]
+        ^args: [String]{"apply", "-R"}
+        loop path in item.dropped { args.push("--exclude={path}") }
+        args.push(item.job.patch.copy())
+        if git(dir, args).code != 0 {
+            say(log, "reverse-apply failed (restoring paths instead): {files.basename(item.job.patch)}")
         }
     }
     loop path in dirty_paths(dir) {
@@ -3721,72 +3817,49 @@ unstick: fn(dir: String) -[Exec, FS, Time.Wait]> String {
     "{summary} left: {left}"
 }
 
-// `serve`: the landing service. Every cycle it admits each queued job
-// (`prescreen`), lands the admitted ones as one batch and, when the batch
-// fails, bisects it, lands every clean half and returns each failing job to
-// its lane with the rows.
-serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
-    if args.len() != 0 { usage() }
+// `cycle [--once]`: the landing loop (see the head of this file).
+cycle_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+    once: args.len() == 1 && args[0] == "--once"
+    if args.len() > 1 || (args.len() == 1 && !once) { usage() }
     tools: tools_checkout()
     worktree: dev_worktree()
     if tools == "" || worktree == "" {
-        term.eprint("serve: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
+        term.eprint("cycle: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
         return 2
     }
     run: run_root()
     queue: "{run}/land-queue"
     results: "{run}/land-results"
-    log: "{run}/lander.log"
-    made: [String]{"{queue}/taken", results}
+    lander: "{run}/lander.log"
+    made: [String]{"{queue}/taken", results, "{run}/cycles"}
     loop dir in made {
         files.create_dir_all(dir) !! {
-            term.eprint("serve: {dir} cannot be created: {err:Debug}")
+            term.eprint("cycle: {dir} cannot be created: {err:Debug}")
             return 2
         }
     }
-    note(log, "lander up")
+    note(lander, "lander up")
     loop {
         if files.exists("{run}/lander.stop") {
-            note(log, "lander stopping")
+            note(lander, "lander stopping")
             return 0
         }
         // A dirty shared worktree (someone mid-commit) is never the patches' fault: wait.
         if git(worktree, [String]{"status", "--porcelain", "--untracked-files=no"}).output.trim() != "" {
+            if once {
+                note(lander, "the dev worktree has tracked changes; no cycle")
+                return 3
+            }
             time.sleep(30s)
             skip
         }
-        ^queued: [Job]{}
-        ^names: [String]{}
-        loop entry in entries(queue) {
-            if !entry.is_dir && entry.name.ends_with(".job") { names.push(entry.name.copy()) }
+        jobs: take_queued(queue, results)
+        if jobs.len() > 0 {
+            code: cycle(tools, worktree, results, lander, jobs)
+            if once { return code }
+            skip
         }
-        names.sort()
-        loop name in names {
-            text: files.read("{queue}/{name}") !! skip
-            found: read_jobs(text.partition("\n").head)
-            if found.len() == 0 {
-                files.rename("{queue}/{name}", "{queue}/taken/{name}") !! ()
-                files.write("{results}/{name.removesuffix(".job")}.result", "REJECTED the job file is not LANE<TAB>MSG<TAB>PATCH\n") !! ()
-                skip
-            }
-            ^job: found[0].copy()
-            job.name = name.removesuffix(".job")
-            queued.push(job)
-        }
-        if queued.len() > 0 {
-            admitted: admit(tools, queue, results, log, queued)
-            if admitted.len() == 0 {
-                time.sleep(30s)
-                skip
-            }
-            list: "{queue}/taken/batch-{epoch()}.list"
-            ^lines: [String]{}
-            loop job in admitted { lines.push(job_line(job)) }
-            files.write(list, "{lines.join("\n")}\n") !! ()
-            note(log, "batch: {admitted.len()} job(s)")
-            land_bisecting(tools, worktree, results, log, list, admitted)
-            note(log, "batch done; HEAD {git(worktree, [String]{"rev-parse", "--short", "HEAD"}).output.trim()}")
-        }
+        if once { return 0 }
         time.sleep(60s)
     }
 }
@@ -3796,46 +3869,379 @@ note: fn(log: String, line: String) -[FS, Time]> {
     files.append_all(log, "{stamp()} {line}\n") !! ()
 }
 
-// The queued jobs admitted to a batch. All at once when HEAD with every
-// queued patch checks clean (one seed check); else one by one, each after the
-// jobs admitted before it. A refused job gets its result; every job leaves the
-// queue.
-admit: fn(tools: String, queue: String, results: String, log: String, queued: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> [Job] {
-    if queued.len() > 1 {
-        ^stacked: [String]{"Tools/Agent/Land.jet", "prescreen", queued[queued.len() - 1].patch.copy()}
-        loop at in 0..<(queued.len() - 1) { stacked.push(queued[at].patch.copy()) }
-        if seed_run(tools, stacked, 0).code == 0 {
-            loop job in queued {
-                files.rename("{queue}/{job.name}.job", "{queue}/taken/{job.name}.job") !! ()
-            }
-            note(log, "prescreen clean (stacked) {queued.len()} job(s)")
-            return queued.copy()
-        }
-        note(log, "stacked prescreen failed; admitting one by one")
+// Every job `queue` wrote, oldest first, moved to taken/; a job file that is
+// no job gets its REJECTED result.
+take_queued: fn(queue: String, results: String) -[FS]> [Job] {
+    ^names: [String]{}
+    loop entry in entries(queue) {
+        if !entry.is_dir && entry.name.ends_with(".job") { names.push(entry.name.copy()) }
     }
-    ^admitted: [Job]{}
-    loop job in queued {
-        ^args: [String]{"Tools/Agent/Land.jet", "prescreen", job.patch.copy()}
-        loop earlier in admitted { args.push(earlier.patch.copy()) }
-        screened: seed_run(tools, args, 0)
-        files.rename("{queue}/{job.name}.job", "{queue}/taken/{job.name}.job") !! ()
-        if screened.code != 0 {
-            verdict: if screened.code == 3 { "STALE does not apply to HEAD; rebase" } else { "REJECTED at prescreen (seed check of HEAD + this patch alone)" }
-            files.write("{results}/{job.name}.result", "{verdict}\n{both(screened).trim_end()}\n") !! ()
-            note(log, "prescreen rejected {job.name}")
+    names.sort()
+    ^jobs: [Job]{}
+    loop name in names {
+        text: files.read("{queue}/{name}") !! skip
+        files.rename("{queue}/{name}", "{queue}/taken/{name}") !! ()
+        found: read_jobs(text.partition("\n").head)
+        if found.len() == 0 {
+            files.write("{results}/{name.removesuffix(".job")}.result", "REJECTED the job file is not LANE<TAB>MSG<TAB>PATCH\n") !! ()
             skip
         }
-        note(log, "prescreen clean {job.name}")
-        admitted.push(job.copy())
+        ^job: found[0].copy()
+        job.name = name.removesuffix(".job")
+        jobs.push(job)
     }
-    admitted
+    jobs
 }
 
-// Land `jobs` as one batch; when it fails, land each half the same way. A
-// lane's jobs are a stack: once one did not land, its later ones in the
-// second half are left for the lane.
+// The whole suite a cycle runs on its batch compiler, one Tools/Agent/Suite.jet
+// profile after another (one heavy job at a time), and each one's wall cap.
+CYCLE_PROFILES: [String]{"cases", "ui", "golden", "core"}
+
+CYCLE_PROFILE_SECONDS: 7200
+
+// The verdicts of a suite row that fail it.
+FAILING_VERDICTS: [String]{"FAIL", "ERROR", "TIMEOUT", "REFUSED"}
+
+// One cycle: land `jobs` as a batch with the full census (bisecting a failed
+// one), then the suite of what landed on its batch compiler. Its directory
+// is $JET_RUN_ROOT/cycles/<id> (the epoch it started): cycle.log (appended
+// to `lander` at the end), jobs.list with its batch reports, fails.txt,
+// new.txt and fixed.txt. 0, or 5 when the landed tip's suite cannot run.
+cycle: fn(tools: String, worktree: String, results: String, lander: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+    cycles: "{run_root()}/cycles"
+    ^id: "{epoch()}"
+    ^taken: 1
+    loop files.exists("{cycles}/{id}") {
+        taken += 1
+        id = "{epoch()}-{taken}"
+    }
+    dir: "{cycles}/{id}"
+    files.create_dir_all(dir) !! {
+        note(lander, "cycle {id}: {dir} cannot be created: {err:Debug}")
+        return 2
+    }
+    log: "{dir}/cycle.log"
+    pre: git(worktree, [String]{"rev-parse", "HEAD"}).output.trim()
+    note(log, "cycle {id}: {jobs.len()} job(s) on HEAD {short_sha(pre)}")
+    ^lines: [String]{}
+    loop job in jobs { lines.push(job_line(job)) }
+    list: "{dir}/jobs.list"
+    files.write(list, lines_text(lines)) !! ()
+    land_bisecting(tools, worktree, results, log, list, jobs)
+    tip: git(worktree, [String]{"rev-parse", "HEAD"}).output.trim()
+    landed: landed_jobs(worktree, results, jobs)
+    note(log, "landed {landed.len()} of {jobs.len()} job(s); HEAD {short_sha(tip)}")
+    ^code: 0
+    if {
+        tip == pre || landed.len() == 0 -> {
+            note(log, "nothing landed: no suite runs; the previous cycle's rows stand")
+        }
+        else -> { code = cycle_suite(tools, worktree, tip, dir, id, landed, results, log) }
+    }
+    note(log, "cycle {id} done rc={code}")
+    files.append_all(lander, files.read(log) !! "") !! ()
+    code
+}
+
+// The jobs of `jobs` that landed a commit (LANDED <sha>, not already on dev),
+// with the paths their patches touch.
+landed_jobs: fn(worktree: String, results: String, jobs: [Job]) -[Exec, FS, Time.Wait]> [Applied] {
+    ^landed: [Applied]{}
+    loop job in jobs {
+        result: first_line_of("{results}/{job.name}.result")
+        if !result.starts_with("LANDED ") || result == "LANDED already-on-dev" { skip }
+        landed.push(Applied{job: job.copy(), paths: touched_paths(worktree, job.patch), dropped: [String]{}})
+    }
+    landed
+}
+
+// The suite of a cycle that landed `landed` at `tip`, in `dir`: the batch
+// compiler (batch_compiler: the census build, else the build of the tip's own
+// census, which then publishes it), then on it, on an export of the tip, the
+// landed jobs' `tests` lines and each CYCLE_PROFILES profile; their failing
+// rows against the previous cycle's (cycle_rows).
+cycle_suite: fn(tools: String, worktree: String, tip: String, dir: String, id: String, landed: [Applied], results: String, log: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+    tip_tree: git(worktree, [String]{"rev-parse", "{tip}^{{tree}}"}).output.trim()
+    build: census_build_dir()
+    choice: batch_compiler(tip_tree, census_tree(), build)
+    note(log, choice.line)
+    if !choice.census {
+        checked: seed_run(worktree, [String]{"Tools/Agent/Land.jet", "precommit", "--census"}, 0)
+        note(log, "census of the tip {short_sha(tip)} rc={checked.code}: {both(checked).trim_end().last_lines(3).join(" | ")}")
+        snapshot: census_tree()
+        if snapshot != tip_tree {
+            shown: if snapshot == "" { "none recorded" } else { snapshot.copy() }
+            return suite_unrun(results, landed, id, log, "the tip's census snapshot tree {shown} is not the tip tree {tip_tree}")
+        }
+        if checked.code == 0 {
+            latest: publish_latest(worktree)
+            note(log, latest.line)
+            if latest.ok { note(log, publish_base(tools, worktree, tip).line) }
+        }
+    }
+    if !files.is_file("{build}/jet") || !files.is_file("{build}/jet-runtime/native.key") {
+        return suite_unrun(results, landed, id, log, "{build} has no jet with its runtime pack")
+    }
+    // Suite.jet takes a compiler directory named as its own snapshot as it is.
+    suite_out: "{dir}/suite"
+    label: "cycle-{id}"
+    jet_dir: "{suite_out}/jet-{label}"
+    staged: stage_compiler(build, jet_dir, tip)
+    if staged != "" {
+        return suite_unrun(results, landed, id, log, "the batch compiler cannot be staged: {staged}")
+    }
+    tree: "{dir}/tree"
+    export_tree(worktree, tip, tree, [String]{}) !! return suite_unrun(results, landed, id, log, "the tip cannot be exported: {err.message}")
+    git_view(worktree, tip, tree) !! return suite_unrun(results, landed, id, log, "the tip cannot be exported: {err.message}")
+    note(log, "suite of {short_sha(tip)} on {jet_dir}")
+    proofs: job_test_lines(landed, CYCLE_PROFILES)
+    ^rows: [String]{}
+    if proofs.len() > 0 {
+        out: "{dir}/proofs"
+        files.create_dir_all(out) !! ()
+        ^picked: [Int]{}
+        loop at in 0..<proofs.len() { picked.push(at) }
+        codes: run_lines(proofs, picked, tree, jet_dir, TEST_GIB, out, "")
+        loop at in 0..<proofs.len() {
+            if codes[at] == 0 {
+                note(log, "proof PASS {proofs[at].line}")
+                skip
+            }
+            note(log, "proof FAIL rc={codes[at]} {proofs[at].line} ({out}/{at}.out)")
+            rows.push("proof\t{proofs[at].line}\t-\tFAIL rc={codes[at]}")
+        }
+    }
+    loop profile in CYCLE_PROFILES {
+        found: suite_run(tree, jet_dir, profile, label, suite_out)
+        note(log, "suite {profile}: {found.len()} failing row(s) ({suite_out}/{profile}.log)")
+        rows.extend(found.copy())
+    }
+    files.remove_all(jet_dir) !! ()
+    files.remove_all(tree) !! ()
+    cycle_rows(dir, id, rows, landed, proofs, results, log)
+    0
+}
+
+// A cycle whose landed tip cannot run its suite: why, in the log and in each
+// landed job's result file. 5.
+suite_unrun: fn(results: String, landed: [Applied], id: String, log: String, why: String) -[FS, Time]> Int {
+    note(log, "SUITE NOT RUN: {why}")
+    loop item in landed {
+        files.append_all("{results}/{item.job.name}.result", "SUITE NOT RUN after landing (cycle {id}): {why}\n") !! ()
+    }
+    5
+}
+
+// The batch compiler `from` (a build directory) as the compiler directory
+// `to` that Suite.jet reads: copy_compiler, COMMIT `commit` and the seed's
+// IDENTITY; "" or what failed.
+stage_compiler: fn(from: String, to: String, commit: String) -[Env, FS]> String {
+    files.remove_all(to) !! ()
+    copied: copy_compiler(from, to)
+    if copied != "" { return copied }
+    files.write("{to}/COMMIT", "{commit}\n") !! return "{to}/COMMIT: {err:Debug}"
+    files.copy("{seed_dir()}/IDENTITY", "{to}/IDENTITY") !! return "{seed_dir()}/IDENTITY: {err:Debug}"
+    ""
+}
+
+// The CYCLE_PROFILES `profile` of `tree` on the compiler directory `jet_dir`
+// through Tools/Agent/Suite.jet run by the seed (its outputs under `out`,
+// its log `out`/PROFILE.log): its failing rows (failing_rows).
+suite_run: fn(tree: String, jet_dir: String, profile: String, label: String, out: String) -[Exec, Env, FS, Time.Wait]> [String] {
+    seed: seed_dir()
+    argv: [String]{"{seed}/jet", "{tree}/Tools/Agent/Suite.jet", label, tree, jet_dir, profile}
+    spec: process.cmd(argv).cwd(tree).env("SUITE_OUT", out).env("JET_COMPILER_IDENTITY", read_identity(seed)).env("JET_TOOLCHAIN_ROOT", tree).timeout(time.duration_seconds(CYCLE_PROFILE_SECONDS)).output_limit(268435456)
+    receipt: spec.run() !! return [String]{"{profile}\t-\t-\tERROR Tools/Agent/Suite.jet could not start: {err:Debug}"}
+    combined: process.combined_output(receipt)
+    files.write("{out}/{profile}.log", combined) !! ()
+    text: files.read("{out}/{profile}-{label}.txt") !! combined
+    failing_rows(profile, text, exit_code(receipt))
+}
+
+// The failing rows of a `jet test` run of `suite` (VERDICT<TAB>PATH<TAB>TIER
+// rows) as SUITE<TAB>PATH<TAB>TIER<TAB>VERDICT, sorted, once each; a run that
+// failed with no failing row, and no known-failing row that passed, is one
+// ERROR row.
+failing_rows: fn(suite: String, text: String, code: Int) -> [String] {
+    probe: parse_probe_rows(suite, text, code)
+    ^rows: [String]{}
+    ^unexpected: false
+    loop item in probe.rows {
+        if item.verdict == "UNEXPECTED-PASS" { unexpected = true }
+        if !FAILING_VERDICTS.contains(item.verdict) { skip }
+        row: "{suite}\t{item.path}\t{item.tier}\t{item.verdict}"
+        if !rows.contains(row) { rows.push(row) }
+    }
+    if rows.len() == 0 && code != 0 && !unexpected {
+        rows.push("{suite}\t-\t-\tERROR rc={code} with no failing row")
+    }
+    rows.sort()
+    rows
+}
+
+// The cycle's failing `rows` against the previous cycle's ($JET_RUN_ROOT/
+// cycles/last names it): fails.txt, new.txt (each row with its candidate
+// jobs, whose result files get it too) and fixed.txt in `dir`.
+cycle_rows: fn(dir: String, id: String, rows: [String], landed: [Applied], proofs: [TestLine], results: String, log: String) -[FS, Time]> {
+    cycles: files.dirname(dir)
+    ^now: rows.copy()
+    now.sort()
+    files.write("{dir}/fails.txt", lines_text(now)) !! ()
+    prior: first_line_of("{cycles}/last")
+    before: if {
+        prior == "" -> now.copy()
+        else -> text_rows(files.read("{cycles}/{prior}/fails.txt") !! "")
+    }
+    if prior == "" {
+        note(log, "no previous cycle: fails.txt ({now.len()} row(s)) is the first; new.txt and fixed.txt are empty")
+    }
+    fresh: rows_new(now, before)
+    fixed: rows_new(before, now)
+    ^marked: [String]{}
+    loop row in fresh {
+        candidates: cycle_candidates(row, landed, proofs)
+        marked.push("{row}\tcandidates: {candidates.join(", ")}")
+        loop item in landed {
+            if candidates.contains(job_key(item.job)) {
+                files.append_all("{results}/{item.job.name}.result", "NEW FAILURE after landing (cycle {id}): {row}\n") !! ()
+            }
+        }
+    }
+    files.write("{dir}/new.txt", lines_text(marked)) !! ()
+    files.write("{dir}/fixed.txt", lines_text(fixed)) !! ()
+    if prior != "" {
+        note(log, "against cycle {prior}: {fresh.len()} new, {fixed.len()} fixed, {now.len()} failing")
+    }
+    loop row in marked { note(log, "NEW {row}") }
+    loop row in fixed { note(log, "FIXED {row}") }
+    files.write("{cycles}/last", "{id}\n") !! ()
+}
+
+// A failing row's suite, path and tier: its first three fields.
+row_key: fn(row: String) -> String {
+    fields: row.split("\t").to_list()
+    ^kept: [String]{}
+    loop at in 0..<fields.len() {
+        if at < 3 { kept.push(fields[at].copy()) }
+    }
+    kept.join("\t")
+}
+
+// The rows of `rows` whose suite, path and tier no row of `known` has.
+rows_new: fn(rows: [String], known: [String]) -> [String] {
+    ^keys: [String]{}
+    loop row in known { keys.push(row_key(row)) }
+    ^out: [String]{}
+    loop row in rows {
+        if !keys.contains(row_key(row)) { out.push(row.copy()) }
+    }
+    out
+}
+
+// The keys of the landed jobs a new failing `row` may come from: those that
+// list its failing proof line, else those that change a file of its path
+// stem, else every landed job.
+cycle_candidates: fn(row: String, landed: [Applied], proofs: [TestLine]) -> [String] {
+    fields: row.split("\t").to_list()
+    path: if fields.len() >= 2 { fields[1].copy() } else { "" }
+    if fields.len() >= 2 && fields[0] == "proof" {
+        loop entry in proofs {
+            if entry.line == path { return entry.owners.copy() }
+        }
+    }
+    owners: stem_owners(landed, path)
+    if owners.len() > 0 { return owners }
+    ^all: [String]{}
+    loop item in landed { all.push(job_key(item.job)) }
+    all
+}
+
+// `rows` as the text of a file, one per line.
+lines_text: fn(rows: [String]) -> String {
+    if rows.len() == 0 { return "" }
+    "{rows.join("\n")}\n"
+}
+
+// The non-blank lines of `text`.
+text_rows: fn(text: String) -> [String] {
+    ^rows: [String]{}
+    loop line in text.lines() {
+        if line.trim() != "" { rows.push(line.copy()) }
+    }
+    rows
+}
+
+// Which compiler a landed tip's suite runs on, and the log line that says why.
+BatchCompiler: struct {
+    census: Bool,
+    line: String,
+}
+
+// The batch compiler of a tip whose tree is `tip_tree`: the census build at
+// `build` when `snapshot_tree`, the census snapshot's tree, is that tree,
+// else a build of the tip.
+batch_compiler: fn(tip_tree: String, snapshot_tree: String, build: String) -> BatchCompiler {
+    if snapshot_tree != "" && snapshot_tree == tip_tree {
+        return BatchCompiler{census: true, line: "batch compiler: the census build {build}/jet (tip tree {tip_tree} == census snapshot tree {snapshot_tree})"}
+    }
+    shown: if snapshot_tree == "" { "none recorded" } else { snapshot_tree.copy() }
+    BatchCompiler{census: false, line: "batch compiler: a build of the tip (tip tree {tip_tree} != census snapshot tree {shown})"}
+}
+
+// The directory of the last census's build: its jet and runtime pack.
+census_build_dir: fn() -[Env, FS]> String {
+    "{scratch_root()}/discovery/r14/snap/Compiler/JetCLI/.jet/build"
+}
+
+// The git tree of the last census's snapshot, "" when none is recorded.
+census_tree: fn() -[Env, FS]> String {
+    first_line_of("{scratch_root()}/discovery/r14/census/snapshot.tree")
+}
+
+// The distinct `tests` lines of `applied`, each with the keys of the jobs
+// listing it, but a LaneCheck line (the lane's own receipt: the build and the
+// ratchets cover it) and a whole run of a `covered` profile.
+job_test_lines: fn(applied: [Applied], covered: [String]) -[FS]> [TestLine] {
+    ^lines: [TestLine]{}
+    loop item in applied {
+        key: job_key(item.job)
+        text: files.read(job_side(item.job, "tests")) !! ""
+        loop raw in text.lines() {
+            line: raw.trim()
+            if line == "" || line.starts_with("#") || line.contains("LaneCheck") || whole_run_of(line, covered) {
+                skip
+            }
+            ^at: -1
+            loop k in 0..<lines.len() {
+                if lines[k].line == line { at = k }
+            }
+            if at < 0 {
+                lines.push(TestLine{line: line.copy(), owners: [String]{key.copy()}, train: false, code: -1})
+                skip
+            }
+            ^entry: lines[at].copy()
+            if !entry.owners.contains(key) { entry.owners.push(key.copy()) }
+            lines[at] = entry
+        }
+    }
+    lines
+}
+
+// Is `line` a whole `jet test Compiler` run (no --filter or --cases) of one of `profiles`?
+whole_run_of: fn(line: String, profiles: [String]) -> Bool {
+    loop profile in profiles {
+        head: "jet test Compiler --profile {profile}"
+        if line != head && !line.starts_with("{head} ") { skip }
+        return !line.contains("--filter") && !line.contains("--cases")
+    }
+    false
+}
+
+// Land `jobs` as one batch with the full census; when it fails, land each
+// half the same way. A lane's jobs are a stack: once one did not land, its
+// later ones in the second half are left for the lane.
 land_bisecting: fn(tools: String, worktree: String, results: String, log: String, list: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> {
-    code: batch(tools, worktree, jobs)
+    code: batch(tools, worktree, jobs, true)
     report: files.read("{run_root()}/batch-land.log") !! ""
     files.write("{list}.out", report) !! ()
     files.append_all(log, report) !! ()
@@ -4741,11 +5147,6 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
     files.remove_all(tree) !! ()
 }
 
-#Test("check errors are counted with the place on the line after them") {
-    rows: error_rows("Error[E0109]: mismatch\n  --> a.jet:3:1\nnote\nError[E0109]: mismatch\n  --> a.jet:3:1\nError[E0505]: moved\n")
-    assert_eq(counted(rows), [String]{"2 Error[E0109]: mismatch a.jet:3:1", "1 Error[E0505]: moved "})
-}
-
 #Test("a commit message is cleaned as git stripspace cleans it") {
     assert_eq(stripspace("\n\nsubject  \n\n\n\nbody\t\nmore\n\n"), "subject\n\nbody\nmore\n")
     assert_eq(stripspace(" \n\n"), "")
@@ -4774,7 +5175,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
     a: Job{lane: "L", message: "/q/a.msg", patch: "/q/a.patch", name: "a"}
     b: Job{lane: "L", message: "/q/b.msg", patch: "/q/b.patch", name: "b"}
     c: Job{lane: "M", message: "/q/c.msg", patch: "/q/c.patch", name: "c"}
-    applied: [Applied]{Applied{job: a, paths: [String]{"x.jet"}}, Applied{job: b, paths: [String]{"y.jet"}}, Applied{job: c, paths: [String]{"x.jet"}}}
+    applied: [Applied]{Applied{job: a, paths: [String]{"x.jet"}, dropped: [String]{}}, Applied{job: b, paths: [String]{"y.jet"}, dropped: [String]{}}, Applied{job: c, paths: [String]{"x.jet"}, dropped: [String]{}}}
     assert_eq(set_aside([String]{}, applied, [String]{job_key(a)}, "why", "/dev/null"), [String]{job_key(a)})
 }
 
@@ -4859,10 +5260,17 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
     assert_eq(guard_failures("a: pass\n0 passed, 0 failed, 0 skipped, 1 expected-fail\n"), [String]{})
     assert_eq(guard_failures("a: pass\n"), [String]{"  did not finish (no `N passed, M failed` tally)"})
     shards: [PassRun]{PassRun{name: "guards", rc: 0, seconds: 70, peak: 0, note: "shard 1/2 rc=0", lines: [String]{}}, PassRun{name: "guards", rc: 1, seconds: 90, peak: 0, note: "shard 2/2 rc=1", lines: [String]{"  FAIL x"}}}
-    run: guards_run(shards)
+    run: guards_run(shards, GuardJet{jet: "/s/jet", why: "the snapshot's build"})
     assert_eq(run.rc, 1)
     assert_eq(run.seconds, 90)
-    assert_eq(run.lines, [String]{"guards rc=1 shards=2", "  shard 2/2 rc=1:", "  FAIL x"})
+    assert_eq(run.lines, [String]{"guards rc=1 shards=2 jet=/s/jet (the snapshot's build)", "  shard 2/2 rc=1:", "  FAIL x"})
+}
+
+#Test("the guards run on the snapshot's jet once it has its runtime pack, else on the seed") {
+    assert_eq(guard_jet(true, true, "native-1", "/snap/jet", "/seed/jet"), GuardJet{jet: "/snap/jet", why: "the snapshot's build"})
+    assert_eq(guard_jet(true, true, "", "/snap/jet", "/seed/jet"), GuardJet{jet: "/seed/jet", why: "the seed: the snapshot's build made no runtime pack"})
+    assert_eq(guard_jet(true, false, "", "/snap/jet", "/seed/jet"), GuardJet{jet: "/seed/jet", why: "the seed: the snapshot's build failed"})
+    assert_eq(guard_jet(false, false, "", "/snap/jet", "/seed/jet"), GuardJet{jet: "/seed/jet", why: "the seed: CENSUS_BUILD=0 skips the build"})
 }
 
 #Test("area peaks keep the last row per area and skip malformed rows") {
@@ -4962,4 +5370,54 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
     assert(split_text.contains("s2-probe s1/s2 split (BackendIce): Tests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case (-): s1=PASS s2=FAIL"))
     assert(split_text.contains("s2-probe FAIL: s1/s2 split"))
     files.remove_all(dir) !! ()
+}
+
+#Test("git apply's errors name every path that does not apply, once") {
+    errors: "error: patch failed: Docs/gen.txt:1\nerror: Docs/gen.txt: patch does not apply\nerror: patch failed: Docs/a b.md:12\nerror: Docs/a b.md: patch does not apply\nerror: Docs/new.md: already exists in working directory\nerror: Docs/gone.md: does not exist in index\nchecking patch Docs/x.md...\n"
+    assert_eq(apply_failures(errors), [String]{"Docs/gen.txt", "Docs/a b.md", "Docs/new.md", "Docs/gone.md"})
+    assert_eq(apply_failures(""), [String]{})
+}
+
+#Test("a whole generated file names a RATCHETS generator in its header") {
+    assert_eq(generator_of("// This file is generated by Tools/Agent/VocabularyRows.jet; do not edit.\nrows\n"), "Tools/Agent/VocabularyRows.jet")
+    assert_eq(generator_of("// Generated by `jet Tools/Agent/CoreRows.jet --write`. Do not edit.\n"), "Tools/Agent/CoreRows.jet")
+    assert_eq(generator_of("// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.\n"), "Tools/Agent/RuntimeGenerators.jet")
+    assert_eq(generator_of("a\nb\nc\nd\ne\n// generated by Tools/Agent/CoreRows.jet\n"), "")
+    assert_eq(generator_of("// BEGIN GENERATED by Tools/Agent/CoreRows.jet\n"), "")
+    assert_eq(generator_of("// generated by Tools/Agent/NotARatchet.jet\n"), "")
+    assert_eq(generator_of("// hand-written\n"), "")
+    assert_eq(generator_write("if args.contains(\"--write\") {{ write() }}"), [String]{"--write"})
+    assert_eq(generator_write("run: fn() {{ write() }}"), [String]{})
+}
+
+#Test("the batch compiler is the census build only when the tip's tree is the snapshot's") {
+    same: batch_compiler("t1", "t1", "/r14/build")
+    assert(same.census)
+    assert_eq(same.line, "batch compiler: the census build /r14/build/jet (tip tree t1 == census snapshot tree t1)")
+    other: batch_compiler("t2", "t1", "/r14/build")
+    assert(!other.census)
+    assert_eq(other.line, "batch compiler: a build of the tip (tip tree t2 != census snapshot tree t1)")
+    assert_eq(batch_compiler("t2", "", "/b").line, "batch compiler: a build of the tip (tip tree t2 != census snapshot tree none recorded)")
+}
+
+#Test("a cycle's failing rows: new and fixed by suite, path and tier, with their candidates") {
+    text: "PASS\tTests/Cases/A/a.case\t-\t\nFAIL\tTests/Cases/A/b.case\t-\tdiff\nTIMEOUT\tExamples/C/c.jet\to1\t\nKNOWN-FAILING\tTests/Cases/A/k.case\t-\t#1\nFAIL\tTests/Cases/A/b.case\t-\tdiff\n"
+    assert_eq(failing_rows("cases", text, 1), [String]{"cases\tExamples/C/c.jet\to1\tTIMEOUT", "cases\tTests/Cases/A/b.case\t-\tFAIL"})
+    assert_eq(failing_rows("ui", "", 2), [String]{"ui\t-\t-\tERROR rc=2 with no failing row"})
+    assert_eq(failing_rows("ui", "UNEXPECTED-PASS\tTests/UI/x\t-\t\n", 1), [String]{})
+    assert_eq(row_key("cases\tTests/Cases/A/b.case\t-\tFAIL"), "cases\tTests/Cases/A/b.case\t-")
+    before: [String]{"cases\tTests/Cases/A/b.case\t-\tFAIL", "ui\tTests/UI/old\t-\tFAIL"}
+    now: [String]{"cases\tTests/Cases/A/b.case\t-\tTIMEOUT", "cases\tTests/Cases/F/fresh.case\t-\tFAIL", "proof\tjet test Tools/X.jet\t-\tFAIL rc=1"}
+    assert_eq(rows_new(now, before), [String]{"cases\tTests/Cases/F/fresh.case\t-\tFAIL", "proof\tjet test Tools/X.jet\t-\tFAIL rc=1"})
+    assert_eq(rows_new(before, now), [String]{"ui\tTests/UI/old\t-\tFAIL"})
+    a: Job{lane: "A", message: "/q/a.msg", patch: "/q/a.patch", name: "1-A"}
+    b: Job{lane: "B", message: "/q/b.msg", patch: "/q/b.patch", name: "2-B"}
+    landed: [Applied]{Applied{job: a, paths: [String]{"Tests/Cases/F/fresh.case"}, dropped: [String]{}}, Applied{job: b, paths: [String]{"Docs/b.md"}, dropped: [String]{}}}
+    proofs: [TestLine]{TestLine{line: "jet test Tools/X.jet", owners: [String]{"B b.patch"}, train: false, code: -1}}
+    assert_eq(cycle_candidates("cases\tTests/Cases/F/fresh.case\t-\tFAIL", landed, proofs), [String]{"A a.patch"})
+    assert_eq(cycle_candidates("proof\tjet test Tools/X.jet\t-\tFAIL rc=1", landed, proofs), [String]{"B b.patch"})
+    assert_eq(cycle_candidates("ui\tTests/UI/other\t-\tFAIL", landed, proofs), [String]{"A a.patch", "B b.patch"})
+    assert(whole_run_of("jet test Compiler --profile ui --jobs 8", CYCLE_PROFILES))
+    assert(!whole_run_of("jet test Compiler --profile cases --filter land_", CYCLE_PROFILES))
+    assert(!whole_run_of("jet test Compiler --profile corpora", CYCLE_PROFILES))
 }

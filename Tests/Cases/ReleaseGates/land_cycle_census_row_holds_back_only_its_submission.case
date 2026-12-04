@@ -1,0 +1,41 @@
+# `jet Tools/Agent/Land.jet cycle --once` with a census row in one
+# submission's file: that submission alone is set aside, and the others land
+# on the rebuilt census.
+requires: tool:bash
+requires: tool:git
+mkdir: repo/Compiler/JetCLI/Source
+mkdir: repo/Docs
+mkdir: repo/Tools/Agent
+mkdir: seed
+mkdir: scratch
+mkdir: run
+mkdir: state
+mkdir: patches
+write: repo/Compiler/JetCLI/package.jet = "name: \"jet_cli\"\nversion: \"0.1.0\"\n"
+write: repo/Compiler/JetCLI/Source/Main.jet = "run: fn() {}\n"
+write: repo/Docs/a.md = "a0\n"
+write: repo/Docs/c.md = "c0\n"
+write: repo/Tools/Agent/JetEnv.jet = "#!/usr/bin/env bash\nexit 0\n"
+write: repo/Tools/Agent/CompilerPackages.jet = "// stand-in\n"
+write: repo/Tools/Agent/RuntimeGenerators.jet = "// stand-in\n"
+write: seed/IDENTITY = "jet@a0.0.46#seed\n"
+write: patches/setup.sh = "#!/usr/bin/env bash\nset -euo pipefail\ncat > seed/jet <<'EOF'\n#!/usr/bin/env bash\nset -euo pipefail\ncase \"$*\" in\n  *CompilerPackages.jet*identity*)\n    printf 'jet@a0.0.46#fixture\\n'\n    exit 0\n    ;;\n  *CompilerPackages.jet*packages*)\n    printf 'jet_cli\\tCompiler/JetCLI\\n'\n    exit 0\n    ;;\n  *Land.jet*precommit*)\n    r=\"$JET_SCRATCH_ROOT/discovery/r14\"\n    b=\"$r/snap/Compiler/JetCLI/.jet/build\"\n    c=\"$r/census\"\n    mkdir -p \"$b/jet-runtime\" \"$c\"\n    rm -f \"$c/check-keep-going.tsv\"\n    if [ -f Docs/b.md ]; then\n      # The census's check row lands in B's file.\n      mkdir -p \"$r/snap/Docs\"\n      cp Docs/b.md \"$r/snap/Docs/b.md\"\n      printf 'span\\tcode\\tphase\\tmessage\\titem\\nDocs/b.md:0..1\\tE0001\\tsema\\tbad row\\tb\\n' > \"$c/check-keep-going.tsv\"\n      printf 'check rc=1\\nPRECOMMIT FAILED\\n'\n      exit 1\n    fi\n    printf 'native-v1\\n' > \"$b/jet-runtime/native.key\"\n    cat > \"$b/jet\" <<'S1EOF'\n#!/usr/bin/env bash\nset -euo pipefail\ncase \"$*\" in\n  *\"build -O1\"*)\n    mkdir -p Compiler/JetCLI/.jet/build/jet-runtime\n    printf 'native-v2\\n' > Compiler/JetCLI/.jet/build/jet-runtime/native.key\n    cp \"$0\" Compiler/JetCLI/.jet/build/jet\n    exit 0\n    ;;\n  *BackendIce*)\n    printf 'PASS\\tTests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case\\t-\\t\\n'\n    exit 0\n    ;;\n  *ProcessExitUnmapped*)\n    printf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to0\\t\\n'\n    exit 0\n    ;;\n  *)\n    exit 0\n    ;;\nesac\nS1EOF\n    chmod +x \"$b/jet\"\n    export GIT_INDEX_FILE=\"$JET_SCRATCH_ROOT/snapshot.index\"\n    rm -f \"$GIT_INDEX_FILE\"\n    git read-tree HEAD\n    git add -A\n    git write-tree > \"$c/snapshot.tree\"\n    rm -f \"$GIT_INDEX_FILE\"\n    printf 'check rc=0\\nbuild rc=0\\nPRECOMMIT OK\\n'\n    exit 0\n    ;;\n  *)\n    exit 0\n    ;;\nesac\nEOF\nchmod +x seed/jet\ngit -C repo init --quiet\ngit -C repo config user.email test@jet.test\ngit -C repo config user.name Jet\ngit -C repo config commit.gpgsign false\ngit -C repo add .\ngit -C repo commit --quiet -m base\nprintf 'a1\\n' > repo/Docs/a.md\ngit -C repo diff > patches/a.patch\ngit -C repo checkout --quiet -- .\nprintf 'b\\n' > repo/Docs/b.md\ngit -C repo add -N Docs/b.md\ngit -C repo diff > patches/b.patch\ngit -C repo reset --quiet -- Docs/b.md\nrm repo/Docs/b.md\nprintf 'c1\\n' > repo/Docs/c.md\ngit -C repo diff > patches/c.patch\ngit -C repo checkout --quiet -- .\nprintf 'docs: a\\n' > patches/a.msg\nprintf 'docs: b\\n' > patches/b.msg\nprintf 'docs: c\\n' > patches/c.msg\nmkdir -p run/land-queue\nprintf 'LA\\t%s/patches/a.msg\\t%s/patches/a.patch\\n' \"$PWD\" \"$PWD\" > run/land-queue/1-LA.job\nprintf 'LB\\t%s/patches/b.msg\\t%s/patches/b.patch\\n' \"$PWD\" \"$PWD\" > run/land-queue/2-LB.job\nprintf 'LC\\t%s/patches/c.msg\\t%s/patches/c.patch\\n' \"$PWD\" \"$PWD\" > run/land-queue/3-LC.job\n"
+step: bash patches/setup.sh
+exit: 0
+step: jet {root}/Tools/Agent/Land.jet cycle --once
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_SEED={work}/seed
+env: JET_SCRATCH_ROOT={work}/scratch
+env: JET_RUN_ROOT={work}/run
+env: JET_STATE_ROOT={work}/state
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+file: run/land-results/2-LB.result ~ "REJECTED set aside by the train: a build row in a file it touches" # c5: the row's submission is held back
+file: run/land-results/2-LB.result ~ "build RED LB b.patch: E0001\tDocs/b.md:1\tsema: bad row" # c5: the row names its file
+file: run/land-results/1-LA.result ~ "LANDED " # c5: the rest land
+file: run/land-results/3-LC.result ~ "LANDED " # c5: the rest land
+step: git -C repo log --format=%s
+exit: 0
+stdout: = "docs: c\ndocs: a\nbase\n" # c5: A and C on HEAD, B not
