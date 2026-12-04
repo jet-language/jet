@@ -298,7 +298,7 @@ ir_defer_collect_targeting: fn(p: IRProgram, b: IRBuilder, stmts: [Int], target_
             .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .ScopeMember(_, body, _) | .TaskGroup(_, _, body, _) | .ContractScope(_, body, _, _, _) -> {
                 ir_defer_collect_targeting(p, b, body, target_kind, label_frame, ^out)
             }
-            .Transact(_, _, _, body, _) -> {
+            .Transact(_, _, body, _) -> {
                 // Only descend into a nested `#Transact` for `.Fn` or outer `.Label`;
                 // `.Transact` defers inside it belong to THAT transaction wall.
                 if target_kind != .Transact {
@@ -701,16 +701,20 @@ ir_defer_run_entry_as: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, s
     match_kind: ir_defer_when_matches(spec.when, outcome_ok)
     if match_kind == 0 { return }
 
-    // Guard on `armed` (outer Once) and/or dynamic `when` outcome.
-    ^opened_ifs: 0
+    // Guard on `armed` (outer Once) and/or dynamic `when` outcome. Each If
+    // keeps the ownership the bindings held before it, which its end joins
+    // with the body's (ir_end_tested): a body that moves a variable leaves it
+    // owned on the path that skipped the cleanup.
+    ^befores: [IROwnSnapshot]{}
     armed: b.defer_entries[row].armed
     if armed >= 0 {
+        befores.push(ir_own_states(b, b.bindings.len()))
         ir_open_if(^b.f, armed, b.line)
-        opened_ifs += 1
         // Disarm immediately so a panic inside this cleanup can never re-run it.
         ir_emit(^b.f, IROp.Const, armed, 0, -1, -1, b.line)
     }
-    opened_ifs += ir_defer_open_when(^m, ^b, match_kind, dyn_ok)
+    before_when: ir_own_states(b, b.bindings.len())
+    if ir_defer_open_when(^m, ^b, match_kind, dyn_ok) > 0 { befores.push(before_when) }
 
     // The handed-over inner locals' Law C slots.
     ^handed: [Int]{}
@@ -722,9 +726,11 @@ ir_defer_run_entry_as: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, s
         handed.push(h.val_slot)
     }
     ir_defer_run_body(^m, p, ^b, spec, body, handed)
-    loop opened_ifs > 0 {
-        ir_end(^b.f, b.line)
-        opened_ifs -= 1
+    // Innermost first.
+    ^index: befores.len() - 1
+    loop index >= 0 {
+        ir_end_tested(p, ^m, ^b, befores[index])
+        index -= 1
     }
 }
 
@@ -879,8 +885,10 @@ ir_defer_run_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, entry_row: In
         zero: ir_word_const(^m, ^b, 0)
         want: ir_word_const(^m, ^b, entry_row)
         is_this: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, want)
+        ^befores: [IROwnSnapshot]{ir_own_states(b, b.bindings.len())}
         ir_open_if(^b.f, is_this, b.line)
-        ^opened_ifs: 1 + ir_defer_open_when(^m, ^b, match_kind, dyn_ok)
+        before_when: ir_own_states(b, b.bindings.len())
+        if ir_defer_open_when(^m, ^b, match_kind, dyn_ok) > 0 { befores.push(before_when) }
         ^handed: [Int]{}
         loop k in 0..<b.defer_entries[entry_row].handover_rows.len() {
             h: b.handovers[b.defer_entries[entry_row].handover_rows[k]]
@@ -903,9 +911,10 @@ ir_defer_run_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, entry_row: In
             handed.push(loaded)
         }
         ir_defer_run_body(^m, p, ^b, spec, body, handed)
-        loop opened_ifs > 0 {
-            ir_end(^b.f, b.line)
-            opened_ifs -= 1
+        ^index: befores.len() - 1
+        loop index >= 0 {
+            ir_end_tested(p, ^m, ^b, befores[index])
+            index -= 1
         }
     }
 }
@@ -1058,10 +1067,6 @@ ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int,
             if frame.stm >= 0 {
                 ir_emit(^b.f, IROp.Drop, -1, frame.stm, -1, -1, b.line)
                 ir_emit(^b.f, IROp.Const, frame.stm, 0, -1, -1, b.line)
-            }
-            if frame.handle >= 0 {
-                ir_emit(^b.f, IROp.Drop, -1, frame.handle, -1, -1, b.line)
-                ir_emit(^b.f, IROp.Const, frame.handle, 0, -1, -1, b.line)
             }
             b.transactions = open
             if tx_index < left.len() { left[tx_index] = true }

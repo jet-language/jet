@@ -1172,8 +1172,6 @@ ast_stmt_assume_det: fn(tables: ASTTables, node: StmtNode) -> StmtAssumeDetView 
 }
 
 StmtTransactView: struct {
-    name: Name,
-    name_span: Span?,
     body: View<StmtNode>,
     implicit: Bool,
     span: Span,
@@ -1183,7 +1181,7 @@ ast_stmt_transact: fn(tables: ASTTables, node: StmtNode) -> StmtTransactView fro
     row: Int{node.id - tables.stmt_base}
     if tables.stmt_tag[row] != .Transact { ast_view_kind_mismatch("ast_stmt_transact", "Transact") }
     base: Int{tables.stmt_a[row]}
-    StmtTransactView{name: Name{id: tables.extra[base + 0]}, name_span: ast_dec_opt_span(tables.extra[base + 1], tables.extra[base + 2]), body: tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}], implicit: ast_dec_bool(tables.extra[base + 5]), span: Span{start: Int{tables.extra[base + 6]}, end: Int{tables.extra[base + 7]}}}
+    StmtTransactView{body: tables.list_stmt[Int{tables.extra[base + 0]}..<Int{tables.extra[base + 0] + tables.extra[base + 1]}], implicit: ast_dec_bool(tables.extra[base + 2]), span: Span{start: Int{tables.extra[base + 3]}, end: Int{tables.extra[base + 4]}}}
 }
 
 StmtYieldView: struct {
@@ -2401,26 +2399,20 @@ ast_add_stmt_assume_det: fn(tables: ^ASTTables, reason: Name, reason_expr: ExprN
     ast_push_stmt_row(^tables, ASTStmtKind.AssumeDet, extra_base, U32{6})
 }
 
-ast_add_stmt_transact: fn(tables: ^ASTTables, name: Name, name_span: Span?, body: ^^[StmtNode], implicit: Bool, span: Span) -> StmtNode {
-    r2: ast_push_list_stmt(^tables, body)
-    w0: name.id
-    w1: ast_enc_opt_span_start(name_span)
-    w2: ast_enc_opt_span_end(name_span)
-    w3: r2.start
-    w4: r2.len
-    w5: ast_enc_bool(implicit)
-    w6: ast_enc_span_start(span)
-    w7: ast_enc_span_end(span)
+ast_add_stmt_transact: fn(tables: ^ASTTables, body: ^^[StmtNode], implicit: Bool, span: Span) -> StmtNode {
+    r0: ast_push_list_stmt(^tables, body)
+    w0: r0.start
+    w1: r0.len
+    w2: ast_enc_bool(implicit)
+    w3: ast_enc_span_start(span)
+    w4: ast_enc_span_end(span)
     extra_base: U32{tables.extra.len()}
     tables.extra.push(w0)
     tables.extra.push(w1)
     tables.extra.push(w2)
     tables.extra.push(w3)
     tables.extra.push(w4)
-    tables.extra.push(w5)
-    tables.extra.push(w6)
-    tables.extra.push(w7)
-    ast_push_stmt_row(^tables, ASTStmtKind.Transact, extra_base, U32{8})
+    ast_push_stmt_row(^tables, ASTStmtKind.Transact, extra_base, U32{5})
 }
 
 ast_add_stmt_yield: fn(tables: ^ASTTables, value: ExprNode, span: Span) -> StmtNode {
@@ -3370,12 +3362,10 @@ ast_copy_stmt: fn(src: ASTTables, own: ASTTables, node: StmtNode, dst: ^ASTTable
         }
         .Transact -> {
             v: ast_over_stmt_transact(src, own, node)
-            c0: v.name
-            c1: v.name_span
-            c2: [loop item in v.body { ast_copy_stmt(src, own, item, ^dst) }]
-            c3: v.implicit
-            c4: v.span
-            ast_add_stmt_transact(^dst, c0, c1, c2, c3, c4)
+            c0: [loop item in v.body { ast_copy_stmt(src, own, item, ^dst) }]
+            c1: v.implicit
+            c2: v.span
+            ast_add_stmt_transact(^dst, c0, c1, c2)
         }
         .Yield -> {
             v: ast_over_stmt_yield(src, own, node)
@@ -4247,8 +4237,6 @@ ast_stmt_equal: fn(t1: ASTTables, a: StmtNode, t2: ASTTables, b: StmtNode) -> Bo
         .Transact -> {
             va: ast_stmt_transact(t1, a)
             vb: ast_stmt_transact(t2, b)
-            if !(va.name == vb.name) { return false }
-            if !(va.name_span == vb.name_span) { return false }
             if va.body.len() != vb.body.len() { return false }
             loop i in 0..<va.body.len() { if !ast_stmt_equal(t1, va.body[i], t2, vb.body[i]) { return false } }
             if !(va.implicit == vb.implicit) { return false }
@@ -4749,7 +4737,7 @@ ast_stmt_debug: fn(t: ASTTables, node: StmtNode) -> String {
         }
         .Transact -> {
             v: ast_stmt_transact(t, node)
-            "Transact {{ name: {v.name:Debug}, name_span: {v.name_span:Debug}, body: {ast_view_owned(v.body):Debug}, implicit: {v.implicit:Debug}, span: {v.span:Debug} }}"
+            "Transact {{ body: {ast_view_owned(v.body):Debug}, implicit: {v.implicit:Debug}, span: {v.span:Debug} }}"
         }
         .Yield -> {
             v: ast_stmt_yield(t, node)
@@ -4929,10 +4917,6 @@ ast_tables_remap_node_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {
                 slot_base: Int{tables.stmt_a[row]}
                 tables.extra[slot_base + 0] = ast_remap_name(Name{id: tables.extra[slot_base + 0]}, base, remap).id
             }
-            .Transact -> {
-                slot_base: Int{tables.stmt_a[row]}
-                tables.extra[slot_base + 0] = ast_remap_name(Name{id: tables.extra[slot_base + 0]}, base, remap).id
-            }
             .ScopeMember -> {
                 slot_base: Int{tables.stmt_a[row]}
                 tables.extra[slot_base + 0] = ast_remap_name(Name{id: tables.extra[slot_base + 0]}, base, remap).id
@@ -4942,7 +4926,7 @@ ast_tables_remap_node_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {
                 tables.extra[slot_base + 0] = ast_remap_name(Name{id: tables.extra[slot_base + 0]}, base, remap).id
                 tables.extra[slot_base + 3] = ast_remap_name(Name{id: tables.extra[slot_base + 3]}, base, remap).id
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Transact | .Yield | .DeferClose -> {}
         }
     }
     loop row in 0..<tables.pattern_tag.len() {
@@ -5073,10 +5057,6 @@ ast_tables_collect_node_names: fn(source: ASTTables, out: ^[Name]) {
                 slot_base: Int{source.stmt_a[row]}
                 if Int{source.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 0]}) }
             }
-            .Transact -> {
-                slot_base: Int{source.stmt_a[row]}
-                if Int{source.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 0]}) }
-            }
             .ScopeMember -> {
                 slot_base: Int{source.stmt_a[row]}
                 if Int{source.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 0]}) }
@@ -5086,7 +5066,7 @@ ast_tables_collect_node_names: fn(source: ASTTables, out: ^[Name]) {
                 if Int{source.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 0]}) }
                 if Int{source.extra[slot_base + 3]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 3]}) }
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Transact | .Yield | .DeferClose -> {}
         }
     }
     loop row in 0..<source.pattern_tag.len() {
@@ -5216,10 +5196,6 @@ ast_tables_apply_node_names: fn(tables: ^ASTTables, names: [Name]) -> Bool {
                 slot_base: Int{tables.stmt_a[row]}
                 if Int{tables.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 0] = names[k].id; k += 1 }
             }
-            .Transact -> {
-                slot_base: Int{tables.stmt_a[row]}
-                if Int{tables.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 0] = names[k].id; k += 1 }
-            }
             .ScopeMember -> {
                 slot_base: Int{tables.stmt_a[row]}
                 if Int{tables.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 0] = names[k].id; k += 1 }
@@ -5229,7 +5205,7 @@ ast_tables_apply_node_names: fn(tables: ^ASTTables, names: [Name]) -> Bool {
                 if Int{tables.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 0] = names[k].id; k += 1 }
                 if Int{tables.extra[slot_base + 3]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 3] = names[k].id; k += 1 }
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Transact | .Yield | .DeferClose -> {}
         }
     }
     loop row in 0..<tables.pattern_tag.len() {

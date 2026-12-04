@@ -2701,7 +2701,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
             .ExprStmt(value, _) -> {
                 sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
             }
-            .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) | .ContractScope(_, body, _, _, _) -> {
+            .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) | .ContractScope(_, body, _, _, _) -> {
                 sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
             }
             .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) -> {
@@ -4698,10 +4698,10 @@ sema_effect_builtin_may_have_effect: fn(op: TBuiltinOp) -> Bool {
 // literals and Duration scaling, Dyn accessors, ...), compiler-built
 // numeric operations (`1 / 3` as an exact `Fraction`, Decimal and math-type
 // arithmetic, numeric casts), the ambient `close(value)` / `drop(value)`
-// protocol sugar, and closure intrinsics (`scope.guard`, `on_commit`, task
-// spawn), whose lambda bodies the walk visits on their own, and the
-// `mem.Fixed` constructors, which take frame or caller storage.
-// Their effects are recorded inline (`close`/`drop`/`scope.guard` record none)
+// protocol sugar, and closure intrinsics (task spawn), whose lambda bodies
+// the walk visits on their own, and the `mem.Fixed` constructors, which take
+// frame or caller storage.
+// Their effects are recorded inline (`close`/`drop` record none)
 // and only opaque callees take the maximal row, so one with no recorded call
 // fact contributes no effect; it is not an unknown callee.
 sema_effect_is_compiler_intrinsic: fn(kind: NodeKind) -> Bool {
@@ -6443,7 +6443,7 @@ sema_effect_check_unsafe_statements_tree: fn(type_table: Interner, type_delta: ^
             .ScopeMember(_, body, _) -> {
                 sema_effect_check_unsafe_statements_tree(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, body, audited, ^diagnostics)
             }
-            .Transact(_, _, _, body, _) -> {
+            .Transact(_, _, body, _) -> {
                 sema_effect_check_unsafe_statements_tree(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, body, audited, ^diagnostics)
             }
             .Return(_, _) | .Break(_, _) | .Continue(_, _) -> {
@@ -8581,15 +8581,15 @@ sema_effect_walk_region_expr: fn(type_delta: ^[InternerDelta], type_table: Inter
 // sema_effect_walk_region_expr's own work on `node`: the walk its children
 // continue with, the whole walk (Collect) once the region holds the node; None
 // when they aren't walked.
-sema_effect_walk_region_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, tree: BodyTree, expression: Int, node: BodyNode, region: Span, skip_tx_hooks: Bool, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller) -> SemaEffectWalk? {
+sema_effect_walk_region_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, tree: BodyTree, expression: Int, node: BodyNode, region: Span, in_transact: Bool, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller) -> SemaEffectWalk? {
     if sema_effect_span_contains(region, node.span) {
         if sema_effect_walk_expr_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, facts, module_facts, ^diagnostics, caller) {
-            return Val(if skip_tx_hooks { SemaEffectWalk.TransactCollect{node_index: node_index} } else { SemaEffectWalk.Collect{node_index: node_index} })
+            return Val(if in_transact { SemaEffectWalk.TransactCollect{node_index: node_index} } else { SemaEffectWalk.Collect{node_index: node_index} })
         }
         return None
     }
     if !sema_effect_span_contains(node.span, region) { return None }
-    Val(SemaEffectWalk.Region{node_index: node_index, region: region, skip_tx_hooks: skip_tx_hooks})
+    Val(SemaEffectWalk.Region{node_index: node_index, region: region, in_transact: in_transact})
 }
 
 // The node of the part of `function` inside `span`, a `#FX(…)` or `#Transact`
@@ -8619,9 +8619,9 @@ sema_effect_region_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     ^local_nodes: [SemaEffectNode]{region_node}
     ^ignored: [Diagnostic]{}
     caller: sema_effect_caller_slot(facts, module_index, function.key)
-    skip_tx_hooks: label == "Transact"
+    in_transact: label == "Transact"
     loop statement in function.body {
-        sema_effect_walk_stmt_children(type_table, ^type_delta, SemaEffectWalk.Region{node_index: 0, region: span, skip_tx_hooks: skip_tx_hooks}, ^local_nodes, facts, module_facts, ^ignored, caller, function.tree, function.tree.stmts[statement])
+        sema_effect_walk_stmt_children(type_table, ^type_delta, SemaEffectWalk.Region{node_index: 0, region: span, in_transact: in_transact}, ^local_nodes, facts, module_facts, ^ignored, caller, function.tree, function.tree.stmts[statement])
     }
     ^walked: local_nodes.pop() ?? panic("the region node left the local list")
     sema_effect_node_settle_edges(^walked)
@@ -8656,8 +8656,7 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
 // (sema_effect_check_transaction_wall), so each one whose solved row reaches
 // an irreversible effect is E0746 at its call. A callee that declares a row
 // met the wall at its call, and its body is held to that row. A lambda's body
-// (a `tx.on_commit` hook) and a call through a function value are no call of
-// the block.
+// and a call through a function value are no call of the block.
 sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], solved: [[String]], owner: Int, function: FnBody, span: Span, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, span, "Transact", facts, module_facts, module_index)
     loop call in walked.memory_calls {
@@ -9969,7 +9968,7 @@ SemaEffectWalk: enum {
     Collect(node_index: Int),
     TransactCollect(node_index: Int),
     Unsafe(audited: Bool),
-    Region(node_index: Int, region: Span, skip_tx_hooks: Bool),
+    Region(node_index: Int, region: Span, in_transact: Bool),
     LambdaBody(node_index: Int),
 }
 
@@ -9994,7 +9993,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
             if sema_effect_walk_expr_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, facts, module_facts, ^diagnostics, caller) { Val(walk) } else { None }
         }
         .Unsafe(audited) -> if sema_effect_check_unsafe_enter(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, node, audited, ^diagnostics) { Val(walk) } else { None }
-        .Region(node_index, region, skip_tx_hooks) -> sema_effect_walk_region_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, region, skip_tx_hooks, facts, module_facts, ^diagnostics, caller)
+        .Region(node_index, region, in_transact) -> sema_effect_walk_region_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, region, in_transact, facts, module_facts, ^diagnostics, caller)
         .LambdaBody(node_index) -> {
             // A lambda body's value reads and stops are the enclosing node's,
             // as its calls are the enclosing node's edges; so are the bounded
@@ -10572,10 +10571,15 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
                     sema_effect_push_memory_event(^nodes, node_index, span, "loop-nested `#Defer` cleanup stack allocates registration storage", "alloc", None)
                 }
             }
-            if walk == .TransactCollect(_) && spec.exits_transaction {
-                // Cleanup targeting the transaction wall or an enclosing scope runs
-                // after the transaction settles, so it is exempt from E0746.
-            } else {
+            // Cleanup targeting the transaction wall or an enclosing scope runs
+            // after the transaction settles, so it is exempt from E0746: both
+            // once the walk collects inside the block and when the `#Defer`
+            // sits directly in the block, where the walk is still the region's.
+            ^in_wall: walk == .TransactCollect(_)
+            if walk == .Region(_, region, in_transact) {
+                in_wall = in_transact && sema_effect_span_contains(region, span)
+            }
+            if !(in_wall && spec.exits_transaction) {
                 sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
             }
         }
@@ -10654,7 +10658,7 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
             }
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
         }
-        .Transact(_, _, _, body, _) -> {
+        .Transact(_, _, body, _) -> {
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
         }
         .Break(_, _) | .Continue(_, _) -> {}
@@ -10790,7 +10794,7 @@ sema_effect_walk_match_arm_children: fn(type_table: Interner, type_delta: ^[Inte
 
 // A checked lambda re-keys the call facts recorded in its body to
 // `lambda@<start>` (Lambdas.jet), so a walk that descends into a closure
-// executable (`scope.guard`, transaction hooks, spawn, reactive and UI
+// executable (spawn, reactive and UI
 // callbacks, C callbacks) must look its calls up under that key. Under the
 // enclosing function's key every such call has no fact and would read as an
 // unknown callee (the maximal row). These bodies' effects belong to the
@@ -10931,20 +10935,8 @@ sema_effect_walk_core_closure_children: fn(type_table: Interner, type_delta: ^[I
             }
             sema_effect_walk_lambda_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, executable)
         }
-        .Guard(executable) -> {
-            sema_effect_walk_lambda_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, executable)
-        }
         .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) | .UIClickSlot(executable) | .UIDropSlot(executable) -> {
             sema_effect_walk_lambda_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, executable)
-        }
-        .OnCommit(_, executable) | .OnRollback(_, executable) -> {
-            if walk == .TransactCollect(_) {
-                // `tx.on_commit` and `tx.on_rollback` hooks run after the
-                // transaction commits or rolls back, not as undoable calls
-                // inside `#Transact`.
-            } else {
-                sema_effect_walk_lambda_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, executable)
-            }
         }
     }
 }

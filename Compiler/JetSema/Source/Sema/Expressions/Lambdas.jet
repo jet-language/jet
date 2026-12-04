@@ -2444,12 +2444,6 @@ sema_expression_lambda_collect_tree_core_closure: fn(kind: TCoreClosureKind, fra
             sema_expression_lambda_collect_tree_optional_expr(group, frame, ^scopes, ^keys)
             sema_expression_lambda_collect_tree_lambda(executable, frame, ^scopes, ^keys)
         }
-        .Guard(executable) -> {
-            sema_expression_lambda_collect_tree_lambda(executable, frame, ^scopes, ^keys)
-        }
-        .OnCommit(_, executable) | .OnRollback(_, executable) -> {
-            sema_expression_lambda_collect_tree_lambda(executable, frame, ^scopes, ^keys)
-        }
         .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) | .UIClickSlot(executable) | .UIDropSlot(executable) -> {
             sema_expression_lambda_collect_tree_lambda(executable, frame, ^scopes, ^keys)
         }
@@ -2687,7 +2681,7 @@ sema_expression_lambda_collect_tree_statements: fn(statements: [TStmt], frame: I
             .Reactive(executable, _) -> {
                 sema_expression_lambda_collect_tree_lambda(executable, frame, ^scopes, ^keys)
             }
-            .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Transact(_, _, _, body, _) -> {
+            .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Transact(_, _, body, _) -> {
                 sema_expression_lambda_collect_tree_statements(body, frame, ^scopes, ^keys)
             }
             .Match(subject, arms, _, _) -> {
@@ -2780,7 +2774,7 @@ sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Typ
                 }
             }
             .ExprStmt(value, _) -> return value.ty
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
         }
         index -= 1
     }
@@ -3280,12 +3274,10 @@ priv sema_expression_lambda_rewrite_loop_label_statement: fn(tables: ASTTables, 
             statement
         }
         .Transact -> {
-            t_name: ast_over_stmt_transact(tables, own, statement).name
-            t_name_span: ast_over_stmt_transact(tables, own, statement).name_span
             ^body: ast_view_owned(ast_over_stmt_transact(tables, own, statement).body)
             t_implicit: ast_over_stmt_transact(tables, own, statement).implicit
             span: ast_over_stmt_transact(tables, own, statement).span
-            if sema_expression_lambda_rewrite_loop_label(tables, ^own, ^body, old_label, new_label) { return ast_add_stmt_transact(^own, t_name, t_name_span, body, t_implicit, span) }
+            if sema_expression_lambda_rewrite_loop_label(tables, ^own, ^body, old_label, new_label) { return ast_add_stmt_transact(^own, body, t_implicit, span) }
             statement
         }
         .ScopeMember -> {
@@ -3566,7 +3558,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     takes_valid: if inline_loop { true } else { sema_ownership_check_take_captures(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, lambda, check.scopes, ^check.diagnostics) }
     ^lambda_context: sema_check_context_snapshot(check.context)
     // A debugger probe inside the body answers through the enclosing walk.
-    defer sema_eval_walk_take_back(^check.context, ^lambda_context)
+    #Defer { sema_eval_walk_take_back(^check.context, ^lambda_context) }
     // The body interns into this check's type delta, handed back on every exit.
     // The loop-borrow check (E0507) stays active in a lambda body: a body that
     // changes the collection an enclosing loop reads is refused there too.
@@ -4024,7 +4016,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     ^body_moved_captures: [String]{}
     if !inline_loop {
         loop moved in lambda_state.moved {
-            // A `defer close(name)` of the enclosing body is pending at or
+            // A `#Defer { close(name) }` of the enclosing body is pending at or
             // above the lambda's own depth: the body's state carried it in,
             // and the lambda never moved it.
             if moved.origin.deferred_depth == .Val(deferred) && deferred <= lambda_parent_state.scope_depth {
@@ -4640,7 +4632,7 @@ priv sema_expression_lambda_lift_statement: fn(type_table: Interner, type_delta:
         .TaskGroup(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .Layout(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .ContextBlock(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
-        .Transact(_, _, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Transact(_, _, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .Unsafe(_, body) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .Inline(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .DebugOnly(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }

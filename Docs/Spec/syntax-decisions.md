@@ -119,6 +119,23 @@ in a `^` binding); a fallible value gets none.
 (`bob.parent?.hp -= 1`). A function that reads a place takes it as a read
 parameter. Infix `@` names a package source.
 
+### Scope cleanup
+
+**D-DEFER-SPELL1=C — one cleanup marker, `#Defer(when, scope:)`**: `#Defer {
+… }` is the one spelling of scope cleanup. Its optional first argument is
+`.Always` (default), `.Ok`, or `.Err`; `scope:` is `.Block` (default), `.Fn`,
+`.Transact` (D-DEFER-TXSCOPE1=A, the innermost enclosing `#Transact` body), or
+the bare label of an enclosing loop. `#Transact` takes no name: its commit
+and rollback work is `#Defer(.Ok, scope: .Transact)` and
+`#Defer(.Err, scope: .Transact)` (D-DEFER-ORDER1=A, one reverse cleanup
+order). A name declared inside the target scope's inner blocks moves into a
+hand-over slot when its block ends (D-DEFER-CAPTURE1=A). A `#Defer` under a
+loop with no known trip count allocates one record per pass and gets L2512
+(D-DEFER-LOOP1=B). A failing cleanup follows one law (D-CLEANUP-FAIL1=A). A
+foreign handle closes through `impl Close` on its type (D-CLOSE-MARKER1=A),
+and `#Transact` restores what it writes from automatic snapshots only
+(D-ROLLBACK-KEEP1=B).
+
 ### Guard-pinned rulings
 
 `Tests/Guards/syntax_reconciliation.jet` pins these rulings as they were

@@ -815,10 +815,6 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
         TOKEN_IDENT -> {
             if parser_skip_statement_ahead(^state) { return parser_parse_skip_statement(^state) }
             word: parser_value(state, token)
-            // `defer` opens a scheduled close unless it is the name a binding
-            // or an assignment starts with: no keyword table row holds it.
-            defer_named: parser_kind_at(^state, 1) == TOKEN_COLON || parser_kind_at(^state, 1) == TOKEN_EQ
-            if word == "defer" && !defer_named { return parser_parse_defer_statement(^state) }
             if parser_task_group_ahead(^state) { return parser_parse_task_group(^state) }
             // `g: #Task(.Group) { … }` names the group handle `g`.
             if parser_kind_at(^state, 1) == TOKEN_COLON && parser_task_marker_group_ahead(^state, 2) {
@@ -2692,25 +2688,6 @@ parser_is_uninit_word: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     ident_view.name == NAME_UNINIT
 }
 
-// `defer close(resource)` closes one resource as its scope exits; any other
-// statement after `defer`, or a braced block, runs as its block ends.
-parser_parse_defer_statement: fn(state: ^JetParserState) -> StmtNode {
-    start: parser_bump(^state)
-    if parser_current_kind(^state) == TOKEN_LBRACE {
-        block: parser_parse_block(^state)
-        return ast_add_stmt_defer(^state.ast[0], name_empty(), None, name_empty(), false, None, block.statements.move(), parser_cover(start.span, block.span))
-    }
-    statement: parser_parse_statement(^state)
-    span: Span{start: start.span.start, end: parser_previous_end(state)}
-    if ast_stmt_kind(state.ast[0], statement) == .Expr {
-        expr_view: ast_stmt_expr(state.ast[0], statement)
-        if parser_defer_close_call(state.ast[0], expr_view.expr) {
-            return ast_add_stmt_defer_close(^state.ast[0], expr_view.expr.move(), span)
-        }
-    }
-    ast_add_stmt_defer(^state.ast[0], name_empty(), None, name_empty(), false, None, [StmtNode]{statement}, span)
-}
-
 // The closed resource when `statements` is the one line `close(resource)`.
 parser_defer_close_body: fn(tables: ASTTables, statements: [StmtNode]) -> ExprNode? {
     if statements.len() != 1 || ast_stmt_kind(tables, statements[0]) != .Expr { return None }
@@ -3396,7 +3373,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     span: parser_cover(hash.span, body.span)
     // A marked block is a Block-site application, so the vocabulary, site,
     // repeatability and argument checks see it like any other applied rule. A
-    // bare `#Transact { … }` binds no handle and records no application.
+    // bare `#Transact { … }` takes no arguments and records no application.
     if marker.name != NAME_MARKER_TRANSACT || args.len() > 0 {
         // copy: the application row and the statement built below each keep the marker.
         ^application: marker.copy()
@@ -3510,20 +3487,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             }
             ast_add_stmt_region(^state.ast[0], region_name, region_span, body.statements.move(), span)
         }
-        "Transact" -> {
-            ^transaction_name: name_empty()
-            ^transaction_span: Span?{None}
-            if args.len() > 0 {
-                if ast_expr_kind(state.ast[0], args[0].expr) == .Ident {
-                    ident_view: ast_expr_ident(state.ast[0], args[0].expr)
-                    value: ident_view.name
-                    value_span: ident_view.span
-                    transaction_name = value
-                    transaction_span = Val(value_span)
-                }
-            }
-            ast_add_stmt_transact(^state.ast[0], transaction_name, transaction_span, body.statements.move(), false, span)
-        }
+        "Transact" -> ast_add_stmt_transact(^state.ast[0], body.statements.move(), false, span)
         // Context, live and nondeterministic statements.
         // A `#Deadline(limit)` block is the context block whose one field is
         // `deadline`; `#Context` binds no `deadline` label (the marker

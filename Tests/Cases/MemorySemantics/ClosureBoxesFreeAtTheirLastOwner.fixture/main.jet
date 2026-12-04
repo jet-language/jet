@@ -2,8 +2,8 @@
 // last owner ends. Each scenario runs `warm` rounds, reads the peak resident
 // set (VmHWM), runs 8 * `warm` more rounds and reads it again: a box (or a
 // capture) that outlives its last owner grows the peak with the round count.
-// The checksums catch a box freed while an owner still calls it. A
-// transaction hook whose body can fail drops the Result it returns.
+// The checksums catch a box freed while an owner still calls it. A `#Defer`
+// cleanup keeps no closure box; its scenarios hold that it grows nothing either.
 package: {
     name: "closure_boxes_free_at_their_last_owner"
     authority: { allow: [Env, FS.Read, IO, Mem.Alloc, Time.Wait] }
@@ -12,7 +12,6 @@ package: {
 use {
     event: core.event
     files: core.files
-    scope: core.mem.scope
     os: core.sys
 }
 
@@ -217,7 +216,7 @@ guarded: fn(from: Int, to: Int) -> Int {
 }
 
 guarded_round: fn(data: [Int], i: Int, total: ^Int) {
-    _guard: scope.guard(fn() { total += data[i % 3] })
+    #Defer { total += data[i % 3] }
     total += 1
 }
 
@@ -229,15 +228,15 @@ hooks: fn(from: Int, to: Int) -> Int {
 }
 
 hooked: fn(data: [Int], i: Int) -> Int Reject! {
-    #Transact(tx) {
-        tx.on_commit(fn() { settle(data[i % 3]) })
-        tx.on_rollback(fn() { settle(data[(i + 1) % 3]) })
+    #Transact {
+        #Defer(.Ok, scope: .Transact) { settle(data[i % 3]) }
+        #Defer(.Err, scope: .Transact) { settle(data[(i + 1) % 3]) }
         if i % 2 == 1 { return Err(Reject.Odd) }
     }
     Ok(i)
 }
 
-// The hooks' body: infallible, so a hook returns no Result box.
+// The commit and rollback cleanups' body.
 settle: fn(value: Int) {
     if value > 3 { panic("hook saw {value}") }
 }
@@ -250,15 +249,15 @@ fallible_hooks: fn(from: Int, to: Int) -> Int {
 }
 
 fallible_hooked: fn(data: [Int], i: Int) -> Int Reject! {
-    #Transact(tx) {
-        tx.on_commit(fn() { note(data[i % 3]) })
-        tx.on_rollback(fn() { note(data[(i + 1) % 3]) })
+    #Transact {
+        #Defer(.Ok, scope: .Transact) { note(data[i % 3]) }
+        #Defer(.Err, scope: .Transact) { note(data[(i + 1) % 3]) }
         if i % 2 == 1 { return Err(Reject.Odd) }
     }
     Ok(i)
 }
 
-// These hooks' body: it can fail, so each hook returns a Result box.
+// A cleanup body that only reports.
 note: fn(value: Int) {
     if value > 3 { print("hook saw {value}") }
 }

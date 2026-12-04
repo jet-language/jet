@@ -1,5 +1,4 @@
 use {
-    core.mem.scope
     reactive: core.reactive
     ui: core.ui
 }
@@ -13,19 +12,19 @@ Fail: enum {
     Bad,
 }
 
-// Scope guards run newest first when the function returns.
+// `#Defer` cleanups run newest first when the function returns.
 guarded: fn(log: Shared<Log>) -> Int Fail! {
-    _first: scope.guard(fn() { log.rows.push("guard 1") })
-    _second: scope.guard(fn() { log.rows.push("guard 2") })
+    #Defer { log.rows.push("guard 1") }
+    #Defer { log.rows.push("guard 2") }
     log.rows.push("body")
     Ok(1)
 }
 
-// A committed transaction runs its commit hook; a failed one its rollback.
+// A committed transaction runs its `.Ok` cleanup; a failed one its `.Err`.
 transact: fn(log: Shared<Log>, commit: Bool) -> Int Fail! {
-    #Transact(order) {
-        order.on_commit(fn() { log.rows.push("commit") })
-        order.on_rollback(fn() { log.rows.push("rollback") })
+    #Transact {
+        #Defer(.Ok, scope: .Transact) { log.rows.push("commit") }
+        #Defer(.Err, scope: .Transact) { log.rows.push("rollback") }
         if !commit { return Err(Fail.Bad) }
         log.rows.push("held")
     }

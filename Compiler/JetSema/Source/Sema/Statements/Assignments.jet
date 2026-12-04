@@ -1,5 +1,5 @@
 // Place assignments: compound and numeric writes, transactions and what they
-// touch, `defer close`, body exits, scope members, projected and swizzled
+// touch, `#Defer { close(x) }`, body exits, scope members, projected and swizzled
 // places, and compound-assignment hooks.
 use jet_foundation.[
     ASTTables,
@@ -225,22 +225,28 @@ sema_stmt_transaction_lvalue_root: fn(ast_names: NameTable, tables: ASTTables, o
     }
 }
 
-sema_stmt_transaction_add_root: fn(name: ^^String, roots: ^[String]) {
+// A local a `#Transact` block assigns, at its first write.
+SemaTransactionRoot: struct {
+    name: String,
+    span: Span,
+}
+
+sema_stmt_transaction_add_root: fn(name: ^^String, span: Span, roots: ^[SemaTransactionRoot]) {
     loop existing in roots {
-        if existing == name {
+        if existing.name == name {
             return
         }
     }
-    roots.push(^^name)
+    roots.push(SemaTransactionRoot{name: name, span: span})
 }
 
-sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], roots: ^[String]) {
+sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], roots: ^[SemaTransactionRoot]) {
     loop statement in statements {
         if ast_over_stmt_kind(tables, own, statement) == {
             .Assign -> {
                 assign_view: ast_over_stmt_assign(tables, own, statement)
                 target: ast_over_lvalue(tables, own, assign_view.place)
-                if sema_stmt_transaction_lvalue_root(ast_names, tables, own, target) == .Val(root) { sema_stmt_transaction_add_root(root, ^roots) }
+                if sema_stmt_transaction_lvalue_root(ast_names, tables, own, target) == .Val(root) { sema_stmt_transaction_add_root(root, ast_over_expr_span(tables, own, assign_view.place), ^roots) }
             }
             .While -> {
                 while_view: ast_over_stmt_while(tables, own, statement)
@@ -374,105 +380,31 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
     }
 }
 
-sema_stmt_transaction_rollback_trait_symbol: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl) -> Symbol? {
-    if implementation.trait_symbol != None { return implementation.trait_symbol }
-    resolved: sema_registration_lookup_name(graph, implementation.source_module_identity, "Rollback") ?? return None
-    if sema_resolved_kind(graph, resolved) == SymbolKind.Trait {
-        return Val(sema_resolved_symbol(graph, resolved))
-    }
-    None
-}
-
-sema_stmt_transaction_rollback_methods: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaStatementRollbackMethods? {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Named(_) | .Never -> {}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
-    }
-    graph: program.registration_graph
-    nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return None
-    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    loop graph_module_index in 0..<graph.modules.len() {
-        loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
-            ^trait_matches: graph.modules[graph_module_index].impls[implementation_index].trait_name == (Val("Rollback"))
-            if graph.modules[graph_module_index].impls[implementation_index].trait_symbol != None {
-                trait_value: graph.modules[graph_module_index].impls[implementation_index].trait_symbol ?? return None
-                trait_matches = trait_value.name == "Rollback"
-            }
-            if !trait_matches || !(sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[graph_module_index].impls[implementation_index], nominal) ?? false) {
-                skip
-            }
-            trait_owner: sema_stmt_transaction_rollback_trait_symbol(graph, graph.modules[graph_module_index].impls[implementation_index])
-            ^snapshot_method: TMethodRef?{None}
-            ^restore_method: TMethodRef?{None}
-            loop method_index in 0..<graph.modules[graph_module_index].impls[implementation_index].methods.len() {
-                method_ref: TMethodRef{symbol: graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.id, name: graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.name, mangled: false, trait_owner: trait_owner.map(fn(value) { value.id }), operator_identity: None}
-                if graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.name == "snapshot" {
-                    snapshot_method = Val(method_ref)
-                }
-                if graph.modules[graph_module_index].impls[implementation_index].methods[method_index].symbol.name == "restore" {
-                    restore_method = Val(method_ref)
-                }
-            }
-            if snapshot_method != None && restore_method != None {
-                snapshot: snapshot_method ?? return None
-                restore: restore_method ?? return None
-                return Val(SemaStatementRollbackMethods{snapshot: snapshot, restore: restore})
-            }
-        }
-    }
-    // An `impl Rollback { … }` block in the type's own body, whose
-    // methods the nominal registers.
-    if nominal.source == .SourceAST(item) {
-        loop block in sema_registration_item_trait_blocks(item) {
-            if !sema_name_is(program, check.context, block.trait_name, "Rollback") { skip }
-            resolved: sema_registration_lookup_name(graph, nominal.symbol.module_identity, "Rollback")
-            ^trait_owner: SymbolID?{None}
-            if resolved == .Val(found) && sema_resolved_kind(graph, found) == SymbolKind.Trait {
-                trait_owner = Val(sema_resolved_symbol(graph, found).id)
-            }
-            ^snapshot_method: TMethodRef?{None}
-            ^restore_method: TMethodRef?{None}
-            loop method in nominal.methods {
-                loop written in block.methods {
-                    if written.span != method.declaration.span { skip }
-                    method_ref: TMethodRef{symbol: method.symbol.id, name: method.symbol.name, mangled: false, trait_owner: trait_owner, operator_identity: None}
-                    if method.symbol.name == "snapshot" { snapshot_method = Val(method_ref) }
-                    if method.symbol.name == "restore" { restore_method = Val(method_ref) }
-                }
-            }
-            snapshot: snapshot_method ?? skip
-            restore: restore_method ?? skip
-            return Val(SemaStatementRollbackMethods{snapshot: snapshot, restore: restore})
-        }
-    }
-    None
-}
-
-sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [TTransactionSnapshot] {
+// The entry value of every root the block assigns, saved for a rollback to
+// put back. A root whose type neither copies nor clones (a resource, a
+// `#MoveOnly` value) has no entry value the block can keep beside it: its
+// write is E0784.
+sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [SemaTransactionRoot], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TTransactionSnapshot] {
     ^snapshots: [TTransactionSnapshot]{}
-    loop name in roots {
-        index: sema_scope_resolve_index(check.scopes, name)
+    loop root in roots {
+        index: sema_scope_resolve_index(check.scopes, root.name)
         if index == None { skip }
         binding: check.scopes.bindings[index]
         if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter {
             skip
         }
         local_ty: binding.symbol.ty ?? skip
-        ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, types_intern_syntax(program.registration_graph.interner, ^type_delta, local_ty))
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, local_ty)
+        facts: sema_copy_classify(^type_delta, ty_id, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+        if facts.complete && !facts.copyable && !facts.cloneable {
+            shown: type_name(local_ty)
+            check.diagnostics.push(sema_error("E0784", root.span, "`#Transact` can't roll back the write to `{root.name}`", "`{root.name}` is a `{shown}`, which neither copies nor clones, so the block has no entry value to put back if it rolls back", "Write `{root.name}` after the `#Transact` block, or hold the state the block changes in a value that copies or clones"))
+            skip
+        }
+        ^local: checked_symbol_local(root.name, binding.symbol.span, binding.symbol.id, ty_id)
         local.mutable = binding.mutable
         local.integer_bounds = binding.integer_bounds
-        ty_id: if binding.symbol.ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() }
-        rollback: sema_stmt_transaction_rollback_methods(^type_delta, type_or(ty_id, TYPE_ID_UNIT), program, environment, check)
-        ^rollback_type: Type?{None}
-        ^snapshot_method: TMethodRef?{None}
-        ^restore_method: TMethodRef?{None}
-        if rollback != None {
-            rollback_value: rollback
-            rollback_type = Val(binding.symbol.ty ?? Type.Tuple{fields: [TypeTupleField]{}})
-            snapshot_method = Val(rollback_value.snapshot)
-            restore_method = Val(rollback_value.restore)
-        }
-        snapshots.push(TTransactionSnapshot{local: local, rollback_type: if rollback_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }, snapshot_method: snapshot_method, restore_method: restore_method})
+        snapshots.push(TTransactionSnapshot{local: local})
     }
     snapshots
 }
@@ -572,13 +504,13 @@ sema_stmt_tree_core_closure_touches_shared: fn(type_delta: [InternerDelta], kind
             }
             false
         }
-        .Guard(_) | .OnCommit(_, _) | .OnRollback(_, _) | .ReactiveDerived(_) | .ReactiveEffect(_) | .UIReactiveRender(_) | .UIClickSlot(_) | .UIDropSlot(_) -> false
+        .ReactiveDerived(_) | .ReactiveEffect(_) | .UIReactiveRender(_) | .UIClickSlot(_) | .UIDropSlot(_) -> false
     }
 }
 
 sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], statement: TStmt, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if statement == {
-        .Transact(_, _, _, _, _) -> false
+        .Transact(_, _, _, _) -> false
         .ContractScope(pre, body, post, _, _) -> {
             loop contract in pre {
                 if sema_stmt_tree_contract_touches_shared(type_delta, contract, program, environment, check) { return true }
@@ -724,7 +656,7 @@ sema_stmt_row_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgr
         }
         .CoreClosureCall(kind) -> return if kind == {
             .Spawn(group, _, _, _) -> if group == .Val(value) { sema_stmt_row_touches_shared(type_delta, program, environment, check, value) } else { false }
-            .Guard(_) | .OnCommit(_, _) | .OnRollback(_, _) | .ReactiveDerived(_) | .ReactiveEffect(_) | .UIReactiveRender(_) | .UIClickSlot(_) | .UIDropSlot(_) -> false
+            .ReactiveDerived(_) | .ReactiveEffect(_) | .UIReactiveRender(_) | .UIClickSlot(_) | .UIDropSlot(_) -> false
         }
         .FnValue(kind) -> {
             if kind == {
@@ -776,7 +708,7 @@ sema_stmt_row_condition_touches_shared: fn(type_delta: [InternerDelta], program:
 sema_stmt_row_statement_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, item: Int) -> Bool {
     tree: check.context.arena.tree
     if tree.stmts[item - tree.stmt_base] == {
-        .Transact(_, _, _, _, _) | .Reactive(_, _) -> return false
+        .Transact(_, _, _, _) | .Reactive(_, _) -> return false
         .ContractScope(pre, body, post, _, _) -> {
             loop contract in pre {
                 if sema_stmt_row_touches_shared(type_delta, program, environment, check, contract.condition) || sema_stmt_row_touches_shared(type_delta, program, environment, check, contract.message) {
@@ -895,35 +827,14 @@ sema_stmt_rows_touch_shared: fn(type_delta: [InternerDelta], program: SemaProgra
     false
 }
 
-sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String?, name_span: Span?, body: [StmtNode], implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    ^roots: [String]{}
+sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+    ^roots: [SemaTransactionRoot]{}
     sema_stmt_transaction_collect_roots(program.registration_graph.interner.names, tables, check.tables_own, body, ^roots)
-    snapshots: sema_stmt_transaction_snapshots(^type_delta, roots, program, environment, check)
+    snapshots: sema_stmt_transaction_snapshots(^type_delta, roots, program, environment, ^check)
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
     inside_transaction: implicit && check.scopes.transaction_depth > 0
     sema_scope_enter(^check.scopes, ^check.state, "transact@{span.start}")
-    ^handle: TLocal?{None}
-    if name != None {
-        handle_name: name
-        handle_span: name_span ?? span
-        owner: sema_scope_local_owner_key(check.scopes)
-        local_module: sema_scope_environment_module_text(environment, program)
-        key: symbol_key_text(SymbolKind.Local, local_module, owner, handle_name)
-        id: sema_symbol_id_of(program, ^check.context, key)
-        symbol: Symbol{id: id, kind: SymbolKind.Local, name: handle_name, module_identity: environment.module_identity, owner: Val(owner), span: handle_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Transaction"}))), visibility: 0}
-        if !sema_scope_declare_local(^check.scopes, symbol, key, true, AccessConvention.Read, None, false) {
-            check.diagnostics.push(sema_already_defined(handle_name, handle_span))
-            sema_scope_leave(^check.scopes, ^check.state)
-            return None
-        }
-        sema_ownership_declare_binding(^check.state, symbol, false)
-        // A scope head's handle names the scope; holding it is its use.
-        check.state.used_ids[id.id] = true
-        ^local: checked_symbol_local(handle_name, handle_span, symbol.id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Transaction"}))
-        local.mutable = true
-        handle = Val(local)
-    }
     previous_transaction_depth: check.scopes.transaction_depth
     previous_transaction_wall_depth: check.scopes.transaction_wall_depth
     tx_entry_pushed: !inside_transaction
@@ -941,16 +852,11 @@ sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     sema_linear_leave_scope(^check)
     if !nested.complete { return None }
     if inside_transaction { return Val(TStmt.Region{body: nested.value, span: span}) }
-    if handle == None && snapshots.len() > 0 {
-        ^synthesized: checked_generated_local("txn", span, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Transaction"}))
-        synthesized.mutable = true
-        handle = Val(synthesized)
-    }
     ^stm: TLocal?{None}
     if sema_stmt_tree_statements_touch_shared(type_delta, nested.value, program, environment, check) {
         stm = Val(sema_stmt_transaction_stm_local(program.registration_graph.interner, ^type_delta, span))
     }
-    Val(TStmt.Transact{handle: handle, snapshots: snapshots, stm: stm, body: nested.value, span: span})
+    Val(TStmt.Transact{snapshots: snapshots, stm: stm, body: nested.value, span: span})
 }
 
 sema_stmt_defer_close_resource: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, close: ExprNode, scopes: SemaScopeTable) -> SymbolID? {
@@ -980,14 +886,14 @@ sema_stmt_check_defer_close: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             call: call_view.call
             if call.name != NAME_CLOSE { return None }
             if call.args.len() != 1 {
-                check.diagnostics.push(sema_error("E0104", call.name_span, "`close` takes exactly one resource, got {call.args.len()}", "`close` takes one value through its nominal `Close` implementation", "write `defer close(resource)`"))
+                check.diagnostics.push(sema_error("E0104", call.name_span, "`close` takes exactly one resource, got {call.args.len()}", "`close` takes one value through its nominal `Close` implementation", "write `#Defer {{ close(resource) }}`"))
                 loop argument in call.args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
                 return None
             }
             argument: call.args[0]
             resource_value: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
             if argument.convention == AccessConvention.Write {
-                check.diagnostics.push(sema_error("E0201", argument.span, "`close` takes ownership of its resource", "`Close.close(^^self)` takes its receiver, so cleanup runs on exactly one owner; `^` would only lend it", "write `defer close(resource)`"))
+                check.diagnostics.push(sema_error("E0201", argument.span, "`close` takes ownership of its resource", "`Close.close(^^self)` takes its receiver, so cleanup runs on exactly one owner; `^` would only lend it", "write `#Defer {{ close(resource) }}`"))
                 return None
             }
             value: resource_value ?? return None
@@ -1379,7 +1285,7 @@ sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: AST
         .Transact -> {
             body: ast_view_owned(ast_over_stmt_transact(tables, check.tables_own, transaction).body)
             span: ast_over_stmt_transact(tables, check.tables_own, transaction).span
-            sema_stmt_check_transaction(^type_delta, tables, None, None, body, true, span, program, environment, ^check)
+            sema_stmt_check_transaction(^type_delta, tables, body, true, span, program, environment, ^check)
         }
         .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Yield | .ScopeMember | .DeferClose -> None
     }
@@ -1392,7 +1298,7 @@ sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: AST
 sema_stmt_check_shared_bound: fn(type_delta: ^[InternerDelta], tables: ASTTables, bound: SemaSharedBound, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if bound.reads {
         // copy: `bound` is a read parameter the caller keeps; the transaction owns its statements
-        transaction: ast_add_stmt_transact(^check.tables_own, name_empty(), None, bound.body.copy(), true, bound.span)
+        transaction: ast_add_stmt_transact(^check.tables_own, bound.body.copy(), true, bound.span)
         return sema_stmt_check_shared_transaction(^type_delta, tables, transaction, program, environment, ^check)
     }
     return_type: check.scopes.return_type

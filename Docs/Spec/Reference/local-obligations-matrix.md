@@ -58,7 +58,7 @@ Every local-obligation plane belongs to one finite status category:
 | `reachability` | `checker_established` | `checked` | `reachable` vs `unreachable` statement edge from the existing statement checker pass. |
 | `typestate` | `unsupported` | `unsupported` | Finite state-graph transitions are published at item level in `state_graphs`, not per-local statement points. |
 | `comptime_constraints` | `unsupported` | `unsupported` | Compile-time value constraints are not projected as local-flow point obligations. |
-| `cleanup` | `checker_established` | `unsupported` | `checked` with `obligations` where single-use or `defer close` cleanup applies; `unsupported` / non-applicable otherwise. |
+| `cleanup` | `checker_established` | `unsupported` | `checked` with `obligations` where single-use or `#Defer { close(…) }` cleanup applies; `unsupported` / non-applicable otherwise. |
 
 Each checked record also publishes `facts.access` (`coverage: "checked"`,
 `required`, `available`) to distinguish a mutable binding (`^name`) from whether

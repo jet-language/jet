@@ -172,7 +172,6 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.math.combinatorics` | Jet | `Core/Math/Combinatorics.jet` owns permutations, combinations, products and the counts `core.math` lacks. |
 | `core.math.stats` | Mixed | `Core/Math/Stats.jet` owns descriptive statistics; random sampling takes the `Rand` effect. |
 | `core.mem` | Intrinsic | `Core/Mem/Mem.jet`: allocator and pointer values are compiler-owned, and each raw memory primitive is a compiler intrinsic. |
-| `core.mem.scope` | Namespace | Scoped allocation names the compiler provides; no source declares them. |
 | `core.meta` | Intrinsic | `Core/Meta/Meta.jet` declares the module and package metadata the compiler fills. |
 | `core.mod` | Host | `Core/Mod/Mod.jet` owns loader sequencing and typed refusals; mapping a compiled unit stays native. |
 | `core.net.dtls` | Mixed | `Core/Net/DTLS.jet` owns DTLS 1.2 framing, handshakes, cookies and replay protection over `core.net` UDP and `core.net.tls` crypto. |

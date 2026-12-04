@@ -2338,11 +2338,90 @@ public diverging function whose return type does not say `Never` gets the
 advisory **L2421**, except in an entry file or a
 dedicated test file, which have no outside callers.
 
+### Scope cleanup (`#Defer`)
+
+`#Defer { … }` registers a cleanup block that runs when a scope exits. Two
+optional arguments choose when and where:
+
+```jet
+#Defer { close(file) }                          // .Always, scope: .Block
+#Defer(.Err) { print("rolled back") }           // failure exits only
+#Defer(.Ok, scope: .Fn) { log.flush() }         // when the function returns Ok
+#Defer(.Ok, scope: .Transact) { notify(user) }  // after the transaction commits
+#Defer(scope: outer) { print("pass done") }     // each pass of loop `outer`
+```
+
+The first argument is `.Always` (default), `.Ok`, or `.Err`. `scope:` is
+`.Block` (default, the enclosing block), `.Fn` (the enclosing function body),
+`.Transact` (the innermost enclosing `#Transact` body), or the bare label of
+an enclosing loop, whose scope is one pass of that loop. A target that does not
+enclose the `#Defer` is E0523. A single-statement `#Defer { close(resource) }`
+satisfies the resource's close duty (E0509). The body cannot leave its scope:
+`return`, `break`, `next`, and `?` inside it are E0512.
+
+Each scope has exactly one outcome, fixed before its cleanup runs. `.Ok` means
+the scope fulfilled its contract:
+
+| Scope | `.Ok` outcome | `.Err` outcome |
+|---|---|---|
+| block, loop pass, labeled loop pass | left by fallthrough, `return`, `break`, or `next` | left by a propagated failure or a stop |
+| function (`.Fn`) | returned normally, with a non-failure value | returned a failure or stopped |
+| `#Transact` body (`.Transact`) | committed | rolled back (any exit other than the body's clean end) |
+
+A stop is a panic, trap, cancellation, deadline expiry, `process.exit`, or
+`os.stop`. A `.Fn` outcome cannot be known inside a transaction that has not
+ended yet; a `#Defer(.Ok, scope: .Fn)` or `#Defer(.Err, scope: .Fn)` written
+inside `#Transact` gets the advisory L2513, whose fix names `scope: .Transact`.
+
+At the exit of a scope `S`:
+
+1. The exit route is chosen: fallthrough, `return v` (the value is evaluated
+   first), `break` or `next` (the label resolved), a propagated failure, or a
+   stop.
+2. Inner scopes being left unwind first, innermost out, each running steps 3–5.
+3. If `S` is a transaction, it commits (clean end) or restores its snapshots,
+   latest first, and drops its buffered `Shared` writes (any other exit). The
+   outcome is now fixed.
+4. `S`'s cleanup runs in one reverse order by registration position:
+   `#Defer` bodies of every kind, value drops and `Close`s, and records handed
+   over from inner blocks interleave in that order. For each `#Defer`, `.Always`
+   runs, `.Ok` runs only on the Ok outcome, and `.Err` only on the Err outcome.
+5. Control transfers to the chosen target, or the stop keeps propagating.
+   Cleanup never turns a panic into a recoverable error.
+
+**Names a cleanup reads.** A `#Defer` body is checked as code at its scope's
+exit. A name declared in the target scope or outside it is read in place at
+that exit, so the cleanup sees its final value and may write it with `^`. A
+name declared in a block strictly inside the target scope dies before the
+cleanup runs: it moves into a hand-over slot of the target scope when its own
+block ends, and stays usable until then. Such a name must be an owned value
+that can move (E0524: not a borrowed parameter, view, guard, or a value of an
+inner region); the cleanup cannot write it (E0525); and once one cleanup holds
+it, only the earliest-registered cleanup over that name may take it, and code
+after the `#Defer` may not move it (E0526). A hand-over slot whose value no
+cleanup took is closed and dropped when the target scope ends.
+
+**Cost.** A `#Defer` with no loop between it and its target scope runs inline
+with no allocation; one registered conditionally keeps one stack flag. Under
+loops with known trip counts its records live in a fixed stack array. Under
+any other loop each pass allocates one record through the active allocator, so
+the site carries `Mem.Alloc` (a `!Mem.Alloc` denial rejects it) and gets the
+advisory L2512, whose fix names a per-pass `#Defer` or one `.Fn` cleanup over
+an owned list.
+
+**A failing cleanup.** On a normal exit a cleanup that panics becomes the stop,
+and the remaining cleanup runs on the stop path. On the stop path each cleanup
+runs with the unwinding stop masked (a cancellation or deadline does not reach
+it) and under its own 5-second deadline, observed at its wait points like any
+`#Context` deadline. A failure inside it (a panic, a trap, its deadline) stops
+only that cleanup: the remaining cleanup still runs, and the failure is
+reported under the first one after `while cleaning up, this also failed:`.
+
 ### Cleanup at a process stop
 
-An explicit stop runs active cleanup before the process ends. `defer close(...)`
-actions run in reverse declaration order, `scope.guard` closures run in reverse
-registration order, and `os.atexit` handlers run in registration order after
+An explicit stop runs active cleanup before the process ends. `#Defer`
+bodies, drops, and `Close`s run in the reverse order described above, and
+`os.atexit` handlers run in registration order after
 scope cleanup. Work registered after the stop does not run. A host kill or an
 abort does not promise these finalizers.
 The ordinary process root follows the same rule for a runtime stop: lexical
@@ -2972,30 +3051,29 @@ The body runs exactly once. At commit, touched values are write-locked together
 in stable-address order, buffered writes are applied, and the locks are released.
 Contention waits; it does not retry the body. Irreversible `Net`, `FS`, or `Exec`
 effects inside the body are E0746, written there or reached through a call; move
-them after the transaction or register them with `on_commit` on a named
-transaction. A transaction name is optional;
-the named form exposes `on_commit` and `on_rollback`. Registering an
-`on_rollback` hook takes control of undo for the handled value, so that value is
-not automatically snapshotted.
+them after the transaction or into a `#Defer(.Ok, scope: .Transact)` cleanup,
+which runs only once the transaction commits.
+
+A local value the body writes is snapshotted when the transaction starts and
+restored when it rolls back. The snapshot is an owned copy, so a local the
+body writes must be copyable: a write to a resource, a function value, a trait
+value, or a mutable view inside `#Transact` is E0784. Undo that a snapshot
+cannot express is a `#Defer(.Err, scope: .Transact)` cleanup.
 
 Every exit other than the body's clean end rolls back, the same way on `jet run`,
 `jet build` and `--release`: a failure that propagates out of the block, an
 early `return`, a `break` or `skip` out of the block, a panic or trap, a
 cancellation or deadline, `process.exit` and `os.stop`. Rollback restores the
-snapshotted values (latest first), drops the buffered `Shared` writes, then runs
-the `on_rollback` hooks in reverse registration order, in the same cleanup that
-runs the frame's closes and guards. A clean commit drops the
-rollback hooks unrun. Each hook runs with the stop that is unwinding the frame
-masked (a cancellation or deadline does not reach it) and under its own
-deadline of 5 seconds, observed at the hook's wait points like any `#Context`
-deadline. A failure inside a hook (a panic, a trap, its deadline) is never
-fatal: it stops only that hook, the remaining hooks and the frame's cleanup
-still run, and it is reported as a secondary failure after `while rolling back,
-this also failed:`. It is appended to the report of the panic or stop being
-unwound, or written to stderr when the rollback came from a propagated failure
-or an early exit, and the program goes on. Rollback never turns a panic into a
-recoverable error: after the hooks the panic keeps propagating. A
-hard kill (SIGKILL, power loss) runs nothing; the buffered writes were never
+snapshotted values (latest first) and drops the buffered `Shared` writes; then
+the body's cleanup runs with the Err outcome (see [Scope cleanup](#scope-cleanup-defer)),
+so `#Defer(.Err, scope: .Transact)` bodies run and `.Ok` ones are skipped.
+A commit runs `.Ok` and `.Always` cleanup and skips `.Err`.
+Cleanup that runs while a stop unwinds the frame follows the failing-cleanup
+law: masked, under its own 5-second deadline, and a failure inside it is
+reported under the first one after `while cleaning up, this also failed:`
+while the remaining cleanup still runs. Rollback never turns a panic into a
+recoverable error: after the cleanup the panic keeps propagating.
+A hard kill (SIGKILL, power loss) runs nothing; the buffered writes were never
 applied, so no half transaction is visible.
 
 ```jet
@@ -5915,8 +5993,8 @@ types, and structs or enums whose fields obey the same rule.
 Capability parameters use the `^` and `^^` conventions; a raw foreign call that
 carries one requires an audited `#Unsafe` boundary (E0702).
 
-A returned resource may declare `#Close(close)`. Its close function must consume
-exactly `^^` of the handle and return no value, so `close(handle)` owns one
+A returned resource closes through an `impl Close` on its handle type, whose
+`close: fn(^^self)` consumes the handle, so `close(handle)` owns one
 release. When a dependency is needed, `jet run`, `jet build` and `jet test` build
 a hidden cargo bridge on every compile, under `~/.cache/jet/ffi/` or the
 directory selected by `JET_FFI_CACHE_DIR`, whose Cargo target directory, shared

@@ -488,7 +488,6 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.math.combinatorics`
 - `core.math.stats`
 - `core.mem`
-- `core.mem.scope`
 - `core.meta`
 - `core.mod`
 - `core.net`

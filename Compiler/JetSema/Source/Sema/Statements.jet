@@ -130,11 +130,6 @@ SemaStatementResult: struct {
     complete: Bool,
 }
 
-SemaStatementRollbackMethods: struct {
-    snapshot: TMethodRef,
-    restore: TMethodRef,
-}
-
 sema_stmt_for_rev_range_from_expr: fn(ast_names: NameTable, tables: ASTTables, own: ^ASTTables, receiver: ExprNode, step_expr: ExprNode?) -> ForKind? {
     if ast_over_expr_kind(tables, own, receiver) == .Paren { return sema_stmt_for_rev_range_from_expr(ast_names, tables, ^own, ast_over_expr_paren(tables, own, receiver).value, step_expr) }
     if ast_over_expr_kind(tables, own, receiver) == .Range {
@@ -1828,7 +1823,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
         // A deferred body runs as its block ends: an exit or a propagated
         // failure in it is an error (sema_defer_exit), and what it moves
-        // moves when the block ends, as a `defer close` does.
+        // moves when the block ends, as a `#Defer { close(x) }` does.
         .Defer -> {
             checked: sema_stmt_check_defer(^type_delta, tables, statement, return_type, program, environment, ^check, loop_depth)
             if checked == {
@@ -1969,12 +1964,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Transact -> {
-            name: ast_over_stmt_transact(tables, check.tables_own, statement).name
-            name_span: ast_over_stmt_transact(tables, check.tables_own, statement).name_span
             body: ast_view_owned(ast_over_stmt_transact(tables, check.tables_own, statement).body)
             implicit: ast_over_stmt_transact(tables, check.tables_own, statement).implicit
             span: ast_over_stmt_transact(tables, check.tables_own, statement).span
-            checked: sema_stmt_check_transaction(^type_delta, tables, (if name != name_empty() { Val(sema_name_text(program, check.context, name)) } else { None }), name_span, body, implicit, span, program, environment, ^check)
+            checked: sema_stmt_check_transaction(^type_delta, tables, body, implicit, span, program, environment, ^check)
             if checked == {
                 .Val(value) -> { output.push(value) }
                 .None -> complete = false

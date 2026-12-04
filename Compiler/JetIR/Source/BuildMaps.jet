@@ -1643,10 +1643,10 @@ IRMapTake: struct {
 // in the map's entry, so growing a group row by row is linear in the group,
 // not a copy of it per row. That is the same program when only `group` can
 // see the entry until the store. The map is a variable this frame owns (no
-// parameter, capture or frame cell), no closure of the body names it and no
-// transaction holds the update (ir_map_take_let): a return, a failure or a
-// stop that leaves the frame between the take and the store ends the map
-// unread, as it ends the group it would have stored. The statements between
+// parameter, capture or frame cell), no closure or `#Defer` cleanup of the
+// body names it and no transaction holds the update (ir_map_take_let): a
+// return, a failure or a stop that leaves the frame between the take and the
+// store ends the map unread, as it ends the group it would have stored. The statements between
 // never name the map, never `break` or `skip` past the store, never write
 // the key's variable and never move the group out (ir_map_take_stmt_ok);
 // nothing after the store names the group.
@@ -1674,7 +1674,8 @@ ir_map_take_fuses: fn(p: IRProgram, b: IRBuilder, body: [Int], at: Int) -> Int {
 
 // The group update `statement` starts, when it is `^group: map.get(key) ??
 // fallback` binding a plain variable, with `map` a variable this frame owns
-// that no closure of the body names and `key` a variable or a field of one.
+// that no closure or cleanup of the body names and `key` a variable or a
+// field of one.
 ir_map_take_let: fn(p: IRProgram, b: IRBuilder, statement: Int) -> IRMapTake? {
     if ir_body_stmt(p, b, statement) == .Let(local, _, init, _) {
         if local.generated || local.deref || local.place_borrow || local.address_lifetime != None || local.persist_key != None {
@@ -1696,7 +1697,7 @@ ir_map_take_let: fn(p: IRProgram, b: IRBuilder, statement: Int) -> IRMapTake? {
 
 // The variable a group update's map reads (ir_map_take_name), when it is a
 // variable of this frame that still owns its Map, lends it to nothing, lives
-// in no frame cell and no closure of the body names.
+// in no frame cell and no closure or cleanup of the body names.
 ir_map_take_owned: fn(p: IRProgram, b: IRBuilder, receiver: Int) -> String? {
     local: ir_map_take_variable(p, b, receiver) ?? return None
     if b.cells.contains(local.name) { return None }
@@ -1711,7 +1712,9 @@ ir_map_take_owned: fn(p: IRProgram, b: IRBuilder, receiver: Int) -> String? {
     Val(name)
 }
 
-// Whether a closure of the body names the variable `name`.
+// Whether a closure or a `#Defer` cleanup of the body names the variable
+// `name`: a cleanup runs as a stop unwinds the frame, so it reads the map
+// between the take and the store.
 ir_map_take_captured: fn(p: IRProgram, b: IRBuilder, name: String) -> Bool {
     ^found: false
     tree: ir_builder_body(p, b.row)[0].tree
@@ -1725,7 +1728,30 @@ ir_map_take_captured: fn(p: IRProgram, b: IRBuilder, name: String) -> Bool {
             body_each_expr_child(tree, node, fn(child: Int) { ir_map_take_note(p, b, child, name, ^found) })
         }
     }
+    loop kind in tree.stmts {
+        if found { break }
+        if kind == .Defer(_, body, _) {
+            loop inner in body { ir_map_take_cleanup_note(p, b, inner, name, ^found) }
+        }
+        if kind == .DeferClose(_, _, _) {
+            body_each_stmt_child(tree, kind, fn(child: Int) { ir_map_take_note(p, b, child, name, ^found) })
+        }
+    }
     found
+}
+
+// Sets `found` when the cleanup statement `statement`, or one nested in it,
+// reads the variable `name`; a statement whose nested bodies a group update
+// does not look into counts as reading it.
+ir_map_take_cleanup_note: fn(p: IRProgram, b: IRBuilder, statement: Int, name: String, found: ^Bool) {
+    if found { return }
+    kind: ir_body_stmt(p, b, statement)
+    body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, kind, fn(child: Int) { ir_map_take_note(p, b, child, name, ^found) })
+    if ir_map_take_nested(kind) == .Val(nested) {
+        loop inner in nested { ir_map_take_cleanup_note(p, b, inner, name, ^found) }
+    } else {
+        found = true
+    }
 }
 
 // Sets `found` when node `id` or a node inside it reads the variable `name`.
@@ -1767,7 +1793,7 @@ ir_map_take_stmt_ok: fn(p: IRProgram, b: IRBuilder, update: IRMapTake, statement
         .Return(_, _) -> return true
         // After the store, leaving the block ends the group too.
         .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return !between
-        .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
+        .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
     }
     nested: ir_map_take_nested(kind) ?? return false
     if kind == .Assign(place, _, _, _, _) {
@@ -1824,7 +1850,7 @@ ir_map_take_nested: fn(kind: StmtKind) -> [Int]? {
                 loop inner in other { nested.push(inner) }
             }
         }
-        .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> return None
+        .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return None
     }
     Val(nested)
 }

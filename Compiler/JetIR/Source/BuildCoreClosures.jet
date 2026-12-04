@@ -1,6 +1,6 @@
 // The IR builder's closure boxes and Core closure calls: the counted box
-// every function value is, `task` spawns and `core.mem.scope.guard`, with the
-// owned runtime Task handle and the ScopeGuard carrier they produce.
+// every function value is and `task` spawns, with the owned runtime Task
+// handle they produce.
 use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, name_empty, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_none, type_is_none]
 
 // The element of a `Task<T>`.
@@ -11,41 +11,11 @@ ir_task_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// Whether `ty` is the ScopeGuard `core.mem.scope.guard` returns.
-ir_scope_guard_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == {
-        .Never -> false
-        .Named(name) -> name == "ScopeGuard"
-        .Apply(name, args) -> name == "ScopeGuard" && args.len() == 0
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
 // The row of a Task handle: an owned runtime JetTask whose drop joins or
 // detaches it.
 ir_task_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
     tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
     ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_task_drop", "")
-}
-
-// The row of a ScopeGuard: the callback's closure box, whose drop (the
-// generated jet_ir_scope_guard_drop) runs the callback, then retires the box.
-ir_scope_guard_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
-    symbol: "jet_ir_scope_guard_drop"
-    if ir_keyed_function(m, symbol) == None {
-        // The function key is its symbol, so x64 resolves the row's drop
-        // symbol to this module function.
-        id: ir_reserve_slot(^m, symbol)
-        ^a: ir_builder_new(ir_function_new(^m, "scope.guard.drop", symbol, symbol, "", 0))
-        pointer_row: ir_pointer_row(^m)
-        guard: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "guard"))
-        _: ir_call_closure(^m, p, ^a, guard, [Int]{}, -1)
-        ir_closure_unref(p, ^m, ^a, guard)
-        ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-    }
-    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
-    ir_owned_row(^m, "ScopeGuard", IRTypeKind.Pointer, tid, symbol, "")
 }
 
 // Retires one reference to the closure box `boxed`; the last owner runs the
@@ -250,17 +220,13 @@ ir_task_release_body: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder) {
     _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
 }
 
-// A Core closure call by kind; the kinds other than `task`, `scope.guard`
-// and the transaction hooks are not built here.
+// A Core closure call by kind.
 ir_core_closure_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, kind: BodyCoreClosureKind, span: Span) -> Int {
     if kind == {
         .Spawn(group, site, label, executable) -> {
             named: label ?? ir_spawn_label(p, b, executable)
             return ir_task_spawn(^m, p, ^b, ty, group, site, named, executable, span)
         }
-        .Guard(executable) -> return ir_scope_guard(^m, p, ^b, ty, executable, span)
-        .OnCommit(handle_name, executable) -> return ir_transaction_hook(^m, p, ^b, handle_name, executable, true, span)
-        .OnRollback(handle_name, executable) -> return ir_transaction_hook(^m, p, ^b, handle_name, executable, false, span)
         .ReactiveDerived(executable) -> return ir_reactive_derived(^m, p, ^b, ty, executable, span)
         .ReactiveEffect(executable) -> return ir_reactive_effect(^m, p, ^b, ty, executable, span)
         .UIReactiveRender(executable) -> return ir_reactive_rooted(^m, p, ^b, executable, span)
@@ -406,19 +372,6 @@ ir_spawn_label: fn(p: IRProgram, b: IRBuilder, executable: BodyLambda) -> String
         }
     }
     ""
-}
-
-// `core.mem.scope.guard(callback)`: the callback's closure box, reowned as
-// the ScopeGuard whose scope-end drop runs it.
-ir_scope_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, executable: BodyLambda, span: Span) -> Int {
-    closure_ty: ir_lambda_function_type(^m, p, executable)
-    env: ir_lambda(^m, p, ^b, closure_ty, executable, span)
-    if ir_failed(b) || env < 0 { return -1 }
-    guard_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    guard: ir_fresh_temp(m, ^b, guard_row)
-    ir_emit(^b.f, IROp.Copy, guard, env, -1, -1, b.line)
-    b.fresh[env] = false
-    guard
 }
 
 // `mem.Fixed.new(size:)` and `mem.Fixed.over(buffer)`: the owned runtime

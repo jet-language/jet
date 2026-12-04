@@ -9,7 +9,8 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [CallMarks](CallMarks.jet) — Every call writes `^` before each named argument it changes (`append_step(^ledger, …)`, `^<>`), method receivers stay plain (`ledger.append(…)`), and whole-name takes accept a plain last use or checked `^^name`.
 - [ComputedField](ComputedField.jet) — A marked computed field keeps its answer until a stored sibling in its dependency graph changes.
 - [CopyVerb](CopyVerb.jet) — `x.copy()` — the one copy sigil.
-- [DeferConsume](DeferConsume.jet) — `defer close(resource)` consumes its resource when the scope exits.
+- [DeferConsume](DeferConsume.jet) — `#Defer { close(resource) }` consumes its resource when the scope exits.
+- [DeferNoAlloc](DeferNoAlloc.jet) — Block and run-once `scope: .Fn` `#Defer` cleanups live in the frame, so a `-[!Mem.Alloc]>` function may use them.
 - [DeferOutcomes](DeferOutcomes.jet) — `#Defer(.Ok/.Err, scope: .Fn)` outcome filters and target scopes, including a bare loop label.
 - [DoublyLinkedList](DoublyLinkedList.jet) — Doubly linked list with generational `Slots<Node>` and checked `ID<Node>?` prev/next links.
 - [EffectDenials](EffectDenials.jet) — Memory floors are effect denials.
@@ -29,7 +30,6 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ResourceClose](ResourceClose.jet) — Explicit deferred close transfers ownership beside acquisition and runs once in reverse order when the scope exits.
 - [ScopeCloseSafetyNet](ScopeCloseSafetyNet.jet) — Automatic scope-end cleanup is the safety net.
 - [ScopeCloseSafetyNetPanic](ScopeCloseSafetyNetPanic.jet) — A panic still runs the automatic scope-end close for every live `Close` local of the stopping function before the process stops, in reverse declaration order.
-- [ScopeGuard](ScopeGuard.jet) — Scope-exit cleanup via `core.mem.scope.guard`.
 - [SharedLinks](SharedLinks.jet) — Shared links: one `Shared<T>` object reached from many places, with direct field reads and writes, identity through `.same()`, a `Shared<Node>?` chain and a `Shared.Weak<T>` link back written through with `?.`.
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
 - [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a shared buffer that slices share and appends and prepends grow into.

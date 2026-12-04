@@ -1285,40 +1285,6 @@ sema_call_assert_eq_hook: fn(type_delta: ^[InternerDelta], left: TExpr, right: T
     Val(resolved.candidate.method)
 }
 
-// `("core.mem.scope", "guard")` (option B): the compiler-owned guard has no
-// registry row. Its one zero-parameter cleanup lambda becomes the `ScopeGuard`
-// whose scope-end drop runs it.
-sema_call_try_scope_guard: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if module_name != "core.mem.scope" || member != "guard" {
-        return SemaDirectSpecialCheck{handled: false, value: None}
-    }
-    imported: sema_call_core_import_target(environment, program, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
-        return SemaDirectSpecialCheck{handled: false, value: None}
-    }
-    if args.len() != 1 {
-        check.diagnostics.push(sema_error("E0104", span, "`guard` expects 1 argument, got {args.len()}", "every argument must match a standard library function parameter", "check the call to `guard`"))
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    callback_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: TYPE_ID_UNIT, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    callback: sema_check_expression(^type_delta, tables, args[0].expr, callback_type, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    cleanup: if callback.kind == {
-        .Lambda(value) -> Val(value)
-        .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
-    } ?? {
-        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`scope.guard` needs a lambda, not {sema_type_show(program.registration_graph.interner, type_delta, callback.ty)}", "a scope guard runs a cleanup lambda when the binding goes out of scope", "write `scope.guard(fn() {{ cleanup_code }})`"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    arity: cleanup.param_types.len()
-    if arity != 0 {
-        check.diagnostics.push(sema_error("E0104", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`scope.guard` needs a zero-parameter lambda, got {arity} parameter{if arity == 1 { "" } else { "s" }}", "the guard body takes no arguments — it captures what it needs via closure", "write `scope.guard(fn() {{ cleanup_code }})` with no parameters"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "ScopeGuard"}), TExprKind.CoreClosureCall{kind: TCoreClosureKind.Guard{executable: cleanup}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
-}
-
 sema_call_try_core_direct_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     before: check.diagnostics.len()
     sema_call_core_direct_checked(^type_delta, tables, call, expected, program, environment, ^check, before)
@@ -1354,8 +1320,6 @@ sema_call_core_direct_checked: fn(type_delta: ^[InternerDelta], tables: ASTTable
 }
 
 priv sema_call_core_direct_dispatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, alias: Name, module_name: String, member: String, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    guard: sema_call_try_scope_guard(^type_delta, tables, module_name, member, sema_name_text(program, check.context, alias), call.name_span, call.args, call.name_span, expected, program, environment, ^check)
-    if guard.handled { return guard }
     type_args_id: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     ui: sema_call_try_ui_core_call(^type_delta, tables, module_name, member, sema_name_text(program, check.context, alias), call.name_span, call.args, type_args_id, call.name_span, expected, program, environment, ^check)
     if ui.handled { return ui }

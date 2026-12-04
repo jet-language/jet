@@ -346,11 +346,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
             Val(JetFmtBlockMarker{name: "Nondeterministic", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, value: reason_expr}}})
         }
         .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, stmt)
-            name: transact_view.name
-            ^args: [JetFmtMarkerArgument]{}
-            if name != name_empty() { args.push(JetFmtMarkerArgument.Ident{value: jfmt_name(f, name)}) }
-            Val(JetFmtBlockMarker{name: "Transact", negated: false, args: args})
+            Val(JetFmtBlockMarker{name: "Transact", negated: false, args: [JetFmtMarkerArgument]{}})
         }
         .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Yield | .ScopeMember | .DeferClose | .Defer -> None
     }
@@ -989,15 +985,9 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
         .DeferClose -> {
             defer_close_view: ast_over_stmt_defer_close(tables, own, stmt)
             close: defer_close_view.close
-            span: defer_close_view.span
-            if jfmt_defer_is_marker(f, span) {
-                jfmt_write(^f, "#Defer {{ ")
-                jfmt_fmt_expr(tables, own, ^f, close, JFMT_PREC_OR_FALLBACK)
-                jfmt_write(^f, " }}")
-            } else {
-                jfmt_write(^f, "defer ")
-                jfmt_fmt_expr(tables, own, ^f, close, JFMT_PREC_OR_FALLBACK)
-            }
+            jfmt_write(^f, "#Defer {{ ")
+            jfmt_fmt_expr(tables, own, ^f, close, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, " }}")
         }
         .Expr -> {
             expr_view: ast_over_stmt_expr(tables, own, stmt)
@@ -1242,42 +1232,29 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             span: shield_view.span
             jfmt_fmt_block_body(tables, own, ^f, body, span.end)
         }
-        // `defer statement` stays one line; a braced or longer body keeps its braces.
-        // `#Defer { … }` round-trips verbatim.
+        // `#Defer(when, scope: s) { … }`, with only the arguments written.
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, stmt)
             body: defer_view.body
             span: defer_view.span
             has_when: defer_view.when != name_empty()
             has_scope: defer_view.scope != name_empty()
-            if {
-                has_when || has_scope || jfmt_defer_is_marker(f, span) -> {
-                    jfmt_write(^f, "#Defer")
-                    if has_when || has_scope {
-                        jfmt_write(^f, "(")
-                        if has_when {
-                            jfmt_write(^f, ".{jfmt_name(f, defer_view.when)}")
-                        }
-                        if has_scope {
-                            if has_when { jfmt_write(^f, ", ") }
-                            jfmt_write(^f, "scope: ")
-                            if defer_view.scope_is_case { jfmt_write(^f, ".") }
-                            jfmt_write(^f, jfmt_name(f, defer_view.scope))
-                        }
-                        jfmt_write(^f, ")")
-                    }
-                    jfmt_write(^f, " {{")
-                    jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_write(^f, "#Defer")
+            if has_when || has_scope {
+                jfmt_write(^f, "(")
+                if has_when {
+                    jfmt_write(^f, ".{jfmt_name(f, defer_view.when)}")
                 }
-                body.len() == 1 && !jfmt_defer_braced(f, span) -> {
-                    jfmt_write(^f, "defer ")
-                    jfmt_fmt_stmt(tables, own, ^f, body[0])
+                if has_scope {
+                    if has_when { jfmt_write(^f, ", ") }
+                    jfmt_write(^f, "scope: ")
+                    if defer_view.scope_is_case { jfmt_write(^f, ".") }
+                    jfmt_write(^f, jfmt_name(f, defer_view.scope))
                 }
-                else -> {
-                    jfmt_write(^f, "defer {{")
-                    jfmt_fmt_block_body(tables, own, ^f, body, span.end)
-                }
+                jfmt_write(^f, ")")
             }
+            jfmt_write(^f, " {{")
+            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
         }
         // `#Region(r) { … }`.
         .Region -> {
@@ -1440,7 +1417,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             span: assume_det_view.span
             jfmt_fmt_block_body(tables, own, ^f, body, span.end)
         }
-        // – `#Transact(name) { … }` (the handle is optional).
+        // – `#Transact { … }`.
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, own, stmt)
             body: transact_view.body
@@ -1491,20 +1468,6 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_end_block(^f)
         }
     }
-}
-
-// Whether the deferred statement at `span` was written as `#Defer { … }`.
-jfmt_defer_is_marker: fn(f: JetFmt, span: Span) -> Bool {
-    span.start < f.src_bytes.len() && f.src_bytes[span.start] == 35
-}
-
-// Whether the source `defer` at `span` opens a braced block.
-jfmt_defer_braced: fn(f: JetFmt, span: Span) -> Bool {
-    ^index: span.start + 5
-    loop index < f.src_bytes.len() && (f.src_bytes[index] == 32 || f.src_bytes[index] == 9) {
-        index += 1
-    }
-    index < f.src_bytes.len() && f.src_bytes[index] == 123
 }
 
 jfmt_fmt_for_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: Name, var_span: Span, var2: NamedSpan?, kind: ForKind, body: [StmtNode], span: Span, label: NamedSpan?) {
