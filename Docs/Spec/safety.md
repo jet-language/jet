@@ -244,9 +244,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1796,
+  "total": 1795,
   "counts": {
-    "Compiler": 879,
+    "Compiler": 878,
     "Core": 190,
     "Docs": 10,
     "Examples": 49,
@@ -3368,13 +3368,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "file": "Compiler/JetRuntime/Source/DynCodec.jet",
       "line": 167,
       "column": 9,
-      "reason": "runtime-init runs before any other thread exists"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/EnvOverlay.jet",
-      "line": 40,
-      "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
@@ -12835,14 +12828,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 
 | crate/package | regions |
 | --- | ---: |
-| Compiler | 879 |
+| Compiler | 878 |
 | Core | 190 |
 | Docs | 10 |
 | Examples | 49 |
 | Jetpack | 7 |
 | Tests | 633 |
 | Tools | 28 |
-| **total** | **1796** |
+| **total** | **1795** |
 
 ### Regions
 
@@ -13293,7 +13286,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/CryptoEntropy.jet | 69:5 | "Linux getrandom flags0 writes only the exclusively borrowed writable span and retains no address; kernel negative errno is preserved" |
 | Compiler | Compiler/JetRuntime/Source/DynCodec.jet | 137:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/DynCodec.jet | 167:9 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/EnvOverlay.jet | 40:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/FFICallback.jet | 56:9 | "published under thread_tls_registry lock and never freed" |
 | Compiler | Compiler/JetRuntime/Source/FFICallback.jet | 73:5 | "ARCH_GET_GS probes the caller's GS base without dereferencing it" |
 | Compiler | Compiler/JetRuntime/Source/Fault.jet | 63:5 | "the image's entry calls this before it starts any other thread" |
