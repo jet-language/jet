@@ -3397,6 +3397,15 @@ take the guard only when the lock is free now, and `guard_read_within(limit)`/
 `guard_edit_within(limit)` wait at most the `Duration` `limit`; each returns
 `SharedGuard<T>?`, `None` when the lock stayed taken.
 
+A guard moves as a read capability: a function may return one and a value may
+store one, and it holds its cell until it is dropped. A lambda that captures a
+guard borrows it in place, so it may be called where it is written, or bound
+to a local and reached only by direct calls. A lambda that captures a guard
+and may outlive the guard's scope is E0236: returned, stored in a field or a
+collection, passed on by name, or handed to a task. Its type does not show the
+guard, so it would keep the cell locked for as long as it lives. Capture the
+cell instead and take the guard inside the lambda.
+
 `Condition.new()` creates a wait set. `guard.wait(condition, predicate)` requires
 an edit guard, registers before releasing the lock, reacquires the same lock,
 and checks the predicate again. Cancellation unregisters the waiter before final

@@ -2258,9 +2258,8 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
     // each call is checked against the guard's own moves. Copying it in is
     // refused, and moving it in would take it from its owner, so a capture
     // that holds one keeps the lambda from escaping here. A lambda that may
-    // outlive the guard's scope escapes by its use (stored, returned, passed)
-    // and takes the guard with it; the guard holds its cell, so it never
-    // outlives the cell.
+    // outlive the guard's scope escapes by its use (stored, returned,
+    // passed) and is refused where its captures are checked (E0236).
     loop used_index in used_indexes {
         guard_row: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, used_index)
         guard_ty: guard_row.symbol.ty ?? skip
@@ -4344,6 +4343,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                         escaping_writes.push(index)
                     }
                     ^atomic_walk: [String]{}
+                    ^guard_walk: [String]{}
                     if {
                         // Escaping captures: a task group may flow only through a
                         // direct `Group` parameter (E1110). A lambda's span ends
@@ -4352,6 +4352,17 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                         escapes && !task_body && types_view(program.registration_graph.interner, type_delta, capture_ty) == TypeView.Named{name: "Group"} -> {
                             escape_span: if ast_over_lambda_single_expr_span(tables, check.tables_own, lambda.body) == .Val(body_span) { Span{start: lambda.span.start, end: body_span.end} } else { lambda.span }
                             check.diagnostics.push(sema_error("E1110", escape_span, "`{binding.symbol.name}` is a `Group` and cannot escape in a lambda", "a task group is a scoped spawn authority that may flow only through a direct function or method parameter", "move this work to a function or method that takes `{binding.symbol.name}: Group` and call it directly"))
+                        }
+                        // A lambda that outlives its scope keeps every guard it
+                        // captures for as long as it lives, and its type does
+                        // not show one: returned, stored, or handed off, it
+                        // would keep the cell locked, and a task that takes it
+                        // would run it on another thread. A task body that
+                        // captures a guard itself is refused by the crossing
+                        // check (E1102).
+                        escapes && !task_body && sema_stmt_contains_shared_guard(^type_delta, capture_ty, program, environment, check, ^guard_walk) -> {
+                            guard_row: sema_diagnostic_row("E0236")
+                            check.diagnostics.push(sema_error("E0236", lambda.span, "this lambda holds the guard `{binding.symbol.name}` and can outlive the scope that took it", "a lambda's type does not show the guard it captures: returned, stored, or handed to a task, it would keep the cell locked for as long as it lives, and a task could run it on another thread", guard_row.fix))
                         }
                         // The task's crossing prover refuses a view it cannot
                         // materialize (E1102, at the task's use of it): a moved
