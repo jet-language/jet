@@ -2130,6 +2130,39 @@ sema_effect_solve_module_writes: fn(nodes: [SemaEffectNode], callers: [[Int]], a
     out
 }
 
+// Each node's touch set (TEffectFacts.touches): the tracked module variables
+// (changeable storage bindings that are not raw words) it reads or writes
+// itself, then every one a function it calls or takes as a value touches,
+// carried up `callers` and `extra_callers` (sema_effect_state_extra_callers)
+// until nothing grows. Each name reaches each caller once.
+sema_effect_solve_touches: fn(nodes: [SemaEffectNode], callers: [[Int]], extra_callers: [[Int]], raw_words: NameTable) -> [[String]] {
+    ^touches: ([loop _ in nodes { [String]{} }])
+    ^pending: [SemaEffectPending]{}
+    loop (index, node) in nodes {
+        rare: node.rare ?? skip
+        loop write in rare.module_writes {
+            if !write.storage || name_find(raw_words, write.name) != None { skip }
+            if sema_effect_set_add(^touches[index], write.name) { pending.push(SemaEffectPending{node: index, name: write.name}) }
+        }
+        loop read in rare.module_reads {
+            if !read.storage || name_find(raw_words, read.name) != None { skip }
+            if sema_effect_set_add(^touches[index], read.name) { pending.push(SemaEffectPending{node: index, name: read.name}) }
+        }
+    }
+    ^cursor: 0
+    loop cursor < pending.len() {
+        incoming: pending[cursor]
+        cursor += 1
+        loop caller in callers[incoming.node] {
+            if sema_effect_set_add(^touches[caller], incoming.name) { pending.push(SemaEffectPending{node: caller, name: incoming.name}) }
+        }
+        loop caller in extra_callers[incoming.node] {
+            if sema_effect_set_add(^touches[caller], incoming.name) { pending.push(SemaEffectPending{node: caller, name: incoming.name}) }
+        }
+    }
+    touches
+}
+
 // Reverse edges supplementing `callers` for purity/memo state-reach walks:
 // `value_targets` plus any `call_targets` sealed out of `callers`, so reverse
 // reachability matches sema_effect_state_writer_path / _reader_path exactly.
@@ -2951,6 +2984,7 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
                 }
             }
             sema_effect_check_loop_borrow_writes(function.tree, tracked_names, nodes, calls, raw_words, ^state_seen, ^state_visited, ^module_diags)
+            sema_effect_check_lent_storage_writes(function.tree, tracked_names, nodes, calls, raw_words, ^state_seen, ^state_visited, ^module_diags)
         }
         if module_diags.len() > 0 {
             sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, module_diags)
@@ -3002,6 +3036,41 @@ sema_effect_check_loop_borrow_writes: fn(tree: BodyTree, tracked: NameTable, nod
                 callee: nodes[callee_node].chain_name
                 out.push(sema_error("E0212", node.span, "`{callee}` may change `{leaf}` while this loop looks into it", "this loop borrows module variable `{leaf}` for its whole body, and `{callee}` writes `{leaf}`, directly or through the functions it calls, which could resize or replace what the loop reads", "loop over a copy (`{leaf}.copy()`), or collect the changes and make them after the loop"))
             }
+        }
+    }
+}
+
+// E0212: a call that lends a changeable module variable `^` holds that borrow
+// until it returns, so a callee that writes the same variable by name,
+// directly or through further calls, is refused: two writers would reach the
+// one stored value at once.
+sema_effect_check_lent_storage_writes: fn(tree: BodyTree, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], out: ^[Diagnostic]) {
+    loop node in tree.nodes {
+        ^callee_node: -1
+        ^lent: [String]{}
+        if {
+            node.kind == .Call(callee_decl, _, args) -> {
+                callee_node = sema_effect_decl_node(calls, callee_decl)
+                sema_effect_call_mut_borrow_leaves(tree, args, tracked, calls, ^lent)
+            }
+            node.kind == .MethodCall(_, method, _, args) -> {
+                if sema_effect_run_key(calls.symbols, method.symbol) == .Val(key) {
+                    callee_node = sema_effect_node_index(calls.node_by_key, key) ?? -1
+                }
+                sema_effect_call_mut_borrow_leaves(tree, args, tracked, calls, ^lent)
+            }
+        }
+        if callee_node < 0 || lent.len() == 0 { skip }
+        ^reads: [String]{}
+        ^writes: [String]{}
+        sema_effect_collect_tracked_storage_touches(nodes, callee_node, raw_words, ^seen, ^visited, ^reads, ^writes)
+        loop row in visited { seen[row] = false }
+        visited.clear()
+        loop leaf in lent {
+            if !writes.contains(leaf) { skip }
+            callee: nodes[callee_node].chain_name
+            out.push(sema_error("E0212", node.span, "`{callee}` may change `{leaf}` while this call lends it", "this call lends module variable `{leaf}` with `^` until it returns, and `{callee}` also writes `{leaf}` by name, directly or through the functions it calls, so two writers would reach the one value at once", "change `{leaf}` one way: through the `^` parameter, or by name with no `^` argument"))
+            break
         }
     }
 }
@@ -7222,10 +7291,10 @@ sema_effect_secret_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bool
     reached
 }
 
-sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], solved_module_write: String?) -> TEffectFacts {
+sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], solved_module_write: String?, touches: [String]) -> TEffectFacts {
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
     library: [loop name in rare.library_reached { TEffectLibraryFact{written: name.written, token: name.token, access: name.access, irreversible: sema_effect_library_name_irreversible(name)} }]
-    TEffectFacts{direct: node.direct, solved: solved, call_edges: node.call_edges, maximal: node.maximal, direct_spans: node.direct_spans, maximal_span: node.maximal_span, value_edges: rare.value_edges, module_writes: rare.module_writes, module_reads: rare.module_reads, solved_module_write: solved_module_write, pass_through_positions: sema_effect_pass_positions(node), library: library}
+    TEffectFacts{direct: node.direct, solved: solved, call_edges: node.call_edges, maximal: node.maximal, direct_spans: node.direct_spans, maximal_span: node.maximal_span, value_edges: rare.value_edges, module_writes: rare.module_writes, module_reads: rare.module_reads, solved_module_write: solved_module_write, pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches}
 }
 
 // The span is the first entry of the declared effect row, or the function's
@@ -9249,6 +9318,9 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     // The debugger's probe answers take their verdicts from the solved rows.
     sema_eval_probe_judge_effects(^modules, nodes, calls, solved)
     sema_effect_check_compiler_hooks(type_table, type_delta, table, modules, inputs, nodes, calls.node_by_key, solved, ^diagnostics)
+    // Each function's touch set, stamped into its facts below; empty rows
+    // when no function touches a module variable.
+    ^solved_touches: [[String]]{}
     // A pure (`-[]>`) function that writes or reads changeable module state,
     // itself or through any function it calls or takes as a value, exceeds
     // its empty ceiling with `State.Replace` / `State.Read` (E0740), and a
@@ -9320,6 +9392,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         // changeable module storage globals.
         if any_storage_globals {
             raw_words: sema_effect_raw_storage_words(nodes)
+            solved_touches = sema_effect_solve_touches(nodes, callers, state_extra_callers, raw_words)
             sema_effect_check_storage_concurrency(modules, inputs, nodes, calls, raw_words, ^state_seen, ^state_visited, ^diagnostics)
         }
     }
@@ -9527,7 +9600,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         heaps = sema_effect_heap_bounds(nodes, called)
         stacks = sema_effect_stack_bounds(^stack, frames, nodes, called)
     }
-    ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_writes, threads)!
+    ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, threads)!
     stamps.reverse()
     loop {
         stamp: stamps.pop() ?? break
@@ -9841,7 +9914,7 @@ SemaEffectStamp: struct {
     effects: TEffectFacts,
 }
 
-sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_writes: [String?], from: Int, to: Int) -> [SemaEffectStamp] {
+sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_writes: [String?], solved_touches: [[String]], from: Int, to: Int) -> [SemaEffectStamp] {
     ^out: [SemaEffectStamp]{}
     loop input_position in from..<to {
         target: inputs[input_position].module_index
@@ -9849,7 +9922,8 @@ sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [Se
             node_index: function_nodes[input_position][function_index]
             if node_index < 0 { skip }
             solved_write: if node_index < solved_writes.len() { solved_writes[node_index] } else { String?{None} }
-            ^effects: sema_effect_tfacts(nodes[node_index], solved[node_index], solved_write)
+            touches: if node_index < solved_touches.len() { solved_touches[node_index] } else { [String]{} }
+            ^effects: sema_effect_tfacts(nodes[node_index], solved[node_index], solved_write, touches)
             memoized: modules[target].functions[function_index].memo_bound != None || modules[target].functions[function_index].memo_unbounded
             if memoized { sema_effect_context_reach(nodes, node_index, ^effects) }
             out.push(SemaEffectStamp{module_index: target, function_index: function_index, node_index: node_index, effects: effects.move()})
@@ -9858,25 +9932,25 @@ sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [Se
     out
 }
 
-sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_writes: [String?], bounds: [Int], at: Int) -> [[SemaEffectStamp]] Err! {
+sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_writes: [String?], solved_touches: [[String]], bounds: [Int], at: Int) -> [[SemaEffectStamp]] Err! {
     ^done: [[SemaEffectStamp]]{}
     if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
-        done.push(sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to))
+        done.push(sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, from, to))
         return done
     }
     sema_effect_tfacts_group: #Task(.Group) {
-        head: #Task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to)
-        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, bounds, at + 1)!
+        head: #Task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, from, to)
+        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, bounds, at + 1)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
     }
     done
 }
 
-sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_writes: [String?], threads: CompilerThreads) -> [SemaEffectStamp] Err! {
+sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_writes: [String?], solved_touches: [[String]], threads: CompilerThreads) -> [SemaEffectStamp] Err! {
     ^weights: [Int]{}
     ^work: 0
     loop input_position in 0..<inputs.len() {
@@ -9886,9 +9960,9 @@ sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: 
     }
     workers: compiler_threads_admit(threads, weights.len(), work, 512, 0, 0)
     if workers <= 1 {
-        return sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, 0, inputs.len())
+        return sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, 0, inputs.len())
     }
-    ^parts: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, compiler_threads_partition(weights, workers), 0)!
+    ^parts: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, solved_touches, compiler_threads_partition(weights, workers), 0)!
     parts.reverse()
     ^out: [SemaEffectStamp]{}
     loop parts.len() > 0 {

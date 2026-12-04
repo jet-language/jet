@@ -16,6 +16,7 @@ use {
         ast_module_is_template,
         ast_module_is_instance,
         DOC_COMMENT_PREFIX,
+        FnBody,
         Func,
         Item,
         Marker,
@@ -79,6 +80,10 @@ JetCLIDocItem: struct {
     // fact; `None` for a non-callable item or a callable with no fact.
     failure_contract: String?,
     failure_source: String?,
+    // A function's touch set from its checked body (TEffectFacts.touches):
+    // the module variables it reads or writes, itself or through what it
+    // calls; empty for any other item.
+    touches: [String]{[String]{}},
     summary: String,
     examples: [String],
     markers: [String],
@@ -848,15 +853,40 @@ jet_cli_build_doc_graph: fn(modules: [JetDriverDocModule], index: SemIndex) -> J
             },
         )
         loop test in jet_cli_doc_discover_doctests(unit) { graph.doctests.push(test) }
+        first: graph.items.len()
         jet_cli_doc_collect_items(doc_module.items, unit, "", false, ^graph.items, ^graph.impls)
+        jet_cli_doc_attach_touches(^graph.items, first, doc_module.functions)
         jet_cli_doc_add_reexports(^graph.items, unit, doc_module.reexports)
     }
     jet_cli_doc_enrich(^graph.items, index)
+    // The touch set reads last in a signature, after its failure line.
+    loop item_index in 0..<graph.items.len() {
+        if graph.items[item_index].touches.len() == 0 { skip }
+        graph.items[item_index].signature = "{graph.items[item_index].signature}\ntouches: {graph.items[item_index].touches.join(", ")}"
+    }
     jet_cli_doc_sort_modules(^graph.modules)
     jet_cli_doc_sort_items(^graph.items)
     jet_cli_doc_sort_impls(^graph.impls)
     jet_cli_doc_sort_tests(^graph.doctests)
     graph
+}
+
+// Each function item from `first` on takes the touch set of its checked body,
+// the body whose declaration starts where the item's does.
+jet_cli_doc_attach_touches: fn(items: ^[JetCLIDocItem], first: Int, functions: [FnBody]) {
+    ^by_start: [Int:Int]{}
+    ^any: false
+    loop (position, function) in functions {
+        if function.effects.touches.len() == 0 || by_start.get(function.source_span.start) != None { skip }
+        by_start[function.source_span.start] = position
+        any = true
+    }
+    if !any { return }
+    loop item_index in first..<items.len() {
+        if items[item_index].kind != "function" { skip }
+        position: by_start.get(items[item_index].source.start) ?? skip
+        items[item_index].touches = functions[position].effects.touches.copy()
+    }
 }
 
 // `DocGraph.undocumented_public`: the public items without a summary, except
@@ -916,6 +946,7 @@ jet_cli_doc_item_value: fn(item: JetCLIDocItem) -> JetCLIStatusValue {
             jet_cli_status_field("signature", jet_cli_status_text(item.signature)),
             jet_cli_status_field("failure_contract", jet_cli_status_optional_text(item.failure_contract)),
             jet_cli_status_field("failure_source", jet_cli_status_optional_text(item.failure_source)),
+            jet_cli_status_field("touches", jet_cli_status_texts(item.touches)),
             jet_cli_status_field("summary", jet_cli_status_text(item.summary)),
             jet_cli_status_field("examples", jet_cli_status_texts(item.examples)),
             jet_cli_status_field("markers", jet_cli_status_texts(item.markers)),

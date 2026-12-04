@@ -691,7 +691,10 @@ on every tier (see `Examples/Basics/ModuleVariables.jet` and
 [Module variables](Reference/module-variables.md)). A loop over a
 mutable module global borrows it for its whole body, so a call in that body
 that may write the global, itself or through any function it calls, is
-refused (E0212); loop over a copy, or make the changes after the loop.
+refused (E0212); loop over a copy, or make the changes after the loop. A
+call that lends a mutable module global `^` holds it until it returns, so a
+callee that also writes it by name, itself or through any function it calls,
+is refused the same way (E0212).
 Inside a lexical `#Task(.Group)`, children borrow sendable globals for reading
 with zero copies and may disjointly write separate globals (conflicts report
 E1101; detaching a child that borrows a global reports E1106); `#Task`,
@@ -703,6 +706,11 @@ reaches it). `#Export(c)` functions and C callbacks, which C may call on any
 thread, cannot touch an ordinary mutable global (E3219), and pure (`-[]>`)
 functions cannot read or write changeable module state (it reaches
 `State.Read` or `State.Replace`, E0740), nor can `#Memo` functions (E0938).
+Each function's touch set, the mutable module globals it reads or writes,
+itself or through any function it calls or takes as a value, is a checked
+fact no signature writes, the reach these rules refuse; `jet inspect rights`
+shows it and `jet doc` lists it with a function's signature. An inline or generic
+module body declares `^name: value` the same way, one global per instance.
 Use `Shared{…}` for shared concurrent mutation, or a raw word whose every
 write sits inside `#Unsafe` for low-level synchronization. Under `jet test`, every mutable module
 global, `Shared{…}` holder, event point, and `#Memo` cache resets between tests

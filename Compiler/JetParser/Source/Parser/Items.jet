@@ -275,6 +275,13 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             parser_report_misplaced_generics_decl(^state)
             return ParsedItemOrImport{item: None, handled: true}
         }
+        // `^name: value` in an inline or generic module body is a module
+        // variable, as at file scope; `#Persist` above it keeps it across a
+        // `jet dev` reload.
+        parser_changeable_name_ahead(^state, 0) -> {
+            value: parser_parse_module_variable(^state, modifiers) ?? return ParsedItemOrImport{item: None, handled: true}
+            return ParsedItemOrImport{item: Val(Item.Const{value: value}), handled: true}
+        }
         // `NAME: value` in an inline module body is a module constant, and so
         // is `Name: path` until sema reads what the path names; casing checks
         // the name like any module binding. File scope routes both as module
@@ -3221,6 +3228,27 @@ parser_parse_persist_binding: fn(state: ^JetParserState) -> Item? {
     definition.is_persist = true
     definition.persist_span = Val(parser_cover(hash.span, marker.span))
     Val(Item.Const{value: definition})
+}
+
+// `^name: value` inside a module body, with the head's markers and privacy;
+// a `#Persist` marker makes it reload-surviving state as at file scope.
+parser_parse_module_variable: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> ConstDef? {
+    start: parser_current(^state).span
+    statement: parser_parse_binding_statement(^state)
+    ^definition: parser_module_binding_def(state.ast[0], statement, start, parser_previous_end(state)) ?? return None
+    definition.span = parser_cover(modifiers.start_span, definition.span)
+    definition.is_pub = modifiers.is_pub
+    definition.is_package_pub = modifiers.is_package_pub
+    loop marker in modifiers.markers {
+        if parser_name_text(state, marker.name) == "Persist" {
+            definition.is_persist = true
+            definition.persist_span = Val(marker.span)
+            skip
+        }
+        definition.markers.push(marker.copy())
+    }
+    parser_check_step_limit(^state, modifiers.markers)
+    Val(definition)
 }
 
 // `Name: Type` / `Name<T>: Type<T>` (parser_type_alias_ahead_at), or a
