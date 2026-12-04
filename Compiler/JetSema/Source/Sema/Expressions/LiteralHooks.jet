@@ -19,6 +19,8 @@ use jet_foundation.[
     ast_add_expr_method_call,
     ast_add_expr_str,
     ast_over_expr_float,
+    ast_over_expr_str,
+    ast_view_owned,
     ast_over_expr_int,
     ast_over_expr_kind,
     ast_over_expr_span,
@@ -72,9 +74,10 @@ sema_expr_check_comptime_name: fn(type_delta: ^[InternerDelta], tables: ASTTable
     sema_expr_check_identifier(^type_delta, tables, name, span, expected, program, environment, ^check)
 }
 
-// An expected nominal type that implements `Literal.Int` or `Literal.Float`
-// takes an unsuffixed literal through its compile-time `from_literal` hook:
-// the Int itself, or a Float's written digits as text so no rounding happens.
+// An expected nominal type that implements `Literal.Int`, `Literal.Float` or
+// `Literal.Text` takes an unsuffixed literal through its compile-time
+// `from_literal` hook: the Int itself, a Float's written digits as text so no
+// rounding happens, or a string literal without holes as its text.
 sema_expr_contextual_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
     target: TypeID{id: expected.id}
     if type_is_none(target) { return None }
@@ -109,7 +112,14 @@ sema_expr_contextual_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
             interned_name_99_0: sema_intern_name(program, ^check.context, "{value}")
             argument = ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: (if raw != name_empty() { interned_name_98_0 } else { interned_name_99_0 })}}, span, AST_NODE_GENERATED)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
+        .Str -> {
+            parts: ast_view_owned(ast_over_expr_str(tables, check.tables_own, expr).parts)
+            loop part in parts {
+                if part == .Interp(_, _) { return None }
+            }
+            if !sema_expr_has_literal_hook(^type_delta, program, environment, check, target, "Literal.Text") { return None }
+        }
+        .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
     }
     interned_name_101_0: sema_intern_name(program, ^check.context, type_name_value)
     receiver: ast_add_expr_ident(^check.tables_own, interned_name_101_0, span, AST_NODE_GENERATED)
@@ -154,9 +164,9 @@ sema_expr_runtime_body_owner: fn(program: SemaProgramTables, environment: SemaSc
     Val(owner_key)
 }
 
-// A `impl T.Literal.Int` / `impl T.Literal.Float` capability of the nominal
-// `ty`, or an `impl Literal.Int` block in its body, read by the written
-// trait name.
+// A `impl T.Literal.Int` / `impl T.Literal.Float` / `impl T.Literal.Text`
+// capability of the nominal `ty`, or an `impl Literal.Int` block in its body,
+// read by the written trait name.
 sema_expr_has_literal_hook: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, capability: String) -> Bool {
     graph: program.registration_graph
     row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return false

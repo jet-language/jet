@@ -63,6 +63,7 @@ use {
         TGenericParam,
         TextEdit,
         Type,
+        type_identity_equal,
         UnOp,
         COMPILER_EVENTS,
         TOOL_STAGES,
@@ -1288,12 +1289,12 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
             else -> if binding.kind == {
                 .Any -> true
                 .String -> observation_ty == (Val(type_syntax(program.registration_graph.interner, TYPE_ID_STRING)))
-                .Path -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_PATH}))))
+                .Path -> sema_marker_rules_observed_core(observation_ty, SEMA_CORE_PATH)
                 .Ident -> sema_marker_rules_names_item(program.registration_graph.interner.names, tables, check.tables_own, argument, source_type)
                 .Bool -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, TYPE_ID_BOOL)))
                 .Int -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, TYPE_ID_INT)))
-                .DurationOrString -> unit_argument || observation_ty == (Val(Type.String)) || observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION}))))
-                .DurationOrInstant -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION})))) || sema_stmt_deadline_instant(program.registration_graph.interner, type_delta, if observation_ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { TYPE_ID_INT })
+                .DurationOrString -> unit_argument || observation_ty == (Val(Type.String)) || sema_marker_rules_observed_core(observation_ty, SEMA_CORE_DURATION)
+                .DurationOrInstant -> sema_marker_rules_observed_core(observation_ty, SEMA_CORE_DURATION) || sema_stmt_deadline_instant(program.registration_graph.interner, type_delta, if observation_ty == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { TYPE_ID_INT })
                 .StringOrMenu -> sema_marker_rules_names_menu_word(tables, check.tables_own, argument) || observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, TYPE_ID_STRING)))
                 .EffectRoots -> ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit
             }
@@ -1320,6 +1321,16 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
     }
     loop fact in pending_facts { facts.push(fact) }
     true
+}
+
+// Whether an argument's observed type is the Core nominal `head` in any of
+// its spellings. A value a Core function builds is typed by the declaring
+// module's key (`<corelib>/core.files.Path` for what `Path{…}` builds), and
+// that key and the bare export leaf are one declaration
+// (type_identity_equal), so the written text alone does not decide it.
+sema_marker_rules_observed_core: fn(observed: Type?, head: String) -> Bool {
+    written: observed ?? return false
+    type_identity_equal(written, Type.Named{name: head})
 }
 
 // A builtin marker binds its arguments against its registered rule signature,
