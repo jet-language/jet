@@ -10092,15 +10092,23 @@ sema_ownership_carries_lending_view: fn(type_table: Interner, type_delta: ^[Inte
     false
 }
 
-sema_ownership_report_lending_view_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, action: String, check: ^SemaBodyCheck) -> Bool {
+// The scope binding of the lent mutable view `expr` carries out of its
+// iteration or callback scope, if it carries one: such a value is refused
+// (sema_ownership_report_lending_view_escape), so a store of it keeps no views.
+sema_ownership_lending_view_escape_index: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, check: SemaBodyCheck) -> Int? {
     loop key in check.context.lending_view_parameter_keys {
         loop binding_index in 0..<check.scopes.bindings.len() {
             if check.scopes.bindings[binding_index].key != key { skip }
-            name: check.scopes.bindings[binding_index].symbol.name
-            if !sema_ownership_carries_lending_view(type_table, ^type_delta, ast_names, tables, check.tables_own, expr, name) { break }
-            check.diagnostics.push(sema_error("E0212", ast_over_expr_span(tables, check.tables_own, expr), "the lent mutable view `{name}` cannot {action}", "the view is valid only while the current iteration or callback invocation is active", "use the view inside that scope, and keep only owned values outside it"))
-            return true
+            if !sema_ownership_carries_lending_view(type_table, ^type_delta, ast_names, tables, check.tables_own, expr, check.scopes.bindings[binding_index].symbol.name) { break }
+            return binding_index
         }
     }
-    false
+    None
+}
+
+sema_ownership_report_lending_view_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, action: String, check: ^SemaBodyCheck) -> Bool {
+    binding_index: sema_ownership_lending_view_escape_index(type_table, ^type_delta, ast_names, tables, expr, check) ?? return false
+    name: check.scopes.bindings[binding_index].symbol.name
+    check.diagnostics.push(sema_error("E0212", ast_over_expr_span(tables, check.tables_own, expr), "the lent mutable view `{name}` cannot {action}", "the view is valid only while the current iteration or callback invocation is active", "use the view inside that scope, and keep only owned values outside it"))
+    true
 }
