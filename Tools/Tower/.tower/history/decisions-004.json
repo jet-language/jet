@@ -1448,6 +1448,630 @@
       "outcome": "A",
       "ratifiedAt": "2026-11-29",
       "retiredAt": "2026-12-03T18:40:12.199Z"
+    },
+    {
+      "id": "D-STRING-ONE1",
+      "cardId": "c0gtkt1o",
+      "group": "library",
+      "title": "One String: flat storage for reads, shared slices and efficient continuing growth",
+      "situation": "The owner asks for a complete design, starting with what strings are for, not a patch to append. Recommend one String with short text inline and shared flat storage, while treating retained growth, slice retention, Unicode and foreign calls as separate engineering problems. The design is not ready to claim every downside is gone or every peer is beaten.",
+      "gist": "Should one String favor flat reads and efficient growth at both ends, accepting copies for conflicting branches and some retained slices?",
+      "lesson": "Text has competing jobs. Flat bytes suit direct pointers and scanning; segmented text suits branching edits. Neither wins every job, so show the remaining costs instead of calling one representation perfect.",
+      "explainer": "The public choice is settled: one String, no builder, with ordinary interpolation and +=. The remaining question is its internal storage and costs, not a new string type or marker.",
+      "story": "Ravi parses fields, keeps a few, and grows a report while retaining old versions. Shared slices avoid large byte copies, but a small retained field may keep its source alive. The proposed design reduces that retention and reuses room for a continuing report; conflicting edits and exhausted capacity still copy.",
+      "inWild": "Rust exposes owned String and borrowed str, with Cow for either. Swift uses small inline text and a distinct Substring. C++ libraries use differing inline capacities; Go accepts arbitrary bytes. Java and Python vary encoding width. Ropes and CFString's possible tree storage show that not every read requires one flat buffer.",
+      "detail": "Status: BLOCKED for posting. The full design and fair production measurements are unfinished. Independent probes verify the baseline and simplified model counters, not the proposed Jet speedups. No universal better-than-every-language result is claimed.\n\nWhy strings exist: literals and names, parsed fields, building and formatting, comparison, search and hashing, file/network output, Unicode text, C interoperability, and predictable memory use. Literal storage should be immortal; short names should avoid heap blocks. Parsing wants cheap slices, while retaining a tiny field should not retain a huge input. Formatting must preserve evaluation order. Output should stream when a whole report is unnecessary.\n\nThose needs conflict. Flat storage gives direct contiguous access and simple scans. Segmented storage can search, hash and stream leaf by leaf without flattening; only a contiguous-pointer request necessarily needs a contiguous representation. Balanced ropes help large edits and branching histories. Neither form guarantees the fastest implementation for every workload. The recommended flat design prioritizes common scanning and continuing growth, not a claim that ropes make every reader slow.\n\nPrior art checked in primary sources. Rust's String is an owned UTF-8 buffer, str can borrow it, and Cow can borrow or own. Swift's UTF-8 String article describes 15 inline bytes on 64-bit systems and UTF-16 breadcrumbs; those are not grapheme-count caches. Swift's historical manifesto explains why retained substrings can retain large originals. C++ implementation sizes and inline capacities vary; views do not themselves own their source.\n\nMore prior art: Go strings are read-only byte sequences, not necessarily valid UTF-8. Java's JEP 254 uses Latin-1 or UTF-16 storage; Python's PEP 393 selects 1, 2 or 4 bytes per code point. Zig documents byte-array literals and byte slices rather than one guaranteed-valid text representation. CedarDB's German strings use 16 bytes with 12 inline bytes and a comparison prefix. These are different tradeoffs, not inferior versions of Jet.\n\nSegmented prior art: xi uses rope leaves and incremental summaries; Apple's CFString storage guide permits internal B-trees. V8 has cons and sliced forms and flattening operations. Its warning about stale StringShape information is not evidence that ropes must flatten for search, or that segmented text is unsound. No unsupported tagged-pointer NSString or Java-substring-version claim remains.\n\nVacuum design A: one value-semantic, valid-UTF-8 String. Keep short text in the value, literals in static storage and long text as a shared range of a buffer. Preserve the owner's push/+=/push_byte, no builder, growth warning and streaming Writer. The current runtime source already has a 24-byte carrier with up to 23 inline bytes, but legacy handles remain. Source support does not prove that every path in the supplied compiler has completed that cutover.\n\nCurrent source: Text.jet:16-43 defines the carrier; :130-164 copies small slices and can share longer ones. :536-563 retains the legacy handle route. Therefore neither every slice nor every short-string path is allocation-free today. :702-731 checks unique ownership and room before appending in place. Copying a String may retain storage; later mutation can copy bytes. :406-426 caches whole-range scalar information, not arbitrary slices.\n\nProposed continuing growth: serialize writers before preparing and publishing a larger immutable interval. Each holder keeps its own range. An edit at the appropriate outer edge may use spare capacity without changing old holders' bytes. Both ends need this protocol; a reserved end is not a published end until its bytes and metadata exist. Concurrent writers, task crossings, failure and NUL-terminated foreign borrows all need a demonstrated protocol, not just an unsynchronized end comparison.\n\nGeometric front and back headroom reduces repeated copying along one continuing history; it does not mean never recopy. Growth beyond capacity and non-frontier edits still copy. Two forks P+a and P+b cannot both put different bytes at the same offset in one flat buffer. Segmentation is a real alternative, not impossible. Prepend lowering must evaluate expressions once in source order before mutation and preserve self-aliases, failures and cleanup.\n\nSlice retention: a proposed quarter-buffer threshold copies small retained ranges. This bounds retained storage per qualifying range, not total program memory. A local range can still pin a source, other aliases may keep that source alive, and copying can increase peak memory without freeing anything. Small inline slices already copy. The exact compaction points and cost visibility need a design consistent with explicit ownership copies and the no-hidden-arena-relocation ruling; do not silently introduce automatic relocation to make this promise look free.\n\nUnicode: the executed héllo probe prints len 5 and count_bytes 6. Proposed slice counts need allocation-relative UTF-8 scalar checkpoints, including shifted starts and front headroom, initialized before publication and invalidated or replaced on mutation. A scalar count is not a user-perceived grapheme count. Two 4 KiB endpoint scans are a proposed scalar-rank algorithm, not an implemented result or a solution for grapheme boundaries, normalization or case folding.\n\nForeign calls: a live, immutable, NUL-terminated range may sometimes pass directly to C. An interior slice, inline value or nonterminated frontier may need a temporary. Embedded NUL needs a length-aware API or an explicit rejection under the binding contract; adding a final zero alone does not preserve C-string meaning. Pin lifetimes and prevent concurrent append from overwriting a borrowed terminator. These costs are not eliminated.\n\nPublic and failure contracts: the owner receipt keeps push, +=, push_byte, a growth warning and a streaming Writer. Define and register those APIs rather than claiming they all work today. The raw-byte policy and split-UTF-8 Writer behavior still need explicit choices; a buffering adapter can keep partial bytes outside String. Keep Writer's write_bytes/flush contract. D-ALLOC-FAIL1 requires ordinary recoverable allocation failure; use Err!, ! and !! under the latest failure rulings, never a text-only failure mechanism.\n\nIndependent C model rerun at O2: keeping 5,000 append snapshots copies 74,985,000 bytes under its counted-copy rule and 48,996 with its single-thread frontier. At 200,000 prepends its simple copy loop copies 19,999,900,000 bytes and headroom copies 261,904. Geometric growth therefore still recopies. These are model byte counters, not Jet timing, allocation or memory guarantees. The model omits inline forms, production retain/drop, synchronization, UTF-8, foreign borrows, allocation failure and slice compaction; it checks snapshot lengths, not retained bytes.\n\nThe peer scripts are not a controlled layout comparison. Retention copies fields into Rust String but shares source storage in Jet and Go. Rust field parsing uses borrowed iterators; Go allocates split result slices, and Jet materializes its own split result. Formatting paths differ too. Jet's runtime allocator, Rust's system allocation and Go's collector are different allocator classes. Whole-process times and peak resident memory include startup; they cannot isolate the String representation.\n\nConsequently the old Jet/Rust/Go speed ratios and claimed memory wins are removed, rather than promoted from incomparable runs. A fair report must show identical outputs and lifetime requirements, shared and detached retention variants, allocator classes, copied bytes, allocation counts and baseline-adjusted memory. Controlled same-allocator kernels and idiomatic end-to-end programs answer different questions; report both. No current benchmark establishes that A meets the repository's peer floor.\n\nC is a serious smaller-carrier contender: on a 64-bit target, an owner pointer plus two 32-bit range quantities fits 16 bytes for bounded extents. Tags, inline forms, large-buffer behavior and alignment still need a complete layout. This counterexample refutes the draft's claim that every shared slice necessarily needs a third word or separate allocation. It does not establish that the smaller design is a better complete String.\n\nDecision: prefer A conditionally for flat reads and continuing growth. B is stronger for arbitrary branching edits; C may save per-value memory. All keep one public String. Remaining costs are OWNER CHOICE unless a stated conditional impossibility applies, not ELIMINATED merely because a warning, cache or spare capacity helps.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/solrev/measure.log and measure/{model.c,len.jet,surface.jet}; owner receipt $JET_SCRATCH_ROOT/ballots/7055-one-string.owner.txt. Read #7059's COW/inline cutover and profiling logs: the old proposal to blame the gap on atomic counts conflicts with its recorded profile, which dropped that work. Do not resurrect it without new evidence.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Flat storage with two-ended growth",
+          "detail": "One 24-byte String with short inline text, static literals and shared ranges. Reuse room for continuing append/prepend histories. Finish retention, Unicode, concurrency and C-borrow rules before claiming their costs are removed.",
+          "technical": "Proposed serialized immutable-range publication, geometric headroom and scalar-rank metadata. Store compaction and full layout cutover remain unmeasured. No new string type or punctuation.",
+          "code": "run: fn() {\n    ^log: \"\"\n    ^history: [String]{}\n    loop _ in 0..<3 {\n        log += \"piece \" // proposed frontier reuse when eligible\n        history.push(log.copy())\n    }\n    log = \"x{log}\" // proposed headroom reuse when eligible\n    print(history[0])\n    print(log)\n}"
+        },
+        {
+          "key": "B",
+          "name": "Adaptive flat and segmented storage",
+          "detail": "Keep the same String and short-text fast path, but use persistent balanced segments for large edits and forks. Search, hashing and output can stream segments. Contiguous C access may materialize flat storage.",
+          "technical": "Cached byte/scalar summaries, shared leaves and path copying. Account for node overhead, retained materializations, fallible flattening and repeated edit/flatten cycles.",
+          "code": "run: fn() {\n    ^log: \"\"\n    ^history: [String]{}\n    loop _ in 0..<3 {\n        log += \"piece \" // proposed persistent segments for large text\n        history.push(log.copy())\n    }\n    log = \"x{log}\" // proposed path copying, same public String\n    print(history[0])\n    print(log)\n}"
+        },
+        {
+          "key": "C",
+          "name": "Smaller flat carrier",
+          "detail": "Explore a 16-byte String with less inline room or bounded packed ranges. Shared slices do not inherently require another allocation. A complete layout must settle tags, large buffers and ownership.",
+          "technical": "A pointer plus two 32-bit range quantities is a bounded-layout counterexample, not a complete measured implementation. Compare metadata and large-range handling against A.",
+          "code": "run: fn() {\n    ^log: \"\"\n    ^history: [String]{}\n    loop _ in 0..<3 {\n        log += \"piece \" // proposed smaller carrier; same operations\n        history.push(log.copy())\n    }\n    log = \"x{log}\"\n    print(history[0])\n    print(log)\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Primary standard-library String and Cow documentation checked; this complete comparison runs and prints a a 1. No claim of equivalent allocation work to a sharing slice.",
+          "code": "use std::borrow::Cow;\nfn main() {\n    let line = String::from(\"a,b\");\n    let field: &str = line.split(',').next().unwrap();\n    let kept: String = field.to_string();\n    let either: Cow<'_, str> = Cow::Borrowed(field);\n    println!(\"{field} {kept} {}\", either.len());\n}"
+        },
+        {
+          "lang": "Swift",
+          "note": "Primary UTF-8 String article: 15 inline bytes on 64-bit targets and UTF-16 breadcrumbs, not universal layout or grapheme guarantees. https://www.swift.org/blog/utf8-string/",
+          "code": "let small = \"smol 🐶! 😍\""
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Prefer A for flat reads and continuing growth, not because every operation needs flat bytes. It is not ready to post as a fully measured, downside-free solution.",
+        "gains": [
+          "One String and ordinary syntax.",
+          "Short inline text and shared long ranges.",
+          "Proposed reuse for continuing growth at either end."
+        ],
+        "losses": [
+          {
+            "loss": "Capacity growth, conflicting branches and middle edits still copy.",
+            "mitigation": "OWNER CHOICE: prefer flat access; B offers a stronger editing tradeoff. Spare room does not eliminate all copies."
+          },
+          {
+            "loss": "Retained slices can pin storage or require copying.",
+            "mitigation": "OWNER CHOICE: settle compaction and visibility; aliases can retain the source even after a compacting copy."
+          },
+          {
+            "loss": "A 24-byte value and metadata cost more space than smaller candidates.",
+            "mitigation": "OWNER CHOICE: buy inline capacity and range information; those benefits do not eliminate the extra bytes."
+          },
+          {
+            "loss": "Synchronization, rank tables and C temporaries cost time and memory.",
+            "mitigation": "OWNER CHOICE: measure production costs before approving them; simplified models do not establish those costs."
+          },
+          {
+            "loss": "Allocation can fail.",
+            "mitigation": "IMPOSSIBLE to guarantee success with the unchanged recoverable-allocation contract: a request larger than available memory cannot preserve its result and succeed."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "It is stronger for branching edits, but flat materialization, tree metadata and repeated edit/flatten workloads have costs. It does not need to flatten for every read."
+          },
+          {
+            "key": "C",
+            "reason": "It may reduce value size; its bounded layout, inline capacity and large-buffer strategy need measurement before preferring it."
+          }
+        ],
+        "tradeoff": "Flat reads and continuing growth versus arbitrary editing and per-value size; no representation dominates."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. BLOCKED: verified source, owner receipts, prior art and model counters; repaired false copy/pinning claims, unfair comparisons, rope framing, missing APIs and the 16-byte alternative."
+      },
+      "checkInstructions": "Posting prerequisites: complete both-edge publication, fork/concurrency, failure, NUL borrow, rank-table and retention-compaction contracts, including shifted UTF-8 slices and self-aliasing interpolation. Register the owner's push/push_byte and Writer behavior, warning and reports; keep one type, no builder, ordinary failure rules and no hidden arena relocation. Demonstrate the 24-byte cutover across native/web/FFI and self-hosting. Verify retained snapshot bytes, not only lengths.\n\nBenchmark production paths plus same-allocator kernels with identical semantics and output, pinned alternating runs, compiler/runtime identities, allocation/copy counters, startup-adjusted memory, and explicit allocator classes. Include shared/detached retention, continued and branching histories, prepend, large edits, short text, Unicode, parsing, search/hash/IO and C interop. Compare A with balanced segments and a complete smaller carrier; do not claim peer-floor success from simplified C timings.",
+      "surface": {
+        "gist": "Should one String favor flat reads and continuing growth, while exposing the costs it cannot remove?",
+        "lesson": "A shared slice can retain its input, and spare room eventually runs out. Segmented text is a real alternative for branching edits. Keep one public String under every option.",
+        "trio": {
+          "current": {
+            "note": "Executed: preserves the first snapshot; héllo has 5 scalars and 6 bytes. Output does not prove allocation counts or the proposed growth path.",
+            "code": "run: fn() {\n    ^log: \"\"\n    ^history: [String]{}\n    loop _ in 0..<3 {\n        log += \"piece \"\n        history.push(log.copy())\n    }\n    print(history[0])\n    print(log)\n    s: \"héllo\"\n    print(s.len())\n    print(s.count_bytes())\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Executed owned copy, borrowed slice and Cow example; these are alternatives, not three types every Rust program must use.",
+            "code": "use std::borrow::Cow;\nfn main() {\n    let line = String::from(\"a,b\");\n    let field: &str = line.split(',').next().unwrap();\n    let kept: String = field.to_string();\n    let either: Cow<'_, str> = Cow::Borrowed(field);\n    println!(\"{field} {kept} {}\", either.len());\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Flat storage",
+            "gist": "Shared ranges and proposed two-ended frontier growth.",
+            "gains": [
+              "Flat scans and pointers.",
+              "Continuing growth can reuse room."
+            ],
+            "losses": [
+              "OWNER CHOICE: copies, metadata and retention costs remain."
+            ],
+            "proposed": {
+              "code": "run: fn() {\n    ^s: \"start\"\n    old: s.copy()\n    s += \" end\" // proposed frontier reuse if eligible\n    s = \"front {s}\" // proposed headroom reuse if eligible\n    print(old)\n    print(s)\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Adaptive segments",
+            "gist": "Same String, with persistent segments for large edits and forks.",
+            "gains": [
+              "Cheaper branching edits.",
+              "Streaming readers need not flatten."
+            ],
+            "losses": [
+              "OWNER CHOICE: nodes and contiguous materialization have costs."
+            ],
+            "proposed": {
+              "code": "run: fn() {\n    ^s: \"start\"\n    old: s.copy()\n    s += \" end\" // proposed persistent segments for large text\n    s = \"front {s}\"\n    print(old)\n    print(s)\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Smaller carrier",
+            "gist": "Explore a packed 16-byte representation without assuming slices must allocate.",
+            "gains": [
+              "Smaller per-value footprint."
+            ],
+            "losses": [
+              "OWNER CHOICE: reduced inline room or bounded range layout."
+            ],
+            "proposed": {
+              "code": "run: fn() {\n    ^s: \"start\"\n    old: s.copy()\n    s += \" end\" // same operations; proposed smaller carrier\n    s = \"front {s}\"\n    print(old)\n    print(s)\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Prefer flat reads and continuing growth, conditionally on completing the design and fair measurements. No evidence establishes a perfect string for every job.",
+          "gains": [
+            "One public type.",
+            "Inline text and shared ranges."
+          ],
+          "losses": [
+            {
+              "loss": "Copies, retention, metadata and interop costs remain.",
+              "mitigation": "OWNER CHOICE: measure and expose them; warnings and spare room do not eliminate them."
+            },
+            {
+              "loss": "Allocations can fail.",
+              "mitigation": "IMPOSSIBLE to promise success for a request larger than available memory under recoverable allocation."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "A stronger editing option, with node and flat-materialization costs."
+            },
+            {
+              "key": "C",
+              "reason": "A real space contender whose complete layout remains unmeasured."
+            }
+          ],
+          "tradeoff": "A workload preference, not universal dominance."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T01:56:09.790Z",
+      "reports": [
+        {
+          "title": "Rust String",
+          "url": "https://doc.rust-lang.org/std/string/struct.String.html",
+          "note": "Primary owned UTF-8 buffer contract."
+        },
+        {
+          "title": "Rust Cow",
+          "url": "https://doc.rust-lang.org/std/borrow/enum.Cow.html",
+          "note": "Primary borrow-or-own contract."
+        },
+        {
+          "title": "Swift UTF-8 String",
+          "url": "https://www.swift.org/blog/utf8-string/",
+          "note": "Primary small-string and UTF-16 breadcrumb discussion."
+        },
+        {
+          "title": "Swift historical String Manifesto",
+          "url": "https://raw.githubusercontent.com/swiftlang/swift/main/docs/StringManifesto.md",
+          "note": "Historical retained-substring rationale, not a current ABI guarantee."
+        },
+        {
+          "title": "C++ implementation comparison",
+          "url": "https://devblogs.microsoft.com/oldnewthing/20240510-00/?p=109742",
+          "note": "Implementation-specific size and inline-capacity table."
+        },
+        {
+          "title": "Go strings",
+          "url": "https://go.dev/blog/strings",
+          "note": "Primary arbitrary-byte string contract."
+        },
+        {
+          "title": "Java compact strings",
+          "url": "https://openjdk.org/jeps/254",
+          "note": "Primary Latin-1/UTF-16 design."
+        },
+        {
+          "title": "Python flexible representation",
+          "url": "https://peps.python.org/pep-0393/",
+          "note": "Primary 1/2/4-byte code-point representation."
+        },
+        {
+          "title": "Zig reference",
+          "url": "https://ziglang.org/documentation/master/",
+          "note": "Primary byte-array literals and slices."
+        },
+        {
+          "title": "xi rope science",
+          "url": "https://xi-editor.io/docs/rope_science_01.html",
+          "note": "Primary chunked text and incremental summaries."
+        },
+        {
+          "title": "CFString storage",
+          "url": "https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFStrings/Articles/StringStorage.html",
+          "note": "Primary internal-storage freedom, including B-trees."
+        },
+        {
+          "title": "V8 strings",
+          "url": "https://raw.githubusercontent.com/v8/v8/main/src/objects/string.h",
+          "note": "Primary cons/slice forms; shape warning does not imply every reader flattens."
+        },
+        {
+          "title": "CedarDB German strings",
+          "url": "https://cedardb.com/blog/german_strings/",
+          "note": "Primary 16-byte database representation with 12 inline bytes and prefix."
+        }
+      ],
+      "outcome": "A",
+      "ratifiedAt": "2026-11-29",
+      "retiredAt": "2026-12-04T14:53:35.788Z"
+    },
+    {
+      "id": "D-STR-VIEW-RETIRE1",
+      "cardId": "c0nnf642",
+      "group": "memory",
+      "title": "Strings return plain String slices; View<str> and string from clauses leave the language",
+      "situation": "",
+      "gist": "Should string functions return owning `String` results, retiring `View<str>` and its `from` clauses?",
+      "lesson": "A string view borrows its source. An owned String slice keeps its bytes alive independently, sometimes by sharing and sometimes by copying. A removes string views in favor of that owning behavior. B keeps views for callers that require a borrow without retaining an owner. List views remain separate.",
+      "explainer": "",
+      "story": "Ana reads a parser signature with View<str> and a source clause; she would rather see one owning String result.",
+      "inWild": "head := line[:5] // another string",
+      "detail": "Examples/Memory/Views/ReturnedViews.jet declares View<str> returns with source sets; the older baseline ran its examples successfully. A separate owning longer function also ran. Neither execution measures allocation or proves dev parity. Compiler/JetRuntime/Source/Text.jet, rt_text_slice:237-255, shares long slices but copies slices of at most 64 bytes and allocator-scoped slices. Creating a shared slice can allocate a header as well as retain the root. It is not always one count update with no allocation.\n\nA removes string View<str> and its return-source clauses, migrating those APIs to owned String results. Short-slice copies, root retention, header allocation and allocator boundaries are real costs. Preserve Unicode boundaries and the original result bytes. Borrowed list views and mutable windows remain unchanged.\n\nB retains the borrowed string API beside owned String slices. It preserves the ability to avoid an owning header/retain and to constrain the result to its source lifetime, at the cost of a second API. Do not erase owner-set checks for list views or mechanically rewrite callback/aggregate signatures without checking their full ownership behavior.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Plain String slices",
+          "detail": "Remove string View<str> and string return-source clauses only. Migrate to owned String with its actual short-copy, shared-header and allocator-boundary costs; preserve result bytes and leave list views unchanged.",
+          "code": "longer: fn(left: String, right: String) -> String {\n    if left.len() >= right.len() -> left else -> right\n}"
+        },
+        {
+          "key": "B",
+          "name": "Keep View<str> beside shared slices",
+          "detail": "Keep borrowed View<str> returns and their source clauses beside owning String results. Borrowing can avoid copying, header allocation or root retention, but its result cannot outlive its source.",
+          "code": "longer: fn(left: String, right: String) -> View<str> from left | right { … }"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Go's slice expressions construct substrings without a separate named borrow type. This comparison does not promise allocation behavior. https://go.dev/ref/spec#Slice_expressions",
+          "code": "head := line[:5] // another string"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust returns `&str` borrows with lifetimes, which cost no count update; see https://doc.rust-lang.org/book/ch04-03-slices.html.",
+          "code": "fn first(s: &str) -> &str { &s[..5] }"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One string result type simplifies signatures and source-lifetime rules. A accepts real ownership costs rather than claiming views save only one count update.",
+        "gains": [
+          "One string type in every signature.",
+          "Fewer lifetime rules to learn."
+        ],
+        "losses": [
+          {
+            "loss": "Owned slices may copy, allocate or retain a larger root.",
+            "mitigation": "Keep the paired Rust time/memory acceptance gate; measure short slices, retained roots and allocator boundaries."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B preserves useful borrowing but retains separate result types and source-lifetime contracts."
+          }
+        ],
+        "tradeoff": "Simpler string signatures trade away an explicit borrowed-return API."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should string functions return owning `String` results, retiring `View<str>` and its `from` clauses?",
+        "lesson": "A string view borrows its source. An owned String slice keeps its bytes alive independently, sometimes by sharing and sometimes by copying. A removes string views in favor of that owning behavior. B keeps views for callers that require a borrow without retaining an owner. List views remain separate.",
+        "trio": {
+          "current": {
+            "note": "The returned-view example names the borrowed result and its possible sources explicitly.",
+            "code": "longer: fn(left: String, right: String) -> View<str> from left | right { … }\ntokenize: fn(left: String, right: String) -> [View<str>] { … }"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go string slicing produces another string, without a separate named borrow type.",
+            "code": "head := line[:5] // another string"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Plain String slices",
+            "gist": "Return owning `String` results that may share or copy bytes; retire string views and their source clauses.",
+            "gains": [
+              "One string type in every signature.",
+              "No `from` clause on string returns."
+            ],
+            "losses": [
+              "Owned slices may copy bytes, allocate headers or retain a larger root."
+            ],
+            "proposed": {
+              "code": "longer: fn(left: String, right: String) -> String {\n    if left.len() >= right.len() -> left else -> right\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep View<str> beside shared slices",
+            "gist": "Keep explicit borrowed views beside owning String results.",
+            "gains": [
+              "Callers can avoid forcing an owning result."
+            ],
+            "losses": [
+              "Two ways to return part of a string.",
+              "Library authors must choose and explain one."
+            ],
+            "proposed": {
+              "code": "longer: fn(left: String, right: String) -> View<str> from left | right { … }"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One string result type simplifies signatures and source-lifetime rules. A accepts real ownership costs rather than claiming views save only one count update.",
+          "gains": [
+            "One string type in every signature.",
+            "Fewer lifetime rules to learn."
+          ],
+          "losses": [
+            {
+              "loss": "Owned slices may copy, allocate or retain a larger root.",
+              "mitigation": "Keep the paired Rust time/memory acceptance gate; measure short slices, retained roots and allocator boundaries."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B preserves useful borrowing but retains separate result types and source-lifetime contracts."
+            }
+          ],
+          "tradeoff": "Simpler string signatures trade away an explicit borrowed-return API."
+        }
+      },
+      "reports": [
+        {
+          "title": "Zero-magic memory trio pre-build review",
+          "path": "Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md",
+          "note": "Section 2.2 item 8 and verdict ballot (i)."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview3",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T03:59:49.691Z",
+      "outcome": "A",
+      "comment": "Handle/trio design with no from clauses ever. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-04T14:53:35.788Z"
+    },
+    {
+      "id": "D-WEAK-STALE-WRITE1",
+      "cardId": "c0nnf642",
+      "group": "syntax",
+      "title": "A missing ?. write skips its right side, like an if",
+      "situation": "A weak link may point to an object that is already gone. A write such as `child.parent?.hp -= log_hit(3)` can skip the missing target. Should it also skip log_hit? Swift, Kotlin, C# 14 and Dart say yes. The recommendation is the owner's if-like rule, with an optional warning for effects that may be skipped.",
+      "gist": "When a ?. write has no target, should it skip the right side like an if?",
+      "lesson": "The question mark guards the work that follows it. If the target is missing, neither the write nor its right side runs. To log regardless, compute the right side first on a separate line.",
+      "explainer": "This is an evaluation-order choice, not a new marker. The recommendation uses the existing ?. surface and the same branch a user can write today.",
+      "story": "Ana wants to log a hit only when a parent still exists. Her guarded write does that under A. If the log must happen even without a parent, she binds hit before the guarded write instead.",
+      "inWild": "The primary Swift, Kotlin, C# 14 and Dart sources all specify skipping the right side on a missing receiver. ECMAScript rejects optional-chain assignment; Rust's explicit if-let branch provides the guarded form.",
+      "detail": "Observed with jet a0.0.46-dev. The complete weak-link branch below prints hit, 7, done: the orphan makes no log call. Guarded compound assignment currently fails with Jet.CompoundAssignNotPlace, and guarded simple assignment fails with Jet.InvalidStatement. Optional reads already skip argument evaluation on a missing receiver. Ordinary indexed assignment evaluated value before key in the executed order probes.\n\nPrimary-source check: Swift's Optional Chaining chapter explicitly says createAddress() is not called when residence is nil. Kotlin's null-safety page says a null receiver skips the assignment and its right side. Microsoft's C# 14 notes say the right side runs only for a non-null receiver. Dart's accepted null-safety specification, Assignment section, expands e1?.f = e2 through SHORT so e2 occurs only in the non-null continuation. These establish the semantics; they do not establish whether any particular compiler offers warnings.\n\nECMAScript's AssignmentTargetType marks OptionalExpression invalid, and assignment's early-error rule rejects it; an executed Node parse probe throws SyntaxError. Rust Weak::upgrade returns Option<Rc<T>>; its documented if-let pattern enters the body only for Some. No claim about every language is needed.\n\nProposed A: evaluate the guarded target chain once, left to right, far enough to find the writable place. At the first missing link, skip the rest of that chain and the right side, including its effects and failures. Otherwise evaluate the right side once and perform the write. This is lookup-first for guarded writes; ordinary assignments keep their observed order. Making all assignments target-first is possible, but changes other programs and is not required here.\n\nKeep every successful weak upgrade alive to statement end. That prevents deallocation, not arbitrary logical mutation. Hold the ordinary exclusive place loan while evaluating the right side, rejecting an RHS that invalidates the containing collection. For Shared-backed updates, evaluate user RHS code outside the slot's update lock and make the read-modify-write itself one locked operation. These are proposed lowering requirements, not results from the unimplemented ?. write.\n\nD-POOL-STALE-GET1 ratifies optional writable lookup places and lookup-before-RHS semantics. A preserves it; C must amend it. Optional absence is not a failure: existing failure contracts and !/!! routing still apply, with Err! rather than a lone inferred-failure marker. Selector and discarded-recovery rulings are unchanged.\n\nEngineering: reuse opt-in lint machinery to report an effectful or fallible RHS that may be skipped. Point to the ?. guard and offer two honest choices: keep the conditional work, or bind the RHS before the write. Do not auto-hoist: that changes behavior. The lint must include state effects and failure contracts; it is not a new marker or a mandatory warning on every normal guarded write.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/solrev/weak/w1.jet, w2.jet, w3.jet, order.jet and order2.jet with adjacent logs. The foreign examples below quote primary documentation, not local foreign-compiler runs.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Skip it, with an optional warning",
+          "detail": "A missing target skips the right side, just like an if body. An opt-in lint points out effects or failures that may be skipped. Bind the RHS first when it must always run.",
+          "technical": "Lower to a guarded writable-place loan. Preserve weak pins, single evaluation and atomic Shared updates without executing user RHS code under the update lock.",
+          "code": "// Proposed replacement for hurt in the current example:\nhurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n}\n// Always log instead:\n// hit: log_hit(3)\n// child.parent?.hp -= hit"
+        },
+        {
+          "key": "B",
+          "name": "Skip it, with a mandatory warning",
+          "detail": "Same guarded meaning, but always warn when the RHS has effects or can fail. This draws attention to skipped work, including intentional work such as logging a hit.",
+          "technical": "Use the same effect and failure information as A's lint; change only whether the warning is enabled by default.",
+          "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // warning: log_hit may not run when parent is missing\n}"
+        },
+        {
+          "key": "C",
+          "name": "Always run the right side first",
+          "detail": "Evaluate the RHS even with no target, then skip only the store. This preserves ordinary assignment's observed RHS-first order, but is not the same as an if.",
+          "technical": "Evaluate the RHS once before finding the guarded place. Amend the ratified lookup-first rule; lookup and invalidation checks must then use this order consistently.",
+          "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // Under C, log_hit runs even without a parent.\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Swift",
+          "note": "Primary Optional Chaining chapter: createAddress is not called when residence is nil. https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/OptionalChaining.md",
+          "code": "john.residence?.address = createAddress()"
+        },
+        {
+          "lang": "Kotlin",
+          "note": "Primary null-safety documentation: a null safe-call receiver skips the assignment and RHS. https://kotlinlang.org/docs/null-safety.html",
+          "code": "person?.department?.head = managersPool.getManager()"
+        },
+        {
+          "lang": "C# 14",
+          "note": "Primary release documentation: the RHS runs only when the left receiver is non-null. https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-14",
+          "code": "customer?.Order = GetCurrentOrder();"
+        },
+        {
+          "lang": "Dart",
+          "note": "Primary accepted specification: Assignment expands through SHORT, leaving the RHS inside its non-null continuation. https://github.com/dart-lang/language/blob/main/accepted/2.12/nnbd/feature-specification.md",
+          "code": ""
+        },
+        {
+          "lang": "JavaScript",
+          "note": "Primary ECMAScript AssignmentTargetType and assignment early errors reject OptionalExpression as an assignment target. A Node parse probe also rejected it. https://tc39.es/ecma262/multipage/syntax-directed-operations.html#sec-static-semantics-assignmenttargettype",
+          "code": ""
+        },
+        {
+          "lang": "Rust",
+          "note": "Primary Weak documentation: upgrade returns Option<Rc<T>>; if-let guards the body. https://doc.rust-lang.org/std/rc/struct.Weak.html#method.upgrade",
+          "code": "if let Some(p) = parent.upgrade() {\n    // perform the write and evaluate its RHS here\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Yes: skip the right side like an if, as the four surveyed languages do. Make the guard visible and provide an opt-in warning, without warning on every intentional conditional effect.",
+        "gains": [
+          "Matches the explicit branch and the surveyed languages.",
+          "Preserves the ratified lookup-first rule.",
+          "No new marker."
+        ],
+        "losses": [
+          {
+            "loss": "An intended effect or failure can be skipped.",
+            "mitigation": "OWNER CHOICE: that is the guarded meaning. An opt-in lint points to it; binding the RHS first makes it unconditional."
+          },
+          {
+            "loss": "Guarded and ordinary assignments have different target/RHS order.",
+            "mitigation": "OWNER CHOICE: preserve ordinary assignment order here. A separate all-target-first change could unify them, but would change existing programs."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Its extra visibility is real, but it warns on intentional normal use. A offers the same diagnostic to owners who want it."
+          },
+          {
+            "key": "C",
+            "reason": "It preserves RHS-first order, but disagrees with the if-like reading and requires changing the ratified stale-lookup rule."
+          }
+        ],
+        "tradeoff": "Conditional effects remain conditional; an optional lint helps identify surprises."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. Checked all six primary-source comparisons and reran Jet probes; added the requested opt-in lint and removed universal-language and impossible-order claims."
+      },
+      "checkInstructions": "Acceptance, not observed results: test absent and present weak targets, expired weak handles, nested optional chains, writable lookup places and a failing or effectful RHS. Evaluate every chain component and RHS at most once. Skip suffix lookups and failures after absence. Keep upgraded handles alive, reject collection invalidation by the RHS, and keep user RHS code outside Shared update locks. Check simple and compound writes, concurrent Shared updates and cleanup on failure. The optional lint must explain the guard and never auto-hoist effects.",
+      "surface": {
+        "gist": "When a ?. write has no target, should it skip the right side like an if?",
+        "lesson": "The question mark guards the work after it. A missing target skips the right side too. An optional lint highlights skipped effects; binding the RHS first makes the work unconditional.",
+        "trio": {
+          "current": {
+            "note": "Executed: prints hit, 7, done; the orphan does not log. Guarded writes themselves are not implemented.",
+            "code": "Node: struct { hp: Int, parent: Shared.Weak<Node>? }\nlog_hit: fn(n: Int) -> Int { print(\"hit\"); n }\nhurt: fn(child: Node) {\n    if child.parent == .Val(w) {\n        if w.upgrade() == .Val(p) -> p.hp -= log_hit(3)\n    }\n}\nrun: fn() {\n    root: Shared{Node{hp: 10, parent: None}}\n    hurt(Node{hp: 5, parent: Val(root.downgrade())})\n    print(root.hp)\n    hurt(Node{hp: 5, parent: None})\n    print(\"done\")\n}"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "Documentation example: a nil residence skips createAddress().",
+            "code": "john.residence?.address = createAddress()"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Skip it, optional warning",
+            "gist": "Like an if body; offer a lint for effects that may be skipped.",
+            "gains": [
+              "The guard includes RHS work.",
+              "Optional diagnostic, no new marker."
+            ],
+            "losses": [
+              "OWNER CHOICE: conditional effects may not happen."
+            ],
+            "proposed": {
+              "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n}\n// To log unconditionally, bind hit before this write."
+            }
+          },
+          {
+            "key": "B",
+            "name": "Skip it, mandatory warning",
+            "gist": "Same behavior, but always warn about effects or failures on the RHS.",
+            "gains": [
+              "Skipped work is flagged by default."
+            ],
+            "losses": [
+              "OWNER CHOICE: intentional conditional work also warns."
+            ],
+            "proposed": {
+              "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // warning: log_hit may not run\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Always run it first",
+            "gist": "Evaluate the RHS first; skip only the store.",
+            "gains": [
+              "Preserves ordinary assignment's observed order."
+            ],
+            "losses": [
+              "OWNER CHOICE: no longer equivalent to an if."
+            ],
+            "proposed": {
+              "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // Under C, log_hit always runs.\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Yes, skip it like an if. The guard is visible, and an opt-in lint highlights effects that may be skipped.",
+          "gains": [
+            "Matches the surveyed languages.",
+            "Keeps the lookup-first rule."
+          ],
+          "losses": [
+            {
+              "loss": "An effect may be skipped.",
+              "mitigation": "OWNER CHOICE: enable the lint, or bind the RHS first to run it unconditionally."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Warns on intentional conditional work too."
+            },
+            {
+              "key": "C",
+              "reason": "Preserves assignment order but loses the if-like meaning."
+            }
+          ],
+          "tradeoff": "Conditional effects stay conditional, with an optional warning."
+        }
+      },
+      "reports": [
+        {
+          "title": "Swift optional chaining",
+          "url": "https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/OptionalChaining.md",
+          "note": "Primary source checked for RHS skipping."
+        },
+        {
+          "title": "Dart null safety specification",
+          "url": "https://github.com/dart-lang/language/blob/main/accepted/2.12/nnbd/feature-specification.md",
+          "note": "Primary expansion checked in Assignment and SHORT."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview3",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T03:59:52.345Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-29",
+      "retiredAt": "2026-12-04T14:53:35.788Z"
     }
   ]
 }
