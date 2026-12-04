@@ -7,9 +7,14 @@ SharedPair: struct {
     rest: Shared<Int>,
 }
 
+// A bucket has no copy, so it moves into the counter that changes it.
 Bucket: struct {
     values: [Int],
     by_name: [String:Int],
+
+    impl Close {
+        close: fn(^^self) {}
+    }
 }
 
 extract_owner: fn(holder: ^^Holder) -> Shared<Int> { holder.owner }
@@ -21,7 +26,7 @@ append_then_fail: fn(values: ^[Int], value: Int) -> Int? Err! {
 
 make_counter: fn(owner: ^^Shared<Int>) -> fn(Int) -> Int {
     ^bucket: Bucket{values: [Int]{}, by_name: [String:Int]{}}
-    fn(value: Int) {
+    fn(^bucket, value: Int) {
         failure: (append_then_fail(^bucket.values, value) !! -value) ?? -value
         bucket.by_name["last"] = value
         return bucket.values.len() * 100 + bucket.by_name["last"] + owner.strong_count() + failure
@@ -37,7 +42,7 @@ take_once: fn(owner: ^^Shared<Int>) -> Shared<Int> {
 
 replace_then_take: fn(owner: ^^Shared<Int>) -> Shared<Int> {
     ^current: owner.move()
-    callback: fn() -> Shared<Int> {
+    callback: fn(^current) -> Shared<Int> {
         current = Shared{13}
         current
     }
@@ -68,8 +73,8 @@ snapshot_scope: fn(escaped: Shared<Int>) {
 }
 
 counter_scope: fn(live: ^^Shared<Int>, escaped: Shared<Int>) {
+    alias: make_counter(live.copy())
     counter: make_counter(live)
-    alias: counter.copy()
     print(counter(1))
     print(alias(2))
     print(counter(3))

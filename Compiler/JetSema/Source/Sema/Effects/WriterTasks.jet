@@ -1,0 +1,241 @@
+// Lambdas that change outer names, handed to tasks (E0234).
+//
+// A lambda that changes a captured name borrows it for write for the call it
+// is passed to (spec "Captures and escaping lambdas"). A callee whose
+// `task.group` children, task combinator branches or parallel workers run a
+// function parameter could run that lambda twice at once, or beside the owner,
+// so passing a changing lambda to such a parameter is refused. A parameter
+// runs on tasks when a task body or a parallel callback captures it, or when
+// the function passes it on to a parameter of a callee that does: a fixed
+// point over the program's call graph.
+use jet_foundation.[
+    BodyCallArg,
+    BodyLambda,
+    BodyNode,
+    Diagnostic,
+    FnBody,
+    Span,
+    TClosureOp,
+    body_node,
+]
+
+// Which parameters of each graph node's function a task or parallel worker
+// runs, by node, and where each node's function sits (`modules` row, then
+// function position).
+SemaWriterTaskFacts: struct {
+    task_params: [[Bool]],
+    module_rows: [Int],
+    function_rows: [Int],
+}
+
+// A parameter passed on: `from_param` of node `from` fills `to_param` of node
+// `to`.
+SemaWriterTaskEdge: struct {
+    from: Int,
+    from_param: Int,
+    to: Int,
+    to_param: Int,
+}
+
+// A lambda that changes an outer name, at node `value` of function
+// `function_row` of module `module_row`, passed to `to_param` of node `to`.
+SemaWriterTaskSite: struct {
+    input: Int,
+    module_row: Int,
+    function_row: Int,
+    value: Int,
+    span: Span,
+    to: Int,
+    to_param: Int,
+}
+
+sema_effect_check_writer_tasks: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], node_count: Int, calls: SemaEffectCallIndex, diagnostics: ^[Diagnostic]) {
+    ^facts: SemaWriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
+    loop _ in 0..<node_count {
+        facts.task_params.push([Bool]{})
+        facts.module_rows.push(-1)
+        facts.function_rows.push(-1)
+    }
+    ^any: false
+    loop (input_index, module_row) in inputs {
+        loop (function_index, function) in modules[module_row.module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index < 0 || node_index >= node_count { skip }
+            facts.module_rows[node_index] = module_row.module_index
+            facts.function_rows[node_index] = function_index
+            ^marks: [Bool]{}
+            loop _ in function.params { marks.push(false) }
+            loop node in function.tree.nodes {
+                sema_writer_task_mark_direct(function, node, ^marks)
+            }
+            if marks.contains(true) { any = true }
+            facts.task_params[node_index] = marks
+        }
+    }
+    if !any { return }
+    ^edges: [SemaWriterTaskEdge]{}
+    ^sites: [SemaWriterTaskSite]{}
+    loop (input_index, module_row) in inputs {
+        loop (function_index, function) in modules[module_row.module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            at: SemaWriterTaskSite{input: input_index, module_row: module_row.module_index, function_row: function_index, value: -1, span: Span{start: 0, end: 0}, to: -1, to_param: -1}
+            loop node in function.tree.nodes {
+                callee: sema_writer_task_callee(function, node, calls) ?? skip
+                if callee.node >= node_count { skip }
+                if node.kind == .Call(_, _, args) {
+                    sema_writer_task_note_args(modules, facts, function, node_index, node_count, callee, args, at, ^edges, ^sites)
+                } else if node.kind == .MethodCall(_, _, _, args) {
+                    sema_writer_task_note_args(modules, facts, function, node_index, node_count, callee, args, at, ^edges, ^sites)
+                } else if node.kind == .StaticCall(_, _, _, _, args) {
+                    sema_writer_task_note_args(modules, facts, function, node_index, node_count, callee, args, at, ^edges, ^sites)
+                }
+            }
+        }
+    }
+    // A function passing its parameter on to a parameter a task runs runs it
+    // on that task too.
+    ^changed: true
+    loop changed {
+        changed = false
+        loop edge in edges {
+            if facts.task_params[edge.to][edge.to_param] && !facts.task_params[edge.from][edge.from_param] {
+                facts.task_params[edge.from][edge.from_param] = true
+                changed = true
+            }
+        }
+    }
+    row: sema_diagnostic_row("E0234")
+    loop (input_index, module_row) in inputs {
+        ^found: [Diagnostic]{}
+        loop site in sites {
+            if site.input != input_index || !facts.task_params[site.to][site.to_param] { skip }
+            lambda_node: body_node(modules[site.module_row].functions[site.function_row].tree, site.value)
+            if lambda_node.kind == .Lambda(lambda) {
+                if lambda.capture_facts.mutable.len() == 0 { skip }
+                param: modules[facts.module_rows[site.to]].functions[facts.function_rows[site.to]].params[site.to_param].name
+                found.push(sema_error("E0234", site.span, "this lambda changes `{lambda.capture_facts.mutable[0]}`, and the call hands it to tasks that may run it at the same time", "the callee's tasks run its parameter `{param}`, so two runs of this lambda, or one and this code, could change `{lambda.capture_facts.mutable[0]}` at once", row.fix))
+            }
+        }
+        if found.len() > 0 {
+            sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, found)
+        }
+    }
+}
+
+// Marks each parameter of `function` that the task body or parallel callback
+// at `node` captures.
+sema_writer_task_mark_direct: fn(function: FnBody, node: BodyNode, marks: ^[Bool]) {
+    if node.kind == .CoreClosureCall(closure_kind) {
+        if closure_kind == .Spawn(_, _, _, executable) {
+            sema_writer_task_mark_captures(function, executable, ^marks)
+        }
+    } else if node.kind == .ClosureMethod(_, operation, args) {
+        if operation != TClosureOp.ParaMap && operation != TClosureOp.ParaFilter && operation != TClosureOp.ParaPartition && operation != TClosureOp.ParaFold { return }
+        loop arg_id in args {
+            arg: body_node(function.tree, arg_id)
+            if arg.kind == .Lambda(lambda) {
+                sema_writer_task_mark_captures(function, lambda, ^marks)
+            } else if arg.kind == .Local(local) {
+                sema_writer_task_mark_name(function, local.name, ^marks)
+            }
+        }
+    }
+}
+
+sema_writer_task_mark_captures: fn(function: FnBody, lambda: BodyLambda, marks: ^[Bool]) {
+    loop capture in lambda.captures {
+        sema_writer_task_mark_name(function, capture.source, ^marks)
+    }
+}
+
+sema_writer_task_mark_name: fn(function: FnBody, name: String, marks: ^[Bool]) {
+    loop (index, param) in function.params {
+        if param.name == name { marks[index] = true }
+    }
+}
+
+// A call whose callee is a function of the program's graph: its node, and
+// how many leading parameters (a method's `self`) its arguments skip.
+SemaWriterTaskCallee: struct {
+    node: Int,
+    offset: Int,
+}
+
+// The call at `node`, when one of its arguments is a lambda that changes an
+// outer name or names a parameter of `function`: only those can matter, so
+// no other call resolves its callee.
+sema_writer_task_callee: fn(function: FnBody, node: BodyNode, calls: SemaEffectCallIndex) -> SemaWriterTaskCallee? {
+    if node.kind == .Call(callee, _, args) {
+        if !sema_writer_task_args_matter(function, args) { return None }
+        target: sema_effect_decl_node(calls, callee)
+        if target < 0 { return None }
+        return Val(SemaWriterTaskCallee{node: target, offset: 0})
+    }
+    if node.kind == .MethodCall(_, method, _, args) {
+        if !sema_writer_task_args_matter(function, args) { return None }
+        key: sema_effect_run_key(calls.symbols, method.symbol) ?? return None
+        target: sema_effect_node_index(calls.node_by_key, key) ?? return None
+        return Val(SemaWriterTaskCallee{node: target, offset: 1})
+    }
+    if node.kind == .StaticCall(_, _, method, _, args) {
+        if !sema_writer_task_args_matter(function, args) { return None }
+        key: sema_effect_run_key(calls.symbols, method.symbol) ?? return None
+        target: sema_effect_node_index(calls.node_by_key, key) ?? return None
+        return Val(SemaWriterTaskCallee{node: target, offset: 0})
+    }
+    None
+}
+
+// Records each argument of a call to `callee` that matters: a changing
+// lambda as a site at `at`, a parameter of `function` as an edge.
+sema_writer_task_note_args: fn(modules: [SemaGraphModuleResult], facts: SemaWriterTaskFacts, function: FnBody, node_index: Int, node_count: Int, callee: SemaWriterTaskCallee, args: [BodyCallArg], at: SemaWriterTaskSite, edges: ^[SemaWriterTaskEdge], sites: ^[SemaWriterTaskSite]) {
+    loop (position, arg) in args {
+        target: sema_writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
+        value: body_node(function.tree, arg.value)
+        if value.kind == .Lambda(lambda) {
+            if lambda.capture_facts.mutable.len() > 0 {
+                sites.push(SemaWriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: arg.value, span: value.span, to: callee.node, to_param: target})
+            }
+        } else if value.kind == .Local(local) {
+            if node_index < 0 || node_index >= node_count { skip }
+            loop (param_index, param) in function.params {
+                if param.name == local.name {
+                    edges.push(SemaWriterTaskEdge{from: node_index, from_param: param_index, to: callee.node, to_param: target})
+                }
+            }
+        }
+    }
+}
+
+sema_writer_task_args_matter: fn(function: FnBody, args: [BodyCallArg]) -> Bool {
+    loop arg in args {
+        value: body_node(function.tree, arg.value)
+        if value.kind == .Lambda(lambda) {
+            if lambda.capture_facts.mutable.len() > 0 { return true }
+        } else if value.kind == .Local(local) {
+            loop param in function.params {
+                if param.name == local.name { return true }
+            }
+        }
+    }
+    false
+}
+
+// The callee parameter the argument at `position` fills: by its label when it
+// has one, else by position past the receiver.
+sema_writer_task_param_index: fn(modules: [SemaGraphModuleResult], facts: SemaWriterTaskFacts, node: Int, offset: Int, position: Int, arg: BodyCallArg) -> Int? {
+    module_index: facts.module_rows[node]
+    if module_index < 0 { return None }
+    params: modules[module_index].functions[facts.function_rows[node]].params
+    if facts.task_params[node].len() != params.len() { return None }
+    if arg.label == .Val(label) {
+        loop (index, param) in params {
+            if param.public_label == label || param.name == label { return Val(index) }
+        }
+        return None
+    }
+    skip_self: if offset > 0 && params.len() > 0 && params[0].name == "self" { 1 } else { 0 }
+    index: position + skip_self
+    if index >= params.len() { return None }
+    Val(index)
+}

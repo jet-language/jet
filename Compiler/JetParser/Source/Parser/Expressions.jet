@@ -1962,12 +1962,22 @@ parser_generic_head_close_at: fn(state: ^JetParserState, at: Int) -> Int {
     }
 }
 
-// The parameters after a lambda's `(`, up to (not including) its `)`: each a
-// name with an optional `: Type`.
-parser_parse_lambda_params: fn(state: ^JetParserState, depth: Int) -> [LambdaParam] {
+// The parameters after a lambda's `(`, up to (not including) its `)`: first
+// the `^name` entries of the outer names the body changes, gathered into
+// `write_names`, then each parameter, a name with an optional `: Type`.
+parser_parse_lambda_params: fn(state: ^JetParserState, depth: Int, write_names: ^[NamedSpan]) -> [LambdaParam] {
     ^params: [LambdaParam]{}
     if parser_current_kind(^state) == TOKEN_RPAREN { return params }
     loop !parser_aborting(^state) {
+        if params.len() == 0 && parser_write_mark(parser_current_kind(^state)) {
+            mark: parser_bump(^state)
+            captured: parser_expect_name(^state, "after `^` as a changed capture")
+            write_names.push(NamedSpan{name: captured.decoded, span: Span{start: mark.span.start, end: captured.span.end}})
+            if parser_current_kind(^state) == TOKEN_RPAREN { break }
+            parser_expect(^state, TOKEN_COMMA, "`,` between lambda parameters")
+            if parser_current_kind(^state) == TOKEN_RPAREN { break }
+            skip
+        }
         name: parser_expect_name(^state, "as a lambda parameter")
         ^ty: Type?{None}
         ^ty_span: Span?{None}
@@ -2002,7 +2012,8 @@ parser_parse_lambda_params: fn(state: ^JetParserState, depth: Int) -> [LambdaPar
 parser_parse_fn_lambda: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
     keyword: parser_bump(^state)
     parser_expect(^state, TOKEN_LPAREN, "`(` before lambda parameters")
-    params: parser_parse_lambda_params(^state, depth)
+    ^write_names: [NamedSpan]{}
+    params: parser_parse_lambda_params(^state, depth, ^write_names)
     parser_expect(^state, TOKEN_RPAREN, "`)` after lambda parameters")
     signature: parser_parse_callable_result(^state)
     effects: signature.effects
@@ -2013,13 +2024,16 @@ parser_parse_fn_lambda: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
     }
     block: parser_parse_callable_body(^state, true, parser_return_type_has_value(signature.return_type))
     span: Span{start: keyword.span.start, end: block.span.end}
+    ^meta: ast_empty_lambda_meta()
+    meta.written_header = true
     lambda: Lambda{
         take_names: [NamedSpan]{},
+        write_names: write_names,
         params: params,
         effects: effects,
         body: LambdaBody.Block{body: block.statements},
         span: span,
-        meta: ast_empty_lambda_meta(),
+        meta: meta,
         result: signature.return_type,
     }
     lambda_id: parser_node_id(^state)

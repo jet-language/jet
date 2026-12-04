@@ -1,8 +1,9 @@
 // Call marks: every call writes `^` before each named argument it changes
 // (`grow(^xs)`), including forwarded `^` parameters and `^<>` on a named pipe
 // head; method receivers stay unmarked (`xs.push(4)`); a whole-name take needs
-// no mark, while a written `^^name` is accepted and checked. The parser keeps
-// a written argument mark as `CallArg.mark` and a written receiver mark as an
+// no mark, while a written `^^name` is accepted, checked, and ends the name
+// whatever its type, a copying one included (sema_ownership_note_take_mark).
+// The parser keeps a written argument mark as `CallArg.mark` and a written receiver mark as an
 // `Expr.Place` that starts at the mark.
 use jet_foundation.[
     ast_over_name_text,
@@ -60,7 +61,6 @@ SemaCallMarkExtraKind: enum {
     ReadInput,
     NotNamedPlace,
     MovePart,
-    MoveCopyType,
     MoveFunctionItem,
 }
 
@@ -222,10 +222,6 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
     if param.convention == AccessConvention.Move {
         mark: arg.mark ?? return
         if ast_over_expr_kind(tables, own, arg.expr) == .Ident {
-            if copied {
-                diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.MoveCopyType, param.convention))
-                return
-            }
             if sema_ownership_argument_is_function_item(ast_names, tables, own, arg, scopes) {
                 diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.MoveFunctionItem, param.convention))
                 return
@@ -291,10 +287,6 @@ sema_call_marks_unused: fn(call: String, root: String, written: PlaceAccess, mar
             what = "`{mark}` cannot mark a part of `{root}`"
             why = "{signature} takes this input, but a `{mark}` call mark applies only to a whole named value, not a field or indexed part"
             fix = "remove `{mark}`"
-        }
-        .MoveCopyType -> {
-            what = "`{root}` is a copied type, so {call} takes no `{mark}`"
-            why = "{signature} takes this input by value, which copies `{root}` instead of moving it, so `{root}` stays usable after the call"
         }
         .MoveFunctionItem -> {
             what = "`{root}` is a function item, so {call} takes no `{mark}`"

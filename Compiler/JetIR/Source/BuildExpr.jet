@@ -184,7 +184,7 @@ ir_mutable_captures: fn(p: IRProgram, b: IRBuilder, body: [Int]) -> [String] {
     if !ir_nodes_have_cells(b.made.nodes) && !ir_nodes_have_cells(tree.nodes) { return names }
     loop statement in body {
         kind: ir_body_stmt(p, b, statement)
-        body_each_stmt_child(tree, kind, fn(expression: Int) { ir_collect_mutable_captures(p, b, expression, ^names) })
+        body_each_stmt_child(tree, kind, fn(^names, expression: Int) { ir_collect_mutable_captures(p, b, expression, ^names) })
     }
     names
 }
@@ -208,7 +208,7 @@ ir_collect_mutable_captures: fn(p: IRProgram, b: IRBuilder, expression: Int, nam
             }
         }
     }
-    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(child: Int) { ir_collect_mutable_captures(p, b, child, ^names) })
+    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^names, child: Int) { ir_collect_mutable_captures(p, b, child, ^names) })
 }
 
 ir_nodes_have_cells: fn(nodes: [BodyNode]) -> Bool {
@@ -4848,7 +4848,7 @@ ir_note_slot_mention: fn(p: IRProgram, b: IRBuilder, expression: Int, slot: Int,
             }
         }
     }
-    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(child: Int) { ir_note_slot_mention(p, b, child, slot, ^found) })
+    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^found, child: Int) { ir_note_slot_mention(p, b, child, slot, ^found) })
 }
 
 // Whether the statements `body`, or anything inside them, read the binder
@@ -4857,7 +4857,7 @@ ir_stmts_name: fn(p: IRProgram, b: IRBuilder, body: [Int], id: SymbolID) -> Bool
     ^found: false
     loop statement in body {
         kind: ir_body_stmt(p, b, statement)
-        body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, kind, fn(child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
+        body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, kind, fn(^found, child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
         if found { return true }
     }
     false
@@ -4874,7 +4874,7 @@ ir_note_binder_mention: fn(p: IRProgram, b: IRBuilder, expression: Int, id: Symb
             return
         }
     }
-    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
+    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^found, child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
 }
 
 // `print(value)`: its shown text to stdout with a line end
@@ -8167,7 +8167,7 @@ ir_fallback_reads_error: fn(p: IRProgram, b: IRBuilder, fallback: BodyOrFallback
         if fallback == .Panic(_, _) { return true }
         if local.symbol_id == .Val(id) {
             ^found: false
-            body_each_or_fallback_child(ir_builder_body(p, b.row)[0].tree, fallback, fn(child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
+            body_each_or_fallback_child(ir_builder_body(p, b.row)[0].tree, fallback, fn(^found, child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
             return found
         }
         return true
@@ -9448,21 +9448,14 @@ ir_closure_key: fn(m: IRModule, b: ^IRBuilder, kind: String) -> String {
 // so the body owns each capture it takes by value: the body closes and drops
 // what it does not move on, on every path (ir_build_lambda), and the box's
 // release helper ends those captures only when the body never started
-// (IR_TASK_STARTED, the word before the box's captures). The box of a
-// repeatable lambda that writes its captures starts with its invocation lock
-// free (IR_CLOSURE_LOCK, ir_lambda_locked).
+// (IR_TASK_STARTED, the word before the box's captures).
 ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda: BodyLambda, task_body: Bool, span: Span, once_body: Bool{false}) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     ^captures: [IRCaptureSlot]{}
     ^takes: [Bool]{}
     once: once_body || lambda.capture_facts.runs_once
     runs_once: task_body || once
-    locked: ir_lambda_locked(lambda, runs_once)
-    ^offset: if {
-        runs_once -> IR_TASK_STARTED + 8
-        locked -> IR_CLOSURE_LOCK + 8
-        else -> 24
-    }
+    ^offset: if runs_once { IR_TASK_STARTED + 8 } else { 24 }
     loop (index, capture) in lambda.captures {
         binding: ir_lookup_binding(b, capture.source) ?? ir_lookup_binding(b, capture.local.name) ?? return ir_fail_slot(^b, span, "capture of unknown local {capture.source}")
         moved: lambda.capture_facts.moved.contains(capture.source) || lambda.capture_facts.moved.contains(capture.local.name)
@@ -9510,10 +9503,6 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
         offset += size
     }
     boxed: ir_closure_box(^m, p, ^b, row, offset, captures)
-    if locked {
-        free: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Store, -1, boxed, IR_CLOSURE_LOCK, free, b.line)
-    }
     loop (index, capture) in lambda.captures {
         slot: captures[index]
         source: if ir_lookup_binding(b, capture.source) != None { capture.source } else { capture.local.name }
@@ -9578,14 +9567,6 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
     ir_emit(^b.f, IROp.FunctionAddress, code, id, -1, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, boxed, 8, code, b.line)
     boxed
-}
-
-// Whether a call of `lambda` holds its box's invocation lock
-// (IR_CLOSURE_LOCK) while its body runs: a lambda that writes its captures,
-// as one function value two tasks call may (a `task.group` child and its
-// owner, or two children), but not a body that runs once.
-ir_lambda_locked: fn(lambda: BodyLambda, task_body: Bool) -> Bool {
-    !task_body && lambda.capture_facts.needs_fn_mut
 }
 
 // The function of `lambda`, queued for ir_build_lambda: it takes the closure
@@ -9760,15 +9741,6 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
         }
     }
     b.ret = returned ?? type_none()
-    // The lock is taken before the body and left by every return and stop
-    // edge (ir_tx_leave_scopes).
-    if ir_lambda_locked(lambda, job.task_body || job.once_body) {
-        pointer_row: ir_pointer_row(^m)
-        lock: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.Offset, lock, env, IR_CLOSURE_LOCK, -1, b.line)
-        _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{lock}, -1)
-        b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: 0, shield: false, deadline: -1, closure_lock: lock})
-    }
     ir_effect_scope_frame(p, ^m, ^b, lambda.effect_scope)
     if lambda.executable == {
         .Expr(value) -> { ir_return(^m, p, ^b, Val(value), span) }

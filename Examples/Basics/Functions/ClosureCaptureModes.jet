@@ -1,8 +1,10 @@
-// How a lambda holds each capture. A lambda that only runs where it is made
-// borrows: its writes land on the owner. A stored lambda (kept in a list,
-// returned, passed on) owns its captures: a Copy value is copied when the
-// lambda is made, a clonable value is cloned, and anything else moves in.
-// The checker decides each mode from the use, not from the lambda's syntax.
+// How a lambda holds each capture. A lambda that changes an outer name lists
+// it first, `fn(^name)`, and borrows it: its writes land on the owner, and it
+// runs only while the owner is live, so it is never stored or returned. A
+// stored lambda (kept in a list, returned, passed on) owns what it reads: a
+// Copy value is copied when the lambda is made, a clonable value is cloned,
+// and anything else moves in. State a stored lambda changes lives in a
+// `Shared` cell, which every holder sees.
 Ticket: struct {
     id: Int,
     on_use: fn(Int) -> Int,
@@ -10,7 +12,7 @@ Ticket: struct {
 
 run: fn() {
     ^count: 0
-    bump: fn(n: Int) {
+    bump: fn(^count, n: Int) {
         count += n
     }
     bump(2)
@@ -37,7 +39,7 @@ run: fn() {
     tick: counter()
     tick()
     tick()
-    print("stored lambda writes its own copy: {tick()}")
+    print("stored lambda counts in a shared cell: {tick()}")
 
     ^values: [1, 2, 3]
     fill(^values)
@@ -47,18 +49,23 @@ run: fn() {
     print("read parameter cloned into a returned lambda: {sized()}, owner now {values.len()}")
 }
 
-// The lambda outlives this call, so it owns `n`; each call writes that copy.
+Counter: struct {
+    hits: Int,
+}
+
+// The lambda outlives this call, so the count it changes lives in a `Shared`
+// cell the lambda holds; each call changes that cell.
 counter: fn() -> fn() -> Int {
-    ^n: 0
+    tally: Shared{Counter{hits: 0}}
     fn() {
-        n += 1
-        n
+        tally.hits += 1
+        tally.hits
     }
 }
 
 // A lambda that runs inside the call may write a write parameter.
 fill: fn(values: ^[Int]) {
-    add: fn(n: Int) { values.push(n) }
+    add: fn(^values, n: Int) { values.push(n) }
     add(4)
 }
 

@@ -282,6 +282,10 @@ SemaOwnershipMoveOrigin: struct {
     // owned field filled from a value whose copy facts are undecided here,
     // which a later use copies (sema_copy_site_refuse_copy).
     copies_each_pass: Bool{false},
+    // The written `^^` of a whole-name argument take: a later use names the
+    // mark, and for a copying type (`take_copy`) offers removing it.
+    take_mark: Span?{None},
+    take_copy: Bool{false},
 }
 
 // A lambda whose body takes a captured name with `.move()`.
@@ -322,13 +326,6 @@ SemaOwnershipClosureCaptures: struct {
     key: String,
     places: [SemaOwnershipPlace],
     copied_writes: [Int],
-}
-
-// A captured name an escaping lambda binding writes, held until the scope
-// that bound the lambda (`scope_depth`) closes.
-SemaOwnershipLambdaWriteBorrow: struct {
-    name: String,
-    scope_depth: Int,
 }
 
 // An unmarked move site that a later use reached. The
@@ -472,8 +469,6 @@ SemaOwnershipState: struct {
     direct_call_lambdas: [Int]{[Int]{}},
     // Lambda bindings whose calls read their captures, by binding key.
     closure_captures: [SemaOwnershipClosureCaptures]{[SemaOwnershipClosureCaptures]{}},
-    // Names an escaping lambda bound in an open scope writes.
-    lambda_write_borrows: [SemaOwnershipLambdaWriteBorrow]{[SemaOwnershipLambdaWriteBorrow]{}},
     // `#Reactive` bodies checked so far: their writes land on the
     // registration's clones, not on the enclosing lambda's captures.
     reactive_bodies: [Span]{[Span]{}},
@@ -616,13 +611,13 @@ sema_ownership_check_returned_context_borrow_escape: fn(expr: TExpr, span: Span,
         sema_ownership_check_context_borrow_escape(lambda, span, state, ^diagnostics)
         return
     }
-    tree_each_expr_child(expr, fn(child_expr: TExpr) {
+    tree_each_expr_child(expr, fn(^diagnostics, child_expr: TExpr) {
         sema_ownership_check_returned_context_borrow_escape(child_expr, span, state, ^diagnostics)
     })
 }
 
 sema_ownership_scan_lambda_effect_escape: fn(lambda: TLambda, span: Span, borrows: [SemaOwnershipContextBorrow], reported: ^[String], diagnostics: ^[Diagnostic]) {
-    tree_each_lambda_child(lambda, fn(child_expr: TExpr) {
+    tree_each_lambda_child(lambda, fn(^reported, ^diagnostics, child_expr: TExpr) {
         sema_ownership_scan_expr_effect_escape(child_expr, span, borrows, ^reported, ^diagnostics)
     })
 }
@@ -641,7 +636,7 @@ sema_ownership_scan_expr_effect_escape: fn(expr: TExpr, span: Span, borrows: [Se
             }
         }
     }
-    tree_each_expr_child(expr, fn(child_expr: TExpr) {
+    tree_each_expr_child(expr, fn(^reported, ^diagnostics, child_expr: TExpr) {
         sema_ownership_scan_expr_effect_escape(child_expr, span, borrows, ^reported, ^diagnostics)
     })
 }
@@ -1422,13 +1417,6 @@ sema_ownership_leave_scope: fn(state: ^SemaOwnershipState) {
         index -= 1
         if !state.views[index].active || state.views[index].scope_depth >= depth {
             ^_: state.views.remove(index, .Slot)
-        }
-    }
-    index = state.lambda_write_borrows.len()
-    loop index > 0 {
-        index -= 1
-        if state.lambda_write_borrows[index].scope_depth >= depth {
-            ^_: state.lambda_write_borrows.remove(index, .Slot)
         }
     }
     sema_ownership_drop_defer_reads_from(^state, depth)
@@ -3439,12 +3427,31 @@ priv sema_ownership_report_moved_into: fn(type_table: Interner, type_delta: [Int
         sema_ownership_report_implicit_take_reused(callee, sema_ownership_place_name(moved.place), moved.origin.span, span, ^diagnostics)
         return
     }
+    if moved.origin.take_mark == .Val(mark_span) {
+        diagnostics.push(sema_ownership_diag_take_mark_used(sema_ownership_place_name(moved.place), moved.origin, mark_span, span))
+        return
+    }
     if !type_is_none(moved.origin.share_ty) {
         ty: moved.origin.share_ty
         sema_ownership_note_share_found_into(^share_found, moved.origin.span, ty)
     }
     shown: if !type_is_none(moved.origin.share_ty) { used } else { moved.place }
     diagnostics.push(sema_ownership_diag_moved(type_table, type_delta, sema_ownership_place_name(shown), moved.origin, span))
+}
+
+// E0121 after a written `^^name` argument: the mark ended the name whatever
+// its type. For a copying type, dropping the mark passes a copy and keeps the
+// name, so that removal is the Safe edit; any type is usable again once the
+// name is assigned.
+sema_ownership_diag_take_mark_used: fn(place: String, origin: SemaOwnershipMoveOrigin, mark_span: Span, span: Span) -> Diagnostic {
+    consumer: origin.consumer
+    same_site: origin.span.start == span.start && origin.span.end == span.end
+    label: if same_site { "`^^{place}` took `{place}` here on an earlier loop iteration" } else { "`^^{place}` took `{place}` here" }
+    fix: if origin.take_copy { "Remove `^^` to pass {consumer} a copy and keep `{place}`, or assign `{place}` a new value before this use" } else { "Pass `{place}.copy()` to keep `{place}`, or assign `{place}` a new value before this use" }
+    diagnostic: sema_error("E0121", span, "`{place}` was taken by `^^{place}` in {consumer}, so it can't be used here", "A written `^^` hands the value to the call and ends the name, even for a type that copies", fix)
+    labeled: diagnostic_with_label(diagnostic, origin.label_span ?? mark_span, label)
+    if !origin.take_copy { return labeled }
+    diagnostic_with_edit_grade(labeled, TextEdit{span: mark_span, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
 }
 
 // E0209: an argument to a take parameter moved its name, and a later use (or
@@ -3951,9 +3958,6 @@ sema_ownership_check_use: fn(type_table: Interner, type_delta: ^[InternerDelta],
     }
     places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
     if places.len() == 0 { return true }
-    if sema_ownership_report_stored_lambda_write(state, places, ast_over_expr_source_span(tables, own, expr), ^diagnostics) {
-        return false
-    }
     if sema_ownership_report_own_place_moved(type_table, type_delta, ast_names, tables, own, ^state, expr, scopes, ^diagnostics) { return false }
     loop place in places {
         if sema_ownership_place_moved(state, place) == .Val(origin) {
@@ -4000,9 +4004,6 @@ sema_ownership_report_own_place_moved: fn(type_table: Interner, type_delta: [Int
 // are judged by the caller's own checks.
 sema_ownership_check_moved_place_use: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
-    if sema_ownership_report_stored_lambda_write(state, places, ast_over_expr_source_span(tables, own, expr), ^diagnostics) {
-        return false
-    }
     if sema_ownership_report_own_place_moved(type_table, type_delta, ast_names, tables, own, ^state, expr, scopes, ^diagnostics) { return false }
     loop place in places {
         if sema_ownership_place_moved(state, place) == .Val(origin) {
@@ -4022,9 +4023,6 @@ sema_ownership_check_root_base_use: fn(type_table: Interner, type_delta: [Intern
         return false
     }
     places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, expr, check.scopes, check.state)
-    if sema_ownership_report_stored_lambda_write(check.state, places, ast_over_expr_source_span(tables, check.tables_own, expr), ^check.diagnostics) {
-        return false
-    }
     loop place in places {
         if sema_ownership_place_moved_ancestor(check.state, place) == .Val(origin) {
             sema_ownership_report_moved(type_table, type_delta, ^check.state, origin, place, ast_over_expr_span(tables, check.tables_own, expr), ^check.diagnostics)
@@ -4924,6 +4922,48 @@ sema_ownership_label_moves: fn(state: ^SemaOwnershipState, origin_span: Span, la
     }
 }
 
+// A written `^^name` argument ends `name` whatever its type. A copying type
+// (or a type parameter a copying type fills) records no move
+// (sema_ownership_mark_move_with_gap), so the take records one here, marked
+// so a later use names the `^^` and offers dropping it. Assigning the name
+// fills it again, as after any move.
+sema_ownership_note_take_mark: fn(tables: ASTTables, own: ASTTables, program: SemaProgramTables, state: ^SemaOwnershipState, arg: CallArg, scopes: SemaScopeTable, callee: String, copy: Bool, ty: TypeID) {
+    if !copy { return }
+    mark: arg.mark ?? return
+    if mark.access != PlaceAccess.Take || ast_over_expr_kind(tables, own, arg.expr) != .Ident { return }
+    span: ast_over_expr_span(tables, own, arg.expr)
+    label: Span{start: mark.span.start, end: span.end}
+    ^found: false
+    loop index in 0..<state.moved.len() {
+        if sema_ownership_span_same(state.moved[index].origin.span, span) {
+            state.moved[index].origin.take_mark = Val(mark.span)
+            state.moved[index].origin.label_span = Val(label)
+            found = true
+        }
+    }
+    if found { return }
+    binding: sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes) ?? return
+    if binding.symbol.kind == SymbolKind.Function || binding.string_view { return }
+    places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, arg.expr, scopes, state)
+    if places.len() == 0 { return }
+    loop place in places {
+        if sema_ownership_place_moved(state, place) != None { return }
+    }
+    origin: SemaOwnershipMoveOrigin{span: span, consumer: sema_ownership_callee_text(callee), share_ty: type_none(), moved_ty: ty, label_span: Val(label), take_mark: Val(mark.span), take_copy: copy}
+    sema_ownership_record_moved_places(program.registration_graph.interner.names, tables, own, ^state, arg.expr, places, scopes, false, origin)
+}
+
+// Whether the name a `^^name` argument takes has a copying type, whatever the
+// parameter's type: a type parameter a copying type fills copies too.
+sema_ownership_take_arg_is_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, arg: CallArg, scopes: SemaScopeTable) -> Bool {
+    if ast_over_expr_kind(tables, own, arg.expr) != .Ident { return false }
+    binding: sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes) ?? return false
+    index: sema_scope_resolve_index(scopes, binding.symbol.name) ?? return false
+    ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, scopes, index)
+    if type_is_none(ty) { return false }
+    sema_ownership_state_type_is_copy(^type_delta, program, environment, state, ty)
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // Call access integration
 
@@ -5195,7 +5235,12 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
         }
         ^mark_implicit_take: false
         if decision == SemaCallConventionDecision.NeedsImplicitClone {
-            if param_is_copy { skip }
+            if param_is_copy {
+                if param.convention == AccessConvention.Move && !binder_rooted && arg.mark != None {
+                    sema_ownership_note_take_mark(tables, own, program, ^state, arg, scopes, callee, true, type_or(param.ty, TYPE_ID_UNIT))
+                }
+                skip
+            }
             // A top-level function item names static code: passing it
             // copies nothing and leaves nothing to move.
             if sema_ownership_argument_is_function_item(program.registration_graph.interner.names, tables, own, arg, scopes) { skip }
@@ -5238,6 +5283,10 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
             if !sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, sema_ownership_callee_text(callee), false, explicit_gap, ^diagnostics) {
                 accepted = false
             }
+        }
+        if param.convention == AccessConvention.Move && !binder_rooted && arg.mark != None {
+            arg_copy: param_is_copy || sema_ownership_take_arg_is_copy(^type_delta, tables, own, program, environment, ^state, arg, scopes)
+            sema_ownership_note_take_mark(tables, own, program, ^state, arg, scopes, callee, arg_copy, type_or(param.ty, TYPE_ID_UNIT))
         }
         if param.convention == AccessConvention.Move && arg.convention == AccessConvention.Move && !binder_rooted && sema_ownership_exact_field_take(tables, own, state, arg.expr) {
             // A place the use check above already found moved is reported there.
@@ -5679,40 +5728,6 @@ priv sema_ownership_check_closure_write_views_into: fn(type_table: Interner, typ
             return
         }
     }
-}
-
-// An escaping lambda that writes the captured `names` changes its own copy of
-// each (ir_lambda_box): it holds their write access while the scope it is
-// made in lasts, so using one of them directly there is E0204, never a silent
-// read or write of a value the lambda no longer reaches.
-sema_ownership_bind_lambda_write_borrows: fn(state: ^SemaOwnershipState, names: [String]) {
-    loop name in names {
-        state.lambda_write_borrows.push(SemaOwnershipLambdaWriteBorrow{name: name, scope_depth: state.scope_depth})
-    }
-}
-
-sema_ownership_diag_stored_lambda_write: fn(name: String, span: Span) -[]> Diagnostic {
-    sema_error("E0204", span, "`{name}` is changed by a stored lambda that holds its own copy, so it can't be used here", "a stored lambda owns its captures: its writes land on its copy of `{name}` and never reach `{name}` itself", "call the lambda only where it is bound so it borrows `{name}`, or keep the value in a `Shared` or `Cell` the lambda and this code both reach")
-}
-
-sema_ownership_lambda_write_borrow_active: fn(state: SemaOwnershipState, name: String) -> Bool {
-    loop borrow in state.lambda_write_borrows {
-        if borrow.name == name { return true }
-    }
-    false
-}
-
-// A use of a place rooted in a name a stored lambda writes its own copy of
-// (spec "Captures and escaping lambdas") would never see those writes: E0204.
-sema_ownership_report_stored_lambda_write: fn(state: SemaOwnershipState, places: [SemaOwnershipPlace], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if state.lambda_write_borrows.len() == 0 { return false }
-    loop place in places {
-        if sema_ownership_lambda_write_borrow_active(state, place.root) {
-            diagnostics.push(sema_ownership_diag_stored_lambda_write(place.root, span))
-            return true
-        }
-    }
-    false
 }
 
 // True when `span` lies inside a checked `#Reactive` body.
@@ -6374,9 +6389,6 @@ sema_ownership_check_call_receiver_with_footprint: fn(type_delta: ^[InternerDelt
     places: sema_ownership_method_footprint_places(base_places, receiver_footprint, true, span)
     if convention == AccessConvention.Read {
         if sema_ownership_report_invalidated_view(program.registration_graph.interner.names, tables, check.tables_own, check.state, receiver, check.scopes, ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics) {
-            return false
-        }
-        if sema_ownership_report_stored_lambda_write(check.state, places, ast_over_expr_source_span(tables, check.tables_own, receiver), ^check.diagnostics) {
             return false
         }
         if sema_ownership_report_own_place_moved(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, check.scopes, ^check.diagnostics) {

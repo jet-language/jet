@@ -10,6 +10,7 @@ use jet_foundation.[
     CallablePolicy,
     CallablePolicyChain,
     Diagnostic,
+    DiagnosticFixApplicability,
     EffectRowEntry,
     ExprNode,
     FunctionCallMetadata,
@@ -166,6 +167,7 @@ use jet_foundation.[
     checked_symbol_local,
     core_identity_is,
     diagnostic_with_edit,
+    diagnostic_with_edit_grade,
     diagnostic_with_label,
     effect_scope_descriptor,
     function_metadata_is_once,
@@ -2232,10 +2234,13 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
         if !used { skip }
         used_indexes.push(index - 1)
         mutated_flags.push(mutated)
+        // A name the header lists is changed in place, a `Shared` one too
+        // (its handle is reassigned): the lambda borrows it.
+        listed: sema_expression_lambda_header_lists(program, check.context, lambda, candidate.symbol.name)
         if mutated && candidate.mutable && !candidate.string_view && candidate.symbol.ty != None {
             capture_ty: candidate.symbol.ty ?? return None
             shared: capture_ty == .Shared(_)
-            if !shared && !sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty), candidate.string_view) {
+            if listed || (!shared && !sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty), candidate.string_view)) {
                 writes_local = true
             }
         }
@@ -2252,7 +2257,7 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
             return Val(false)
         }
         shared_capture: if capture_ty == .Shared(_) { true } else { false }
-        if mutated && candidate.mutable && !shared_capture { skip }
+        if mutated && candidate.mutable && (!shared_capture || sema_expression_lambda_header_lists(program, check.context, lambda, candidate.symbol.name)) { skip }
         capture_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty)
         facts: sema_copy_classify(^type_delta, capture_ty_id, SemaCopyIntent.Clone, environment, program, check.context.generic_params, candidate.string_view)
         if !facts.complete { return None }
@@ -2260,6 +2265,13 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
         if facts.resource && !mutated { return Val(true) }
     }
     Val(false)
+}
+
+sema_expression_lambda_header_lists: fn(program: SemaProgramTables, context: SemaCheckContext, lambda: Lambda, name: String) -> Bool {
+    loop entry in lambda.write_names {
+        if sema_name_text(program, context, entry.name) == name { return true }
+    }
+    false
 }
 
 // Borrowed-tail liveness is decided before the binding enters the scope.
@@ -2323,6 +2335,102 @@ sema_expression_lambda_outer_binding_key: fn(key: SymbolID, frame: Int, scopes: 
         index += 1
     }
     None
+}
+
+// E0232: a written `fn(…)` header lists, as `^name` entries at its front,
+// exactly the outer names its body changes (`changed`, its TCaptureFacts
+// `mutable` names), each once and none a parameter shadows. Each report
+// carries the Safe edit that adds the missing entries or removes a wrong one;
+// the body runs the same either way.
+sema_expression_lambda_check_write_header: fn(program: SemaProgramTables, check: ^SemaBodyCheck, lambda: Lambda, changed: [String], frame: Int) {
+    why: sema_diagnostic_row("E0232").why
+    loop (index, entry) in lambda.write_names {
+        name: sema_name_text(program, check.context, entry.name)
+        ^problem: ""
+        ^repeated: false
+        loop earlier in 0..<index {
+            if sema_name_text(program, check.context, lambda.write_names[earlier].name) == name { repeated = true }
+        }
+        if repeated {
+            problem = "lists `^{name}` twice"
+        } else {
+            ^shadowed: false
+            loop param in lambda.params {
+                if sema_name_text(program, check.context, param.name) == name { shadowed = true }
+            }
+            if shadowed {
+                problem = "lists `^{name}`, but its parameter `{name}` hides that outer name"
+            } else if sema_expression_lambda_outer_binding(name, entry.span, frame, check.scopes) == .Val(outer) {
+                binding: check.scopes.bindings[outer]
+                if !changed.contains(name) {
+                    problem = if binding.mutable || binding.access == AccessConvention.Write { "lists `^{name}`, but its body never changes `{name}`" } else { "lists `^{name}`, but `{name}` is not a changeable `^` name" }
+                }
+            } else {
+                problem = "lists `^{name}`, but no enclosing local or parameter is named `{name}`"
+            }
+        }
+        if problem == "" { skip }
+        reported: sema_error("E0232", entry.span, "this lambda {problem}", why, "remove `^{name}` from the lambda's parameters")
+        check.diagnostics.push(diagnostic_with_edit_grade(reported, sema_expression_lambda_write_entry_removal(lambda, index), DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    }
+    ^missing: [Int]{}
+    loop (position, name) in changed {
+        if sema_expression_lambda_header_lists(program, check.context, lambda, name) { skip }
+        ^seen: false
+        loop earlier in missing {
+            if changed[earlier] == name { seen = true }
+        }
+        if seen { skip }
+        if sema_expression_lambda_outer_binding(name, lambda.span, frame, check.scopes) == None { skip }
+        missing.push(position)
+    }
+    if missing.len() == 0 { return }
+    entries: ([loop position in missing { "^{changed[position]}" }]).join(", ")
+    names: ([loop position in missing { "`{changed[position]}`" }]).join(", ")
+    header_span: Span{start: lambda.span.start, end: lambda.span.start + 2}
+    reported: sema_error("E0232", header_span, "this lambda changes {names}, so its header must list `{entries}`", why, "write `fn({entries}, …)`: list each outer name the body changes at the front of the parameters")
+    check.diagnostics.push(diagnostic_with_edit_grade(reported, sema_expression_lambda_write_entry_insert(lambda, ^^entries), DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+}
+
+// The edit that adds `entries` after the last `^name` entry, or before the
+// first parameter, or inside the empty `fn()`.
+sema_expression_lambda_write_entry_insert: fn(lambda: Lambda, entries: ^^String) -> TextEdit {
+    if lambda.write_names.len() > 0 {
+        end: lambda.write_names[lambda.write_names.len() - 1].span.end
+        return TextEdit{span: Span{start: end, end: end}, new_text: ", {entries}"}
+    }
+    if lambda.params.len() > 0 {
+        start: lambda.params[0].name_span.start
+        return TextEdit{span: Span{start: start, end: start}, new_text: "{entries}, "}
+    }
+    at: lambda.span.start + "fn(".len()
+    TextEdit{span: Span{start: at, end: at}, new_text: entries}
+}
+
+// The edit that removes the `index`th `^name` entry with its separator.
+sema_expression_lambda_write_entry_removal: fn(lambda: Lambda, index: Int) -> TextEdit {
+    entry: lambda.write_names[index].span
+    if index + 1 < lambda.write_names.len() {
+        return TextEdit{span: Span{start: entry.start, end: lambda.write_names[index + 1].span.start}, new_text: ""}
+    }
+    if lambda.params.len() > 0 {
+        return TextEdit{span: Span{start: entry.start, end: lambda.params[0].name_span.start}, new_text: ""}
+    }
+    if index > 0 {
+        return TextEdit{span: Span{start: lambda.write_names[index - 1].span.end, end: entry.end}, new_text: ""}
+    }
+    TextEdit{span: entry, new_text: ""}
+}
+
+// E0233: a lambda that changes the captured `name` is stored, returned, or
+// handed off. The report sits on its `^name` entry when the header lists it.
+sema_expression_lambda_escaping_write_diagnostic: fn(program: SemaProgramTables, context: SemaCheckContext, lambda: Lambda, name: String) -> Diagnostic {
+    ^span: Span{start: lambda.span.start, end: lambda.span.start + 2}
+    loop entry in lambda.write_names {
+        if sema_name_text(program, context, entry.name) == name { span = entry.span }
+    }
+    row: sema_diagnostic_row("E0233")
+    sema_error("E0233", span, "this lambda changes `{name}`, so it can't be stored, returned, or handed off", row.why, row.fix)
 }
 
 sema_expression_lambda_add_capture_key: fn(keys: ^[SymbolID], key: SymbolID) {
@@ -4147,6 +4255,12 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 }
             }
             lambda_work.meta.needs_fn_mut = lambda_work.meta.mut_captures.len() > 0
+            // A written `fn(…)` header lists the outer names its body changes
+            // (E0232); a task body states its captures with `task ^^name`, and a
+            // `#Reactive` body changes its registration's clone.
+            if lambda.meta.written_header && !task_body && !sema_ownership_is_reactive_body(check.state, lambda.span) {
+                sema_expression_lambda_check_write_header(program, ^check, lambda, lambda_work.meta.mut_captures, frame)
+            }
 
             ^escape_fact: check.context.lambda_escapes
             if {
@@ -4175,7 +4289,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             sema_ownership_release_loans_from(^lambda_state, lambda_parent_state.scope_depth + 1)
             ^found_capture_keys: [SymbolID]{}
             index = 0
-            ^copied_writes: [String]{}
+            ^escaping_writes: [Int]{}
             // A `#Reactive` body writes its registration's clone of the root
             // it reads: its owner keeps its own value.
             reactive_body: sema_ownership_is_reactive_body(check.state, lambda.span)
@@ -4203,11 +4317,17 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     explicit_move: sema_expression_lambda_name_contains(lambda_work.meta.moved_captures, binding.symbol.name)
                     is_view: sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, capture_ty, binding.string_view)
                     borrowed: binding.symbol.kind == SymbolKind.Parameter && binding.access != AccessConvention.Move
-                    // An escaping lambda writes its own copy of a captured
-                    // name, except a write parameter's, whose caller's
-                    // storage it holds by address (ir_lambda_box).
+                    // A lambda that changes a captured name writes the owner's
+                    // storage in place, so it runs only inside the borrow it is
+                    // made in (E0233): stored, returned, or handed off, it could
+                    // run after that borrow ends, changing a copy the owner never
+                    // sees. A value with no copy moves into it instead, and
+                    // the lambda changes the only value there is. A write
+                    // parameter's storage is the caller's, held by address
+                    // (ir_lambda_box); a stored lambda only passed down to a
+                    // callee runs inside the call.
                     if escapes && !task_body && !reactive_body && !explicit_move && !(borrowed && binding.access == AccessConvention.Write) && sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) {
-                        sema_expression_lambda_append_name(^copied_writes, binding.symbol.name)
+                        escaping_writes.push(index)
                     }
                     ^atomic_walk: [String]{}
                     if {
@@ -4332,9 +4452,15 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 check.diagnostics.push(sema_error("E0924", lambda.span, "this bound `^self` method value would change a copy of `{receiver}`", "stored or passed on, a function value keeps a copy of `{receiver}`, so the method's changes would land on that copy and never reach `{receiver}`", "call the method where the change is needed, or pass the value straight to the call that runs it"))
                 return None
             }
-            // The enclosing scope can no longer use a name the lambda changes
-            // a copy of.
-            sema_ownership_bind_lambda_write_borrows(^check.state, copied_writes)
+            // The lambda keeps its type, so its captures count as read and
+            // its uses check as usual beside the refusal.
+            if !lambda.meta.bound_write {
+                loop at in escaping_writes {
+                    if sema_expression_lambda_name_contains(lambda_work.meta.moved_captures, check.scopes.bindings[at].symbol.name) { skip }
+                    check.diagnostics.push(sema_expression_lambda_escaping_write_diagnostic(program, check.context, lambda, check.scopes.bindings[at].symbol.name))
+                    break
+                }
+            }
         }
     }
 

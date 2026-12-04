@@ -2007,39 +2007,47 @@ make_adder: fn(base: Int) -> fn(Int) -[]> Int {
 
 A lambda captures a name for shared read access when the body only reads it.
 Writing a captured name requires a changeable binding; otherwise the compiler
-reports **E0111**. A lambda bound to a local that is only ever called directly
-in that scope does not escape: it borrows each changeable local it writes, so the
-write lands on the owner (`^count: 0; bump: fn(n: Int) { count += n };
-bump(2)` leaves `count` at 2). It reads its own copy of each name it only
-reads, made when the lambda is made, so a call after that name changed is
-**E0204** (`^v: [1]; f: fn() -> Int { v.len() }; v.push(2); f()`): make the
-lambda after the change, or pass the value as a parameter. An escaping
-lambda—one stored in a binding that is passed, stored, or returned, returned
-itself, stored in a struct field, or passed to a `^^T` parameter—must own its
-captures.
+reports **E0111**. A lambda that changes an outer name lists it as a `^name`
+entry at the front of its parameters: `fn(^hits) { hits += 1 }`, or
+`add: fn(^hits, n: Int) { hits += n }` for a named local function. The header
+lists exactly the outer names the body changes, by assignment or a `^self`
+method call, each once; a missing, unused, duplicate or unknown entry, or one
+a parameter of the lambda hides, is **E0232**, and its safe fix adds or
+removes the entry. A lambda borrows each name it changes for write, so the
+write lands on the owner: `^count: 0; bump: fn(^count, n: Int) { count += n };
+bump(2)` leaves `count` at 2. A lambda bound to a local that is only ever
+called directly in that scope borrows for each call, and one written as a
+call's argument borrows for that whole call. It reads its own copy of each
+name it only reads, made when the lambda is made, so a call after that name
+changed is **E0204** (`^v: [1]; f: fn() -> Int { v.len() }; v.push(2); f()`):
+make the lambda after the change, or pass the value as a parameter. An
+escaping lambda—one stored in a binding that is passed, stored, or returned,
+returned itself, stored in a struct field, or passed to a `^^T`
+parameter—must own its captures.
 Copy values are copied at closure creation; other clonable values are cloned;
 an owned non-clonable value moves. A borrowed non-clonable parameter cannot
 escape (**E0120**), and a lambda a function returns cannot write that
 function's write parameter (**E0120**): the caller lent it only until the call
 returns. A lambda that runs inside the call, or is stored and passed down to a
-callee, may write it. An escaping lambda that writes a captured local (by assignment or a
-`^self` method call) writes its own copy, so the scope that makes it can no
-longer use that local (**E0204**); a write parameter it captures is the
-caller's storage and is written in place. A lambda that writes what it
-captures runs one call at a time: `task.group` children and their owner that
-call the same function value take turns under its invocation lock, so each
-call sees the state the one before it left. A task takes a `Unique` or
-`#Once` function value it captures, which has no copy to give, so a later use
-is **E0121**; it copies a plain function value as it copies any other
-copyable capture.
+callee, may write it in place, as the caller's storage. A lambda that changes
+a captured local can't escape (**E0233**): it holds that local only for the
+borrow it is made in, so state a stored or returned lambda changes lives in a
+`Shared<T>` the lambda holds a handle to. A local with no copy (a `Close`
+value or another resource) moves into an escaping lambda instead, which then
+changes the only value there is. Passing a lambda that changes an
+outer name to a callee whose `task.group` children or task combinator
+branches run it is **E0234**: those calls could run at the same time. A task
+takes a `Unique` or `#Once` function value it captures, which has no copy to
+give, so a later use is **E0121**; it copies a plain function value as it
+copies any other copyable capture.
 Self-recursion through the lambda's own binding is **E0804**; calling a
 non-function is **E0803**.
 [`ClosureCaptureModes`](../../Examples/Basics/Functions/ClosureCaptureModes.jet)
 shows each capture mode with its output.
 
 Copying a function value copies its captures, each under its own copy law. After `alias: counter.copy()`, `alias` has its own
-captured List and Map contents, which separate from the original's when
-either side writes. A captured `Shared` still names the same owner, with one
+copy of each captured List and Map. A captured `Shared` still names the same
+owner, with one
 more strong reference. Whether a function value copies is a fact of its type,
 not of a runtime tag. A plain function type (`fn(Int) -> Int`) promises the
 copy, so a lambda that captures a value with no copy (an open file or another
@@ -2547,11 +2555,11 @@ it to write or take access from body usage. The public surface is:
 | --- | --- | --- |
 | `T` | read; the callee cannot mutate the caller's value | plain |
 | `^T` | exclusive write/edit access | `^place` on named arguments; plain on receivers |
-| `^^T` | take; ownership moves to the callee | plain on last use, or optional `^^name` on whole non-copy names |
+| `^^T` | take; ownership moves to the callee | plain on last use, or optional `^^name` on whole names |
 
 Named arguments passed to a `^T` write parameter carry `^` at the call site,
-receivers stay plain, and whole non-copy names passed to a `^^T` take parameter
-may write `^^name`. For
+receivers stay plain, and whole names passed to a `^^T` take parameter may
+write `^^name`. For
 non-scalar values, a read call borrows the existing value without an
 allocation. A body write through an unmarked parameter, or passing it to a
 write or take position, is a hard error at the definition or call site; add
@@ -2640,11 +2648,15 @@ passed to a writing parameter is a write window by itself
 ### Copies, moves, and owned destinations
 
 A named binding passed to a take parameter moves into the call; it needs no
-call mark, while an optional written `^^name` on a whole non-copy name is
-accepted and checked (`jet fmt` leaves optional `^^` as written), and a whole
+call mark, while an optional written `^^name` on a whole name is accepted and
+checked (`jet fmt` leaves optional `^^` as written), and a whole
 `name.move()` written straight into a `^^` parameter is E0225 rewriting to
-`^^name`. Any later use on any path, or a later iteration of a loop the name
-outlives, is E0209, which names the call and teaches `x.copy()` or a reorder.
+`^^name`. A written `^^name` always ends the name, whatever its type: after
+`send(^^p)` with a copying `p: Int`, a use of `p` is E0121 until `p` is
+assigned again, and removing `^^` passes a copy instead. Without the mark, a
+copying name stays usable after the call. Any later use on any path of a
+non-copy name, or a later iteration of a loop the name outlives, is E0209,
+which names the call and teaches `x.copy()` or a reorder.
 Jet never hides a clone to make that call work. A name in two argument slots of
 one call has no last use in that call, so a take slot is E0209 there. A field
 passed to a take parameter is written `owner.field.move()`, so a partial move
@@ -2713,7 +2725,7 @@ A use in `return`, or in a loop's `break` value, is the last use for the loops
 it leaves. Values that cannot be copied (resources, one-pass iterators, consume
 duties, tasks) keep E0121 on the later use. Named arguments to `^T` write
 parameters carry `^` at the call site while receivers stay plain, and whole
-non-copy names passed to `^^T` take parameters may write `^^name`.
+names passed to `^^T` take parameters may write `^^name`, which ends the name.
 See [`view_move_copy.jet`](../../Examples/Memory/Views/ViewMoveCopy.jet)
 and [`share_on_reuse.jet`](../../Examples/Memory/Shared/ShareOnReuse.jet).
 

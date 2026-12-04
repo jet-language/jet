@@ -2327,7 +2327,7 @@ sema_effect_collect_combinator_spawns: fn(tree: BodyTree, node_id: Int, out: ^[I
             return
         }
     }
-    body_each_node_kind_child(tree, node.kind, fn(child: Int) { sema_effect_collect_combinator_spawns(tree, child, ^out) })
+    body_each_node_kind_child(tree, node.kind, fn(^out, child: Int) { sema_effect_collect_combinator_spawns(tree, child, ^out) })
 }
 
 // Returns the tracked module storage leaf name rooted at `node_id` (handling
@@ -2398,7 +2398,7 @@ sema_effect_collect_direct_storage_in_expr: fn(tree: BodyTree, node_id: Int, tra
         sema_effect_collect_direct_storage_in_lambda(tree, lambda, tracked, calls, ^reads, ^writes)
         return
     }
-    body_each_node_kind_child(tree, node.kind, fn(child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, skip_spawns) })
+    body_each_node_kind_child(tree, node.kind, fn(^reads, ^writes, child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, skip_spawns) })
 }
 
 sema_effect_collect_direct_storage_in_lambda: fn(tree: BodyTree, lambda: BodyLambda, tracked: NameTable, calls: SemaEffectCallIndex, reads: ^[String], writes: ^[String]) {
@@ -2427,7 +2427,7 @@ sema_effect_collect_direct_storage_in_stmt: fn(tree: BodyTree, stmt_id: Int, tra
         sema_effect_collect_direct_storage_in_expr(tree, value, tracked, calls, ^reads, ^writes, false)
         return
     }
-    body_each_stmt_child(tree, statement, fn(child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, false) })
+    body_each_stmt_child(tree, statement, fn(^reads, ^writes, child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, false) })
 }
 
 // Collects every callee/function-value node reachable from `lambda` (direct
@@ -2458,7 +2458,7 @@ sema_effect_collect_targets_in_expr: fn(tree: BodyTree, node_id: Int, calls: Sem
         sema_effect_collect_lambda_targets(tree, inner, calls, ^targets)
         return
     }
-    body_each_node_kind_child(tree, node.kind, fn(child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
+    body_each_node_kind_child(tree, node.kind, fn(^targets, child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
 }
 
 sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls: SemaEffectCallIndex, targets: ^[Int]) {
@@ -2474,7 +2474,7 @@ sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls
             loop stmt_id in body {
                 offset: stmt_id - tree.stmt_base
                 if offset < 0 || offset >= tree.stmts.len() { skip }
-                body_each_stmt_child(tree, tree.stmts[offset], fn(child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
+                body_each_stmt_child(tree, tree.stmts[offset], fn(^targets, child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
             }
         }
     }
@@ -2640,7 +2640,7 @@ sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node
             }
         }
     }
-    body_each_node_kind_child(tree, node.kind, fn(child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
+    body_each_node_kind_child(tree, node.kind, fn(^seen, ^visited, ^children, ^out, child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
 }
 
 sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [Int], tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, out: ^[Diagnostic]) {
@@ -2667,7 +2667,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
                 sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
             }
             .If(condition, then_body, else_body, _, _) -> {
-                body_each_if_cond_child(tree, condition, fn(child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
+                body_each_if_cond_child(tree, condition, fn(^seen, ^visited, ^children, ^out, child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
                 sema_effect_group_check_stmts(tree, group_name, then_body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
                 if else_body == .Val(else_stmts) {
                     sema_effect_group_check_stmts(tree, group_name, else_stmts, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
@@ -2705,7 +2705,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
                 sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
             }
             .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) -> {
-                body_each_stmt_child(tree, statement, fn(child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
+                body_each_stmt_child(tree, statement, fn(^seen, ^visited, ^children, ^out, child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
             }
         }
     }
@@ -8865,6 +8865,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     sema_effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes")
     sema_effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, threads, ^diagnostics, ^pure_nodes, ^pure_rows)!
     sema_effect_check_repeatable_and_retries(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
+    sema_effect_check_writer_tasks(modules, inputs, function_nodes, nodes.len(), calls, ^diagnostics)
     sema_effect_check_get_routes(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     loop node_index in 0..<nodes.len() {
         rare: nodes[node_index].rare ?? skip

@@ -1,57 +1,44 @@
-// A function value whose body writes what it captured runs one call at a
-// time: two `task.group` children and their owner call the same value
-// thousands of times, and every call sees the state the one before it left.
-// Each call answers how many calls the state has counted, so the answers are
-// 1 to N, each once, whatever order the calls ran in.
-
-make_counter: fn() -> fn(Int) -> Int {
-    ^seen: [Int]{}
-    fn(value: Int) -> Int {
-        seen.push(value)
-        seen.len()
-    }
+// Tasks share a function value that changes state only when the state lives
+// in a `Shared` cell: the value's body changes no captured name, so two
+// `task.group` children and their owner may call it at once, each edit one
+// locked step. A lambda that changes a local borrows it for the call it is
+// passed to, which runs it on no task.
+Counter: struct {
+    count: Int,
 }
 
-// The sum of the counts `counter` answers over `rounds` calls.
-hammer: fn(counter: fn(Int) -> Int Err!, rounds: Int) -> Int Err! {
+// The sum of what `counter` answers over `rounds` calls.
+hammer: fn(counter: fn() -> Int, rounds: Int) -> Int {
     ^total: 0
-    loop turn in 0..<rounds { total += counter(turn)! }
-    total
-}
-
-// Two children share a lambda the caller passes, which writes the caller's
-// own local through its capture.
-tally: fn(step: fn(Int) -> Int Err!, rounds: Int) -> Int Err! {
-    ^total: 0
-    task.group group {
-        first: task hammer(step, rounds)!
-        second: task hammer(step, rounds)!
-        total = (first.join() !! 0) + (second.join() !! 0)
-    }
+    loop _ in 0..<rounds { total += counter() }
     total
 }
 
 run: fn() {
     rounds: 2000
-    counter: make_counter()
+    tally: Shared{Counter{count: 0}}
+    counter: fn() -> Int {
+        tally.count += 1
+        1
+    }
     ^total: 0
     task.group group {
-        first: task hammer(counter, rounds)!
-        second: task hammer(counter, rounds)!
-        total += hammer(counter, rounds)!
+        first: task hammer(counter, rounds)
+        second: task hammer(counter, rounds)
+        total += hammer(counter, rounds)
         total += (first.join() !! 0) + (second.join() !! 0)
     }
     print(total)
-    print(counter(-1))
+    print(tally.count)
     ^count: 0
     print(
-        tally(
-            fn(value: Int) -> Int {
+        hammer(
+            fn(^count) -> Int {
                 count += 1
                 count
             },
             rounds,
-        )!,
+        ),
     )
     print(count)
 }

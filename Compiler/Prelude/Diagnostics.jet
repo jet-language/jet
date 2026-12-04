@@ -2978,7 +2978,7 @@ UnusedPlaceMark: struct {
     impl Diagnostic {
         code: "E0225",
         safety_class: .Opinion,
-        safety_reason: "A mark on a receiver, read argument, fresh value, copied type, or part does not match Jet's call-mark rules, and Jet refuses it as misleading.",
+        safety_reason: "A mark on a receiver, read argument, fresh value, function item, or part does not match Jet's call-mark rules, and Jet refuses it as misleading.",
         stage: [.Parse, .Sema],
         meaning: "A call mark or `.move()` sits where Jet does not allow one",
         detail: true,
@@ -2987,11 +2987,11 @@ UnusedPlaceMark: struct {
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "This mark does not match a named argument that the call changes or takes, or sits on a receiver, fresh value, copied type, function item, or unmovable part."
+            "This mark does not match a named argument that the call changes or takes, or sits on a receiver, fresh value, function item, or unmovable part."
         }
 
         why: fn(self) -> String {
-            "A call writes `^` before a named argument it changes (`grow(^xs)`) and may write `^^` before a whole non-copy name it takes (`seal(^^buf)`). Method receivers stay unmarked (`xs.push(4)`), read arguments, fresh values, copied types, and function items take no mark, a field moves with `owner.field.move()`, and a collection element stays owned by its collection."
+            "A call writes `^` before a named argument it changes (`grow(^xs)`) and may write `^^` before a whole name it takes (`seal(^^buf)`), which ends that name even for a type that copies. Method receivers stay unmarked (`xs.push(4)`), read arguments, fresh values, and function items take no mark, a field moves with `owner.field.move()`, and a collection element stays owned by its collection."
         }
 
         fix: fn(self) -> String { "Remove the mark, or write `.move()` on a movable field." }
@@ -3038,7 +3038,7 @@ CallMarkRequired: struct {
         }
 
         why: fn(self) -> String {
-            "Every call writes `^` before each named argument it changes (`grow(^xs)`), including a forwarded `^` parameter, so writes are visible in diffs and plain text. Method receivers stay plain (`xs.push(4)`), and `^^` on a whole-name take is optional and checked when written."
+            "Every call writes `^` before each named argument it changes (`grow(^xs)`), including a forwarded `^` parameter, so writes are visible in diffs and plain text. Method receivers stay plain (`xs.push(4)`), and `^^` on a whole-name take is optional; when written it ends the name, even for a type that copies."
         }
 
         fix: fn(self) -> String {
@@ -3089,6 +3089,85 @@ InvalidReceiverFootprint: struct {
 
         fix: fn(self) -> String {
             "Add the field to the receiver's footprint, or change the method to stay inside it."
+        }
+    }
+}
+
+WriteCaptureHeader: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "E0232",
+        safety_class: .Opinion,
+        safety_reason: "The lambda runs the same with a correct header, and Jet requires each outer name the body changes to be listed as `^name` so the change shows where the lambda is written.",
+        meaning: "A lambda header's `^name` capture entries don't match the outer names its body changes",
+        detail: true,
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .BehaviorPreserving,
+
+        what: fn(self) -> String {
+            "The `^{self.name}` capture entries of this lambda don't match the outer names its body changes"
+        }
+
+        why: fn(self) -> String {
+            "A lambda or named local function lists each outer name its body changes as `^name` at the front of its parameters (`fn(^hits, n: Int)`), once, naming a changeable `^` local or `^` parameter that no parameter shadows, and lists nothing it does not change"
+        }
+
+        fix: fn(self) -> String {
+            "List `^{self.name}` at the front of the lambda's parameters, or remove the entry the body does not need."
+        }
+    }
+}
+
+EscapingWriteCapture: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "E0233",
+        safety_class: .Soundness,
+        safety_reason: "A lambda that changes an outer name writes the owner's storage in place, so a value that outlives the call holding it, or runs beside the owner, would write storage it no longer borrows.",
+        expert_path: "a `Shared<T>` handle the lambda captures holds state any number of function values may change",
+        meaning: "A lambda that changes an outer name is stored, returned, or handed off where it can outlive its borrow",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String {
+            "This lambda changes `{self.name}`, so it can only run while the call it is written in borrows `{self.name}`"
+        }
+
+        why: fn(self) -> String {
+            "A `^name` capture borrows the owner's storage: direct calls and callbacks passed straight to a call run inside that borrow, but a stored, returned, or handed-off function value could run after it ends or beside the owner"
+        }
+
+        fix: fn(self) -> String {
+            "Call the lambda directly, pass it straight to the call that runs it, or keep the changing state in a `Shared<T>` the lambda captures."
+        }
+    }
+}
+
+WriterSharedWithTasks: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "E0234",
+        safety_class: .Soundness,
+        safety_reason: "Two tasks running one lambda that changes an outer name would write the same storage at once.",
+        expert_path: "a `Shared<T>` handle the lambda captures serializes its own changes",
+        meaning: "A lambda that changes an outer name is passed where task children may run it",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String {
+            "This lambda changes `{self.name}`, and the call hands it to tasks that may run it at the same time"
+        }
+
+        why: fn(self) -> String {
+            "The callee lets a `task.group` child or combinator branch run this parameter, so two tasks, or a task and its parent, could change `{self.name}` together"
+        }
+
+        fix: fn(self) -> String {
+            "Keep the changing state in a `Shared<T>` the lambda captures, or give each task its own state and combine the results after the join."
         }
     }
 }

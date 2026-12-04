@@ -1,17 +1,27 @@
-// What a lambda reads and changes in the locals it captures.
-// A lambda that writes a captured changeable local and is only called directly in
-// its scope borrows that local: each call changes the owner's binding. An
-// escaping lambda (one stored in a list here) owns its captures: a copy taken
-// when it is created, so a later write to the source does not reach it. A
-// lambda's body runs only when it is called, never when it is built.
+// What a lambda reads and changes in the locals it captures. A lambda or
+// named local function lists each outer name it changes as a `^name` entry
+// at the front of its parameters, `fn(^hits, n: Int)`, the way a call marks
+// a write argument `f(^hits)`. It borrows those names for write: each call
+// changes the owner's binding, an inline lambda borrows them for the one
+// call it is passed to, and a lambda that changes a name is never stored or
+// returned. A lambda that only reads a local copies it when it is built, so
+// a later write to the source does not reach a stored copy. A lambda's body
+// runs only when it is called, never when it is built.
+bump_by_one: fn(n: ^Int) { n += 1 }
+
 twice: fn(f: fn(Int)) {
     f(2)
     f(3)
 }
 
+again: fn(f: fn()) {
+    f()
+    f()
+}
+
 run: fn() {
     ^count: 0
-    bump: fn(n: Int) {
+    bump: fn(^count, n: Int) {
         count += n
     }
     bump(2)
@@ -20,11 +30,18 @@ run: fn() {
 
     ^total: 0
     twice(
-        fn(n: Int) {
+        fn(^total, n: Int) {
             total += n
         },
     )
     print("argument {total}")
+
+    ^hits: 0
+    bump_by_one(^hits)
+    again(fn(^hits) { hits += 1 })
+    add: fn(^hits, n: Int) { hits += n }
+    add(5)
+    print("hits {hits}")
 
     ^base: 10
     snapshot: fn() -> Int { base }
@@ -38,13 +55,14 @@ Box: struct {
     value: Int,
 }
 
-// `next` writes `count`, so it borrows it and every call changes it. `read`
-// only reads `boxed`, so it copies it when it is built, while `boxed.value`
-// is 11: a call after the owner writes 22 would read that old copy, so the
-// checker refuses it (E0204) and `read` is called before the write.
+// `next` changes `count`, so it lists `^count` and every call changes it.
+// `read` only reads `boxed`, so it copies it when it is built, while
+// `boxed.value` is 11: a call after the owner writes 22 would read that old
+// copy, so the checker refuses it (E0204) and `read` is called before the
+// write.
 closure_capture_snapshot_lesson: fn() {
     ^count: 10
-    next: fn() -> Int {
+    next: fn(^count) -> Int {
         count += 1
         count
     }
