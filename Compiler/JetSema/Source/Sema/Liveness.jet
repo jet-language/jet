@@ -101,18 +101,28 @@ sema_liveness_verdict: fn(code: String, name: String, source: String, span: Span
     )
 }
 
+// The name an L0101 lint reports: the text its `_name` rename adds the `_`
+// to, or, when its edit removes a literal binding, the source its span covers.
+sema_liveness_binding_name: fn(edit: TextEdit, span: Span, source_bytes: [U8]) -> String? {
+    if edit.new_text == "" {
+        if span.start < 0 || span.end > source_bytes.len() || span.start >= span.end { return None }
+        return Val(String.from_bytes(source_bytes[span.start..<span.end]) !! return None)
+    }
+    renamed: edit.new_text.split_once("_") ?? return None
+    if renamed.before != "" || renamed.after == "" { return None }
+    Val(renamed.after)
+}
+
 // L0101: the ownership check reports a local binding no expression reads,
-// with the rename to `_name` as its edit, among the module's diagnostics.
-// Each such lint becomes the binding's `unused` fact; its name is the edit's
-// text past the `_` the rename adds.
-sema_liveness_unused_bindings: fn(diagnostics: [Diagnostic], source: String, verdicts: ^[SemaLivenessVerdict]) {
+// with the rename to `_name` (or a literal binding's removal) as its edit,
+// among the module's diagnostics. Each such lint becomes the binding's
+// `unused` fact.
+sema_liveness_unused_bindings: fn(diagnostics: [Diagnostic], source: String, source_bytes: [U8], verdicts: ^[SemaLivenessVerdict]) {
     loop diagnostic in diagnostics {
         if diagnostic.code != "L0101" { skip }
         span: diagnostic.span ?? skip
         edit: diagnostic.edit ?? skip
-        renamed: edit.new_text.split_once("_") ?? skip
-        if renamed.before != "" || renamed.after == "" { skip }
-        name: renamed.after
+        name: sema_liveness_binding_name(edit, span, source_bytes) ?? skip
         verdicts.push(
             SemaLivenessVerdict{
                 code: "L0101",
@@ -397,7 +407,7 @@ sema_liveness_structure: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
         if module_row.source_origin != SemaSourceOrigin.Snapshot { skip }
         start: verdicts.len()
         sema_liveness_unused_imports(graph.interner.names, module_row.program, foreign_aliases_by_module[module_index], module_row.source_file, ^verdicts)
-        sema_liveness_unused_bindings(modules[module_index].diagnostics, module_row.source_file, ^verdicts)
+        sema_liveness_unused_bindings(modules[module_index].diagnostics, module_row.source_file, module_row.source_bytes, ^verdicts)
         loop function in module_row.functions {
             if !references_known { break }
             symbol: function.symbol

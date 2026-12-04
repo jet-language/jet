@@ -78,6 +78,7 @@ use jet_foundation.[
     ast_over_expr_range,
     ast_over_expr_source_span,
     ast_over_expr_span,
+    ast_over_expr_str,
     ast_over_expr_try,
     ast_over_expr_tuple_lit,
     ast_over_stmt_assign,
@@ -691,6 +692,33 @@ sema_stmt_declare_unchecked_binding: fn(binding: Binding, program: SemaProgramTa
     ^_: sema_scope_declare_local(^check.scopes, symbol, key, binding.mutable, AccessConvention.Read, None, binding.string_view)
 }
 
+// The source `jet fix` deletes for an unread `name: literal` binding (L0101):
+// the statement from its name to the literal's end, widened to its whole line
+// when nothing else shares that line. None unless the initializer is a plain
+// literal (a number, `Bool`, `Char`, or a string with no interpolation),
+// whose removal changes nothing else.
+sema_stmt_literal_binding_span: fn(tables: ASTTables, binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Span? {
+    kind: ast_over_expr_kind(tables, check.tables_own, binding.init)
+    ^literal: kind == .Int || kind == .Float || kind == .Bool || kind == .Char
+    if kind == .Str {
+        str_view: ast_over_expr_str(tables, check.tables_own, binding.init)
+        literal = str_view.parts.len() == 0 || (str_view.parts.len() == 1 && str_view.parts[0] == .Lit(_))
+    }
+    if !literal { return None }
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    start: if binding.sigil_span == .Val(sigil) { sigil.start } else { binding.name_span.start }
+    end: ast_over_expr_span(tables, check.tables_own, binding.init).end
+    if start < 0 || end > raw.len() || start >= end { return None }
+    ^line_start: start
+    loop line_start > 0 && (raw[line_start - 1] == (U8{32}) || raw[line_start - 1] == (U8{9})) { line_start -= 1 }
+    ^line_end: end
+    loop line_end < raw.len() && (raw[line_end] == (U8{32}) || raw[line_end] == (U8{9}) || raw[line_end] == (U8{13})) { line_end += 1 }
+    alone: (line_start == 0 || raw[line_start - 1] == (U8{10})) && line_end < raw.len() && raw[line_end] == (U8{10})
+    if alone { Val(Span{start: line_start, end: line_end + 1}) } else { Val(Span{start: start, end: end}) }
+}
+
 sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, binding: Binding, lambda_escapes: Bool?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     sema_sync_own_names(^check)
     loop marker in binding.markers {
@@ -834,6 +862,10 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
         return None
     }
     sema_ownership_declare_binding(^check.state, symbol, false)
+    // L0101's fix removes an unread `name: literal` whole instead of renaming it.
+    if !binding.mutable && binding.markers.len() == 0 && binding.name != NAME_UNDERSCORE && !check.context.compiler_generated && sema_stmt_literal_binding_span(tables, binding, program, environment, check) == .Val(statement) {
+        check.state.declarations[check.state.declarations.len() - 1].removable = Val(statement)
+    }
     // A binding whose value acts when it goes (a resource, a guard, a
     // runtime handle) is used by being held to the end of its scope.
     if sema_copy_acts_when_dropped(^type_delta, init.ty, program, environment, check, check.context.generic_params) {
