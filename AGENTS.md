@@ -206,11 +206,12 @@ A violation stops the affected work until fixed at the root.
   at a time, serialized with an FD-free atomic `mkdir` lock (never `flock` in
   agent shells; never wrap read-only `jet check` or file sweeps in the build
   lock; never overwrite a running lock script in-place). Always keep **`dev`
-  integration at Priority 0** — land a small closeable batch on `dev`, build
-  once, fan out parallel read-only verifiers, and close verified cards on Tower
-  before starting the next wave's build rather than letting parallel branch
-  builds starve `dev`. Never let the scratch disk exceed 75% full; delete
-  scratch once its work is landed on `dev`.
+  integration at Priority 0** — keep closer batches small (2–5 ready cards,
+  single-stage build) and **never bundle ready-to-close surgical cards into a
+  multi-thousand-file or syntax-bootstrapping mega-wave**; flush small closer
+  batches first so cards close continuously, and run mega-waves in their own
+  isolated batch. Never let the scratch disk exceed 75% full; delete scratch
+  once its work is landed on `dev`.
 
 ## Workflow, debugging, and verification
 
@@ -232,11 +233,12 @@ A violation stops the affected work until fixed at the root.
   skips on a missing tool or file proves nothing on that host.
 - **Three-stage verification (zero wasted LLM audits):**
   1. **Zero-token mechanical pre-flight first:** Right after a `dev` batch
-     builds, run a scripted check over every landed card's named cases, UI
-     snapshots, goldens, `.case` syntax (`# reason` on `~`/`!~`/`.filter(` and
-     adjacent `unset:`), and `Tests/known-failing.tsv` rows. Any card with a
-     `FAIL`, `REFUSED`, or `0 selected` proof bounces straight to a fixer—never
-     spend an adversarial reviewer on a card whose own committed proofs fail.
+     builds, run a scripted check over every landed card's live Tower open
+     ballots, named cases, UI snapshots, goldens, `.case` syntax (`# reason` on
+     `~`/`!~`/`.filter(` and adjacent `unset:`), and `Tests/known-failing.tsv`
+     rows. Any card with a `FAIL`, `REFUSED`, or `0 selected` proof bounces
+     straight to a fixer, and ballot-blocked cards skip closeout review—never
+     spend an adversarial reviewer on broken proofs or unratified ballots.
   2. **One fresh-context adversarial pass per card:** Spawn one adversarial
      reviewer only after Stage 1 is 100% green, using a high-reasoning model
      for compiler/sema/IR/memory-safety/security cards and a lighter pass for
