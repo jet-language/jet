@@ -29,6 +29,7 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [LoopSkip](LoopSkip.jet) — `skip`, `skip(name)`, `?? skip` and `!! skip` start a loop's next pass; `next` is an ordinary name.
 - [LoopPatternTest](LoopPatternTest.jet) — A pattern test in a `loop` condition binds its names for each pass, as in an `if` condition: `loop cur == .Val(c) { … }` runs once per `Val` and stops at the first `None`.
 - [MethodChain](MethodChain.jet) — A broken dot-chain keeps one step per line, each freely commented.
+- [ModuleVariables](ModuleVariables.jet) — A file-scope `^name: …` is a module variable any function reads, writes and edits in place; the main task owns it.
 - [MultilineString](MultilineString.jet) — `"""…"""` spans many lines.
 - [NeverIsNotLifted](NeverIsNotLifted.jet) — A branch that leaves (`return`, `skip`, `break`) has type `Never`.
 - [Numbers](Numbers.jet)

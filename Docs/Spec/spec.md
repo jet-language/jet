@@ -641,19 +641,27 @@ form may be assigned after initialization. A local value whose call reads a
 mutable global, itself or through any function it calls, is computed when
 the program runs it, never while building, on every tier: the program may
 have assigned the global by then.
-Ordinary single-task code reads and writes a mutable module global directly.
+Ordinary single-task code reads and writes a mutable module global directly:
+any function may assign it, edit it in place (`enemies.push(e)`,
+`frame[at] = value`, `player.lives -= 1`) or lend it `^` to a call, the same
+on every tier (see `Examples/Basics/ModuleVariables.jet` and
+[Module variables](Reference/module-variables.md)). A loop over a
+mutable module global borrows it for its whole body, so a call in that body
+that may write the global, itself or through any function it calls, is
+refused (E0212); loop over a copy, or make the changes after the loop.
 Inside a lexical `task.group`, children borrow sendable globals for reading
 with zero copies and may disjointly write separate globals (conflicts report
 E1101; detaching a child that borrows a global reports E1106); `task.all`,
 `task.race`, `task.any`, and `para_*` workers borrow sendable globals for
 reading and refuse writes (E1101). Outliving tasks outside a lexical
 `task.group` (or spawned through a `Group` parameter) cannot touch a mutable
-module global (E1102), `#Export(c)` functions (E3219) and foreign C callbacks
-(E3203) cannot touch an ordinary mutable global, and pure (`-[]>`) functions
-cannot read or write changeable module state (it reaches `State.Read` or
-`State.Replace`, E0740), nor can `#Memo` functions (E0938). Use `Shared{…}` for
-shared concurrent mutation, or a raw word whose every write sits inside
-`#Unsafe` for low-level synchronization. Under `jet test`, every mutable module
+module global, `#Persist` included (E1102, naming the global and the call that
+reaches it). `#Export(c)` functions and C callbacks, which C may call on any
+thread, cannot touch an ordinary mutable global (E3219), and pure (`-[]>`)
+functions cannot read or write changeable module state (it reaches
+`State.Read` or `State.Replace`, E0740), nor can `#Memo` functions (E0938).
+Use `Shared{…}` for shared concurrent mutation, or a raw word whose every
+write sits inside `#Unsafe` for low-level synchronization. Under `jet test`, every mutable module
 global, `Shared{…}` holder, event point, and `#Memo` cache resets between tests
 after any leftover tasks settle (see `Examples/Concurrency/GlobalStateSafety.jet`).
 Typed scalar literals such as `I64{0}`, `I64{-1}`, and `F32{1.25}` retain their

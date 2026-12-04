@@ -1548,16 +1548,11 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if sema_ownership_reject_frozen_write(program.registration_graph.interner.names, tables, check.tables_own, check.state, target, "be assigned", name_span, check.scopes, ^check.diagnostics) {
         return None
     }
-    // A module-level `^name: …` is the one module-level write target; it
-    // writes the binding's runtime storage cell. A function writes it only when
-    // it is `#Persist` or inside `#Unsafe`: every task sees module state, and
-    // two plain writes at once can lose one.
+    // A module-level `^name: …` is the one module-level write target; any
+    // function writes the binding's runtime storage cell directly. Tasks are
+    // kept off it by the solved touch facts (sema_effect_check_storage_concurrency).
     if binding.symbol.kind == SymbolKind.Constant {
-        if sema_stmt_module_storage_binding(program, environment, check, binding.symbol.id) == .Val(persists) {
-            if !persists && check.context.unsafe_depth == 0 {
-                check.diagnostics.push(sema_error("E0111", name_span, "`{name}` is module state, so a function can't change it directly", "every task sees module state, and two plain writes at once can lose one", "keep it in a `Shared` holder (`{name}: Shared{{Count{{value: 0}}}}`, written `{name}.value += 1`); code that needs a raw word writes it inside `#Unsafe(\"reason\") {{ … }}`"))
-                return None
-            }
+        if sema_stmt_module_storage_binding(program, environment, check, binding.symbol.id) != None {
             if sema_taskgroup_check_global_opener_write(^check, binding.symbol.id, name, name_span) {
                 return None
             }

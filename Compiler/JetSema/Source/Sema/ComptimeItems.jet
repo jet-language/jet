@@ -917,7 +917,7 @@ sema_callable_runtime_only: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // binding not prepared while building): the program may have changed it by
 // the time the call runs, and a value computed while building would read its
 // initializer instead.
-sema_comptime_body_unfoldable: fn(graph: SemaRegistrationGraph, function: FnBody, unsafe_runs: Bool) -> String? {
+sema_comptime_body_unfoldable: fn(function: FnBody, unsafe_runs: Bool) -> String? {
     name: "`{sema_effect_comptime_callee_name(function.key)}`"
     loop node in function.tree.nodes {
         if node.kind == .RawOf(_) || node.kind == .RawAddressOf(_) {
@@ -943,8 +943,8 @@ sema_comptime_body_unfoldable: fn(graph: SemaRegistrationGraph, function: FnBody
     if sema_comptime_tree_reads_phase(function.tree) {
         return Val("it calls {name}, which reads `#phase`, the phase of the copy that runs it")
     }
-    if sema_comptime_tree_module_state(graph, function.tree) == .Val(state) {
-        return Val("it calls {name}, which reads module state `{state}`, which the running program can change")
+    loop read in function.effects.module_reads {
+        if read.storage { return Val("it calls {name}, which reads module state `{read.name}`, which the running program can change") }
     }
     None
 }
@@ -958,20 +958,13 @@ sema_comptime_body_context_read: fn(function: FnBody) -> String? {
     Val("it calls `{sema_effect_comptime_callee_name(function.key)}`, which reads `context`, the task context of the code that runs it")
 }
 
-// The first module binding written `^name: …` and not prepared while
-// building that checked tree `tree` reads, or None.
-sema_comptime_tree_module_state: fn(graph: SemaRegistrationGraph, tree: BodyTree) -> String? {
-    ^read: [U32:Bool]{}
-    loop node in tree.nodes {
-        if node.kind == .ConstRef(symbol) { read[symbol.id] = true }
-    }
-    if read.len() == 0 { return None }
-    loop module_row in graph.modules {
-        loop constant in module_row.constants {
-            if constant.declaration.mutable && !constant.declaration.is_comptime && read.get(constant.symbol.id.id) != None {
-                return Val("{constant.symbol.name}")
-            }
-        }
+// The first changeable module variable (`^name: …`, not prepared while
+// building) among the name references a checked item expression recorded,
+// or None.
+sema_comptime_references_module_state: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, references: [SemaNameReferenceFact]) -> String? {
+    loop reference in references {
+        if reference.symbol.kind != SymbolKind.Constant { skip }
+        if sema_scope_module_storage_symbol(environment, program, reference.symbol.id, reference.symbol.module_identity) != None { return Val(reference.symbol.name) }
     }
     None
 }
@@ -1940,6 +1933,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
         reachable_function_keys: reachable,
         call_facts: if source.module_value || source.runtime_check { check.context.call_facts } else { [SemaCallSiteFact]{} },
         effect_call: sema_effect_comptime_call_name(check.context.call_facts, program, check.context),
+        module_state_read: sema_comptime_references_module_state(environment, program, check.context.name_references),
     }
     SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics, complete: !sema_check_function_failed(diagnostics, 0, true), type_delta: type_delta.move()}
 }
@@ -1973,7 +1967,7 @@ sema_comptime_check_discriminant: fn(type_delta: ^[InternerDelta], tables: ASTTa
 // The words are the package config evaluator's for the same cycle among
 // module-level values (envmodel_collect_comptime_globals).
 sema_comptime_dependency_cycle_diagnostic: fn(chain: [String], span: Span) -> Diagnostic {
-    sema_error("E0338", span, "computed module fields form a cycle: {chain.join(" -> ")}", "module-level comptime values must have a deterministic dependency order", "break the cycle by making one value independent or by moving the shared computation into a pure function")
+    sema_error("E0338", span, "module values' start values form a cycle: {chain.join(" -> ")}", "each module value's start value must be computable before the values that read it, and a cycle has no first value", "break the cycle by making one value independent or by moving the shared computation into a pure function")
 }
 
 // `type_caps` (sema_effect_type_caps) binds a struct's or enum's `#FX(…)` cap

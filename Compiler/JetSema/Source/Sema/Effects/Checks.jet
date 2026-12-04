@@ -2886,9 +2886,58 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
                     sema_effect_group_check_stmts(function.tree, group_local.name, body, tracked_names, nodes, calls, raw_words, ^state_seen, ^state_visited, ^children, false, ^module_diags)
                 }
             }
+            sema_effect_check_loop_borrow_writes(function.tree, tracked_names, nodes, calls, raw_words, ^state_seen, ^state_visited, ^module_diags)
         }
         if module_diags.len() > 0 {
             sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, module_diags)
+        }
+    }
+}
+
+// E0212: a loop over a changeable module variable holds a borrow of it for
+// its whole body, so a call in the body that may write that variable,
+// directly or through further calls, is refused: the write could resize or
+// replace what the loop reads. The callee's solved touch set decides it.
+sema_effect_check_loop_borrow_writes: fn(tree: BodyTree, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], out: ^[Diagnostic]) {
+    loop statement in tree.stmts {
+        if statement == .ForIn(_, _, _, source_id, coll_id, step_id, _, _, _, _, _, span) {
+            ^borrowed: sema_effect_storage_root_leaf(tree, source_id, tracked, calls)
+            if borrowed == None { borrowed = sema_effect_storage_root_leaf(tree, coll_id, tracked, calls) }
+            leaf: borrowed ?? skip
+            // The loop's header runs before the borrow starts; its body
+            // follows the header in the source.
+            ^header_end: body_node(tree, source_id).span.end
+            coll_end: body_node(tree, coll_id).span.end
+            if coll_end > header_end { header_end = coll_end }
+            if step_id == .Val(step) {
+                step_end: body_node(tree, step).span.end
+                if step_end > header_end { header_end = step_end }
+            }
+            loop node in tree.nodes {
+                if node.span.start < header_end || node.span.end > span.end { skip }
+                ^callee_node: -1
+                if node.kind == .Call(callee_decl, _, _) {
+                    callee_node = sema_effect_decl_node(calls, callee_decl)
+                } else if node.kind == .MethodCall(_, method, _, _) {
+                    if sema_effect_run_key(calls.symbols, method.symbol) == .Val(key) {
+                        callee_node = sema_effect_node_index(calls.node_by_key, key) ?? -1
+                    }
+                }
+                if callee_node < 0 { skip }
+                ^reads: [String]{}
+                ^writes: [String]{}
+                sema_effect_collect_tracked_storage_touches(nodes, callee_node, raw_words, ^seen, ^visited, ^reads, ^writes)
+                loop row in visited { seen[row] = false }
+                visited.clear()
+                if !writes.contains(leaf) { skip }
+                ^reported: false
+                loop previous in out {
+                    if previous.code == "E0212" && previous.span == node.span { reported = true }
+                }
+                if reported { skip }
+                callee: nodes[callee_node].chain_name
+                out.push(sema_error("E0212", node.span, "`{callee}` may change `{leaf}` while this loop looks into it", "this loop borrows module variable `{leaf}` for its whole body, and `{callee}` writes `{leaf}`, directly or through the functions it calls, which could resize or replace what the loop reads", "loop over a copy (`{leaf}.copy()`), or collect the changes and make them after the loop"))
+            }
         }
     }
 }

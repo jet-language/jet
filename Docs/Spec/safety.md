@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1800,
+  "total": 1796,
   "counts": {
     "Compiler": 879,
     "Core": 190,
     "Docs": 10,
     "Examples": 49,
     "Jetpack": 7,
-    "Tests": 637,
+    "Tests": 633,
     "Tools": 28
   },
   "regions": [
@@ -9628,13 +9628,6 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/RunEntry/ModuleWriteFromFnIsE0111.fixture/ok.jet",
-      "line": 11,
-      "column": 5,
-      "reason": "this program starts no task, so nothing else writes `raw`"
-    },
-    {
-      "package": "Tests",
       "file": "Tests/Cases/SQL/Fixtures/GuardMissingWhereAndPurge/main.jet",
       "line": 12,
       "column": 5,
@@ -11770,20 +11763,6 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Run/Comptime/MutableGlobalStartsFromComputedValue.jet",
-      "line": 32,
-      "column": 5,
-      "reason": "one task writes the frame"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Run/Comptime/MutableGlobalStartsFromComputedValue.jet",
-      "line": 43,
-      "column": 5,
-      "reason": "one task writes the globals"
-    },
-    {
-      "package": "Tests",
       "file": "Tests/Run/CoreCryptoFoundations/CryptoAeadTamperingIsRejectedAcrossTiers.jet",
       "line": 64,
       "column": 5,
@@ -12491,13 +12470,6 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/UI/module_write_from_fn_is_e0111.jet",
-      "line": 13,
-      "column": 5,
-      "reason": "this program starts no task, so nothing else writes `raw`"
-    },
-    {
-      "package": "Tests",
       "file": "Tests/UI/prohibited_effect_denial_only_row.jet",
       "line": 15,
       "column": 5,
@@ -12859,9 +12831,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Docs | 10 |
 | Examples | 49 |
 | Jetpack | 7 |
-| Tests | 637 |
+| Tests | 633 |
 | Tools | 28 |
-| **total** | **1800** |
+| **total** | **1796** |
 
 ### Regions
 
@@ -14207,7 +14179,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/ProcessSessions/Subjects/native/session_fixture.jet | 96:9 | "kill -0 only asks whether the killed descendant still exists" |
 | Tests | Tests/Cases/ProcessSignalDrain/AHandlerRunsWhenItsTaskIsAtItsGuard.fixture/main.jet | 29:9 | "the program signals itself: 0 only checks that it may, SIGINT is the subscribed signal" |
 | Tests | Tests/Cases/ResourceClose/ReplacedListElementMapValueAndModuleStorageCloseBeforeTheyDrop.fixture/main.jet | 19:5 | "the test runs one task" |
-| Tests | Tests/Cases/RunEntry/ModuleWriteFromFnIsE0111.fixture/ok.jet | 11:5 | "this program starts no task, so nothing else writes `raw`" |
 | Tests | Tests/Cases/SQL/Fixtures/GuardMissingWhereAndPurge/main.jet | 12:5 | "test runtime missing-WHERE guard" |
 | Tests | Tests/Cases/SQL/Fixtures/RawGateAndTransport/main.jet | 14:5 | "audited dynamic SQL test" |
 | Tests | Tests/Cases/SQL/Fixtures/StatementClass/main.jet | 28:5 | "classify dynamic SQL" |
@@ -14513,8 +14484,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Run/Comptime/ForeignBranchNotTaken.jet | 12:1 | "the operands are scalar registers and the early-written r10 clobber does not overlap live inputs" |
 | Tests | Tests/Run/Comptime/ForeignBranchNotTaken.jet | 24:9 | "call the audited register-only assembly contract" |
 | Tests | Tests/Run/Comptime/MutableGlobalStartsFromAnyStorableValue.jet | 56:5 | "one task writes the globals" |
-| Tests | Tests/Run/Comptime/MutableGlobalStartsFromComputedValue.jet | 32:5 | "one task writes the frame" |
-| Tests | Tests/Run/Comptime/MutableGlobalStartsFromComputedValue.jet | 43:5 | "one task writes the globals" |
 | Tests | Tests/Run/CoreCryptoFoundations/CryptoAeadTamperingIsRejectedAcrossTiers.jet | 64:5 | "fixed AEAD tamper vector" |
 | Tests | Tests/Run/CoreCryptoFoundations/PrimitiveMatrix.jet | 101:5 | "known-answer check reads the RFC 7748 shared secret" |
 | Tests | Tests/Run/CoreCryptoFoundations/PrimitiveMatrix.jet | 166:5 | "expert known-answer vectors need raw key bytes" |
@@ -14616,7 +14585,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/lowlevel_volatile_write_wrong_ptr.jet | 4:5 | "plain ints are not raw pointers" |
 | Tests | Tests/UI/lowlevel_volatile_write_wrong_value.jet | 6:5 | "slot is live and pointer never escapes" |
 | Tests | Tests/UI/meta_ladder_add_never_authorizes_unsafe.jet | 7:13 | "generated" |
-| Tests | Tests/UI/module_write_from_fn_is_e0111.jet | 13:5 | "this program starts no task, so nothing else writes `raw`" |
 | Tests | Tests/UI/prohibited_effect_denial_only_row.jet | 15:5 | "an empty gate is still a gate" |
 | Tests | Tests/UI/raw_ptr_field_and_add_require_unsafe.jet | 20:5 | "stack local h is live" |
 | Tests | Tests/UI/runtime_r0801.jet | 8:5 | "external address must be a live allocation" |

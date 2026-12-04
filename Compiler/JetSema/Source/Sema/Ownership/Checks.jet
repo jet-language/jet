@@ -482,10 +482,11 @@ SemaOwnershipState: struct {
     // definitely written on every path reaching this point.
     uninit: [SemaOwnershipUninitFact],
     // Symbols of this module's `#Persist`, mutable, and `#Static` bindings,
-    // which own one shared storage cell (E0222/E0223).
+    // which own one shared storage cell (E0222).
     static_roots: [SymbolID],
-    // The `#Persist` subset of `static_roots`, which a write borrow may lend.
-    persist_roots: [SymbolID],
+    // The changeable subset of `static_roots` (`^name: …`, `#Persist` or
+    // not), written in place and lent like a local.
+    changeable_roots: [SymbolID],
     close_owners: [SemaOwnershipCloseOwner],
     // Only the parameter symbol of this exact consuming Close body is exempt.
     close_receiver_id: SymbolID,
@@ -785,7 +786,7 @@ sema_ownership_state_init: fn() -> SemaOwnershipState {
         fixed_length_write_params: [SemaWindowParam]{},
         uninit: [SemaOwnershipUninitFact]{},
         static_roots: [SymbolID]{},
-        persist_roots: [SymbolID]{},
+        changeable_roots: [SymbolID]{},
         close_owners: [SemaOwnershipCloseOwner]{},
         close_receiver_id: symbol_none(),
         id_slots: [U32:Int]{},
@@ -874,7 +875,7 @@ sema_ownership_state_snapshot: fn(source: SemaOwnershipState) -> SemaOwnershipSt
     snapshot.fixed_length_write_params = source.fixed_length_write_params
     snapshot.uninit = source.uninit
     snapshot.static_roots = source.static_roots
-    snapshot.persist_roots = source.persist_roots
+    snapshot.changeable_roots = source.changeable_roots
     loop owner in source.close_owners {
         snapshot.close_owners.push(SemaOwnershipCloseOwner{place: sema_ownership_place_snapshot(owner.place), ty: owner.ty})
     }
@@ -936,7 +937,7 @@ sema_ownership_state_restore: fn(state: ^SemaOwnershipState, saved: ^^SemaOwners
     state.share_known = saved.share_known.move()
     state.fixed_length_write_params = saved.fixed_length_write_params.move()
     state.static_roots = saved.static_roots.move()
-    state.persist_roots = saved.persist_roots.move()
+    state.changeable_roots = saved.changeable_roots.move()
     state.close_owners = saved.close_owners.move()
     state.close_receiver_id = saved.close_receiver_id
     state.group_loans = saved.group_loans.move()
@@ -2944,7 +2945,7 @@ sema_ownership_open_reference_for_expr: fn(ast_names: NameTable, tables: ASTTabl
     if places.len() == 0 { return false }
     loop place in places {
         if access == AccessConvention.Write && sema_ownership_place_refuses_write(state, place, scopes) {
-            sema_ownership_report_static_write(state, place, ast_over_expr_span(tables, own, expr), ^diagnostics)
+            sema_ownership_report_static_write(place, ast_over_expr_span(tables, own, expr), ^diagnostics)
             return false
         }
         if sema_ownership_view_open_deferred(state, span) { skip }
@@ -3074,7 +3075,7 @@ sema_ownership_open_write_reference: fn(type_table: Interner, type_delta: ^[Inte
     }
     loop place in places {
         if sema_ownership_place_refuses_write(state, place, scopes) {
-            sema_ownership_report_static_write(state, place, ast_over_expr_span(tables, own, expr), ^diagnostics)
+            sema_ownership_report_static_write(place, ast_over_expr_span(tables, own, expr), ^diagnostics)
             return false
         }
         if sema_ownership_view_open_deferred(state, span) { skip }
@@ -4268,13 +4269,7 @@ sema_ownership_write_capability: fn(type_table: Interner, type_delta: ^[Interner
     }
     loop place in places {
         if sema_ownership_place_refuses_write(state, place, scopes) {
-            // An assignment has no static-borrow check: a constant can't be
-            // changed (E0111).
-            if action == "be assigned" {
-                diagnostics.push(sema_error("E0111", ast_over_expr_span(tables, own, expr), "`{places[0].root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"))
-            } else {
-                sema_ownership_report_static_write(state, place, ast_over_expr_span(tables, own, expr), ^diagnostics)
-            }
+            sema_ownership_report_static_write(place, ast_over_expr_span(tables, own, expr), ^diagnostics)
             return false
         }
         if sema_ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, AccessConvention.Write, expr, scopes) == .Val(fact) {
@@ -4311,11 +4306,11 @@ sema_ownership_write_capability: fn(type_table: Interner, type_delta: ^[Interner
         // index capability check, so only an assignment goes on.
         if action != "be assigned" { return false }
     }
-    // A `#Persist` module cell is mutable state lent like a local (its module
+    // A changeable module cell is mutable state lent like a local (its module
     // binding is registered without `mutable`); every other static root was
     // refused above.
-    persist: state.persist_roots.contains(places[0].root_id)
-    if !has_view && !persist && !info.mutable && info.access != AccessConvention.Write && !sema_ownership_binding_is_edit_shared_guard(info) && !sema_ownership_writes_through_view_type(type_table, type_delta, ast_names, tables, own, expr, if info.symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) {
+    changeable: state.changeable_roots.contains(places[0].root_id)
+    if !has_view && !changeable && !info.mutable && info.access != AccessConvention.Write && !sema_ownership_binding_is_edit_shared_guard(info) && !sema_ownership_writes_through_view_type(type_table, type_delta, ast_names, tables, own, expr, if info.symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) {
         if action == "be assigned" && sema_ownership_report_assignment_capability(ast_names, tables, own, expr, places[0].root, info, ^diagnostics) {
             return false
         }
@@ -6435,7 +6430,7 @@ sema_ownership_check_call_receiver_with_footprint: fn(type_delta: ^[InternerDelt
     }
     loop place in places {
         if sema_ownership_place_refuses_write(check.state, place, check.scopes) {
-            sema_ownership_report_static_write(check.state, place, ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
+            sema_ownership_report_static_write(place, ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
             return false
         }
         if sema_ownership_conflicting_view_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, AccessConvention.Write, receiver, check.scopes) == .Val(fact) {
@@ -6468,8 +6463,8 @@ sema_ownership_check_call_receiver_with_footprint: fn(type_delta: ^[InternerDelt
             check.diagnostics.push(sema_ownership_diag_read_shared_guard_write(ast_over_expr_span(tables, check.tables_own, receiver)))
             return false
         }
-        persist: check.state.persist_roots.contains(base_places[0].root_id)
-        if !has_view && !persist && !info.mutable && info.access != AccessConvention.Write && !sema_ownership_binding_is_edit_shared_guard(info) && !sema_ownership_writes_through_view_type(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, if info.symbol.ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
+        changeable: check.state.changeable_roots.contains(base_places[0].root_id)
+        if !has_view && !changeable && !info.mutable && info.access != AccessConvention.Write && !sema_ownership_binding_is_edit_shared_guard(info) && !sema_ownership_writes_through_view_type(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, if info.symbol.ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
             root: sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? info.symbol.name
             why: "{sema_ownership_signature_line(program.registration_graph.interner, ^type_delta, method, Val(AccessConvention.Write), params)} changes the value it's called on"
             diagnostic: if {

@@ -1,8 +1,7 @@
-// E0222/E0223: a `#Persist`, mutable, or `#Static` module binding owns one
-// shared storage cell. A mutable borrow (a `^` parameter or a
-// mutating receiver) would let access escape that cell (E0223), except for a
-// `#Persist` cell, which is mutable module state lent like a local; a move
-// may take the cell as a whole but never one part of it (E0222).
+// E0222: a `#Persist`, mutable, or `#Static` module binding owns one shared
+// storage cell; a move may take the cell as a whole but never one part of it.
+// A changeable module variable (`^name: …`, `#Persist` or not) is written in
+// place and lent like a local; a `#Static` constant can't be changed (E0111).
 use jet_foundation.[
     ConstAttr,
     ConstDef,
@@ -32,14 +31,14 @@ sema_ownership_static_roots: fn(graph: SemaRegistrationGraph, module_identity: M
     graph.modules[module_index].static_roots
 }
 
-sema_ownership_persist_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
+sema_ownership_changeable_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
     module_index: sema_registration_module_index(graph, module_identity) ?? return [SymbolID]{}
-    graph.modules[module_index].persist_roots
+    graph.modules[module_index].changeable_roots
 }
 
-// A static place that refuses write access: every static cell but `#Persist`.
+// A static place that refuses write access: a `#Static` constant's cell.
 sema_ownership_place_refuses_write: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, scopes: SemaScopeTable) -> Bool {
-    sema_ownership_place_is_static(place, scopes) && !state.persist_roots.contains(place.root_id)
+    sema_ownership_place_is_static(place, scopes) && !state.changeable_roots.contains(place.root_id)
 }
 
 sema_ownership_push_once: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic]) {
@@ -51,15 +50,10 @@ sema_ownership_push_once: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic
     diagnostics.push(^^diagnostic)
 }
 
-// A write to a static storage cell is refused as a mutable borrow; any other
-// constant can't be changed at all (E0111).
-sema_ownership_report_static_write: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) {
-    if !state.static_roots.contains(place.root_id) {
-        diagnostics.push(sema_error("E0111", span, "`{place.root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"))
-        return
-    }
-    name: sema_ownership_place_name(place)
-    sema_ownership_push_once(sema_error("E0223", span, "A mutable borrow of `{name}` cannot escape its persistent or static storage cell", "Persistent and static state must be changed by computing a replacement and assigning the whole binding. A mutable borrow or mutating receiver would let access escape the cell.", "Compute an owned replacement, then assign the persistent or static binding as a whole instead of passing `{name}` with `^` or using a mutating receiver."), ^diagnostics)
+// A write to a static cell that is not changeable: the constant can't be
+// changed at all (E0111).
+sema_ownership_report_static_write: fn(place: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) {
+    sema_ownership_push_once(sema_error("E0111", span, "`{place.root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"), ^diagnostics)
 }
 
 // An exact move of one projection of a static storage cell. True when the move

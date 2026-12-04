@@ -2947,32 +2947,6 @@ PersistentPartMoved: struct {
     }
 }
 
-PersistentMutableBorrow: struct {
-    name: String,
-
-    impl Diagnostic {
-        code: "E0223",
-        safety_class: .Soundness,
-        safety_reason: "A mutable borrow of persistent state could escape and alias later writes to the whole binding.",
-        expert_path: "raw pointers under `#Unsafe` reach the persistent cell",
-        meaning: "Persistent or static state cannot be mutably borrowed",
-        detail: true,
-        fix_next: "Compute an owned replacement and assign the persistent or static binding as a whole.",
-
-        what: fn(self) -> String {
-            "A mutable borrow of `{self.name}` cannot escape its persistent or static storage cell"
-        }
-
-        why: fn(self) -> String {
-            "Persistent and static state must be changed by computing a replacement and assigning the whole binding. A mutable borrow or mutating receiver would let access escape the cell."
-        }
-
-        fix: fn(self) -> String {
-            "Compute an owned replacement, then assign the persistent or static binding as a whole instead of passing `{self.name}` to a `^` parameter or using a mutating receiver."
-        }
-    }
-}
-
 UnusedPlaceMark: struct {
     impl Diagnostic {
         code: "E0225",
@@ -4184,21 +4158,21 @@ ComputedFieldCycle: struct {
     impl Diagnostic {
         code: "E0338",
         safety_class: .Soundness,
-        safety_reason: "A formula that depends on itself has no value, and evaluating it would never finish.",
+        safety_reason: "A formula or start value that depends on itself has no value, and evaluating it would never finish.",
         expert_path: "none: no opt-in gives a cyclic formula a value",
-        meaning: "Computed-field formulas that depend on each other in a cycle",
+        meaning: "Computed-field formulas, or module values' start values, that depend on each other in a cycle",
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "A cycle among computed-field formulas, including self-reference"
+            "A cycle among computed-field formulas or module values' start values, including self-reference"
         }
 
         why: fn(self) -> String {
-            "A computed field's formula reads other fields, so the formulas must not depend on each other in a loop"
+            "A computed field's formula reads other fields, and a module value's start value reads other module values, so each must be computable before the ones that read it; a loop has no first value"
         }
 
         fix: fn(self) -> String {
-            "Break the computed-field dependency cycle, including any self-reference."
+            "Break the cycle, including any self-reference: make one field or module value independent, or move the shared computation into a pure function."
         }
     }
 }
@@ -10802,25 +10776,25 @@ CallbackReadsContext: struct {
     }
 }
 
-ExportedCFunctionTouchesModuleState: struct {
-    export_name: String,
+CThreadTouchesModuleState: struct {
+    entry: String,
     state_name: String,
 
     impl Diagnostic {
         code: "E3219",
         safety_class: .Soundness,
-        safety_reason: "A C host can call `#Export(c)` on any thread, where unsynchronized access to changeable module state would race Jet tasks.",
+        safety_reason: "C calls an `#Export(c)` function or a C callback on a thread it chooses, where unsynchronized access to changeable module state would race the main task, which owns it.",
         expert_path: "pass the state as a parameter, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`",
         stage: [.Sema],
-        meaning: "An `#Export(c)` function reads or writes changeable module state directly or transitively",
+        meaning: "An `#Export(c)` function or a C callback reads or writes changeable module state directly or transitively",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Pass the state as a parameter, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`.",
 
-        what: fn(self) -> String { "`#Export(c)` `{self.export_name}` uses changeable module state `{self.state_name}`." }
+        what: fn(self) -> String { "{self.entry} uses changeable module state `{self.state_name}`." }
 
         why: fn(self) -> String {
-            "A C host can call `#Export(c)` `{self.export_name}` on any thread, where accessing changeable module state `{self.state_name}` would race Jet tasks."
+            "C can call {self.entry} on any thread, where accessing changeable module state `{self.state_name}` would race Jet tasks."
         }
 
         fix: fn(self) -> String {
@@ -14886,7 +14860,7 @@ ValueNotSendable: struct {
     impl Diagnostic {
         code: "E1102",
         safety_class: .Soundness,
-        safety_reason: "A view, trait value, mutable capture, borrowed closure or thread-confined cell that crosses to another worker would be used by two at once or outlive its source.",
+        safety_reason: "A view, trait value, mutable capture, borrowed closure or thread-confined cell that crosses to another worker, or a changeable module variable that a task which may outlive its starter touches, would be used by two at once or outlive its source.",
         expert_path: "none: owned, sendable data crosses the boundary",
         meaning: "Value crossing a concurrent boundary is not sendable",
         detail: true,
@@ -14896,7 +14870,7 @@ ValueNotSendable: struct {
         }
 
         why: fn(self) -> String {
-            "Concurrent boundaries move owned data between workers. A view, trait value, mutable capture, borrowed closure, or thread-confined cell cannot cross."
+            "Concurrent boundaries move owned data between workers. A view, trait value, mutable capture, borrowed closure, or thread-confined cell cannot cross, and the main task owns every changeable module variable, so a task that may outlive its starter cannot touch one, even through a call."
         }
 
         fix: fn(self) -> String {

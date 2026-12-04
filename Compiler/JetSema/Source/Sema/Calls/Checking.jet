@@ -627,8 +627,8 @@ sema_call_c_callback_context_error: fn(ast_names: NameTable, tables: ASTTables, 
 }
 
 // The first changeable module storage binding (`^name: ...`, not `Shared`)
-// touched directly or through same-module helpers by a managed C callback.
-sema_call_managed_callback_storage_touch: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+// touched directly or through same-module helpers by a C callback.
+sema_call_c_callback_storage_touch: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     ^inner: [String]{}
     ^names: [String]{}
     ^callees: [String]{}
@@ -665,7 +665,7 @@ sema_call_managed_callback_storage_touch: fn(type_delta: ^[InternerDelta], envir
     if sema_call_storage_binding_in_names(names, inner, program, environment, ^check) == .Val(found) {
         return Val(found)
     }
-    sema_call_managed_callback_storage_in_callees(^type_delta, environment_tables, callees, ^visited, program, environment, ^check)
+    sema_call_c_callback_storage_in_callees(^type_delta, environment_tables, callees, ^visited, program, environment, ^check)
 }
 
 sema_call_collect_storage_names: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, body: [StmtNode], inner: ^[String], names: ^[String], callees: ^[String]) {
@@ -698,7 +698,7 @@ sema_call_storage_binding_in_names: fn(names: [String], inner: [String], program
     None
 }
 
-sema_call_managed_callback_storage_in_callees: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, callees: [String], visited: ^NameTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+sema_call_c_callback_storage_in_callees: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, callees: [String], visited: ^NameTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
     loop callee_name in callees {
         if name_find(visited, callee_name) != None { skip }
         ^_: name_intern(^visited, callee_name)
@@ -718,16 +718,18 @@ sema_call_managed_callback_storage_in_callees: fn(type_delta: ^[InternerDelta], 
         if sema_call_storage_binding_in_names(names, inner, program, environment, ^check) == .Val(found) {
             return Val(found)
         }
-        if sema_call_managed_callback_storage_in_callees(^type_delta, environment_tables, nested, ^visited, program, environment, ^check) == .Val(found) {
+        if sema_call_c_callback_storage_in_callees(^type_delta, environment_tables, nested, ^visited, program, environment, ^check) == .Val(found) {
             return Val(found)
         }
     }
     None
 }
 
-sema_call_managed_callback_storage_error: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, name: String, argument: ExprNode) -> Diagnostic {
+// E3219 at a C callback argument that touches changeable module state: C
+// calls it on a thread it chooses, and the main task owns that state.
+sema_call_c_callback_storage_error: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, name: String, argument: ExprNode) -> Diagnostic {
     callback: if ast_over_expr_kind(tables, own, argument) == .Ident { "`{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, argument).name)}`" } else { "lambda" }
-    sema_error("E3203", ast_over_expr_span(tables, own, argument), "The foreign C callback {callback} uses changeable module state `{name}`", "a C host can invoke this callback on any thread, where accessing changeable module state `{name}` would race Jet tasks", "pass `{name}` as an owned sendable capture, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`")
+    sema_error("E3219", ast_over_expr_span(tables, own, argument), "The C callback {callback} uses changeable module state `{name}`", "C can call this callback on any thread, where accessing changeable module state `{name}` would race Jet tasks", "pass `{name}` as an owned sendable capture, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`")
 }
 
 // A C callback lambda is capture-free: no name it reads, other than its own
@@ -1009,22 +1011,21 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             argument_expected = Val(types_syntax(program.registration_graph.interner, type_delta, required))
         }
         // A C callback runs on a foreign thread where no Jet task runs:
-        // reading `context.*` is E3218 for both raw and managed callbacks.
-        // Raw C callbacks must also be pure, monomorphic, capture-free
-        // functions or lambdas (E3203); managed callbacks allow owned,
-        // sendable captures checked after argument typing below, while
-        // refusing unsynchronized changeable module state (E3203).
+        // reading `context.*` is E3218, and touching changeable module state
+        // is E3219, for both raw and managed callbacks. Raw C callbacks must
+        // also be pure, monomorphic, capture-free functions or lambdas
+        // (E3203); managed callbacks allow owned, sendable captures checked
+        // after argument typing below.
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) {
             if sema_registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
                 managed_callback: callable_abi.callback_transport == Val("managed")
                 context_read: if callable_abi.is_c_abi || managed_callback { sema_call_c_callback_context_read(^type_delta, tables, args[index].expr, program, environment, ^check) } else { String?{None} }
+                storage_touch: if context_read == None && (callable_abi.is_c_abi || managed_callback) { sema_call_c_callback_storage_touch(^type_delta, tables, args[index].expr, program, environment, ^check) } else { String?{None} }
                 if context_read == .Val(member) {
                     check.diagnostics.push(sema_call_c_callback_context_error(program.registration_graph.interner.names, tables, check.tables_own, member, args[index].expr))
-                } else if managed_callback {
-                    if sema_call_managed_callback_storage_touch(^type_delta, tables, args[index].expr, program, environment, ^check) == .Val(storage_name) {
-                        check.diagnostics.push(sema_call_managed_callback_storage_error(program.registration_graph.interner.names, tables, check.tables_own, storage_name, args[index].expr))
-                    }
-                } else if sema_call_c_callback_unsafe(^type_delta, tables, args[index].expr, program, environment, check) {
+                } else if storage_touch == .Val(storage_name) {
+                    check.diagnostics.push(sema_call_c_callback_storage_error(program.registration_graph.interner.names, tables, check.tables_own, storage_name, args[index].expr))
+                } else if !managed_callback && sema_call_c_callback_unsafe(^type_delta, tables, args[index].expr, program, environment, check) {
                     check.diagnostics.push(sema_checked_foreign_type_error(program.registration_graph.interner, type_delta, required_declared, ast_over_expr_span(tables, check.tables_own, args[index].expr), true))
                 }
                 if !managed_callback && callable_abi.is_c_abi && c_callback == None && !sema_call_c_callback_built(type_delta, tables, args[index].expr, required_declared, program, environment, check) {
