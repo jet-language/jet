@@ -941,3 +941,35 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int {
     assert_eq(active.guard_read().value, 0)
 }
 
+// Effects: +1 when the shielded body finishes, +100 if code after the shield
+// runs. The body sleeps only after `release`, which the test sends after the
+// cancel, so the cancel always arrives inside the shield.
+priv test_shielded_sleeper: fn(entered: Sender<Int>, release: Receiver<Int>, effects: Shared<Int>) -> Int {
+    #Shield {
+        entered.send(1) !! panic("the test dropped its entered channel")
+        _: release.receive() !! panic("the test dropped its release channel")
+        time.sleep(15ms)
+        _: test_bump(effects, 1)
+    }
+    _: test_bump(effects, 100)
+    1
+}
+
+#Test("shield: a cancel reaching a task asleep in #Shield lands after the body's effects") {
+    loop _ in 0..<20 {
+        effects: Shared{0}
+        { sender: entered_tx, receiver: entered_rx }: bounded_pair<Int>(1)
+        { sender: release_tx, receiver: release_rx }: bounded_pair<Int>(1)
+        worker: task { test_shielded_sleeper(entered_tx, release_rx, effects.copy()) }
+        _: entered_rx.receive() !! panic("the worker never entered its shield")
+        worker.cancel()
+        release_tx.send(1) !! panic("the worker dropped its release channel")
+        canceled: if worker.join() == {
+            .Err(.Canceled) -> true
+            .Err(_) -> false
+            .Ok(_) -> false
+        }
+        assert(canceled)
+        assert_eq(effects.guard_read().value, 1)
+    }
+}

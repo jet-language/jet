@@ -1,0 +1,76 @@
+// A cancel that reaches a task sleeping inside #Shield waits for the shielded
+// body to finish, then lands at the block exit: the body's effects are all
+// there, nothing after the block runs, and the join reports `Canceled`. The
+// race form is the ShieldCommit lesson: the losing task's commit is never lost.
+// The shielded body waits for `release` before it sleeps. In the cancel form
+// the parent sends it only after the cancel, so the cancel always arrives
+// inside the shield. A race cancels and joins its loser before it returns, so
+// in the race form the winner sends `release` as its last step instead.
+use time: core.time
+
+rounds: fn() -> Int { 40 }
+
+bump: fn(cell: Shared<Int>, delta: Int) -> Int {
+    ^guard: cell.guard_edit()
+    guard.value += delta
+    guard.value
+}
+
+read: fn(cell: Shared<Int>) -> Int { cell.guard_read().value }
+
+// Effects: +1 when the shielded body finishes, +100 if code after the shield
+// runs, which a delivered cancel must prevent.
+shielded_sleeper: fn(entered: Sender<Int>, release: Receiver<Int>, effects: Shared<Int>) -> Int {
+    #Shield {
+        entered.send(1) !! panic("the parent dropped its entered channel")
+        _: release.receive() !! panic("the parent dropped its release channel")
+        time.sleep(15ms)
+        _: bump(effects, 1)
+    }
+    _: bump(effects, 100)
+    return 1
+}
+
+fast_seven: fn(entered: Receiver<Int>, release: Sender<Int>) -> Int {
+    entered.receive() !! 0
+    release.send(1) !! panic("the loser dropped its release channel")
+    7
+}
+
+run: fn() {
+    ^bodies: 0
+    ^canceled: 0
+    ^skipped_after: 0
+    loop _ in 0..<rounds() {
+        effects: Shared{0}
+        { sender: entered_tx, receiver: entered }: channel<Int>(capacity: 1)
+        { sender: release_tx, receiver: release }: channel<Int>(capacity: 1)
+        worker: task { shielded_sleeper(entered_tx, release, effects.copy()) }
+        entered.receive() !! panic("the worker never entered its shield")
+        worker.cancel()
+        release_tx.send(1) !! panic("the worker dropped its release channel")
+        if worker.join() == {
+            .Err(.Canceled) -> { canceled += 1 }
+            .Err(_) -> {}
+            .Ok(_) -> {}
+        }
+        seen: read(effects)
+        if seen % 100 == 1 { bodies += 1 }
+        if seen < 100 { skipped_after += 1 }
+    }
+    print("cancel: body_finished={bodies}/{rounds()} canceled={canceled}/{rounds()} after_shield_skipped={skipped_after}/{rounds()}")
+
+    ^committed: 0
+    ^sevens: 0
+    loop _ in 0..<rounds() {
+        effects: Shared{0}
+        { sender: entered_tx, receiver: entered }: channel<Int>(capacity: 1)
+        { sender: release_tx, receiver: release }: channel<Int>(capacity: 1)
+        task.group g {
+            winner: task.race {shielded_sleeper(entered_tx, release, effects.copy()), fast_seven(entered, release_tx)} !! panic("race failed")
+            if winner == 7 { sevens += 1 }
+        }
+        if read(effects) == 1 { committed += 1 }
+    }
+    print("race: committed={committed}/{rounds()} winner_seven={sevens}/{rounds()}")
+}

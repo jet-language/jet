@@ -1,0 +1,59 @@
+// An idle event loop costs almost nothing: once the scheduler is warm, a 2s
+// wait for 10 interval ticks wakes the consumer exactly once per tick, and the
+// whole process (consumer, timer producer and scheduler threads) stays within
+// 5 voluntary context switches per tick, where any polling loop would show
+// thousands. After cancel the process holds no more file descriptors than
+// before the wait.
+use {
+    files: core.files
+    tasks: core.tasks
+}
+
+ticks_wanted: fn() -> Int { 10 }
+
+field: fn(text: String, key: String) -> Int {
+    loop line in text.lines() {
+        if line.starts_with(key) { return Int.parse(line.remove_prefix(key).trim()) !! 0 }
+    }
+    0
+}
+
+// Voluntary context switches summed over every thread of this process.
+voluntary_switches: fn() -[FS.Read]> Int {
+    ^total: 0
+    threads: files.list_dir("/proc/self/task") !! panic("list /proc/self/task")
+    loop thread in threads {
+        status: files.read("{thread.path}/status") !! ""
+        total += field(status, "voluntary_ctxt_switches:")
+    }
+    total
+}
+
+fd_count: fn() -[FS.Read]> Int {
+    entries: files.list_dir("/proc/self/fd") !! panic("list /proc/self/fd")
+    entries.len()
+}
+
+run: fn() {
+    // Warm the scheduler so thread start-up is not counted as idle cost.
+    warm: tasks.interval(20ms)
+    _: warm.receive() !! panic("the warm-up interval closed early")
+    _: tasks.cancel(warm)
+
+    fds_before: fd_count()
+    switches_before: voluntary_switches()
+    ticks: tasks.interval(200ms)
+    ^wakeups: 0
+    loop wakeups < ticks_wanted() {
+        tick: ticks.receive() !! panic("the interval closed early")
+        if tick != wakeups + 1 { panic("tick {tick} arrived as wakeup {wakeups + 1}") }
+        wakeups += 1
+    }
+    switches: voluntary_switches() - switches_before
+    _: tasks.cancel(ticks)
+    extra: ticks.try_receive()
+    print("wakeups: {wakeups}")
+    print("no_burst_after_cancel: {extra == None}")
+    print("switches_within_budget: {switches <= 5 * ticks_wanted()}")
+    print("fds_not_above_baseline: {fd_count() <= fds_before}")
+}
