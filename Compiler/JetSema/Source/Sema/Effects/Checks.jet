@@ -321,12 +321,15 @@ SemaEffectRouteSpec: struct {
     span: Span,
 }
 
-// One `#FX(…)` region: its parsed caps, the head span E0712 points at, and
-// the block span its `TStmt.Region` lowering keeps. An `#On(.Deep)` body is a
-// `deep` region with no caps: it may reach only the effects that never need a
-// grant (E0713).
+// One `#FX(…)` region: its parsed caps, the effects its `!` entries deny, the
+// head span E0712 and E0749 point at, and the block span its `TStmt.Region`
+// lowering keeps. A head of only `!` entries is not `bounded`: it sets no
+// ceiling. An `#On(.Deep)` body is a `deep` region with no caps: it may reach
+// only the effects that never need a grant (E0713).
 SemaEffectFxRegion: struct {
     caps: [String],
+    denied: [String]{[String]{}},
+    bounded: Bool{true},
     caps_span: Span,
     span: Span,
     deep: Bool{false},
@@ -6848,6 +6851,19 @@ sema_effect_scope_diagnostic: fn(marker: String, over: [String], bounds: [String
     diagnostic_with_rights(diagnostic, "invocation", [String]{"#{marker}"}, [String]{"#{marker}"}, None)
 }
 
+// `e0749` for a block: the `#FX(…)` block reaches, itself or through a call,
+// an effect one of its `!` entries denies. The report names the denials hit.
+sema_effect_region_denied_diagnostic: fn(reached: [String], denied: [String], span: Span) -> Diagnostic {
+    reached_list: sema_effect_show(reached)
+    ^hit: [String]{}
+    loop bound in denied {
+        if sema_effect_covered_one(reached, bound).len() > 0 { hit.push("!{bound}") }
+    }
+    written: hit.join(", ")
+    diagnostic: sema_error("E0749", span, "this `#FX` block reaches the `{reached_list}` effect, which it denies with `{written}`", "a `!` entry in `#FX(…)` means the block and every callee it can reach must not use that effect", "remove the call that introduces `{reached_list}`, move that work outside the block, or drop `{written}` from the `#FX(…)` list")
+    diagnostic_with_rights(diagnostic, "invocation", [String]{"#FX"}, [String]{"#FX"}, None)
+}
+
 // The effects an `#On(.Deep)` body reaches, itself or through a call, that act
 // outside the program: every one but `Panic`, `Mem.*` and `Unsafe`, which obey
 // the function's own denials. `Time.Wait` needs no grant elsewhere, but a deep
@@ -6885,14 +6901,15 @@ sema_effect_callback_denied_diagnostic: fn(denied: [String], row: SemaEffectCall
     diagnostic_with_rights(diagnostic, "invocation", [String]{}, [String]{}, None)
 }
 
-// `e0747` for a helper's own denial (`-[!IO]>`) blocking a pass-through
-// callback supplied by a caller.
+// `e0747` for a helper's own denial (`-[!IO]>`, or a `!` entry of an `#FX(…)`
+// block around the call) blocking a pass-through callback supplied by a
+// caller.
 sema_effect_helper_denied_callback_diagnostic: fn(helper_name: String, denied: [String], prohibited: [String], span: Span) -> Diagnostic {
     denied_list: sema_effect_show(denied)
     ^entries: [String]{}
     loop name in prohibited { entries.push("!{name}") }
     owner_text: if helper_name != "" { "`{helper_name}`" } else { "the enclosing helper" }
-    diagnostic: sema_error("E0747", span, "this callback uses the effect `{denied_list}`, which {owner_text} denies", "{owner_text} declares `-[{sema_effect_show(entries)}]>`, and a helper's denial applies to every callback it invokes", "pass a callback that can't reach `{denied_list}`, or remove `!{denied_list}` from {owner_text}'s effect row")
+    diagnostic: sema_error("E0747", span, "this callback uses the effect `{denied_list}`, which {owner_text} denies", "{owner_text} denies `{sema_effect_show(entries)}` where it runs the callback, and a helper's denial applies to every callback it invokes", "pass a callback that can't reach `{denied_list}`, or remove `!{denied_list}` from {owner_text}'s effect row or `#FX(…)` block")
     diagnostic_with_rights(diagnostic, "invocation", [String]{}, [String]{}, None)
 }
 
@@ -9043,7 +9060,12 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
     walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, region.span, "FX", facts, module_facts, module_index)
     ^inferred: walked.direct.move()
     walked_rare: walked.rare ?? SEMA_EFFECT_NODE_NO_RARE
-    if walked.maximal { sema_effect_set_union(^inferred, authority_grantable_roots()) }
+    if walked.maximal {
+        sema_effect_set_union(^inferred, authority_grantable_roots())
+        // An opaque call outside Core fails closed for `!Unsafe`, as a
+        // function's own row does (sema_effect_solve).
+        if !module_is_core(walked.module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+    }
     loop edge in walked.call_edges {
         if edge == "__jet_panic__" {
             sema_effect_set_add(^inferred, "Panic")
@@ -10396,9 +10418,19 @@ sema_effect_check_module_regions: fn(type_table: Interner, type_delta: ^[Interne
         node_index: sema_effect_node_index(calls.node_by_key, function.key) ?? skip
         loop region in source.fx_regions {
             inferred: sema_effect_region_inferred(type_table, ^type_delta, nodes, solved, node_index, function, region, calls, module_facts, module_index)
-            over: if region.deep { sema_effect_deep_check_over(inferred) } else { sema_effect_uncovered(inferred, region.caps) }
-            if over.len() == 0 { skip }
-            region_diagnostics.push(if region.deep { sema_effect_deep_check_diagnostic(over, region.caps_span) } else { sema_effect_scope_diagnostic("FX", over, region.caps, region.caps_span) })
+            if region.deep {
+                over: sema_effect_deep_check_over(inferred)
+                if over.len() > 0 { region_diagnostics.push(sema_effect_deep_check_diagnostic(over, region.caps_span)) }
+                skip
+            }
+            if region.bounded {
+                over: sema_effect_uncovered(inferred, region.caps)
+                if over.len() > 0 { region_diagnostics.push(sema_effect_scope_diagnostic("FX", over, region.caps, region.caps_span)) }
+            }
+            if region.denied.len() > 0 {
+                reached: sema_effect_covered(inferred, region.denied)
+                if reached.len() > 0 { region_diagnostics.push(sema_effect_region_denied_diagnostic(reached, region.denied, region.caps_span)) }
+            }
         }
         loop span in source.transact_spans {
             sema_effect_check_transact_calls(type_table, ^type_delta, nodes, solved, node_index, function, span, calls, module_facts, module_index, ^region_diagnostics)

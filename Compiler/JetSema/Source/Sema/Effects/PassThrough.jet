@@ -441,19 +441,33 @@ sema_effect_pass_resolve_expr: fn(tree: BodyTree, expr_id: Int, params: [SemaEff
     None
 }
 
-// Enclosing `#FX(...)` region cap lists around `span` on `node`.
+// Enclosing `#FX(...)` region cap lists around `span` on `node`. A region of
+// only denials sets no ceiling; its denials join sema_effect_pass_prohibited.
 sema_effect_pass_enclosing_regions: fn(node: SemaEffectNode, span: Span) -> [[String]] {
     if node.rare == .Val(rare) {
         if rare.fx_regions.len() == 0 { return [[String]]{} }
         ^out: [[String]]{}
         loop ri in 0..<rare.fx_regions.len() {
-            if !rare.fx_regions[ri].deep && sema_effect_span_contains(rare.fx_regions[ri].span, span) {
+            if !rare.fx_regions[ri].deep && rare.fx_regions[ri].bounded && sema_effect_span_contains(rare.fx_regions[ri].span, span) {
                 out.push([loop ci in 0..<rare.fx_regions[ri].caps.len() { "{rare.fx_regions[ri].caps[ci]}" }])
             }
         }
         return out
     }
     [[String]]{}
+}
+
+// What a callback run at `span` on `node` must not reach: the function's own
+// `-[!E]>` denials and the `!` entries of every `#FX(...)` region around it.
+sema_effect_pass_prohibited: fn(node: SemaEffectNode, span: Span) -> [String] {
+    ^out: sema_effect_pass_clone_strings(node.prohibited)
+    if node.rare == .Val(rare) {
+        loop ri in 0..<rare.fx_regions.len() {
+            if rare.fx_regions[ri].deep || !sema_effect_span_contains(rare.fx_regions[ri].span, span) { skip }
+            loop ci in 0..<rare.fx_regions[ri].denied.len() { ^_: sema_effect_set_add(^out, rare.fx_regions[ri].denied[ci]) }
+        }
+    }
+    out
 }
 
 priv sema_effect_pass_clone_strings: fn(items: [String]) -> [String] {
@@ -512,7 +526,7 @@ sema_effect_pass_record_indirect: fn(type_table: Interner, type_delta: [Interner
     if nodes[node_index].rare == .Val(rare_ro) && rare_ro.pass_params.len() > 0 {
         if sema_effect_pass_resolve_expr(tree, callee, rare_ro.pass_params, facts.symbols) == .Val(resolved) {
             regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
-            prohibited: sema_effect_pass_clone_strings(nodes[node_index].prohibited)
+            prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
             if resolved.kind == SEMA_PASS_KIND_FN && resolved.field_path.len() == 0 {
                 entry: SemaEffectPassThrough{param_index: resolved.param_index, kind: SEMA_PASS_KIND_FN, span: call_span, region_caps: regions.move(), prohibited: prohibited.move()}
                 sema_effect_node_rare_open(^nodes[node_index])
@@ -610,7 +624,7 @@ sema_effect_pass_record_trait_call: fn(type_table: Interner, type_delta: [Intern
     owner_key: symbol_key(facts.symbols, tree.symbols, trait_owner)
     method_row: sema_effect_method_row(facts.impls, owner_key, method_name)
     regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
-    prohibited: sema_effect_pass_clone_strings(nodes[node_index].prohibited)
+    prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
     entry: SemaEffectPassThrough{param_index: resolved_param, kind: SEMA_PASS_KIND_TRAIT, trait_key: owner_key.move(), method_name: "{method_name}", method_row: method_row, span: call_span, region_caps: regions.move(), prohibited: prohibited.move()}
     sema_effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
@@ -633,7 +647,7 @@ sema_effect_pass_record_forwards: fn(nodes: ^[SemaEffectNode], facts: SemaEffect
         return
     }
     regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
-    prohibited: sema_effect_pass_clone_strings(nodes[node_index].prohibited)
+    prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
     ^param_offset: 0
     if receiver == .Val(recv_expr) {
         param_offset = 1

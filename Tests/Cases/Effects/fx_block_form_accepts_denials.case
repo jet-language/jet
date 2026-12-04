@@ -1,0 +1,43 @@
+# Claim: the block form `#FX(…) { … }` takes `!E` denials as the effect list
+# does everywhere else. A denial holds for the block and every callee it
+# reaches, including a stop and a callback the block runs; a block of only
+# denials sets no ceiling, so a clean one runs on every tier, and nested in a
+# ceiling it keeps that ceiling. Memory is proven per function, so a memory
+# denial in a block is refused with the row spelling to use instead.
+fixture: FxBlockFormAcceptsDenials.fixture
+env: NO_COLOR=1
+step direct: jet check direct.jet
+exit: 1 # the block reads a file it denies
+stderr: count "Error: Jet.ProhibitedEffectReached" = 1 # one report, at the block
+stderr: count "Error: " = 1 # the denial is the only error
+stderr: ~ "reaches the `FS.Read(\"data.txt\")` effect, which it denies with `!FS`" # the scoped read meets the root denial
+step through_call: jet check through_call.jet
+exit: 1 # the read two calls away is refused
+stderr: count "Error: " = 1 # the denial is the only error
+stderr: ~ "reaches the `FS.Read` effect, which it denies with `!FS.Read`" # the leaf denial holds through calls
+step panic: jet check panic.jet
+exit: 1 # the stop in a callee is refused
+stderr: count "Error: " = 1 # the denial is the only error
+stderr: ~ "reaches the `Panic` effect, which it denies with `!Panic`" # a block can deny Panic
+step callback: jet check callback.jet
+exit: 1 # the callback the block runs is held to its denial
+stderr: count "Error: " = 1 # one report, at the callback
+stderr: ~ "Error: Jet.CallbackEffectBoundExceeded: This callback uses the effect `FS.Read`, which `each` denies" # refused where it is passed
+step memory: jet check memory.jet
+exit: 1 # a block can't prove a memory denial
+stderr: ~ "block can't deny `Mem.Alloc`" # refused at the entry
+stderr: ~ "write `-[!Mem.Alloc]>` on a function" # with the row spelling that proves it
+step mixed: jet check mixed.jet
+exit: 0 # a ceiling with a denial, and a nested denial-only block, check clean
+step mixed_run: jet run mixed.jet
+exit: 0
+stdout: = "mixed\nnested\n"
+step clean_o0: jet run -O0 clean.jet
+exit: 0
+stdout: = "clean\n"
+step clean_o1: jet run -O1 clean.jet
+exit: 0
+stdout: = "clean\n"
+step clean_o2: jet run -O2 clean.jet
+exit: 0
+stdout: = "clean\n"

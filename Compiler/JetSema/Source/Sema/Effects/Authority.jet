@@ -1271,22 +1271,51 @@ sema_authority_handle_escape: fn(type_table: Interner, type_delta: ^[InternerDel
     sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body, handle, [String]{})
 }
 
-// The valid caps of one `#FX(…)` head. A cap that does not parse or names the
-// deny-only `Panic` root is invalid; its diagnostic is reported elsewhere.
+// The ceiling of one `#FX(…)` head: its valid plain caps. A cap that does not
+// parse or names the deny-only `Panic` root is invalid; its diagnostic is
+// reported elsewhere. A `!` entry is a denial, not a cap.
 sema_authority_region_caps: fn(ast_names: NameTable, caps: [NamedSpan]) -> [String] {
     ^result: [String]{}
     loop cap in caps {
-        effect_name: sema_effect_parse_name(ast_name_text(ast_names, cap.name)) ?? skip
+        text: ast_name_text(ast_names, cap.name)
+        if text.starts_with("!") { skip }
+        effect_name: sema_effect_parse_name(text) ?? skip
         if sema_effect_root(effect_name) == "Panic" { skip }
         ^_: sema_effect_set_add(^result, effect_name)
     }
     result
 }
 
+// The effects one `#FX(…)` head denies with its `!` entries.
+sema_authority_region_denials: fn(ast_names: NameTable, caps: [NamedSpan]) -> [String] {
+    ^result: [String]{}
+    loop cap in caps {
+        text: ast_name_text(ast_names, cap.name)
+        if !text.starts_with("!") { skip }
+        effect_name: sema_effect_parse_name(text.slice(1, text.len())) ?? skip
+        ^_: sema_effect_set_add(^result, effect_name)
+    }
+    result
+}
+
+// Whether a head sets a ceiling: `#FX()` is the empty one, and a head of
+// only `!` entries sets none, so its block may use anything it does not deny.
+sema_authority_region_bounded: fn(ast_names: NameTable, caps: [NamedSpan]) -> Bool {
+    if caps.len() == 0 { return true }
+    loop cap in caps {
+        if !ast_name_text(ast_names, cap.name).starts_with("!") { return true }
+    }
+    false
+}
+
+// Every entry parses, and no plain entry names the deny-only `Panic` root;
+// `!Panic` is a valid denial.
 sema_authority_region_caps_valid: fn(ast_names: NameTable, caps: [NamedSpan]) -> Bool {
     loop cap in caps {
-        effect_name: sema_effect_parse_name(ast_name_text(ast_names, cap.name)) ?? return false
-        if sema_effect_root(effect_name) == "Panic" { return false }
+        text: ast_name_text(ast_names, cap.name)
+        denied: text.starts_with("!")
+        effect_name: sema_effect_parse_name(if denied { text.slice(1, text.len()) } else { text }) ?? return false
+        if !denied && sema_effect_root(effect_name) == "Panic" { return false }
     }
     true
 }
@@ -1309,7 +1338,7 @@ sema_authority_fx_regions: fn(ast_names: NameTable, tables: ASTTables, statement
 sema_authority_scope_regions: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], function_name: String) -> [BodyEffectScopeRegion] {
     ^frames: [BodyEffectScopeRegion]{}
     loop region in sema_authority_fx_regions(ast_names, tables, statements) {
-        if region.deep { skip }
+        if region.deep || !region.bounded { skip }
         descriptor: effect_scope_descriptor("#FX block in {function_name}", "", false, Val(region.caps))
         if descriptor != "" {
             frames.push(BodyEffectScopeRegion{span: region.span, descriptor: descriptor})
@@ -1330,7 +1359,7 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
                 body: ast_view_owned(authority_scope_view.body)
                 span: authority_scope_view.span
                 if sema_authority_region_caps_valid(ast_names, caps) {
-                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), caps_span: caps_span, span: span})
+                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), denied: sema_authority_region_denials(ast_names, caps), bounded: sema_authority_region_bounded(ast_names, caps), caps_span: caps_span, span: span})
                 }
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
@@ -1495,9 +1524,10 @@ sema_authority_check_statements: fn(type_table: Interner, type_delta: ^[Interner
                     }
                 }
                 region_caps: sema_authority_region_caps(ast_names, caps)
+                bounded: sema_authority_region_bounded(ast_names, caps)
                 // A nested scope may attenuate the enclosing
                 // grant, but it cannot mint a right the outer scope did not hold.
-                if outer == .Val(outer_caps) {
+                if bounded && outer == .Val(outer_caps) {
                     widening: sema_effect_uncovered(region_caps, outer_caps)
                     if widening.len() > 0 {
                         diagnostics.push(sema_effect_scope_diagnostic("FX", widening, outer_caps, caps_span))
@@ -1509,7 +1539,11 @@ sema_authority_check_statements: fn(type_table: Interner, type_delta: ^[Interner
                         diagnostics.push(sema_error("E0711", span, "the `Authority` handle `{ast_name_text(ast_names, handle.name)}` can't escape its `#FX` block", "`#FX(…)` revokes the `Authority` at the end of its block (RAII); returning, storing, or sharing `{ast_name_text(ast_names, handle.name)}` would let revoked rights outlive the scope", "use `{ast_name_text(ast_names, handle.name)}` only inside the `#FX` block, or perform the work there"))
                     }
                 }
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, Val(region_caps), ^diagnostics)
+                // A head of only denials keeps the enclosing ceiling.
+                if {
+                    bounded -> sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, Val(region_caps), ^diagnostics)
+                    else -> sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+                }
             }
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
