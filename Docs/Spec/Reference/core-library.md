@@ -126,7 +126,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | TryMutate | eager, in place | a Result | none | not applicable | AllocError when storage cannot grow | the receiver's own storage |
 | Build | eager | a fresh owned collection | none | the whole receiver is read | none | the whole output |
 | Copy | eager | an independent value; storage is shared until the first write | none | not applicable | none | none until the first write |
-| Adapt | lazy | an iterator that owns the adapted source | none | pulls only the items it yields or skips | none | none |
+| Adapt | lazy | an iterator that owns the adapted source | none | pulls only the items it yields or skips; drop_last reads its count ahead | none | none, except the items drop_last holds back and the copies repeat and cycle replay |
 | Window | lazy | an iterator of lists | none | pulls one window or chunk at a time | none | one window or chunk |
 | Disjoint | eager proof, borrowed windows | tracked exclusive ViewMut slots; edit_disjoint returns Unit | edit_disjoint invokes a callback with two lent views; the other methods have none | no callback runs for an invalid selection | String error for invalid bounds or overlapping selections | view descriptors only; the owner's elements are never copied |
 | Visit | eager on lists and maps, lazy on iterators | a List or Map on eager receivers, an iterator on iterator receivers | once per item, in source order | every item is visited | a callback Err is the whole result; no partial output | eager receivers buffer the output; iterators buffer nothing |
@@ -354,7 +354,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]`, `Iter<T>` | `step_by(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
 | `[T]`, `Iter<T>` | `repeat(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
 | `[T]`, `Iter<T>` | `cycle(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
-| `[T]`, `Iter<T>` | `drop_last(Int)` | borrows a list; consumes an iterator | Reorder | empty iterator | current |
+| `[T]`, `Iter<T>` | `drop_last(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
 | `[T]`, `Iter<T>` | `chunks(Int)` | borrows a list; consumes an iterator | Window | empty iterator | current |
 | `[T]`, `Iter<T>` | `windows(Int)` | borrows a list; consumes an iterator | Window | empty iterator | current |
 | `[T]`, `Iter<T>` | `dedup()` | borrows a list; consumes an iterator | Adapt | empty iterator | current |

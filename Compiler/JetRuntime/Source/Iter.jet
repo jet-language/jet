@@ -1,6 +1,7 @@
 // Native iterator owners. Each node owns its source, descriptor and closure;
-// pulling uses reusable slots, not one allocation per element. Eager operations
-// collect only where the reference kernels do (repeat/cycle/try/dedup_by).
+// pulling uses reusable slots, not one allocation per element. Adapters read
+// their source only as they are pulled; shuffle alone collects it whole, and
+// repeat/cycle keep copies of the items a later round replays.
 // Node words: kind,meta,source,other,count,index,env,invoke,release,callback-meta,
 // scratch,second-scratch,saved,saved-meta,list,extra,flags,initialized,done,context.
 // Hooked kinds (27 progress, 28 channel, 30 generator) keep their state in
@@ -234,6 +235,7 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
         return true
     }
     if (kind == I64{12} || kind == I64{13}) { return iter_pull_nested(node, output) }
+    if (kind == I64{33}) { return iter_pull_chunk_while(node, output) }
     if (kind == I64{14}) {
         loop {
             inner: trap_word(wrapping(node + I64{24}))
@@ -284,13 +286,53 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
         trap_store(wrapping(node + I64{40}), index + I64{1})
         return jet_rt_session_propagate() == I64{0}
     }
-    if (kind == I64{21}) {
+    if (kind == I64{21}) { return iter_pull_repeat(node, output) }
+    if (kind == I64{31}) {
+        // The `count` items read ahead sit in a ring at the list; each newer
+        // item takes the place of the oldest, which is handed out.
         header: trap_word(wrapping(node + I64{112}))
-        length: trap_word(header)
-        if (index >= count || length == I64{0}) { return false }
-        coll_slot_clone(trap_word(wrapping(header + I64{16})) + (index % length) * trap_word(meta), output, meta)
-        trap_store(wrapping(node + I64{40}), index + I64{1})
+        loop trap_word(header) < count {
+            if !iter_pull(source, scratch) { return false }
+            coll_list_push(header, scratch, meta)
+        }
+        if !iter_pull(source, scratch) { return false }
+        if (count == I64{0}) {
+            coll_copy(scratch, output, coll_payload(meta))
+            return true
+        }
+        oldest: wrapping(trap_word(wrapping(header + I64{16})) + index * trap_word(meta))
+        coll_copy(oldest, output, coll_payload(meta))
+        coll_copy(scratch, oldest, coll_payload(meta))
+        trap_store(wrapping(node + I64{40}), (index + I64{1}) % count)
         return true
+    }
+    if (kind == I64{32}) {
+        // An item stays when its key differs from the last kept item's key,
+        // the one key held between pulls.
+        key_meta: trap_word(wrapping(node + I64{72}))
+        element: iter_meta(source)
+        loop iter_pull(source, scratch) {
+            // A stopped callback has not written the key.
+            if !iter_unary(node, scratch, second) {
+                coll_slot_drop(scratch, element)
+                return false
+            }
+            previous: trap_word(wrapping(node + I64{96}))
+            same: previous != I64{0} && iter_equal(key_meta, previous, second)
+            if !same {
+                if (previous == I64{0}) {
+                    trap_store(wrapping(node + I64{96}), coll_slot_new(key_meta))
+                    trap_store(wrapping(node + I64{104}), coll_meta_copy(key_meta))
+                }
+                if (previous != I64{0}) { coll_slot_drop(previous, key_meta) }
+                coll_copy(second, trap_word(wrapping(node + I64{96})), coll_payload(key_meta))
+                coll_copy(scratch, output, coll_payload(meta))
+                return true
+            }
+            coll_slot_drop(second, key_meta)
+            coll_slot_drop(scratch, element)
+        }
+        return false
     }
     if (kind == I64{26}) { return iter_pull_filter_map(node, output) }
     reason: trap_msg_unreachable_text()
@@ -299,6 +341,84 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
     trap_msg_unreachable()
     trap_defect_exit(EXIT_ICE)
     return false
+}
+
+// Repeat (flag 1) yields the source `count` times over; cycle yields the
+// first `count` items of the source repeated. The first pass pulls the
+// source, keeping a copy of each item only while a later round can replay
+// it; once the source ends it is dropped and the copies replay.
+iter_pull_repeat: fn(node: I64, output: I64) -> Bool {
+    meta: iter_meta(node)
+    source: trap_word(wrapping(node + I64{16}))
+    header: trap_word(wrapping(node + I64{112}))
+    count: trap_word(wrapping(node + I64{32}))
+    index: trap_word(wrapping(node + I64{40}))
+    loops: trap_word(wrapping(node + I64{128})) != I64{0}
+    if (source != I64{0}) {
+        if ((loops && count == I64{0}) || (!loops && index >= count)) { return false }
+        scratch: trap_word(wrapping(node + I64{80}))
+        if iter_pull(source, scratch) {
+            trap_store(wrapping(node + I64{40}), index + I64{1})
+            replayed: if loops { count > I64{1} } else { index + I64{1} < count }
+            if !replayed {
+                coll_copy(scratch, output, coll_payload(meta))
+                return true
+            }
+            coll_list_push(header, scratch, meta)
+            coll_slot_clone(wrapping(trap_word(wrapping(header + I64{16})) + index * trap_word(meta)), output, meta)
+            return true
+        }
+        if (jet_rt_session_propagate() != I64{0}) { return false }
+        jet_rt_free(scratch, coll_size(meta), I64{8})
+        trap_store(wrapping(node + I64{80}), I64{0})
+        jet_rt_native_iter_drop(source)
+        trap_store(wrapping(node + I64{16}), I64{0})
+    }
+    length: trap_word(header)
+    total: if loops { length * count } else { count }
+    if (length == I64{0} || index >= total) { return false }
+    coll_slot_clone(wrapping(trap_word(wrapping(header + I64{16})) + (index % length) * trap_word(meta)), output, meta)
+    trap_store(wrapping(node + I64{40}), index + I64{1})
+    true
+}
+
+// Chunk_while holds one chunk: the items of the open chunk in the list. An
+// item the predicate parts from the chunk's last item closes the chunk, which
+// is handed out, and opens the next.
+iter_pull_chunk_while: fn(node: I64, output: I64) -> Bool {
+    source: trap_word(wrapping(node + I64{16}))
+    scratch: trap_word(wrapping(node + I64{80}))
+    second: trap_word(wrapping(node + I64{88}))
+    header: trap_word(wrapping(node + I64{112}))
+    flag_meta: trap_word(wrapping(node + I64{72}))
+    element: iter_meta(source)
+    loop {
+        if !iter_pull(source, scratch) {
+            if (jet_rt_session_propagate() != I64{0} || trap_word(header) == I64{0}) { return false }
+            trap_store(wrapping(node + I64{144}), I64{1})
+            coll_copy(header, output, I64{24})
+            coll_zero(header, I64{24})
+            return true
+        }
+        length: trap_word(header)
+        if (length != I64{0}) {
+            last: wrapping(trap_word(wrapping(header + I64{16})) + (length - I64{1}) * trap_word(element))
+            ^_: iter_binary(node, last, scratch, second)
+            if (jet_rt_session_propagate() != I64{0}) {
+                coll_slot_drop(scratch, element)
+                return false
+            }
+            joined: trap_byte(second) != I64{0}
+            coll_slot_drop(second, flag_meta)
+            if !joined {
+                coll_copy(header, output, I64{24})
+                coll_zero(header, I64{24})
+                coll_list_push(header, scratch, element)
+                return true
+            }
+        }
+        coll_list_push(header, scratch, element)
+    }
 }
 
 iter_pull: fn(node: I64, output: I64) -> Bool {
@@ -451,7 +571,7 @@ iter_list_release: fn(source: I64, meta: I64) {
     coll_meta_drop(trap_word(wrapping(node + I64{104})))
     header: trap_word(wrapping(node + I64{112}))
     if (header != I64{0}) {
-        element: if (kind == I64{12} || kind == I64{13}) { trap_word(wrapping(meta + I64{56})) } else { meta }
+        element: if (kind == I64{12} || kind == I64{13} || kind == I64{33}) { trap_word(wrapping(meta + I64{56})) } else { meta }
         coll_list_drop(header, element, if (kind == I64{0}) { trap_word(wrapping(node + I64{40})) } else { I64{0} })
         jet_rt_free(header, I64{24}, I64{8})
     }
@@ -656,12 +776,9 @@ iter_collect_node: fn(source: I64) -> I64 {
 }
 
 iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
-    node: iter_collect_node(source)
-    if (node == I64{0}) { return I64{0} }
-    length: trap_word(trap_word(wrapping(node + I64{112})))
-    times: if (count < I64{0}) { I64{0} } else { count }
-    trap_store(node, I64{21})
-    trap_store(wrapping(node + I64{32}), if (length == I64{0}) { I64{0} } else if loops { length * times } else { times })
+    node: iter_wrap(I64{21}, source, iter_meta(source))
+    trap_store(wrapping(node + I64{32}), if (count < I64{0}) { I64{0} } else { count })
+    trap_store(wrapping(node + I64{112}), coll_list_new())
     trap_store(wrapping(node + I64{128}), if loops { I64{1} } else { I64{0} })
     node
 }
@@ -675,19 +792,9 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
 }
 
 #Export(c) jet_rt_native_iter_drop_last: fn(source: I64, count: I64) -> I64 {
-    node: iter_collect_node(source)
-    if (node == I64{0}) { return I64{0} }
-    header: trap_word(wrapping(node + I64{112}))
-    length: trap_word(header)
-    removed: if (count < I64{0}) { I64{0} } else if count > length { length } else { count }
-    kept: length - removed
-    meta: iter_meta(node)
-    ^at: kept
-    loop at < length {
-        coll_slot_drop(trap_word(wrapping(header + I64{16})) + at * trap_word(meta), meta)
-        at += I64{1}
-    }
-    trap_store(header, kept)
+    node: iter_wrap(I64{31}, source, iter_meta(source))
+    trap_store(wrapping(node + I64{32}), if (count < I64{0}) { I64{0} } else { count })
+    trap_store(wrapping(node + I64{112}), coll_list_new())
     node
 }
 
@@ -848,68 +955,8 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     sorted
 }
 
-iter_eager_callback: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    // Dedup_by and sorted_by invoke keys only after fully consuming the input.
-    node: iter_collect_node(source)
-    if (node == I64{0}) {
-        if (release != I64{0}) {
-            jet_rt_session_shield_enter()
-            coll_call1_unit(release, env)
-            jet_rt_session_shield_leave()
-        }
-        return I64{0}
-    }
-    trap_store(wrapping(node + I64{48}), env)
-    trap_store(wrapping(node + I64{56}), invoke)
-    trap_store(wrapping(node + I64{64}), release)
-    trap_store(wrapping(node + I64{72}), coll_meta_copy(meta))
-    trap_store(wrapping(node + I64{88}), coll_slot_new(meta))
-    trap_store(wrapping(node + I64{136}), coll_size(meta))
-    node
-}
-
 #Export(c) jet_rt_native_iter_dedup_by: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    node: iter_eager_callback(source, env, invoke, release, meta)
-    if (node == I64{0}) { return I64{0} }
-    header: trap_word(wrapping(node + I64{112}))
-    data_value: trap_word(wrapping(header + I64{16}))
-    element: iter_meta(node)
-    stride: trap_word(element)
-    key: trap_word(wrapping(node + I64{88}))
-    previous: coll_slot_new(meta)
-    ^at: I64{0}
-    ^used: I64{0}
-    ^have_previous: false
-    loop at < trap_word(header) && jet_rt_session_propagate() == (I64{0}) {
-        slot: wrapping(data_value + at * stride)
-        if !iter_unary(node, slot, key) { break }
-        same: have_previous && iter_equal(meta, previous, key)
-        if !same {
-            if have_previous { coll_slot_drop(previous, meta) }
-            coll_copy(key, previous, coll_payload(meta))
-            have_previous = true
-            coll_copy(slot, wrapping(data_value + used * stride), coll_payload(element))
-            used += I64{1}
-        } else {
-            coll_slot_drop(key, meta)
-            coll_slot_drop(slot, element)
-        }
-        at += I64{1}
-    }
-    // A stopped callback has not initialized key; only remaining input drops.
-    loop at < trap_word(header) {
-        coll_slot_drop(data_value + at * stride, element)
-        at += I64{1}
-    }
-    if have_previous { coll_slot_drop(previous, meta) }
-    jet_rt_free(previous, coll_size(meta), I64{8})
-    trap_store(header, used)
-    if (jet_rt_session_propagate() != I64{0}) {
-        jet_rt_native_iter_drop(node)
-        return I64{0}
-    }
-    iter_release_callback(node)
-    node
+    iter_callback(I64{32}, source, env, invoke, release, meta, iter_meta(source))
 }
 
 // The keys of the items in order, each computed once: the first descent
@@ -1204,44 +1251,9 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
 }
 
 #Export(c) jet_rt_native_iter_chunk_while: fn(source: I64, env: I64, invoke: I64, release: I64, meta: I64, list_meta: I64) -> I64 {
-    node: iter_eager_callback(source, env, invoke, release, meta)
-    if (node == I64{0}) { return I64{0} }
-    source_header: trap_word(wrapping(node + I64{112}))
-    element: iter_meta(node)
-    data_value: trap_word(wrapping(source_header + I64{16}))
-    stride: trap_word(element)
-    chunks: coll_list_new()
-    chunk: coll_list_new()
-    ^at: I64{0}
-    loop at < trap_word(source_header) && jet_rt_session_propagate() == (I64{0}) {
-        if (at != I64{0}) {
-            ^_: iter_binary(node, data_value + (at - I64{1}) * stride, data_value + at * stride, trap_word(wrapping(node + I64{88})))
-            if (jet_rt_session_propagate() != I64{0}) { break }
-            keep: trap_byte(trap_word(wrapping(node + I64{88}))) != I64{0}
-            coll_slot_drop(trap_word(wrapping(node + I64{88})), meta)
-            if !keep {
-                coll_list_push(chunks, chunk, list_meta)
-                coll_zero(chunk, I64{24})
-            }
-        }
-        coll_list_push(chunk, wrapping(data_value + at * stride), element)
-        at += I64{1}
-    }
-    stopped: jet_rt_session_propagate() != I64{0}
-    if {
-        (!stopped && trap_word(chunk) != I64{0}) -> coll_list_push(chunks, chunk, list_meta)
-        else -> coll_list_drop(chunk, element, I64{0})
-    }
-    // Only the unprocessed tail remains owned by the source list.
-    trap_store(wrapping(node + I64{40}), at)
-    ^result: I64{0}
-    if stopped { coll_list_drop(chunks, list_meta, I64{0}) } else {
-        result = jet_rt_native_iter_from_list(chunks, list_meta, I64{1})
-    }
-    jet_rt_free(chunks, I64{24}, I64{8})
-    jet_rt_free(chunk, I64{24}, I64{8})
-    jet_rt_native_iter_drop(node)
-    result
+    node: iter_callback(I64{33}, source, env, invoke, release, meta, list_meta)
+    trap_store(wrapping(node + I64{112}), coll_list_new())
+    node
 }
 
 // Cursor is [iterator, current payload, stride, initialized, exhausted]. Init
@@ -1366,13 +1378,27 @@ iter_exact_length: fn(node: I64) -> I64 {
     if (kind == I64{1}) { return I64{0} }
     if (kind == I64{2}) { return if count > index { count - index } else { I64{0} } }
     if (kind == I64{21}) {
-        return if (trap_word(wrapping(node + I64{128})) == I64{0} || count == I64{0}) { count - index } else { I64{-1} }
+        // A repeat's total waits on its source's length; a cycle yields its
+        // count unless its source turns out empty.
+        if (trap_word(wrapping(node + I64{128})) != I64{0}) { return if (count == I64{0}) { I64{0} } else { I64{-1} } }
+        if (index >= count) { return I64{0} }
+        if (trap_word(trap_word(wrapping(node + I64{112}))) != I64{0}) { return count - index }
+        source: trap_word(wrapping(node + I64{16}))
+        if (source == I64{0}) { return I64{0} }
+        ahead: iter_exact_length(source)
+        if (ahead < I64{0}) { return I64{-1} }
+        return if (ahead == I64{0}) { I64{0} } else { count - index }
     }
-    if (kind != I64{3} && kind != I64{4} && kind != I64{5} && kind != I64{6} && kind != I64{15} && kind != I64{16} && kind != I64{20} && kind != I64{27}) {
+    if (kind != I64{3} && kind != I64{4} && kind != I64{5} && kind != I64{6} && kind != I64{15} && kind != I64{16} && kind != I64{20} && kind != I64{27} && kind != I64{31}) {
         return I64{-1}
     }
     length: iter_exact_length(trap_word(wrapping(node + I64{16})))
     if (length < I64{0}) { return I64{-1} }
+    if (kind == I64{31}) {
+        // The source's rest and the items held back, less the count.
+        ahead: length + trap_word(trap_word(wrapping(node + I64{112})))
+        return if ahead > count { ahead - count } else { I64{0} }
+    }
     if (kind == I64{3}) { return if count < length { count } else { length } }
     if (kind == I64{4}) { return if length > count { length - count } else { I64{0} } }
     if (kind == I64{5}) {

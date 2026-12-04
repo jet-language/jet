@@ -46,6 +46,20 @@ coll_stop_take_snapshot: fn() {
 // own blocks.
 #Export(c) collections_stop_warm: fn() { ^_: terminal_color_enabled() }
 
+// Lazy adapters meet the stop while they are pulled, not when they are built:
+// the node is drained until the stop, each yielded item is freed, and the
+// node is dropped. The result names no node, as an eager stop does.
+coll_stop_drain: fn(node: I64) -> I64 {
+    meta: iter_meta(node)
+    loop {
+        slot: jet_rt_native_iter_next(node)
+        if (slot == I64{0}) { break }
+        coll_slot_free(slot, meta)
+    }
+    jet_rt_native_iter_drop(node)
+    I64{0}
+}
+
 #Export(c) collections_stop_test: fn(family: I64, unary: I64, binary: I64, show: I64, release: I64, list_drop: I64) {
     coll_stop_take_snapshot()
     meta: coll_test_meta()
@@ -59,10 +73,10 @@ coll_stop_take_snapshot: fn() {
     ^result: I64{0}
     if {
         (family == I64{0}) -> result = jet_rt_native_iter_cursor_init(mapped, I64{1}, I64{0})
-        (family == I64{1}) -> result = jet_rt_native_iter_repeat(mapped, I64{2})
-        (family == I64{2}) -> result = jet_rt_native_iter_cycle(mapped, I64{7})
+        (family == I64{1}) -> result = coll_stop_drain(jet_rt_native_iter_repeat(mapped, I64{2}))
+        (family == I64{2}) -> result = coll_stop_drain(jet_rt_native_iter_cycle(mapped, I64{7}))
         (family == I64{3}) -> result = jet_rt_native_iter_shuffle(mapped)
-        (family == I64{4}) -> result = jet_rt_native_iter_drop_last(mapped, I64{1})
+        (family == I64{4}) -> result = coll_stop_drain(jet_rt_native_iter_drop_last(mapped, I64{1}))
         (family == I64{5}) -> {
             output: coll_list_new()
             jet_rt_native_iter_to_list(mapped, output)
@@ -70,10 +84,10 @@ coll_stop_take_snapshot: fn() {
             jet_rt_free(output, I64{24}, I64{8})
         }
         (family == I64{6}) -> {
-            result = jet_rt_native_iter_dedup_by(mapped, I64{0}, unary, release, meta)
+            result = coll_stop_drain(jet_rt_native_iter_dedup_by(mapped, I64{0}, unary, release, meta))
         }
         (family == I64{7}) -> {
-            result = jet_rt_native_iter_chunk_while(mapped, I64{0}, binary, release, meta, list_meta)
+            result = coll_stop_drain(jet_rt_native_iter_chunk_while(mapped, I64{0}, binary, release, meta, list_meta))
         }
         (family == I64{8}) -> {
             trap_store(meta + I64{24}, show)
@@ -87,10 +101,10 @@ coll_stop_take_snapshot: fn() {
         (family == I64{9}) -> coll_test_require(jet_rt_native_iter_average_int(mapped) == 0.0)
         (family == I64{10}) -> coll_test_require(jet_rt_native_iter_average_float(mapped) == 0.0)
         (family == I64{11}) -> {
-            result = jet_rt_native_iter_dedup_by(mapped, I64{0}, unary, release, meta)
+            result = coll_stop_drain(jet_rt_native_iter_dedup_by(mapped, I64{0}, unary, release, meta))
         }
         (family == I64{12}) -> {
-            result = jet_rt_native_iter_chunk_while(mapped, I64{0}, binary, release, meta, list_meta)
+            result = coll_stop_drain(jet_rt_native_iter_chunk_while(mapped, I64{0}, binary, release, meta, list_meta))
         }
         else -> coll_test_require(false)
     }

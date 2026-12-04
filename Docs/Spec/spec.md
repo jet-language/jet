@@ -2758,7 +2758,10 @@ as a bare statement (E0402), a discarded `#MustUse` result (E0419), a failure
 that does not fit the enclosing domain (E0403), `Ok`/`Err` outside a result
 context (E0404), and a bad fallback (E0405). Handle the value, propagate it,
 or bind it. The sole intentional-discard spelling is
-`.drop("reason")`; the reason is part of the source-level audit trail.
+`.drop("reason")`; the reason is part of the source-level audit trail. An
+optional result is absence, not failure, so a statement drops it as it drops
+any other value: `items.pop()` and `groups.remove(key)` stand alone, and a
+pure call whose `T?` result goes nowhere is L0508 below.
 
 Two other lost values are tidy errors (L0508 `discarded_pure_result`): `jet check` and `jet build` list them and
 fail, and `jet run` and `jet dev` neither stop on them nor print them. A
