@@ -5,6 +5,7 @@ use {
         SemaBuildFacts,
         SemaCheckContext,
         SemaComptimeBodyPlace,
+        SemaComptimeBodySource,
         SemaComptimeBodyValue,
         SemaComptimeBodyValues,
         SemaComptimeBodyWorkChannel,
@@ -60,6 +61,7 @@ use {
         sema_scope_init,
     ]
     jet_foundation.[
+        InternerDelta,
         AST_NODE_GENERATED,
         ast_add_expr_bool,
         ast_add_expr_int,
@@ -70,7 +72,15 @@ use {
         Span,
         effect_vocabulary_module,
         TComptimeValue,
-        Type,
+        TYPE_ID_BOOL,
+        TYPE_ID_INT,
+        ast_name_text,
+        ast_stmt_kind,
+        ast_stmt_val,
+        interner,
+        name_empty,
+        name_intern,
+        name_table,
         compiler_threads_single,
         jet_target_machine_hosted,
         module_find,
@@ -135,7 +145,7 @@ body_index_value: fn(module_identity: String, function_key: String, source: Span
         key: "{module_id.id}.{destination_key}",
         destination_key: destination_key,
         value: TComptimeValue.Int{value: number},
-        ty: Type.Int,
+        ty: TYPE_ID_INT,
         place: Val(SemaComptimeBodyPlace{owner: function_key, source: source, site: site}),
     }
 }
@@ -167,23 +177,24 @@ body_index_query: fn(context: SemaCheckContext, module_identity: String, functio
 
 body_index_source_identity: fn() {
     ^environment: body_index_environment("mod.one", "identity.jet")
-    program: sema_program_tables_snapshot()
+    ^type_delta: [InternerDelta]{}
+    program: sema_program_tables_snapshot(^type_delta)
     scopes: body_index_scopes("function.one")
     other_scopes: body_index_scopes("function.two")
     source: Span{start: 10, end: 20}
     site: Span{start: 3, end: 7}
     ^tables: ast_tables()
-    expression: ast_add_expr_int(^tables, 1, source, None, None, AST_NODE_GENERATED)
+    expression: ast_add_expr_int(^tables, 1, source, None, name_empty(), AST_NODE_GENERATED)
     ^context: sema_check_context_init()
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "base", expression, Type.Int, source, site)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "base", expression, TYPE_ID_INT, source, site)
     environment.module_identity = body_index_module("mod.two")
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "module", expression, Type.Int, source, site)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "module", expression, TYPE_ID_INT, source, site)
     environment.module_identity = body_index_module("mod.one")
-    ^_: sema_comptime_body_capture(^context, environment, program, other_scopes, "function", expression, Type.Int, source, site)
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "source start", expression, Type.Int, Span{start: 11, end: 20}, site)
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "source end", expression, Type.Int, Span{start: 10, end: 21}, site)
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "site start", expression, Type.Int, source, Span{start: 4, end: 7})
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "site end", expression, Type.Int, source, Span{start: 3, end: 8})
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, other_scopes, "function", expression, TYPE_ID_INT, source, site)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "source start", expression, TYPE_ID_INT, Span{start: 11, end: 20}, site)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "source end", expression, TYPE_ID_INT, Span{start: 10, end: 21}, site)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site start", expression, TYPE_ID_INT, source, Span{start: 4, end: 7})
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site end", expression, TYPE_ID_INT, source, Span{start: 3, end: 8})
     body_index_require(context.comptime_body_sources.len() == 7, "source dedup preserves module/function and all source/site span endpoints")
     expected_names: [String]{"base", "module", "function", "source start", "source end", "site start", "site end"}
     loop index in 0..<expected_names.len() {
@@ -191,21 +202,32 @@ body_index_source_identity: fn() {
     }
 }
 
+// The whole row, every field (its AST tables and prepared locals too):
+// `SemaComptimeBodySource` has no `==`, so the rows compare by their Debug
+// text, bound first so the comparison is of two values, not a pattern.
+body_index_same_source: fn(left: SemaComptimeBodySource, right: SemaComptimeBodySource) -> Bool {
+    left_text: "{left:Debug}"
+    right_text: "{right:Debug}"
+    left_text == right_text
+}
+
 body_index_identity_and_lifecycle: fn() {
     ^environment: body_index_environment("mod.one", "first.jet")
-    program: sema_program_tables_snapshot()
+    ^type_delta: [InternerDelta]{}
+    program: sema_program_tables_snapshot(^type_delta)
     scopes: body_index_scopes("function.one")
     source: Span{start: 10, end: 20}
     site: Span{start: 3, end: 7}
     ^context: sema_check_context_init()
     body_index_query(context, "mod.one", "function.one", source, site)
     ^tables: ast_tables()
-    original: ast_add_expr_int(^tables, 7, source, None, Val("7"), AST_NODE_GENERATED)
-    first: sema_comptime_body_capture(^context, environment, program, scopes, "original", original, Type.Int, source, site)
+    ^names: name_table()
+    original: ast_add_expr_int(^tables, 7, source, None, name_intern(^names, "7"), AST_NODE_GENERATED)
+    first: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "original", original, TYPE_ID_INT, source, site)
     environment.source_file = "replacement.jet"
     different: ast_add_expr_bool(^tables, true, source, AST_NODE_GENERATED)
-    duplicate: sema_comptime_body_capture(^context, environment, program, scopes, "different", different, Type.Bool, source, site)
-    body_index_require(duplicate == first && context.comptime_body_sources.len() == 1, "duplicate capture returns the entire first row, including file/name/expression/type")
+    duplicate: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "different", different, TYPE_ID_BOOL, source, site)
+    body_index_require(body_index_same_source(duplicate, first) && context.comptime_body_sources.len() == 1, "duplicate capture returns the entire first row, including file/name/expression/type")
     variants: [SemaComptimeBodyValue]{
         body_index_value("mod.one", "function.one", source, site, 1),
         body_index_value("mod.two", "function.one", source, site, 2),
@@ -254,36 +276,36 @@ body_index_identity_and_lifecycle: fn() {
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "an equal key with a different module is not a second match")
     mark: sema_check_context_mark(^context)
     sema_comptime_body_source_append(^context, first)
-    temporary: ast_add_expr_int(^tables, 8, source, None, None, AST_NODE_GENERATED)
-    ^_: sema_comptime_body_capture(^context, environment, program, scopes, "temporary", temporary, Type.Int, source, Span{start: 30, end: 31})
+    temporary: ast_add_expr_int(^tables, 8, source, None, name_empty(), AST_NODE_GENERATED)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "temporary", temporary, TYPE_ID_INT, source, Span{start: 30, end: 31})
     sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated, wrong_module, repeated})
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "a probe may append a second matching value")
-    sema_check_context_rollback(^context, mark.move())
+    sema_check_context_rollback(^context, ^^mark)
     body_index_require(context.comptime_body_sources.len() == 1, "rollback restores the canonical source prefix")
     body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "rollback rebuilds value uniqueness from the retained rows")
     after_rollback: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    retained: sema_comptime_body_capture(^context, environment, program, scopes, "after rollback", after_rollback, Type.Bool, source, site)
-    body_index_require(retained == first && context.comptime_body_sources.len() == 1, "duplicate pop retains the first source index")
+    retained: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "after rollback", after_rollback, TYPE_ID_BOOL, source, site)
+    body_index_require(body_index_same_source(retained, first) && context.comptime_body_sources.len() == 1, "duplicate pop retains the first source index")
     ^child: sema_check_context_snapshot(context)
     start: child.comptime_body_sources.len()
-    lambda_value: ast_add_expr_int(^tables, 9, source, None, None, AST_NODE_GENERATED)
-    added: sema_comptime_body_capture(^child, environment, program, scopes, "lambda", lambda_value, Type.Int, source, Span{start: 40, end: 41})
+    lambda_value: ast_add_expr_int(^tables, 9, source, None, name_empty(), AST_NODE_GENERATED)
+    added: sema_comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "lambda", lambda_value, TYPE_ID_INT, source, Span{start: 40, end: 41})
     sema_expression_lambda_merge_context_facts(^child, ^context, 0, 0, 0, start, 0, 0, 0)
     merged_value: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    merged: sema_comptime_body_capture(^context, environment, program, scopes, "merged duplicate", merged_value, Type.Bool, source, Span{start: 40, end: 41})
-    body_index_require(merged == added && context.comptime_body_sources.len() == 2 && child.comptime_body_sources.len() == 2, "real lambda merge indexes its appended rows without changing snapshot identity")
+    merged: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "merged duplicate", merged_value, TYPE_ID_BOOL, source, Span{start: 40, end: 41})
+    body_index_require(body_index_same_source(merged, added) && context.comptime_body_sources.len() == 2 && child.comptime_body_sources.len() == 2, "real lambda merge indexes its appended rows without changing snapshot identity")
     ^replacement_parent: sema_check_context_init()
     sema_comptime_body_source_append(^replacement_parent, added)
     sema_comptime_body_source_append(^replacement_parent, first)
     child = sema_check_context_snapshot(replacement_parent)
-    body_index_require(child.comptime_body_sources[0] == added && context.comptime_body_sources[0] == first, "same-length snapshot replacement preserves source order and parent independence")
+    body_index_require(body_index_same_source(child.comptime_body_sources[0], added) && body_index_same_source(context.comptime_body_sources[0], first), "same-length snapshot replacement preserves source order and parent independence")
     reordered_value: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    reordered: sema_comptime_body_capture(^child, environment, program, scopes, "reordered", reordered_value, Type.Bool, source, site)
-    body_index_require(reordered == first && child.comptime_body_sources.len() == 2, "snapshot source replacement rebuilds row positions at the same length")
+    reordered: sema_comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "reordered", reordered_value, TYPE_ID_BOOL, source, site)
+    body_index_require(body_index_same_source(reordered, first) && child.comptime_body_sources.len() == 2, "snapshot source replacement rebuilds row positions at the same length")
     sema_comptime_body_sources_truncate(^child, 0)
     sema_comptime_body_values_replace(^child, [SemaComptimeBodyValue]{})
     fresh: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    ^_: sema_comptime_body_capture(^child, environment, program, scopes, "fresh", fresh, Type.Bool, source, site)
+    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "fresh", fresh, TYPE_ID_BOOL, source, site)
     body_index_require(child.comptime_body_sources.len() == 1 && child.comptime_body_sources[0].name == "fresh" && context.comptime_body_sources.len() == 2, "reset and recapture do not use a stale row or alter the parent")
     body_index_query(child, "mod.one", "function.one", source, site)
     body_index_query(context, "mod.one", "function.one", source, site)
@@ -294,7 +316,8 @@ body_index_identity_and_lifecycle: fn() {
 // events, not these fixture loop iterations or the deliberately linear oracle.
 body_index_size: fn(size: Int) {
     environment: body_index_environment("scale.module", "scale.jet")
-    program: sema_program_tables_snapshot()
+    ^type_delta: [InternerDelta]{}
+    program: sema_program_tables_snapshot(^type_delta)
     scopes: body_index_scopes("scale.function")
     ^context: sema_check_context_init()
     ^values: [SemaComptimeBodyValue]{}
@@ -302,15 +325,15 @@ body_index_size: fn(size: Int) {
     loop index in 0..<size {
         source: Span{start: index * 4, end: index * 4 + 2}
         site: Span{start: index * 4 + 2, end: index * 4 + 3}
-        row: ast_add_expr_int(^tables, index, source, None, None, AST_NODE_GENERATED)
-        ^_: sema_comptime_body_capture(^context, environment, program, scopes, "row_{index}", row, Type.Int, source, site)
+        row: ast_add_expr_int(^tables, index, source, None, name_empty(), AST_NODE_GENERATED)
+        ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "row_{index}", row, TYPE_ID_INT, source, site)
         values.push(body_index_value("scale.module", "scale.function", source, site, index))
     }
     loop index in 0..<size {
         source: Span{start: index * 4, end: index * 4 + 2}
         site: Span{start: index * 4 + 2, end: index * 4 + 3}
         duplicate_value: ast_add_expr_bool(^tables, true, source, AST_NODE_GENERATED)
-        existing: sema_comptime_body_capture(^context, environment, program, scopes, "duplicate", duplicate_value, Type.Bool, source, site)
+        existing: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "duplicate", duplicate_value, TYPE_ID_BOOL, source, site)
         expected_name: "row_{index}"
         body_index_require(existing.name == expected_name && context.comptime_body_sources[index].name == existing.name, "scaled duplicate capture retains source order and the first payload")
     }
@@ -414,7 +437,8 @@ body_index_publication_lifecycle: fn() {
     ^available: sema_comptime_available_constants(graph, [SemaComptimeItemValue]{initial})
     sites: sema_comptime_value_sites(graph)
     ^trail: sema_graph_trail_init()
-    ^program: sema_comptime_environment_tables(graph, [SemaComptimeItemValue]{initial}, None)
+    ^type_delta: [InternerDelta]{}
+    ^program: sema_comptime_environment_tables(^type_delta, ^^graph, [SemaComptimeItemValue]{initial}, None)
     ^environment: sema_comptime_environment(^program, [SemaComptimeItemValue]{initial}, None)
     item_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
     body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), item_view), "an item check retargets the registered module")
@@ -507,7 +531,7 @@ body_index_append_prefixes: fn() {
     sema_comptime_body_values_append_items(^replacement, replacement_items, 1)
     body_index_require(replacement.length == 2 && publication.length == 4 && restored.comptime_body_values.length == 1, "append to a replacement generation cannot retarget an older owner or its selected prefix")
     body_index_require(body_index_values_debug(restored.comptime_body_values) == "{[SemaComptimeBodyValue]{late}:Debug}" && body_index_values_debug(two) == "{[SemaComptimeBodyValue]{first, different}:Debug}", "replacement append preserves both generations' old rows")
-    sema_check_context_rollback(^restored, mark.move())
+    sema_check_context_rollback(^restored, ^^mark)
     body_index_require(restored.comptime_body_values.length == 4 && sema_comptime_body_value_find(restored, body_index_module("append.module"), "append.function", source, site) == None, "rollback restores the old generation and duplicate ambiguity")
 }
 
@@ -547,7 +571,7 @@ body_index_constant_graph: fn(sources: [String]) -> SemaRegistrationGraph Err! {
 }
 
 body_index_constant_value: fn(module_identity: String, key: String, number: Int) -> SemaComptimeItemValue {
-    SemaComptimeItemValue{module_identity: body_index_module(module_identity), key: key, destination_key: key, kind: SemaComptimeItemKind.Constant, value: TComptimeValue.Int{value: number}, ty: Type.Int}
+    SemaComptimeItemValue{module_identity: body_index_module(module_identity), key: key, destination_key: key, kind: SemaComptimeItemKind.Constant, value: TComptimeValue.Int{value: number}, ty: TYPE_ID_INT}
 }
 
 body_index_constant_projection: fn() Err! {
@@ -564,7 +588,7 @@ body_index_constant_projection: fn() Err! {
     body_index_require("{graph.modules:Debug}" == original_modules && "{graph.imports:Debug}" == original_imports, "a body-only batch cannot rewrite any graph fact")
     sema_comptime_graph_apply_values(^graph, [SemaComptimeItemValue]{body, first, duplicate}, ^trail)
     first_type: graph.modules[0].constants[0].ty
-    body_index_require(first_type == (Val(Type.Int)), "mixed constant projection types the first authenticated value")
+    body_index_require(first_type == (Val(TYPE_ID_INT)), "mixed constant projection types the first authenticated value")
     sema_comptime_graph_apply_values(^graph, [SemaComptimeItemValue]{duplicate, other}, ^trail)
     body_index_require(graph.modules[0].constants[0].ty == first_type, "later duplicates never retype a constant")
 }
@@ -604,12 +628,17 @@ run: fn() -> Int {
     own: ast_tables_over(parsed.program.tables)
     // Verify the expression call predicate directly on the parsed initializers.
     ^checked_exprs: 0
+    probe_types: interner()
+    ^probe_delta: [InternerDelta]{}
+    tables: parsed.program.tables
     loop item in parsed.program.items {
-        if item == .Func(function) && function.name == "run" {
+        if item == .Func(function) && ast_name_text(parsed.names, function.name) == "run" {
             loop stmt in function.body {
-                if stmt == .Val(binding) {
-                    expected: binding.name == "big" || binding.name == "lit" || binding.name == "wrapped"
-                    body_index_require(sema_comptime_local_value_expr_calls(parsed.program.tables, own, binding.init) == expected, "expr call check for `{binding.name}`")
+                if ast_stmt_kind(tables, stmt) == .Val {
+                    binding: ast_stmt_val(tables, stmt).binding
+                    name: ast_name_text(parsed.names, binding.name)
+                    expected: name == "big" || name == "lit" || name == "wrapped"
+                    body_index_require(sema_comptime_local_value_expr_calls(probe_types, ^probe_delta, tables, own, binding.init) == expected, "expr call check for `{name}`")
                     checked_exprs += 1
                 }
             }
@@ -620,14 +649,15 @@ run: fn() -> Int {
     // pure `String.repeat` omits empty effect call_facts) and leaves `plain`/`list` unstaged.
     graph: body_index_constant_graph([String]{source})!
     hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
+    ^type_delta: [InternerDelta]{}
+    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
     declared: stage.graph.move()
     stage.graph = None
     ^registration: declared.move() ?? panic("lost registration graph")
     size_val: body_index_constant_value("constant.0", symbol_table_key(registration.symbols, registration.modules[0].constants[0].symbol.id), 100)
     ^trail: sema_graph_trail_init()
     sema_comptime_graph_apply_values(^registration, [SemaComptimeItemValue]{size_val}, ^trail)
-    checked: sema_finalize_registration_graph(registration, None, stage, [SemaComptimeItemValue]{size_val}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
+    checked: sema_finalize_registration_graph(^type_delta, registration, None, stage, [SemaComptimeItemValue]{size_val}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
     ^has_big: false
     ^has_lit: false
     ^has_wrapped: false
@@ -660,7 +690,8 @@ run: fn() -> Int {
 `
     graph: body_index_constant_graph([String]{source})!
     hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
+    ^type_delta: [InternerDelta]{}
+    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
     declared: stage.graph.move()
     stage.graph = None
     ^registration: declared.move() ?? panic("lost registration graph")
@@ -670,7 +701,7 @@ run: fn() -> Int {
     }
     ^trail: sema_graph_trail_init()
     sema_comptime_graph_apply_values(^registration, values, ^trail)
-    checked: sema_finalize_registration_graph(registration, None, stage, values, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
+    checked: sema_finalize_registration_graph(^type_delta, registration, None, stage, values, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
     ^has_dynamic: false
     ^has_static: false
     loop entry in checked.comptime_body_sources {

@@ -16,12 +16,15 @@ use {
         sema_registration_prepare_graph,
     ]
     jet_eval.[jet_eval_compiler_services_type_table]
-    jet_driver.[jet_driver_canonical_effect_module]
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
     jet_parser.[parse_source]
     jet_foundation.[
         InternerDelta,
+        NameTable,
+        Program,
         TComptimeValue,
         Type,
+        ast_name_text,
         compiler_threads_single,
         effect_vocabulary_module,
         interner_fork,
@@ -29,28 +32,38 @@ use {
         module_intern,
         module_table,
         name_column_get,
+        name_table_compilation,
+        types_intern_syntax,
     ]
+}
+
+// `source` parsed, its names interned in the compilation's `names` as the
+// loader merges each source's.
+type_id_test_parse: fn(names: ^NameTable, name: String, source: String) -> Program {
+    parsed: parse_source(source.bytes())
+    if sema_has_error_since(parsed.diagnostics, 0) {
+        panic("parse failed for {name}: {parsed.diagnostics:Debug}")
+    }
+    jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
 }
 
 type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGraph Err! {
     ^inputs: [SemaRegistrationModuleInput]{}
     ^edges: [SemaRegistrationImportEdge]{}
     ^table: module_table()
+    ^ast_names: name_table_compilation()
     loop (index, source) in sources {
-        parsed: parse_source(source.bytes())
-        if sema_has_error_since(parsed.diagnostics, 0) {
-            panic("parse failed for {names[index]}: {parsed.diagnostics:Debug}")
-        }
+        program: type_id_test_parse(^ast_names, names[index], source)
         pkg_id: "pkg-{names[index]}"
         identity: module_intern(^table, "{pkg_id}.{names[index]}")
-        ^import_parse: parse_source(source.bytes())
-        loop import_parse.program.imports.len() > 0 {
-            declaration: import_parse.program.imports.pop() ?? break
+        ^import_parse: type_id_test_parse(^ast_names, names[index], source)
+        loop import_parse.imports.len() > 0 {
+            declaration: import_parse.imports.pop() ?? break
             ^target_name: ""
             if declaration.kind == {
-                .Module(name, _) -> target_name = name
-                .Unqualified(module_alias, _, _, _, _) -> target_name = module_alias
-                .File(path, _) -> target_name = path
+                .Module(name, _) -> target_name = ast_name_text(ast_names, name)
+                .Unqualified(module_alias, _, _, _, _) -> target_name = ast_name_text(ast_names, module_alias)
+                .File(path, _) -> target_name = ast_name_text(ast_names, path)
             }
             ^target: Int?{None}
             loop (candidate, name) in names {
@@ -81,7 +94,7 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
                 source_file: "{names[index]}.jet",
                 source_segments: [SemaSourceSegment]{},
                 source_origin: SemaSourceOrigin.Snapshot,
-                program: parsed.program.move(),
+                program: program,
                 foreign_handles: [SemaRegistrationForeignHandleFacts]{},
                 source: "{source}",
             },
@@ -93,7 +106,7 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
     main_pkg: "pkg-{names[0]}"
     facts: SemaBuildFacts{package_name: "{main_pkg}", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     main_id: module_intern(^table, "{main_pkg}.{names[0]}")
-    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single())!
+    graph: sema_registration_prepare_graph(inputs, edges, main_pkg, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(ast_names.move()))!
     if !graph.complete || graph.internal_problem != None || sema_has_error_since(graph.diagnostics, 0) {
         panic("registration failed: {graph.diagnostics:Debug}")
     }
@@ -102,10 +115,11 @@ type_id_test_graph: fn(names: [String], sources: [String]) -> SemaRegistrationGr
 
 type_id_test_struct_field_id: fn(graph: SemaRegistrationGraph, delta: ^[InternerDelta], module_index: Int, struct_name: String, field_name: String) -> TComptimeValue {
     loop item in graph.modules[module_index].program.items {
-        if item == .Struct(definition) && definition.name == struct_name {
+        if item == .Struct(definition) && ast_name_text(graph.interner.names, definition.name) == struct_name {
             loop field in definition.fields {
-                if field.name == field_name {
-                    return sema_comptime_reflection_type_id(graph, ^delta, module_index, field.ty)
+                if ast_name_text(graph.interner.names, field.name) == field_name {
+                    field_type: types_intern_syntax(graph.interner, ^delta, field.ty)
+                    return sema_comptime_reflection_type_id(graph, ^delta, module_index, field_type)
                 }
             }
         }
@@ -257,7 +271,8 @@ Carrier: struct {
     at_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "at")
     many_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "many")
     local_id: type_id_test_struct_field_id(graph, ^delta, 0, "Carrier", "local")
-    secret_id: sema_comptime_reflection_type_id(graph, ^delta, 2, Type.Named{name: "Token"})
+    token_type: types_intern_syntax(graph.interner, ^delta, Type.Named{name: "Token"})
+    secret_id: sema_comptime_reflection_type_id(graph, ^delta, 2, token_type)
     assert_eq(type_id_test_string(at_id, "name"), "geo.Point")
     assert_eq(type_id_test_string(at_id, "identity"), "geo.Point")
     assert_eq(type_id_test_string(many_id, "name"), "[geo.Point]")

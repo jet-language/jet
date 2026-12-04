@@ -5,26 +5,28 @@
 use {
     jet_sema.[SemaDeriveImports, sema_derive_expand_builtin_items, sema_has_error_since]
     jet_parser.[parse_source]
-    jet_foundation.[ASTStmtKind, Diagnostic, Program, ast_stmt_kind]
+    jet_foundation.[ASTStmtKind, Diagnostic, InternerDelta, ParseResult, ast_stmt_kind, interner]
 }
 
 // Two structs of the same shape, so every Prelude derive one takes, the
 // other takes too.
 PRELUDE_SPLICE_SOURCE: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nSize: struct {{\n    width: Int,\n    height: Int,\n}}\n"
 
-prelude_splice_program: fn(source: String) -> Program {
+prelude_splice_parsed: fn(source: String) -> ParseResult {
     parsed: parse_source(source.bytes())
     if sema_has_error_since(parsed.diagnostics, 0) {
         panic("PreludeDeriveSplice: the source does not parse: {parsed.diagnostics:Debug}")
     }
-    parsed.program.move()
+    parsed
 }
 
 #Test("a Prelude derive's template is copied into the deriving module once and its bodies read through that module's tables") {
-    ^program: prelude_splice_program(PRELUDE_SPLICE_SOURCE)
+    ^parsed: prelude_splice_parsed(PRELUDE_SPLICE_SOURCE)
     ^diagnostics: [Diagnostic]{}
     ^imports: SemaDeriveImports{}
-    sema_derive_expand_builtin_items(^program.tables, ^program.items, ^diagnostics, ^imports)
+    ^type_delta: [InternerDelta]{}
+    sema_derive_expand_builtin_items(interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^imports)
+    program: parsed.program.move()
     assert_eq(diagnostics.len(), 0)
     assert(imports.templates.len() > 0)
     // Both types derive each provider: its template is copied once and

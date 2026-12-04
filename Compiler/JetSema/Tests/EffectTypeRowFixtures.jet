@@ -27,7 +27,7 @@ use {
     ]
     jet_parser.[parse_source]
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, symbol_table_key]
+    jet_foundation.[InternerDelta, Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, symbol_table_key]
 }
 
 TYPE_ROW_EFFECTS: "IO: struct {{\n    impl Effect {{}}\n}}\nNet: struct {{\n    impl Effect {{}}\n}}\nEnv: struct {{\n    impl Effect {{}}\n}}\n"
@@ -70,7 +70,8 @@ effect_type_row_find: fn(graph: SemaRegistrationGraph, rows: [SemaEffectTypeRow]
         if nominal.symbol.name == name { key = symbol_table_key(graph.symbols, nominal.symbol.id) }
     }
     if key == "" {
-        symbol: sema_type_graph_trait_symbol(graph, graph.modules[0].module_identity, name) ?? return None
+        ^lookup_delta: [InternerDelta]{}
+        symbol: sema_type_graph_trait_symbol(^lookup_delta, graph, graph.modules[0].module_identity, name) ?? return None
         key = symbol_table_key(graph.symbols, symbol.id)
     }
     loop row in rows {
@@ -108,15 +109,16 @@ effect_type_row_run: fn() Err! {
     ^failures: [String]{}
     ^graph: effect_type_row_graph(^failures) ?? panic("EffectTypeRowFixtures collected {failures.len()} failures:\n{failures.join("\n")}")
     hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None)!
+    ^type_delta: [InternerDelta]{}
+    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None)!
     declared: stage.graph.move()
     stage.graph = None
     graph = declared.move() ?? panic("EffectTypeRowFixtures: the declaration pass lost its registration graph")
-    checked: sema_finalize_registration_graph(graph.copy(), None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None)!
+    checked: sema_finalize_registration_graph(^type_delta, graph.copy(), None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None)!
     if !checked.complete {
         panic("EffectTypeRowFixtures: the body and effect check failed {checked.diagnostics:Debug}")
     }
-    rows: sema_effect_graph_type_rows(graph, checked.modules)
+    rows: sema_effect_graph_type_rows(^type_delta, graph, checked.modules)
     // A method's solved row.
     effect_type_row_expect(graph, rows, "Logger", "IO", "method", "say", ^failures)
     effect_type_row_expect(graph, rows, "Logger", "Net", "", "", ^failures)

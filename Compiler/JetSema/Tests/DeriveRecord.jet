@@ -41,8 +41,10 @@ use {
     jet_codec.[body_codec_out]
     jet_foundation.[
         Diagnostic,
+        InternerDelta,
         Item,
-        Program,
+        ParseResult,
+        interner,
         Span,
         compiler_threads_single,
         effect_vocabulary_module,
@@ -81,18 +83,18 @@ DERIVE_RECORD_POINT: "    x: Int,\n    y: Int,"
 // Two more types derive_record_source can add.
 DERIVE_RECORD_EXTRA: "Size: struct {{\n    width: Int,\n}}\n\nMode: enum {{\n    On,\n    Off,\n}}\n"
 
-// The program of `source` as parsed.
-derive_record_program: fn(source: String) -> Program {
+// `source` as parsed, with the spellings its names intern.
+derive_record_parsed: fn(source: String) -> ParseResult {
     parsed: parse_source(source.bytes())
     if sema_has_error_since(parsed.diagnostics, 0) {
         panic("DeriveRecord: the source does not parse: {parsed.diagnostics:Debug}")
     }
-    parsed.program.move()
+    parsed
 }
 
 // The bodies file of `bodies`, read back whole.
 derive_record_file: fn(bodies: ^^[SemaCoreBody]) -> SemaCoreBodies {
-    bytes: sema_core_bodies_bytes(bodies.move(), "derive-record")
+    bytes: sema_core_bodies_bytes(interner(), [InternerDelta]{}, ^^bodies, "derive-record")
     if sema_core_bodies_problem(bytes) == .Val(problem) {
         panic("DeriveRecord: the bodies file does not read back: {problem}")
     }
@@ -103,17 +105,18 @@ derive_record_file: fn(bodies: ^^[SemaCoreBody]) -> SemaCoreBodies {
 // library's check records a Core module's, written to a bodies file and
 // read back as a compile handed that file reads it.
 derive_record_memo: fn(source: String) -> SemaDeriveMemo {
-    ^program: derive_record_program(source)
+    ^parsed: derive_record_parsed(source)
     ^diagnostics: [Diagnostic]{}
     ^out: body_codec_out()
     out.indexed = true
     ^memo: SemaDeriveMemo{capture: Val(out.move())}
     ^imports: SemaDeriveImports{}
-    sema_derive_expand_builtin_items_with(^program.tables, ^program.items, ^diagnostics, ^memo, ^imports)
+    ^type_delta: [InternerDelta]{}
+    sema_derive_expand_builtin_items_with(interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^memo, ^imports)
     ^captures: [SemaDeriveCapture]{}
-    sema_derive_memo_capture(memo.move(), ^captures)
+    sema_derive_memo_capture(^^memo, ^captures)
     capture: captures.pop() ?? panic("DeriveRecord: the expansion made no record: {diagnostics:Debug}")
-    if !"{program.items:Debug}".contains("Equatable") || !"{program.items:Debug}".contains("Comparable") {
+    if !"{parsed.program.items:Debug}".contains("Equatable") || !"{parsed.program.items:Debug}".contains("Comparable") {
         panic("DeriveRecord: the fixture's types derived neither Equatable nor Comparable")
     }
     key: "{SEMA_CORE_DERIVE_KEY}fixture"
@@ -130,14 +133,16 @@ derive_record_memo: fn(source: String) -> SemaDeriveMemo {
 // expansion must give the items expanding without it gives.
 derive_record_apply: fn(source: String, memo: ^SemaDeriveMemo) -> Int {
     ^diagnostics: [Diagnostic]{}
-    ^program: derive_record_program(source)
+    ^parsed: derive_record_parsed(source)
     ^imports: SemaDeriveImports{}
-    sema_derive_expand_builtin_items_with(^program.tables, ^program.items, ^diagnostics, ^memo, ^imports)
-    ^expected: derive_record_program(source)
+    ^type_delta: [InternerDelta]{}
+    sema_derive_expand_builtin_items_with(interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^memo, ^imports)
+    ^expected_parsed: derive_record_parsed(source)
     ^expected_imports: SemaDeriveImports{}
-    sema_derive_expand_builtin_items(^expected.tables, ^expected.items, ^diagnostics, ^expected_imports)
+    ^expected_delta: [InternerDelta]{}
+    sema_derive_expand_builtin_items(interner(), ^expected_delta, ^expected_parsed.names, ^expected_parsed.program.tables, ^expected_parsed.program.items, ^diagnostics, ^expected_imports)
     if diagnostics.len() > 0 { panic("DeriveRecord: the expansion reported {diagnostics:Debug}") }
-    if "{program.items:Debug}" != "{expected.items:Debug}" {
+    if "{parsed.program.items:Debug}" != "{expected_parsed.program.items:Debug}" {
         panic("DeriveRecord: the items the record gives differ from those the expansion gives")
     }
     memo.taken
@@ -207,7 +212,7 @@ derive_record_graph: fn(hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreB
     ^bodies: [SemaCoreBody]{}
     sema_core_module_bodies(^captured, ^bodies)
     assert(bodies.len() > 0)
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(derive_record_file(bodies.move()))}
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(derive_record_file(^^bodies))}
     ^load_cache: SemaCoreBodiesCache{}
     loaded: derive_record_graph(hooks, ^load_cache, true, capture: false)!
     assert(load_cache.read > 0)

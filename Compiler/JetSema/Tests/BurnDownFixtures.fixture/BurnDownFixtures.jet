@@ -1,7 +1,7 @@
 // Production Source contracts for the recovered wrap-marker and guest boundaries.
 use {
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[DIAGNOSTIC_ERROR, FnBody, Span, Type, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table]
+    jet_foundation.[InternerDelta, DIAGNOSTIC_ERROR, FnBody, Span, Type, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table]
     jet_parser.[parse_source]
     jet_sema.[SemaBuildFacts, SemaComptimeFunctionResult, SemaComptimeItemValue, SemaForeignProviderInput, SemaRegistrationForeignHandleFacts, SemaRegistrationHostHooks, SemaRegistrationImportEdge, SemaRegistrationModuleInput, SemaRegistrationPackagePolicy, SemaSourceOrigin, SemaSourceSegment, SemaUnitConversion, sema_collect_comptime_declarations, sema_finalize_registration_graph, sema_guest_export_value_type, sema_registration_prepare_graph]
 }
@@ -27,11 +27,12 @@ bd_checked: fn(source: ^^String) -> [FnBody] {
     graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "policy_fixture", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single()) !! panic("policy registration: {err:Debug}")
     hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     // Declaration checking loans the graph to its stage, which returns it.
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("policy declaration checking: {err:Debug}")
+    ^type_delta: [InternerDelta]{}
+    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("policy declaration checking: {err:Debug}")
     declared: stage.graph.move()
     stage.graph = None
     registration: declared.move() ?? panic("the declaration pass lost its registration graph")
-    checked: sema_finalize_registration_graph(registration, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("policy finalization: {err:Debug}")
+    checked: sema_finalize_registration_graph(^type_delta, registration, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("policy finalization: {err:Debug}")
     loop diagnostic in checked.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
             panic("policy checker: {diagnostic.code}: {diagnostic.what}")

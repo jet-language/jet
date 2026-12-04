@@ -7,6 +7,7 @@ use {
         SemaBuildFacts,
         SemaComptimeFunctionResult,
         SemaComptimeItemValue,
+        SemaCoreBodiesCache,
         SemaEvalProbe,
         SemaEvalProbeAnswer,
         SemaForeignProviderInput,
@@ -22,12 +23,13 @@ use {
         sema_eval_probe_parse,
         sema_eval_probes,
         sema_eval_probe_function,
-        sema_finalize_registration_graph,
+        sema_finalize_graph,
+        sema_graph_trail_init,
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[DIAGNOSTIC_ERROR, ExprNode, Span, Type, compiler_threads_single, effect_vocabulary_module, expr_span, jet_target_machine_hosted, module_intern, module_table]
+    jet_foundation.[InternerDelta, Interner, DIAGNOSTIC_ERROR, ExprNode, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, ast_expr_span, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table]
 }
 
 // The expressions asked at `offset`.
@@ -42,11 +44,14 @@ eval_probe_at: fn(source: String, needle: String) -> Int {
 }
 
 // The answers of a checked fixture, its checked modules and diagnostics as
-// text, and its errors.
+// text, its errors, and the types its answers name: the finalized graph's
+// interner and the check's own delta.
 EvalProbeRun: struct {
     answers: [SemaEvalProbeAnswer],
     facts: String,
     errors: [String]{[String]{}},
+    types: Interner{interner()},
+    type_delta: [InternerDelta]{[InternerDelta]{}},
 }
 
 eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) -> EvalProbeRun Err! {
@@ -87,7 +92,8 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
     }
     hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     // Declaration checking loans the graph to its stage, which returns it.
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, threads, None)!
+    ^type_delta: [InternerDelta]{}
+    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, threads, None)!
     declared: stage.graph.move()
     stage.graph = None
     graph = declared.move() ?? {
@@ -95,14 +101,18 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
         return run
     }
     if asks.len() > 0 { graph.eval_probes = Val(eval_probes) }
-    checked: sema_finalize_registration_graph(graph, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, threads, None)!
-    run.facts = "{checked.modules:Debug}\n{checked.diagnostics:Debug}"
-    loop diagnostic in checked.diagnostics {
+    ^trail: sema_graph_trail_init()
+    ^core_cache: SemaCoreBodiesCache{}
+    finalized: sema_finalize_graph(^type_delta, ^^graph, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, ^core_cache, threads, true, None)!
+    run.facts = "{finalized.result.modules:Debug}\n{finalized.result.diagnostics:Debug}"
+    loop diagnostic in finalized.result.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
             run.errors.push("{diagnostic.code}: {diagnostic.what}")
         }
     }
-    run.answers = checked.eval_answers.move()
+    run.answers = finalized.result.eval_answers.move()
+    run.types = finalized.graph.interner.move()
+    run.type_delta = type_delta.move()
     run
 }
 
@@ -132,13 +142,13 @@ eval_probe_codes: fn(answer: SemaEvalProbeAnswer) -> String {
     codes.join(",")
 }
 
-eval_probe_expect_value: fn(run: EvalProbeRun, probe: Int, expression: Int, ty: Type, exact: Bool, failures: ^[String]) {
+eval_probe_expect_value: fn(run: EvalProbeRun, probe: Int, expression: Int, ty: TypeID, exact: Bool, failures: ^[String]) {
     answer: eval_probe_answer(run, probe, expression, ^failures) ?? return
     if !answer.complete || answer.refusals.len() > 0 {
         failures.push("probe {probe} expression {expression} was refused: {answer.refusals:Debug}")
         return
     }
-    if answer.value_type != Val(ty) {
+    if answer.value_type != ty {
         failures.push("probe {probe} expression {expression} has the type {answer.value_type:Debug}, not {ty:Debug}")
     }
     if answer.exact != exact {
@@ -194,14 +204,14 @@ run: fn() {
     if probed.facts != plain.facts {
         failures.push("the probes changed the program's facts at {eval_probe_first_difference(probed.facts, plain.facts)}")
     }
-    eval_probe_expect_value(probed, 0, 0, Type.Int, true, ^failures)
+    eval_probe_expect_value(probed, 0, 0, TYPE_ID_INT, true, ^failures)
     if eval_probe_answer(probed, 0, 0, ^failures) == .Val(answer) {
         captured: [loop capture in answer.captures { capture.source }]
         if captured.len() != 1 || captured[0] != "total" {
             failures.push("`total + 1` captures {captured:Debug}, not `total`")
         }
     }
-    eval_probe_expect_value(probed, 0, 1, Type.Bool, true, ^failures)
+    eval_probe_expect_value(probed, 0, 1, TYPE_ID_BOOL, true, ^failures)
     eval_probe_expect_refusal(probed, 0, 2, "E0747", "helper`", ^failures)
     eval_probe_expect_refusal(probed, 0, 3, "E0747", "IO", ^failures)
     // `xs` moved into `box` on the line before: the read is refused at its
@@ -218,10 +228,10 @@ run: fn() {
             failures.push("the read of the moved `xs` has no E0121 labeled at the move ({moved_at}): {answer.refusals:Debug}")
         }
     }
-    eval_probe_expect_value(probed, 1, 1, Type.Int, true, ^failures)
+    eval_probe_expect_value(probed, 1, 1, TYPE_ID_INT, true, ^failures)
     // No node starts in `total: xs.len()` just past the colon: its statement
     // answers, before `total` is bound.
-    eval_probe_expect_value(probed, 2, 0, Type.Int, false, ^failures)
+    eval_probe_expect_value(probed, 2, 0, TYPE_ID_INT, false, ^failures)
     eval_probe_report(failures)
 }
 
@@ -241,7 +251,7 @@ run: fn() {
 `
     asks: [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{box`), texts: [String]{"xs.len()"}}}
     probed: eval_probe_run(source, asks, ^failures)!
-    eval_probe_expect_value(probed, 0, 0, Type.Int, true, ^failures)
+    eval_probe_expect_value(probed, 0, 0, TYPE_ID_INT, true, ^failures)
     eval_probe_report(failures)
 }
 
@@ -259,7 +269,7 @@ run: fn() {
     asks: [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{total}`), texts: [String]{"poke()", "total * 2"}}}
     probed: eval_probe_run(source, asks, ^failures)!
     eval_probe_expect_refusal(probed, 0, 0, "E0747", "`#Unsafe`", ^failures)
-    eval_probe_expect_value(probed, 0, 1, Type.Int, true, ^failures)
+    eval_probe_expect_value(probed, 0, 1, TYPE_ID_INT, true, ^failures)
     eval_probe_report(failures)
 }
 
@@ -268,8 +278,8 @@ run: fn() {
     sum: sema_eval_probe_parse("total + 1", 40)
     if {
         sum.expression == .Val(value) -> {
-            if expr_span(value).start != 40 {
-                failures.push("`total + 1` starts at {expr_span(value).start}, not 40")
+            if ast_expr_span(sum.tables, value).start != 40 {
+                failures.push("`total + 1` starts at {ast_expr_span(sum.tables, value).start}, not 40")
             }
         }
         else -> failures.push("`total + 1` did not parse: {sum.diagnostics:Debug}")
@@ -289,7 +299,7 @@ run: fn() {
 // its text, or "" when it has none.
 eval_probe_function_checks: fn(source: String, run: EvalProbeRun, probe: Int, expression: Int, asked: String, failures: ^[String]) -> String Err! {
     answer: eval_probe_answer(run, probe, expression, ^failures) ?? return ""
-    function: sema_eval_probe_function(answer, asked, "jet_debug_expression_{probe}_{expression}") ?? {
+    function: sema_eval_probe_function(run.types, run.type_delta, answer, asked, "jet_debug_expression_{probe}_{expression}") ?? {
         failures.push("`{asked}` has no function: {answer:Debug}")
         return ""
     }
@@ -325,7 +335,7 @@ run: fn() {
     }
     // `first` declares no failure: its call is the failure solve's to settle,
     // never a refusal of the probe, and so is the function's.
-    eval_probe_expect_value(probed, 0, 1, Type.Bool, true, ^failures)
+    eval_probe_expect_value(probed, 0, 1, TYPE_ID_BOOL, true, ^failures)
     called: eval_probe_function_checks(source, probed, 0, 1, "box.first() > total", ^failures)!
     if !called.contains(`) -> Bool {`) {
         failures.push("`box.first() > total` is not a function to Bool:\n{called}")
@@ -449,7 +459,7 @@ run: fn() {
     if probed.errors.len() > 0 {
         failures.push("program had errors: {probed.errors.join(" | ")}")
     }
-    eval_probe_expect_value(probed, 0, 0, Type.Int, true, ^failures)
+    eval_probe_expect_value(probed, 0, 0, TYPE_ID_INT, true, ^failures)
     eval_probe_expect_refusal(probed, 0, 1, "E3401", "s", ^failures)
     eval_probe_report(failures)
 }
