@@ -172,6 +172,7 @@ use {
         SemaGraphResult,
         SemaRegistrationGraph,
         SemaTypeIDHead,
+        SemaRegistrationFunction,
         SemaRegistrationModule,
         SemaSourceSegment,
         SemaScopeMembersMarkerRegistry,
@@ -912,16 +913,48 @@ jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, gr
             }
         }
         if !methods { skip }
-        loop registered in registration_module.functions {
-            if registered.symbol.owner == None || registered.declaration.compiler_generated { skip }
-            function: registered.declaration
-            function_key: Val(symbol_table_key(registration.symbols, registered.symbol.id))
-            markers: sema_comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, ^registry) ?? [TComptimeValue]{}
-            identity: sema_recorded_callee_identity(registration, registered.symbol.id)
-            functions.push(jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, module_text_value, checked_module, function_key, markers, identity: Val(identity)))
+        // A written method registers on its owner's nominal row
+        // (sema_registration_nominal), not among the module's functions. An
+        // `impl` block's methods join its type's row too; the block keeps its
+        // own copy, so a package member's `impl` of a sibling's type lists its
+        // methods with the member that writes them.
+        loop nominal in registration_module.nominals {
+            loop registered in nominal.methods {
+                if registered.symbol.module_identity != registration_module.module_identity { skip }
+                jet_eval_compiler_services_method_info(registration, ^reflected, module_index, registered, module_text_value, checked_module, catalog, ^registry, ^functions)
+            }
+        }
+        loop implementation in registration_module.impls {
+            if implementation.target_module_identity == registration_module.module_identity { skip }
+            loop registered in implementation.methods {
+                jet_eval_compiler_services_method_info(registration, ^reflected, module_index, registered, module_text_value, checked_module, catalog, ^registry, ^functions)
+            }
         }
     }
     functions
+}
+
+// Adds the FunctionInfo of `registered`, a method written in the module
+// `module_index`, to `functions`, named by its owner
+// (sema_recorded_callee_identity); a method the compiler generated adds none.
+jet_eval_compiler_services_method_info: fn(
+    registration: SemaRegistrationGraph,
+    reflected: ^[InternerDelta],
+    module_index: Int,
+    registered: SemaRegistrationFunction,
+    module_text_value: SemaComptimeReflectionSource,
+    checked_module: SemaGraphModuleResult?,
+    catalog: TAppliedRuleCatalog,
+    registry: ^SemaScopeMembersMarkerRegistry?,
+    functions: ^[TComptimeValue],
+) {
+    if registered.declaration.compiler_generated { return }
+    registration_module: registration.modules[module_index]
+    function: registered.declaration
+    function_key: Val(symbol_table_key(registration.symbols, registered.symbol.id))
+    markers: sema_comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, ^registry) ?? [TComptimeValue]{}
+    identity: sema_recorded_callee_identity(registration, registered.symbol.id)
+    functions.push(jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, module_text_value, checked_module, function_key, markers, identity: Val(identity)))
 }
 
 // The checked source's own functions and their effects; a module the

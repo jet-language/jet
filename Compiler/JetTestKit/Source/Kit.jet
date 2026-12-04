@@ -28,6 +28,10 @@ KitEnv: struct {
     resident_limit: Int{0},
     // Count the child's live descendants too, not only the child.
     resident_tree: Bool{false},
+    // The entry's memory claim in bytes (kit_schedule_claims); 0 is none. A
+    // child past it is stopped once the run's memory room is nearly gone
+    // (kit_exec_watch_resident).
+    resident_claim: Int{0},
     env_clear: Bool{false},
     // A Debug or Perf case proves what jet does alone: no outside debugger or
     // profiler (KIT_OUTSIDE_TOOLS) is on its children's PATH, and it may not
@@ -1280,11 +1284,18 @@ KitEntryRun: struct {
 }
 
 // Whether the pool starts an entry claiming `weight` bytes beside `running` entries that
-// claim `claimed` together: fewer than `jobs` run and the claims fit under the budget
-// (0 is unknown: no memory gate). The first always starts.
-kit_execute_admits: fn(schedule: KitSchedule, running: Int, claimed: Int, weight: Int) -> Bool {
-    running < schedule.jobs && (running == 0 || schedule.budget == 0 || claimed + weight <= schedule.budget)
+// claim `claimed` together: fewer than `jobs` run, the claims fit under the budget (0 is
+// unknown: no memory gate) and the claim fits the memory `room` the run has left now (0 is
+// unknown). Claims are last peaks, and an entry never measured claims only
+// kit_job_memory(): the live room keeps such entries from starting while the running ones
+// have outgrown their claims. The first always starts.
+kit_execute_admits: fn(schedule: KitSchedule, running: Int, claimed: Int, weight: Int, room: Int{0}) -> Bool {
+    running < schedule.jobs && (running == 0 || ((schedule.budget == 0 || claimed + weight <= schedule.budget) && (room <= 0 || weight <= room)))
 }
+
+// The memory room the run has left now (kit_exec_available_memory) while `running`
+// entries run; 0, no live gate, when none does, since the first always starts.
+kit_execute_room: fn(running: Int) -> Int { if running > 0 { kit_exec_available_memory() } else { 0 } }
 
 // Runs the corpus in schedule order: an entry starts once fewer than `jobs` run and its
 // memory claim fits beside the running ones' (the first always starts). As each entry
@@ -1303,8 +1314,8 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
         loop started < schedule.order.len() || running > 0 {
             if started < schedule.order.len() {
                 index: schedule.order[started]
-                if kit_execute_admits(schedule, running, claimed, schedule.weights[index]) {
-                    #Task kit_execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], done.copy())!
+                if kit_execute_admits(schedule, running, claimed, schedule.weights[index], kit_execute_room(running)) {
+                    #Task kit_execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], schedule.weights[index], done.copy())!
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
@@ -1332,8 +1343,8 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
 }
 
 // Runs one entry in its own task, so a panic in it still reports the entry, as not done.
-kit_execute_report: fn(index: Int, item: KitSelected, options: KitOptions, env: KitEnv, known: [String:String], root: String, run_scratch: String, guard: Int, done: Sender<KitEntryRun>) Err! {
-    entry_task: task kit_execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard)!
+kit_execute_report: fn(index: Int, item: KitSelected, options: KitOptions, env: KitEnv, known: [String:String], root: String, run_scratch: String, guard: Int, claim: Int, done: Sender<KitEntryRun>) Err! {
+    entry_task: task kit_execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard, claim)!
     run: entry_task.join() !! KitEntryRun{index: index, suite: item.suite.copy(), ran: true, done: false, results: [KitCaseResult]{}}
     kit_execute_send(done, run).drop("nobody collects a stopped run")
 }
@@ -1367,7 +1378,7 @@ kit_pool_run: fn(specs: [ProcessSpec], schedule: KitSchedule) -> [KitPoolRun] {
         loop started < schedule.order.len() || running > 0 {
             if started < schedule.order.len() {
                 index: schedule.order[started]
-                if kit_execute_admits(schedule, running, claimed, schedule.weights[index]) {
+                if kit_execute_admits(schedule, running, claimed, schedule.weights[index], kit_execute_room(running)) {
                     #Task kit_pool_child(index, specs[index], done.copy())
                     started += 1
                     running += 1
@@ -1424,7 +1435,7 @@ kit_pool_save: fn(dir: String, suite: String, paths: [String], history: [String:
 // One entry in its private scratch `<run>/<index>`, removed afterwards unless tracing.
 // Every row carries the entry's wall time and its memory claim: its children's largest
 // resident peak plus the files a row held on a memory-backed scratch.
-kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: KitEnv, known: [String:String], root: String, run_scratch: String, guard: Int) -> KitEntryRun Err! {
+kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: KitEnv, known: [String:String], root: String, run_scratch: String, guard: Int, claim: Int) -> KitEntryRun Err! {
     entry: item.entry
     started: time.instant()
     ^run: KitEntryRun{index: index, suite: item.suite, ran: false, done: true, results: [KitCaseResult]{}}
@@ -1436,8 +1447,9 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     run.ran = true
     ^context: KitCtx{options: options, env: env, root: root, scratch: scratch, bless: options.bless, known: known}
     context.env.resident_limit = guard
-    claim: Shared{KitPeak{bytes: 0}}
-    context.env.peak = Val(claim.copy())
+    context.env.resident_claim = claim
+    peak: Shared{KitPeak{bytes: 0}}
+    context.env.peak = Val(peak.copy())
     loop outcome in kit_suite_run(item.suite, entry, context)! {
         run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: outcome.tier, status: outcome.verdict.status, detail: outcome.verdict.detail, exit: outcome.run.code, diff: outcome.verdict.diff})
     }
@@ -1446,12 +1458,12 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
         run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "remove case scratch: {err:Debug}", exit: -1})
         false
     }
-    held: claim.guard_read()
-    peak: held.value.bytes
+    held: peak.guard_read()
+    measured: held.value.bytes
     wall_ms: started.elapsed().ns /% 1000000
     loop at in 0..<run.results.len() {
         run.results[at].wall_ms = if wall_ms > 0 { wall_ms } else { 1 }
-        run.results[at].peak_kib = peak /% 1024
+        run.results[at].peak_kib = measured /% 1024
     }
     run
 }

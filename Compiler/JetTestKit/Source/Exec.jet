@@ -475,7 +475,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     // A row's files on a memory-backed scratch are memory it holds: the guard
     // counts them beside the child's resident memory.
     files_in_memory: if env.scratch_memory { scratch.copy() } else { "" }
-    ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, due: 0, killed: false, peak: 0, scratch: files_in_memory, scratch_due: 0, scratch_bytes: 0}
+    ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, claim: env.resident_claim, due: 0, killed: false, starved: false, peak: 0, scratch: files_in_memory, scratch_due: 0, scratch_bytes: 0}
     cpu_limit: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
     ^spent: KitCPU{pid: if cpu_limit > 0 { child.id() } else { 0 }, limit: cpu_limit, due: 0, used: 0, killed: false}
     ^input_error: kit_exec_feed(child, stdin, "stdin")
@@ -534,7 +534,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     run.stderr = errors_text
     run.stdout_bytes = Val(output)
     run.stderr_bytes = Val(errors)
-    if watched.killed { run.limit_hit = "memory" }
+    if watched.killed { run.limit_hit = if watched.starved { "room" } else { "memory" } }
     // The receipt counts the children the child waited for; a sample also
     // counts descendants still live when it was taken.
     waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
@@ -745,16 +745,20 @@ kit_exec_stop_tree: fn(pid: Int, pids: [Int]) -> Bool {
 
 // The resident-memory guard on one child: the child (`pid` 0 is unwatched),
 // its limit in bytes, whether it counts the child's live descendants (`tree`),
-// when it samples next in ns after spawn, whether it stopped the child, and
-// the largest resident size it sampled, in bytes. `scratch` is the row's
-// memory-backed scratch ("" when its files are on disk), sampled every
-// second (`scratch_due`) into `scratch_bytes`.
+// its entry's claim in bytes (0 is none), when it samples next in ns after
+// spawn, whether it stopped the child, and whether that was for the run's
+// room (`starved`) rather than the limit, and the largest resident size it
+// sampled, in bytes. `scratch` is the row's memory-backed scratch ("" when
+// its files are on disk), sampled every second (`scratch_due`) into
+// `scratch_bytes`.
 KitResident: struct {
     pid: Int,
     limit: Int,
     tree: Bool,
+    claim: Int,
     due: Int,
     killed: Bool,
+    starved: Bool,
     peak: Int,
     scratch: String,
     scratch_due: Int,
@@ -769,6 +773,12 @@ KitResident: struct {
 // scratch stops at its guard instead of exhausting the host. Under `tree` (a
 // case's `limit: resident=`) it sums the child and its live descendants and
 // kills them all. A case's `limit: memory=` keeps Core memory_limit.
+//
+// The pool admits entries by their claims, and an entry never measured
+// claims little, so children together can outgrow the run's room below
+// their own limits. A child past its claim is stopped too once the run has
+// less than KIT_EXEC_ROOM_FLOOR left (kit_exec_room_exhausted): that costs
+// its row, where the out-of-memory killer would end the whole run, unreported.
 kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) {
     if watched.pid <= 0 || watched.killed || at < watched.due {
         return
@@ -784,13 +794,26 @@ kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) {
         return
     }
     if used > watched.peak { watched.peak = used }
-    if used + watched.scratch_bytes <= watched.limit {
+    held: used + watched.scratch_bytes
+    starved: held <= watched.limit && watched.claim > 0 && held > watched.claim && kit_exec_room_exhausted()
+    if held <= watched.limit && !starved {
         return
     }
     if !kit_exec_stop_tree(watched.pid, pids) {
         return
     }
     watched.killed = true
+    watched.starved = starved
+}
+
+// The room under which a child past its claim is stopped: 1 GiB.
+KIT_EXEC_ROOM_FLOOR: 1073741824
+
+// Whether the memory this process may still claim (kit_exec_available_memory)
+// is known and under KIT_EXEC_ROOM_FLOOR.
+kit_exec_room_exhausted: fn() -> Bool {
+    room: kit_exec_available_memory()
+    room > 0 && room < KIT_EXEC_ROOM_FLOOR
 }
 
 // The bytes of the files under `path`, never following a link; 0 when it is
@@ -928,6 +951,7 @@ kit_exec_process_failure: fn(run: KitRun) -> KitVerdict? {
     if run.error != "" { return Val(kit_expect_verdict("ERROR", run.error)) }
     if run.timed_out { return Val(kit_expect_verdict("TIMEOUT", kit_exec_timeout_detail(run))) }
     if run.limit_hit == "memory" { return Val(kit_expect_verdict("ERROR", "memory limit hit")) }
+    if run.limit_hit == "room" { return Val(kit_expect_verdict("ERROR", kit_exec_room_detail())) }
     if run.signal != None { return Val(kit_expect_verdict("ERROR", "child terminated by signal")) }
     if run.code == KIT_EXIT_ICE { return Val(kit_expect_verdict("ERROR", kit_exec_ice_detail())) }
     None
@@ -935,6 +959,10 @@ kit_exec_process_failure: fn(run: KitRun) -> KitVerdict? {
 
 // An ERROR verdict's detail for a child that ended with the ICE status.
 kit_exec_ice_detail: fn() -> String { "internal compiler error (exit {KIT_EXIT_ICE})" }
+
+// An ERROR verdict's detail for a child stopped past its claim when the run's
+// memory ran low (kit_exec_watch_resident).
+kit_exec_room_detail: fn() -> String { "stopped past its memory claim: the run's memory was nearly gone" }
 
 // A TIMEOUT's reason: the limit it hit and the CPU and wall seconds the
 // step's processes used.

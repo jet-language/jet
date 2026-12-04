@@ -3306,11 +3306,15 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         return statement
     }
     saved_tail_depth: state.callable_tail_depth
-    // A block marker the registry knows no block form of may be a wrap
-    // marker's: the block's last line is the value `call()` gives the wrap,
-    // which the statement drops, so that line may be a bare value.
-    value_tail: !marker_registered(word) || (marker.name == NAME_MARKER_UNSAFE && state.callable_tail_value && state.callable_tail_depth == state.block_depth)
+    saved_tail_value: state.callable_tail_value
+    // A marker the registry doesn't know is declared in source, and its block
+    // may be a wrap's body: its last line may be a bare value, the one the
+    // wrap's `call` returns and the statement drops
+    // (sema_user_wrap_lower_expressions).
+    declared_block: !marker_registered(word)
+    value_tail: declared_block || (marker.name == NAME_MARKER_UNSAFE && state.callable_tail_value && state.callable_tail_depth == state.block_depth)
     if value_tail { state.callable_tail_depth = state.block_depth + 1 }
+    if declared_block { state.callable_tail_value = true }
     // A block marker followed by another marker governs that marked
     // statement as its one-line body: `#A #B { … }` is `#A { #B { … } }`.
     ^body: ParsedBlock{span: hash.span, statements: [StmtNode]{}, tail: None}
@@ -3323,6 +3327,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         else -> body = parser_parse_body_block(^state, value_tail)
     }
     state.callable_tail_depth = saved_tail_depth
+    state.callable_tail_value = saved_tail_value
     span: parser_cover(hash.span, body.span)
     // A marked block is a Block-site application, so the vocabulary, site,
     // repeatability and argument checks see it like any other applied rule. A
