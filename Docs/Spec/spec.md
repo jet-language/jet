@@ -3573,7 +3573,8 @@ block as `#FX(...) { ... }`. Inside the list, `!E` denies and
 `Mem.Alloc(above: N)` bounds a denial. `#FX()` is the empty cap, so the code
 under it is pure; a bare `#FX` with no list is refused (E0785), with a fix that
 adds the empty parentheses, and so is an `#FX:` line in a declaration's body,
-with a fix that moves the cap above it. The package writes
+with a fix that moves the cap above it, or into the arrow row for a function,
+whose cap is its row. The package writes
 `authority: { allow, deny, grants }`,
 and the run takes the same rights through `--allow`, `--deny` and `-A`.
 
@@ -4091,9 +4092,10 @@ records the wider row; a row only widens. `jet build --locked` refuses each
 widened effect (E3513) at the function that performs it, with the same call
 path, and writes no lock. A dependency's line under `authority: { grants: { … } }` is its whole
 limit, in place of `allow`: `grants: { json: [], dice: [Rand] }` lets `dice`
-use only `Rand` and `json` nothing, even when `allow` lists more, and what a
-line grants passes `deny` for that dependency (`Panic` is deny-only, so no
-line grants it). A dependency that reaches an effect outside its limit fails
+use only `Rand` and `json` nothing, even when `allow` lists more. A `deny`
+row wins over every line, as it wins over `allow`: no line lets a dependency
+past a denial written above it (`Panic` is deny-only, so no
+line grants it). A dependency that reaches an effect outside its limit or inside `deny` fails
 the build with E1220, naming the dependency, the effect and the call path. A grant line is one the user writes; `jet add` writes
 none. See
 [`Examples/Modules/Packages/GrantLine`](../../Examples/Modules/Packages/GrantLine/package.jet).

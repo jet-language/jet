@@ -1806,7 +1806,9 @@ sema_effect_bare_covered: fn(names: [String], name: String) -> Bool {
 // the gate, the gate, and the call chain to it (sema_effect_unsafe_reach).
 sema_effect_prohibited_diagnostic: fn(node: SemaEffectNode, reached: [String], panic_steps: [String], unsafe_reach: SemaEffectUnsafeReach?) -> Diagnostic {
     reached_list: sema_effect_show(reached)
-    declared: sema_effect_show(node.prohibited)
+    // Each prohibited effect keeps its own `!`, as the row is written:
+    // `-[!Time.Wait, !Unsafe]>`, never `-[!Time.Wait, Unsafe]>`.
+    declared: [loop effect_name in node.prohibited { "!{effect_name}" }].join(", ")
     span: node.prohibition_span ?? node.name_span
     reaches_panic: loop effect_name in reached {
         if sema_effect_root(effect_name) == "Panic" {
@@ -1815,15 +1817,15 @@ sema_effect_prohibited_diagnostic: fn(node: SemaEffectNode, reached: [String], p
     } ?? false
     if reaches_panic {
         panic_site: sema_effect_panic_site_name(node, panic_steps)
-        diagnostic: sema_error("E0749", span, "`{node.name}` can stop, but Panic is denied here", "`{panic_site}` can stop; `{node.name}` and every reachable callee must not stop when Panic is denied", "return a fallible result for expected failure, add facts or a `#Pre`/refinement proof for a programmer-error stop, or drop the `-[!{declared}]>` prohibition")
+        diagnostic: sema_error("E0749", span, "`{node.name}` can stop, but Panic is denied here", "`{panic_site}` can stop; `{node.name}` and every reachable callee must not stop when Panic is denied", "return a fallible result for expected failure, add facts or a `#Pre`/refinement proof for a programmer-error stop, or drop the `-[{declared}]>` prohibition")
         return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, panic_steps), [String]{}, None)
     }
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
-        diagnostic: sema_error("E0749", span, "`{node.name}` reaches `#Unsafe` code, but Unsafe is denied here", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; `{node.name}` and every callee it can reach must stay out of `#Unsafe` code when Unsafe is denied", "remove the `#Unsafe` gate from `{opener}` or stop calling it, or drop the `-[!{declared}]>` prohibition")
+        diagnostic: sema_error("E0749", span, "`{node.name}` reaches `#Unsafe` code, but Unsafe is denied here", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; `{node.name}` and every callee it can reach must stay out of `#Unsafe` code when Unsafe is denied", "remove the `#Unsafe` gate from `{opener}` or stop calling it, or drop the `-[{declared}]>` prohibition")
         return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, reach.steps), [String]{}, None)
     }
-    diagnostic: sema_error("E0749", span, "`{node.name}` reaches the `{reached_list}` effect, which it prohibits with `-[!{declared}]>`", "a `-[!{declared}]>` row means the function and every callee it can reach must not use `{reached_list}`", "remove the call that introduces `{reached_list}`, or drop the `-[!{declared}]>` prohibition")
+    diagnostic: sema_error("E0749", span, "`{node.name}` reaches the `{reached_list}` effect, which it prohibits with `-[{declared}]>`", "a `-[{declared}]>` row means the function and every callee it can reach must not use `{reached_list}`", "remove the call that introduces `{reached_list}`, or drop the `-[{declared}]>` prohibition")
     diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None)
 }
 

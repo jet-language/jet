@@ -180,9 +180,17 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
     manifest.authority.allow = Val([String]{"FS"})
     manifest.authority.grants = [PackageGrant]{PackageGrant{package: "dep", rights: [String]{"Net"}}}
     assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
-    // What the line grants passes `deny` too: the line is written for this
-    // one dependency.
+    // `deny` wins over the line: a grant never lets a dependency past a
+    // denial written above it, and the report names the denial.
     manifest.authority.deny = Val([String]{"Net"})
+    denied: pkg_effect_enforce(entries, manifest)
+    assert_eq(denied.len(), 1)
+    assert_eq(denied[0].code, "E1220")
+    assert(denied[0].what.contains("`dep` function `dep.dial` uses the `Net` effect, which this package's `authority.deny` row denies"), denied[0].what)
+    assert(denied[0].fix.contains("remove `Net` from `authority.deny`"), denied[0].fix)
+    assert_eq(denied[0].call_chain, [String]{"dep.fetch", "dep.dial"})
+    // A denial of another effect leaves the line's grant in force.
+    manifest.authority.deny = Val([String]{"FS"})
     assert_eq(pkg_effect_enforce(entries, manifest).len(), 0)
 }
 
