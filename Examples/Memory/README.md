@@ -87,7 +87,7 @@ Specialized state holders kept outside everyday first fixes (prefer a plain valu
 - [SharedTaskCrossing](Shared/SharedTaskCrossing.jet)
 - [SharedTransact](Shared/SharedTransact.jet)
 - [SharedWeakCycle](Shared/SharedWeakCycle.jet)
-- [RetainedCopy](RetainedCopy.jet) — Every retained owned copy is written `.copy()`; a read call borrows and a last use moves.
+- [RetainedCopy](RetainedCopy.jet) — Plain data is kept without a written copy; every other retained copy is written `.copy()`; a read call borrows and a last use moves.
 
 ## Unsafe
 

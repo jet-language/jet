@@ -102,6 +102,13 @@ SemaCopyEvent: struct {
     facts: SemaCopyFacts,
 }
 
+// `copyable` is the move-equivalence fact: the value is plain data, so a copy
+// of it lowers to exactly the work of the move it replaces, at any size and
+// on every tier. It holds for the bit-copied scalars (sema_copy_copyable_scalar)
+// and for a struct, tuple, distinct or payload-free enum built only from such
+// parts (sema_copy_nominal_combine): no allocation, reference count, cleanup,
+// resource, `#Linear` or `#!Copy` at any depth. Only such a value may be kept
+// by an owning position without a written `.copy()`.
 SemaCopyTypeFacts: struct {
     copyable: Bool,
     cloneable: Bool,
@@ -114,17 +121,6 @@ SemaCopyTypeFacts: struct {
     holds_resource: Bool,
     dynamic_loan: Bool,
     complete: Bool,
-    // Byte size and alignment when `copyable` is true (-1 when not Copy).
-    copy_size: Int{-1},
-    copy_align: Int{1},
-}
-
-COPY_STRUCT_MAX_BYTES: 32
-
-sema_copy_align_up: fn(offset: Int, align: Int) -> Int {
-    if align <= 1 { return offset }
-    rem: offset % align
-    if rem == 0 { offset } else { offset + (align - rem) }
 }
 
 sema_copy_type_facts_known: fn(
@@ -145,33 +141,6 @@ sema_copy_type_facts_known: fn(
         holds_resource: resource,
         dynamic_loan: dynamic_loan,
         complete: complete,
-        copy_size: if copyable { 8 } else { -1 },
-        copy_align: if copyable { 8 } else { 1 },
-    }
-}
-
-sema_copy_type_facts_sized: fn(
-    copyable: Bool,
-    cloneable: Bool,
-    heap: Bool,
-    observable_clock: Bool,
-    resource: Bool,
-    dynamic_loan: Bool,
-    complete: Bool,
-    copy_size: Int,
-    copy_align: Int,
-) -> SemaCopyTypeFacts {
-    SemaCopyTypeFacts{
-        copyable: copyable,
-        cloneable: cloneable,
-        heap: heap,
-        observable_clock: observable_clock,
-        resource: resource,
-        holds_resource: resource,
-        dynamic_loan: dynamic_loan,
-        complete: complete,
-        copy_size: copy_size,
-        copy_align: copy_align,
     }
 }
 
@@ -240,7 +209,7 @@ SemaCopySccMember: struct {
     index: Int,
     actual: TypeID,
     declared: [TypeID],
-    is_struct: Bool,
+    plain_shape: Bool,
     distinct: Bool,
     resource: Bool,
     linear: Bool,
@@ -452,28 +421,21 @@ sema_copy_named_is_core: fn(name: String) -> Bool {
     core_type_modules(name).len() > 0
 }
 
-sema_copy_primitive_layout: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> {size: Int, align: Int}? {
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .Float | .Measure(_) -> Val({size: 8, align: 8})
-        .Float32 | .Char -> Val({size: 4, align: 4})
-        .Bool -> Val({size: 1, align: 1})
-        .IntN(_, bits) -> {
-            bytes: if bits <= 8 { 1 } else if bits <= 16 { 2 } else if bits <= 32 { 4 } else if bits <= 64 { 8 } else { 16 }
-            align: if bytes > 8 { 8 } else { bytes }
-            Val({size: bytes, align: align})
-        }
-        .Quantity(base, _) -> sema_copy_primitive_layout(type_table, type_delta, base)
-        .InlineRange(base, _, _) -> sema_copy_primitive_layout(type_table, type_delta, base)
-        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) { None } else { sema_copy_primitive_layout(type_table, type_delta, inner) }
-        .Apply(name, args) -> if name == "Ptr" && args.len() == 1 { Val({size: 8, align: 8}) } else { None }
-        .Never -> Val({size: 0, align: 1})
-        .Named(name) -> if name == "Unit" { Val({size: 0, align: 1}) } else if name == "IOOperation" { Val({size: 8, align: 8}) } else if name == "Range" { Val({size: 24, align: 8}) } else { None }
-        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> None
-    }
-}
-
+// A scalar whose copy is its move: the copy writes the same bits and owes no
+// clone, drop, reference count or allocation. `Int` is not one: it may box,
+// so its copy clones (`Int(lo..hi)` likewise, through its base). A raw `Ptr`
+// copies the address; `Unit` and `Never` hold nothing; `IOOperation` is a
+// payload-free runtime enum, one word.
 sema_copy_copyable_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    sema_copy_primitive_layout(type_table, type_delta, ty) != None
+    if types_view(type_table, type_delta, ty) == {
+        .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never -> true
+        .Quantity(base, _) -> sema_copy_copyable_scalar(type_table, type_delta, base)
+        .InlineRange(base, _, _) -> sema_copy_copyable_scalar(type_table, type_delta, base)
+        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) { false } else { sema_copy_copyable_scalar(type_table, type_delta, inner) }
+        .Apply(name, args) -> name == "Ptr" && args.len() == 1
+        .Named(name) -> name == "Unit" || name == "IOOperation"
+        .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
+    }
 }
 
 sema_copy_owned_view_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, string_view: Bool) -> {ty: TypeID, materialized: Bool} {
@@ -640,11 +602,7 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
 ) -> SemaCopyTypeFacts {
     if sema_copy_generic_param_facts(type_delta, ty, generic_params, graph) == .Val(facts) { return facts }
     if types_view(graph.interner, type_delta, ty) == {
-        .Never -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 0, 1)
-        .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .Measure(_) -> {
-            layout: sema_copy_primitive_layout(graph.interner, type_delta, ty) ?? {size: 8, align: 8}
-            sema_copy_type_facts_sized(true, true, false, false, false, false, true, layout.size, layout.align)
-        }
+        .Never | .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .Measure(_) -> sema_copy_type_facts_known(sema_copy_copyable_scalar(graph.interner, type_delta, ty), true, false, false, false, false, true)
         .String -> sema_copy_type_facts_known(false, true, true, false, false, false, true)
         .Case(_, payload) -> sema_copy_type_facts(^type_delta, payload, graph, table, caller, generic_params, ^walk)
         .List(inner) -> {
@@ -679,17 +637,9 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
             ^dynamic_loan: false
             ^complete: true
             ^holds: false
-            ^offset: 0
-            ^max_align: 1
             loop field in fields {
                 nested: sema_copy_type_facts(^type_delta, field.ty, graph, table, caller, generic_params, ^walk)
-                if !nested.copyable || nested.copy_size < 0 {
-                    copyable = false
-                } else {
-                    align: if nested.copy_align > 0 { nested.copy_align } else { 1 }
-                    offset = sema_copy_align_up(offset, align) + nested.copy_size
-                    if align > max_align { max_align = align }
-                }
+                copyable = copyable && nested.copyable
                 cloneable = cloneable && nested.cloneable
                 heap = heap || nested.heap
                 clock = clock || nested.observable_clock
@@ -697,9 +647,7 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
                 complete = complete && nested.complete
                 holds = holds || nested.holds_resource
             }
-            total: sema_copy_align_up(offset, max_align)
-            fits: copyable && total <= COPY_STRUCT_MAX_BYTES
-            sema_copy_facts_holding(sema_copy_type_facts_sized(fits, cloneable, heap, clock, false, dynamic_loan, complete, if fits { total } else { -1 }, if fits { max_align } else { 1 }), holds)
+            sema_copy_facts_holding(sema_copy_type_facts_known(copyable, cloneable, heap, clock, false, dynamic_loan, complete), holds)
         }
         .FixedList(inner, _) -> {
             nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
@@ -707,14 +655,13 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
         }
         .InlineRange(base, _, _) -> {
             nested: sema_copy_type_facts(^type_delta, base, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_sized(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete, nested.copy_size, nested.copy_align), nested.holds_resource)
+            sema_copy_facts_holding(sema_copy_type_facts_known(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Tagged(marker, inner) -> {
             nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
             deterministic: marker == TagMarker.Internal{internal_tag: InternalTag.DeterministicClock} && sema_call_is_clock_type(graph.interner, type_delta, inner)
             blocked: marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit})
-            can_copy: !blocked && nested.copyable
-            sema_copy_facts_holding(sema_copy_type_facts_sized(can_copy, nested.cloneable, nested.heap, if deterministic { false } else { nested.observable_clock }, false, nested.dynamic_loan, nested.complete, if can_copy { nested.copy_size } else { -1 }, if can_copy { nested.copy_align } else { 1 }), nested.holds_resource)
+            sema_copy_facts_holding(sema_copy_type_facts_known(!blocked && nested.copyable, nested.cloneable, nested.heap, if deterministic { false } else { nested.observable_clock }, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Union(members) -> {
             ^cloneable: true
@@ -736,7 +683,7 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
         }
         .Quantity(base, _) -> {
             nested: sema_copy_type_facts(^type_delta, base, graph, table, caller, generic_params, ^walk)
-            sema_copy_facts_holding(sema_copy_type_facts_sized(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete, nested.copy_size, nested.copy_align), nested.holds_resource)
+            sema_copy_facts_holding(sema_copy_type_facts_known(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
         }
         .Named(name) -> {
             ^facts: sema_copy_named_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk)
@@ -785,15 +732,16 @@ sema_copy_named_facts: fn(type_delta: ^[InternerDelta],
         }
         return sema_copy_nominal_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
     }
-    // Core-only naming does not remove the runtime enum's Copy capability.
+    // Core-only naming does not make the runtime enum less plain.
     if name == "IOOperation" {
-        return sema_copy_type_facts_sized(true, true, false, false, false, false, true, 8, 8)
+        return sema_copy_type_facts_known(true, true, false, false, false, false, true)
     }
     if {
         sema_copy_handle_without_clone(name) -> sema_copy_type_facts_known(false, false, false, false, true, false, true)
         name == "Clock" -> sema_copy_type_facts_known(false, true, false, true, false, false, true)
-        name == "Range" -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 24, 8)
-        name == "Unit" -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 0, 1)
+        // A range holds two `Int` bounds, which may box: it clones.
+        name == "Range" -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
+        name == "Unit" -> sema_copy_type_facts_known(true, true, false, false, false, false, true)
         sema_copy_named_is_core(name) -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
         // A compiler value is one word naming it in the evaluator's host
         // table; a copy copies that word.
@@ -908,17 +856,19 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
     if !resource_impl.known { complete = false }
     linear: sema_copy_nominal_linear(nominal)
     never_copy: sema_copy_nominal_declares(graph.interner.names, nominal, MarkerHook.Copy)
-    is_struct: nominal.kind == SemaRegistrationNominalKind.Struct
+    // A struct, a distinct and an enum without payloads or fields are plain
+    // when every part is; any other nominal is laid out behind a pointer.
+    plain_shape: nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Distinct || sema_copy_enum_is_word(nominal)
     distinct: nominal.kind == SemaRegistrationNominalKind.Distinct
     declared_types: sema_copy_nominal_declared_types(^type_delta, nominal, bindings, graph)
-    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, is_struct, distinct, resource, linear, never_copy, complete, graph, table, caller, generic_params, ^walk)
+    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, plain_shape, distinct, resource, linear, never_copy, complete, graph, table, caller, generic_params, ^walk)
     ^_: walk.active.pop()
     if walk.table {
         ^_: walk.path_ids.pop()
         ^_: walk.path_keys.pop()
         ^_: walk.path_index.pop()
         self_loop: walk.path_self.pop() ?? false
-        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), is_struct: is_struct, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete}
+        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), plain_shape: plain_shape, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete}
         return sema_copy_scc_finish(^type_delta, member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, ^walk)
     }
     walk.finished[finished_key] = Val(SemaCopyWalkRow{facts: result, tainted: walk.tainted})
@@ -930,11 +880,13 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
 // `#Linear` nominal closes nothing, so it is no resource, but its one duty
 // has one owner just as a resource's cleanup does: it never copies, and a
 // value holding one holds a duty, so it is never copied out of a place either.
-// A `#!Copy` nominal never copies either, but owes no duty.
+// A `#!Copy` nominal never copies either, but owes no duty. A `plain_shape`
+// nominal whose every part is plain is plain itself, whatever its size: its
+// copy and its move both copy its bytes, and neither owes anything more.
 sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     actual: TypeID,
     declared_types: [TypeID],
-    is_struct: Bool,
+    plain_shape: Bool,
     distinct: Bool,
     resource: Bool,
     linear: Bool,
@@ -952,18 +904,10 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     ^dynamic_loan: false
     ^complete: complete_parts
     ^holds: resource || linear
-    ^all_copyable: is_struct || distinct
-    ^offset: 0
-    ^max_align: 1
+    ^all_copyable: plain_shape
     loop declared in declared_types {
         nested: sema_copy_type_facts(^type_delta, declared, graph, table, caller, generic_params, ^walk)
-        if !nested.copyable || nested.copy_size < 0 {
-            all_copyable = false
-        } else {
-            align: if nested.copy_align > 0 { nested.copy_align } else { 1 }
-            offset = sema_copy_align_up(offset, align) + nested.copy_size
-            if align > max_align { max_align = align }
-        }
+        all_copyable = all_copyable && nested.copyable
         cloneable = cloneable && nested.cloneable
         heap = heap || nested.heap
         clock = clock || nested.observable_clock
@@ -973,14 +917,9 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     }
     if distinct { cloneable = true }
     if resource || linear || never_copy { cloneable = false }
-    total_size: sema_copy_align_up(offset, max_align)
-    structural_copy: all_copyable && !resource && !linear && !never_copy && !heap && !clock && !dynamic_loan && !holds && complete && total_size <= COPY_STRUCT_MAX_BYTES
-    scalar_layout: sema_copy_primitive_layout(graph.interner, type_delta, actual)
-    copyable: structural_copy || scalar_layout != None
-    copy_size: if structural_copy { total_size } else if scalar_layout == .Val(lay) { lay.size } else { -1 }
-    copy_align: if structural_copy { max_align } else if scalar_layout == .Val(lay) { lay.align } else { 1 }
+    structural_copy: all_copyable && !resource && !linear && !never_copy && !heap && !clock && !dynamic_loan && !holds && complete
     SemaCopyTypeFacts{
-        copyable: copyable,
+        copyable: structural_copy || sema_copy_copyable_scalar(graph.interner, type_delta, actual),
         cloneable: cloneable,
         heap: heap,
         observable_clock: clock,
@@ -988,9 +927,17 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
         holds_resource: holds,
         dynamic_loan: dynamic_loan,
         complete: complete,
-        copy_size: copy_size,
-        copy_align: copy_align,
     }
+}
+
+// An enum the backend lays out as one word: no variant carries a payload and
+// the enum declares no fields of its own.
+sema_copy_enum_is_word: fn(nominal: SemaRegistrationNominal) -> Bool {
+    if nominal.kind != SemaRegistrationNominalKind.Enum || nominal.fields.len() > 0 { return false }
+    loop variant in nominal.variants {
+        if !type_is_none(variant.payload_type) { return false }
+    }
+    true
 }
 
 // A table walk reaching a nominal on its path: the same instantiation is a
@@ -1015,7 +962,7 @@ sema_copy_walk_back_edge: fn(type_table: Interner, type_delta: [InternerDelta], 
 }
 
 sema_copy_facts_same: fn(left: SemaCopyTypeFacts, right: SemaCopyTypeFacts) -> Bool {
-    left.copyable == right.copyable && left.copy_size == right.copy_size && left.copy_align == right.copy_align && left.cloneable == right.cloneable && left.heap == right.heap && left.observable_clock == right.observable_clock && left.resource == right.resource && left.holds_resource == right.holds_resource && left.dynamic_loan == right.dynamic_loan && left.complete == right.complete
+    left.copyable == right.copyable && left.cloneable == right.cloneable && left.heap == right.heap && left.observable_clock == right.observable_clock && left.resource == right.resource && left.holds_resource == right.holds_resource && left.dynamic_loan == right.dynamic_loan && left.complete == right.complete
 }
 
 // Finishes one instantiation of a table walk. One whose walk reached further
@@ -1069,7 +1016,7 @@ sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
     loop changed {
         changed = false
         loop member_index in 0..<members.len() {
-            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].is_struct, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, graph, table, caller, generic_params, ^walk)
+            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].plain_shape, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, graph, table, caller, generic_params, ^walk)
             if walk.finished[members[member_index].key] == .Val(previous) {
                 if !sema_copy_facts_same(previous.facts, facts) {
                     walk.finished[members[member_index].key] = Val(SemaCopyWalkRow{facts: facts, tainted: false})
@@ -1158,8 +1105,6 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
             holds_resource: nominal_facts.holds_resource || nested.holds_resource,
             dynamic_loan: nested.dynamic_loan || nominal_facts.dynamic_loan,
             complete: nominal_facts.complete && nested.complete,
-            copy_size: nominal_facts.copy_size,
-            copy_align: nominal_facts.copy_align,
         }
     }
     if !walk.table { walk.tainted = true }
@@ -1181,18 +1126,21 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
     sema_copy_facts_holding(sema_copy_type_facts_known(sema_copy_copyable_scalar(graph.interner, type_delta, ty), nested.cloneable, nested.heap, nested.observable_clock, false, nested.dynamic_loan, nested.complete), nested.holds_resource)
 }
 
-// Structural Copy judgment: primitive scalars plus small plain all-scalar
-// structs (<= 32 bytes, zero heap pointers, no `impl Close`/`#!Copy`/`#Linear`).
+// The one move-equivalence judgment: `ty` is plain data (SemaCopyTypeFacts
+// `copyable`), so an owning position may keep a copy of it without a written
+// `.copy()`. Every other kept copy is written. The registry-free scalars and
+// tuples answer first (sema_ownership_type_is_copy); a nominal, a tagged or
+// applied type walks its facts.
 sema_copy_is_copy: fn(type_delta: ^[InternerDelta], ty: TypeID, env: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
     if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, ty) { return true }
     if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .Tagged(_, _) -> {
+        .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .Tagged(_, _) -> {
             caller: sema_type_module_row(program.registration_graph, env.module_identity)
             ^walk: sema_copy_walk()
             facts: sema_copy_type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
             facts.complete && facts.copyable
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 

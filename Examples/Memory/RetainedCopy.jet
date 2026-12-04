@@ -1,17 +1,32 @@
-// Every retained owned copy is written `.copy()`. A read call borrows its
-// argument and copies nothing. An owning position (a binding, a field, a
-// collection element, a result, a take argument) takes a name at its last
-// use, and nothing is copied. Where a later use still reads the name, the copy
-// the position keeps is written, for `Int` and every other type alike: an
-// unwritten one is E0121 (E0209 at a take argument), whose Safe `jet fix`
-// edit writes the `.copy()`. The report runs the same at build time.
-Point: struct {
-    x: Int,
-    y: Int,
+// A copy is left unwritten only where it is exactly the work of the move it
+// replaces: plain data with no allocation, reference count, cleanup or
+// resource, at any size (`Bool`, `Float`, a struct of them). Every other kept
+// copy is written `.copy()`: an `Int`, which may box, a `String`, a list, and
+// any struct holding one. An unwritten one is E0209, whose Safe `jet fix` edit
+// writes the `.copy()`. A read call borrows its argument and copies nothing,
+// and a name's last use moves it. The report runs the same at build time.
+Plain: struct {
+    x: Float,
+    y: Float,
+    on: Bool,
+}
+
+// Eight `Float`s, 64 bytes: plain data has no size bound, since a kept copy
+// and the move it replaces copy the same bytes.
+Wide: struct {
+    a: Float,
+    b: Float,
+    c: Float,
+    d: Float,
+    e: Float,
+    f: Float,
+    g: Float,
+    h: Float,
 }
 
 Holder: struct {
-    items: [Int],
+    count: Int,
+    name: String,
 }
 
 // A read parameter borrows: the call copies nothing.
@@ -20,12 +35,6 @@ total: fn(items: [Int]) -> Int {
     loop item in items { sum += item }
     sum
 }
-
-// A read parameter returned as an owned value is a copy, so it is written.
-snapshot: fn(items: [Int]) -> [Int] { items.copy() }
-
-// A generic take parameter: the caller hands over a value or writes a copy.
-wrap: fn<T>(value: ^^T) -> [T] { [T]{value} }
 
 // A take parameter receives the caller's last use: nothing is copied.
 grow: fn(items: ^^[Int]) -> [Int] {
@@ -36,26 +45,32 @@ grow: fn(items: ^^[Int]) -> [Int] {
 
 report: fn() -> [String] {
     ^lines: [String]{}
-    // An Int kept by a binding while `count` is read again: a written copy.
+    // Plain data: the kept copy is the move's own work, so nothing is written.
+    on: true
+    kept_on: on
+    lines.push("on {on}, kept {kept_on}")
+    ratio: 0.5
+    kept_ratio: ratio
+    lines.push("ratio {ratio}, kept {kept_ratio}")
+    p: Plain{x: 1.5, y: 2.5, on: true}
+    q: p
+    lines.push("p ({p.x}, {p.y}), q ({q.x}, {q.y}, {q.on})")
+    w: Wide{a: 1.0, b: 2.0, c: 3.0, d: 4.0, e: 5.0, f: 6.0, g: 7.0, h: 8.0}
+    v: w
+    lines.push("w.a {w.a}, v.h {v.h}")
+    // A copy that does more than the move is written.
     count: 3
     kept: count.copy()
     lines.push("count {count}, kept {kept}")
-    // A struct value follows the same rule.
-    p: Point{x: 1, y: 2}
-    q: p.copy()
-    lines.push("p ({p.x}, {p.y}), q ({q.x}, {q.y})")
-    // A field keeps its own list while `xs` changes on.
-    ^xs: [1, 2, 3]
-    holder: Holder{items: xs.copy()}
-    xs.push(9)
-    lines.push("xs {xs}, holder {holder.items}")
-    // A read call borrows `xs`; a returned read parameter is a written copy.
+    name: "jet"
+    other: name.copy()
+    lines.push("name {name}, other {other}")
+    held: Holder{count: 7, name: "box"}
+    twin: held.copy()
+    lines.push("held {held.count} {held.name}, twin {twin.count} {twin.name}")
+    // A read call borrows `xs`; its last use moves it into `grow`.
+    xs: [1, 2, 3]
     lines.push("total {total(xs)}")
-    lines.push("snapshot {snapshot(xs)}")
-    // A generic take keeps `p` through the written copy.
-    points: wrap(p.copy())
-    lines.push("points {points.len()}, p.x {p.x}")
-    // The last use of `xs` moves it into `grow`: no copy, no mark.
     grown: grow(xs)
     lines.push("grown {grown}")
     lines

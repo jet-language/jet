@@ -2940,20 +2940,22 @@ sema_expression_lambda_write_capture_diagnostic: fn(type_table: Interner, type_d
 }
 
 // A lambda that may run more than once moves its capture: its second run
-// would use the value the first gave away. An unmarked move of the whole
-// capture by name keeps a copy on every run after the first, and that copy is
-// written: the Safe edit adds `.copy()` at the name. One report per move,
-// though a nested lambda's move reaches each enclosing lambda too.
+// would use the value the first gave away (E0121). An unmarked move of the
+// whole capture by name instead keeps a copy on every run after the first, an
+// unwritten retained copy (E0209): the Safe edit adds `.copy()` at the name.
+// One report per move, though a nested lambda's move reaches each enclosing
+// lambda too.
 sema_expression_lambda_repeated_capture_move: fn(check: ^SemaBodyCheck, moved: SemaOwnershipMovedPlace, lambda_span: Span) {
     span: moved.origin.span
     loop known in check.diagnostics {
-        if known.code == "E0121" && known.span == .Val(reported) && sema_ownership_span_same(reported, span) {
+        if (known.code == "E0121" || known.code == "E0209") && known.span == .Val(reported) && sema_ownership_span_same(reported, span) {
             return
         }
     }
     name: sema_ownership_place_name(moved.place)
-    diagnostic: diagnostic_with_label(sema_error("E0121", span, "`{name}` moves out of a lambda that can run more than once", "the lambda is passed on or stored, so it may be called again, and that call would use `{name}` after the first call gave it away", "pass a copy (`{name}.copy()`), or move `{name}` in as a parameter of the lambda instead of capturing it"), lambda_span, "this lambda may run more than once")
-    if type_is_none(moved.origin.retained_ty) || !moved.origin.retained_edit {
+    retained: !type_is_none(moved.origin.retained_ty)
+    diagnostic: diagnostic_with_label(sema_error(if retained { "E0209" } else { "E0121" }, span, "`{name}` moves out of a lambda that can run more than once", "the lambda is passed on or stored, so it may be called again, and that call would use `{name}` after the first call gave it away", "pass a copy (`{name}.copy()`), or move `{name}` in as a parameter of the lambda instead of capturing it"), lambda_span, "this lambda may run more than once")
+    if !retained || !moved.origin.retained_edit {
         check.diagnostics.push(diagnostic)
         return
     }

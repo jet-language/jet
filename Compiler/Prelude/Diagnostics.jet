@@ -1250,7 +1250,7 @@ ReadOnlyValueNotOwned: struct {
         detail: true,
         structured_fix: .SourceEdit,
         no_fix: None,
-        fix_safety: .NeedsReview,
+        fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
             "`name` was not moved here, so it cannot fill this owning destination"
@@ -1275,7 +1275,7 @@ UseAfterMove: struct {
         safety_class: .Soundness,
         safety_reason: "After a move the storage belongs to its new owner, so the old name would read or free it twice.",
         expert_path: "raw pointers under `#Unsafe` reach storage without the ownership check",
-        meaning: "Value used after it was given away, including a name an unmarked owning position took while a later use still needs it",
+        meaning: "Value used after it was given away",
         detail: true,
         structured_fix: .SourceEdit,
         no_fix: None,
@@ -1286,7 +1286,7 @@ UseAfterMove: struct {
         }
 
         why: fn(self) -> String {
-            "After a value moves somewhere else, its old name no longer gives access to it; an owning position never copies on its own, so a copy that keeps the name must be written"
+            "After a value moves somewhere else, its old name no longer gives access to it"
         }
 
         fix: fn(self) -> String {
@@ -2678,23 +2678,23 @@ MoveWithoutMarker: struct {
     impl Diagnostic {
         code: "E0209",
         safety_class: .Soundness,
-        safety_reason: "The binding is read after this call takes it, so the later read would use moved storage.",
+        safety_reason: "A copy that does more work than the move it replaces must be written, so no owning position or call keeps a costly copy unseen.",
         expert_path: "raw pointers under `#Unsafe` reach storage without the ownership check",
-        meaning: "A value handed over before its last use, or a move left unwritten",
+        meaning: "An unwritten copy kept at an owning position or take argument, or a move left unwritten",
         structured_fix: .SourceEdit,
         no_fix: None,
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "A named binding a take parameter receives where the call is not its last use — it is read again later, on a later loop pass, or in another argument of the same call — or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
+            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
         }
 
         why: fn(self) -> String {
-            "A call never copies on its own, so a value can be handed over only at its last use, or where its move is written"
+            "A copy is left unwritten only when it is exactly the work of the move it replaces (plain data with no allocation, reference count, cleanup or resource); every other copy is written, so a value is handed over at its last use, or its copy or move is written"
         }
 
         fix: fn(self) -> String {
-            "Pass a copy with `.copy()`, reorder so the call is the name's last use, or write `x.move()` where a value with cleanup is handed over."
+            "Keep the value with `x.copy()`, reorder so the site is the name's last use, or write `x.move()` where a value with cleanup is handed over."
         }
     }
 }
@@ -15536,7 +15536,7 @@ ViewOutlivesOwner: struct {
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "A declared `View<T>` would outlive an owner, a `String` slice (`trim`, `trim_start`, `trim_end`, `after`, `before`, `slice`, `byte_slice`) of a local the function owns is handed back past that owner (returned, or in a field of a returned struct) or stored where it outlives that owner (a local, field, or element declared outside the owner's block, a parameter or the receiver, or a list `push`/`insert` into one), or sema cannot stabilize a public owner set for each declared view slot. Other read-only views entering non-view owning slots materialize by default; `copies: .Explicit` restores the refusal."
+            "A declared `View<T>` would outlive an owner, a `String` slice (`trim`, `trim_start`, `trim_end`, `after`, `before`, `slice`, `byte_slice`) of a local the function owns is handed back past that owner (returned, or in a field of a returned struct) or stored where it outlives that owner (a local, field, or element declared outside the owner's block, a parameter or the receiver, or a list `push`/`insert` into one), or sema cannot stabilize a public owner set for each declared view slot."
         }
 
         why: fn(self) -> String {
@@ -15544,7 +15544,7 @@ ViewOutlivesOwner: struct {
         }
 
         fix: fn(self) -> String {
-            "Keep every possible owner alive (take a returned view's source as a read or `^` parameter, not `^^`), preserve the declared view boundary, return or store an owned `slice.copy()` of a local's text, or remove `copies: .Explicit` / write `view.copy()` when an owning destination is intended."
+            "Keep every possible owner alive (take a returned view's source as a read or `^` parameter, not `^^`), preserve the declared view boundary, or return or store an owned `slice.copy()` of a local's text, or write `view.copy()` when an owning destination is intended."
         }
     }
 }

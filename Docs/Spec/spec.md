@@ -2295,9 +2295,9 @@ once per evaluation, and a second direct call of that binding is **E0121**.
 Any other such lambda—passed to a call, stored, or returned—may be called
 again, so the move is **E0121** at the move: pass a copy (`name.copy()`), or
 take the value as a parameter of the lambda instead of capturing it. An
-unmarked move of a copyable name there is the same **E0121**, whose Safe edit
-writes `name.copy()`: a copy is never made on its own, in a lambda or a loop
-body.
+unmarked move there of a name whose copy does more than its move is **E0209**,
+whose Safe edit writes `name.copy()`: such a copy is never made on its own, in
+a lambda or a loop body.
 
 Function values expose only read parameters when coerced from a named
 function. This rule prevents the value conversion from erasing a write or
@@ -2909,12 +2909,13 @@ call mark, while an optional written `^^name` on a whole name is accepted and
 checked (`jet fmt` leaves optional `^^` as written), and a whole
 `name.move()` written straight into a `^^` parameter is E0225 rewriting to
 `^^name`. A written `^^name` always ends the name, whatever its type: after
-`send(^^p)` with a copying `p: Int`, a use of `p` is E0121 until `p` is
-assigned again, and writing `p.copy()` in place of `^^p` passes a copy and
-keeps `p`. Without the mark the call is the name's last use, for a copying
-type as for any other: any later use on any path, or a later iteration of a
-loop the name outlives, is E0209, which names the call and teaches `x.copy()`
-or a reorder. Jet never hides a copy to make that call work. A name in two argument slots of
+`send(^^p)`, a use of `p` is E0121 until `p` is assigned again. For plain data
+(`p: Bool`) the fix removes `^^`, passing a copy that is the move's own work;
+for any other type (`p: Int`) it writes `p.copy()` in place of `^^p`. Without
+the mark the call is the name's last use unless the name is plain data: any
+later use on any path, or a later iteration of a loop the name outlives, is
+E0209, which names the call and teaches `x.copy()` or a reorder. Jet never
+hides a copy that costs more than a move to make that call work. A name in two argument slots of
 one call has no last use in that call, so a take slot is E0209 there. A field
 passed to a take parameter is written `owner.field.move()`, so a partial move
 is always visible. One call that reads a name through one argument and takes it
@@ -2977,13 +2978,18 @@ resource-holding field out of a write parameter or window (`next(self.r.move())`
 is E0211, as the unmarked `next(self.r)` is: a stop inside the callee before the
 field is refilled would close the resource twice. A read call borrows and
 copies nothing. An unmarked name at an owning position (a binding, assignment,
-field initializer, collection element, result, capture, or take argument)
-moves at its last use, whatever its type, `Int` and other copying types
-included. When a later use, or the next iteration of a loop the name outlives,
-still reads it, the position would keep a copy, and a copy is never made on its
-own: every retained owned copy is written `.copy()`. The site is one E0121 that
-labels each later use, with the Safe edit writing `name.copy()` (E0209 at a
-take argument); `jet fix` applies it.
+field initializer, collection element, result, conditional arm, capture, or
+take argument) moves at its last use. Where a later use, or the next
+iteration of a loop the name outlives, still reads it, the position keeps a
+copy, and that copy is left unwritten only when it is exactly the work of the
+move it replaces: plain data, with no allocation, reference count, cleanup,
+resource or ownership restriction anywhere inside (`Bool`, `Float`, `Char`,
+the sized integers, a payload-free enum, and structs and tuples of them), at
+any size, since a kept copy and the move it replaces copy the same bytes on
+every tier. Every other retained copy is written `.copy()`: `Int` (which may
+box), `String`, collections, optionals and results, and anything holding one.
+An unwritten one is one E0209 at the site that labels each later use, with the
+Safe edit writing `name.copy()`; `jet fix` applies it.
 A use in `return`, or in a loop's `break` value, is the last use for the loops
 it leaves. Values that cannot be copied (resources, one-pass iterators, consume
 duties, tasks) keep E0121 on the later use, with no copy edit. Named arguments to `^T` write
