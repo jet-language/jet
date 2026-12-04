@@ -681,37 +681,45 @@ TaskError: enum {
 
 // A remote call can fail on the way. This conversion is what lets a screen
 // call Crew through app.Remote: each transport failure has a case.
-impl app.CallError -> TaskError {
-    if self == {
-        .Unreachable(why) -> TaskError.Unreachable(why)
-        .Invalid(fields) -> TaskError.Invalid(fields)
-        .SignedOut -> TaskError.SignedOut
-        .UpdateRequired -> TaskError.UpdateRequired
+impl TaskError.From(app.CallError) {
+    from: fn(error: app.CallError) -> TaskError {
+        if error == {
+            .Unreachable(why) -> TaskError.Unreachable(why)
+            .Invalid(fields) -> TaskError.Invalid(fields)
+            .SignedOut -> TaskError.SignedOut
+            .UpdateRequired -> TaskError.UpdateRequired
+        }
     }
 }
 
 // A row policy's refusal is NotAllowed. A taken key the caller can read is a
 // conflict the client resolves by making a new ID; one it cannot read is
 // Denied, so it learns nothing about other projects.
-impl db.DBError -> TaskError {
-    if self == {
-        .Denied -> TaskError.NotAllowed
-        .Exists -> TaskError.Storage("that ID is taken")
-        .Closed | .Constraint(_) -> TaskError.Storage(self.summary())
+impl TaskError.From(db.DBError) {
+    from: fn(error: db.DBError) -> TaskError {
+        if error == {
+            .Denied -> TaskError.NotAllowed
+            .Exists -> TaskError.Storage("that ID is taken")
+            .Closed | .Constraint(_) -> TaskError.Storage(error.summary())
+        }
     }
 }
 
-impl app.BlobError -> TaskError {
-    if self == {
-        .WrongType -> TaskError.BadFile("Only images and PDF files can be attached.")
-        .TooLarge -> TaskError.BadFile("That file is larger than 10 MB.")
-        .Storage(why) -> TaskError.Storage(why)
+impl TaskError.From(app.BlobError) {
+    from: fn(error: app.BlobError) -> TaskError {
+        if error == {
+            .WrongType -> TaskError.BadFile("Only images and PDF files can be attached.")
+            .TooLarge -> TaskError.BadFile("That file is larger than 10 MB.")
+            .Storage(why) -> TaskError.Storage(why)
+        }
     }
 }
 
 // Entry points and tests run in the default error family.
-impl TaskError -> Err {
-    Err(describe(self))
+impl Err.From(TaskError) {
+    from: fn(error: TaskError) -> Err {
+        Err(describe(error))
+    }
 }
 
 describe: fn(error: TaskError) -> String {
@@ -1033,17 +1041,19 @@ use {
 // defines one of its two types.
 // The frame shows the notice beside the control and announces it to screen
 // readers. A refused write that the screen had predicted is rolled back first.
-impl TaskError -> app.Notice {
-    if self == {
-        .Unreachable(_) -> app.Notice{text: "Can't reach Crewboard. Try again.", retry: true}
-        .Conflict(_) -> app.Notice{text: "Someone else changed this task. It now shows their version."}
-        .NotAllowed -> app.Notice{text: "You don't have permission to do that."}
-        .NotFound -> app.Notice{text: "That task no longer exists."}
-        .SignedOut -> app.Notice{text: "Sign in again to continue."}
-        .UpdateRequired -> app.Notice{text: "Update Crewboard to continue."}
-        .BadFile(why) -> app.Notice{text: why}
-        .LastOwner -> app.Notice{text: "A project needs an owner. Make someone else an owner first."}
-        .Invalid(_) | .Storage(_) -> app.Notice{text: "Couldn't save. Try again.", retry: true}
+impl app.Notice.From(TaskError) {
+    from: fn(error: TaskError) -> app.Notice {
+        if error == {
+            .Unreachable(_) -> app.Notice{text: "Can't reach Crewboard. Try again.", retry: true}
+            .Conflict(_) -> app.Notice{text: "Someone else changed this task. It now shows their version."}
+            .NotAllowed -> app.Notice{text: "You don't have permission to do that."}
+            .NotFound -> app.Notice{text: "That task no longer exists."}
+            .SignedOut -> app.Notice{text: "Sign in again to continue."}
+            .UpdateRequired -> app.Notice{text: "Update Crewboard to continue."}
+            .BadFile(why) -> app.Notice{text: why}
+            .LastOwner -> app.Notice{text: "A project needs an owner. Make someone else an owner first."}
+            .Invalid(_) | .Storage(_) -> app.Notice{text: "Couldn't save. Try again.", retry: true}
+        }
     }
 }
 ```
@@ -2589,15 +2599,19 @@ ExportError: enum {
     Disk(String),
 }
 
-impl logic.TaskError -> ExportError {
-    ExportError.Board(self)
+impl ExportError.From(logic.TaskError) {
+    from: fn(error: logic.TaskError) -> ExportError {
+        ExportError.Board(error)
+    }
 }
 
 // A failed export shows its notice by the menu bar; it never stops the app.
-impl ExportError -> app.Notice {
-    if self == {
-        .Disk(why) -> app.Notice{text: why}
-        .Board(_) -> app.Notice{text: "Couldn't load the board. Try again.", retry: true}
+impl app.Notice.From(ExportError) {
+    from: fn(error: ExportError) -> app.Notice {
+        if error == {
+            .Disk(why) -> app.Notice{text: why}
+            .Board(_) -> app.Notice{text: "Couldn't load the board. Try again.", retry: true}
+        }
     }
 }
 
@@ -2774,7 +2788,7 @@ the round-two review.
 | A generic type taken from an annotated closure parameter (r3) | `ui.drop_zone(..., on_drop: fn(task: logic.Task) {...})` gives `Jet.UninferableTypeArgument` | #6819 c4 |
 | A closure ending in a call that returns nothing, where `fn() -> R E!` is expected | `Jet.UninferableTypeArgument` for `R` | #6819 c5 |
 | A clean `validate` block (r3) | L0530 `Jet.RedundantFinalReturn` fires on `validate {` | #6819 c6 |
-| An error conversion declared in a dependency (r3) | the seed does not find `impl TaskError -> app.Notice` from `Screens` | #6819 c7 |
+| An error conversion declared in a dependency (r3) | the seed does not find `impl app.Notice.From(TaskError)` from `Screens` | #6819 c7 |
 | Policy write semantics and a creator rule (r4) | `db.Op`; an update judged on both rows; a policy's reads see the transaction's earlier writes but not the write being judged; the creator rule tied to `created_by` (r5) | #3709 c22 |
 | Removing members and changing roles (r4) | the last owner, live queries, assignments and System jobs after a removal | #6826 |
 | A webhook key an owner can set (r4) | `app.random_key`; `None` means 401 | #6820 |
@@ -3795,15 +3809,19 @@ ImportError: enum {
     Board(logic.TaskError),
 }
 
-impl logic.TaskError -> ImportError {
-    ImportError.Board(self)
+impl ImportError.From(logic.TaskError) {
+    from: fn(error: logic.TaskError) -> ImportError {
+        ImportError.Board(error)
+    }
 }
 
-impl ImportError -> app.Notice {
-    if self == {
-        .Unreadable(name) -> app.Notice{text: "Couldn't read {name}."}
-        .BadRows -> app.Notice{text: "That file needs title and notes columns."}
-        .Board(_) -> app.Notice{text: "Couldn't import the tasks. Try again.", retry: true}
+impl app.Notice.From(ImportError) {
+    from: fn(error: ImportError) -> app.Notice {
+        if error == {
+            .Unreadable(name) -> app.Notice{text: "Couldn't read {name}."}
+            .BadRows -> app.Notice{text: "That file needs title and notes columns."}
+            .Board(_) -> app.Notice{text: "Couldn't import the tasks. Try again.", retry: true}
+        }
     }
 }
 
@@ -5420,7 +5438,7 @@ names the criterion that lets the file switch.
 | Live queries, every screen | `app.live(fn() { crew.board(view.project) })` | the same; the closure is the target form, keyed by its one call (4.6) | — |
 | Jobs | `app.enqueue(fn() { self.tell_assignee(task.id) })` | the same; the body is one job call with codable arguments (4.14) | — |
 | Form fields | `f.text(f.title, ...)` in the file; the checked copy uses `f.text(kit.field("title"), ...)` (TR5) | `f.title`, a field derived per struct field | #6821 |
-| Handler errors | the stubs type a handler `fn() app.Notice!`; the checked copy widens it to `fn() E!` (TR6), because the seed does not find `impl TaskError -> app.Notice` from another package | `fn() app.Notice!` as written | #6819 c7 |
+| Handler errors | the stubs type a handler `fn() app.Notice!`; the checked copy widens it to `fn() E!` (TR6), because the seed does not find `impl app.Notice.From(TaskError)` from another package | `fn() app.Notice!` as written | #6819 c7 |
 | Drop zones | `ui.drop_zone(body, label:, on_drop: fn(task: logic.Task) {...})`, refused today (A.4) | the same, with `V` taken from the closure | #6819 c4 |
 | Styles | `ui.style(card_style)` with a named function | the same, or an inline closure `ui.style(fn(t: CrewTheme) {...})` | #6819 c4 |
 | Handlers that end in a call returning nothing | the handler type is `fn() E!` | `fn() -> R E!` where needed | #6819 c5 |
@@ -5725,7 +5743,7 @@ Live: struct<T, E> {
 }
 
 // How a remote call failed. Every client call can fail this way, so a
-// service's error type declares `impl app.CallError -> E`.
+// service's error type declares `impl E.From(app.CallError)`.
 #Error
 CallError: enum {
     // No answer: offline past the queue, timed out, or the server is down.
@@ -6900,7 +6918,7 @@ Found while checking these files. Each is filed under #6819.
 6. Every `validate {` block gets the warning `Jet.RedundantFinalReturn`
    (L0530), though it has no `return`: the four in `Logic/model.jet`, at
    lines 52, 65, 78 and 90 as written.
-7. Package B declares `impl Oops -> pa.Notice` for its own error and a type
+7. Package B declares `impl pa.Notice.From(Oops)` for its own error and a type
    from package A. The conversion works inside B, but package C does not
    find it. Propagating B's error with `_:` in C gives
    `Jet.MissingErrorConversion` or `Jet.ErrorNotPropagatable` (#6819 c7).

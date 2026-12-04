@@ -1565,6 +1565,13 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
                     interned_name_1534_0: name_intern(^ast_names, generated)
                     return ast_add_expr_ident(^tables, interned_name_1534_0, span, node)
                 }
+                // A member type read by its bare name inside the module names
+                // the hoisted type, as a type position or call receiver does:
+                // `Type{Point}` and `Signal.Stop`.
+                if sema_inline_type_of(rewrite.types, ast_name_text(ast_names, name)) == .Val(.Named(hoisted)) && hoisted != ast_name_text(ast_names, name) {
+                    interned_hoisted: name_intern(^ast_names, hoisted)
+                    return ast_add_expr_ident(^tables, interned_hoisted, span, node)
+                }
                 // A module named as a value is its Module record.
                 if sema_inline_surface(rewrite, ast_name_text(ast_names, name)) == .Val(surface) {
                     if name_find(surface.constants, SEMA_MODULE_META) != None {
@@ -1697,6 +1704,12 @@ sema_inline_rewrite_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             if sema_inline_type_path(^ast_names, ^tables, ^rewrite, base) == .Val(type_name) {
                 // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
                 return ast_add_expr_field(^tables, type_name, member.copy(), span, node)
+            }
+            // `alias.Type` read whole names the hoisted member type, as the
+            // bare name does: a `Type` where one is expected
+            // (`Type{geo.Point}`, `seen[geo.Point]`), E0636 anywhere else.
+            if sema_inline_type_path(^ast_names, ^tables, ^rewrite, expression) == .Val(type_value) {
+                return type_value
             }
             if sema_inline_rewrite_member_value(^ast_names, ^tables, ^rewrite, base, ast_name_text(ast_names, member), span, node) == .Val(value) {
                 return value

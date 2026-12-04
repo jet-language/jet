@@ -1976,7 +1976,14 @@ optional or tuple holds, or a function returns, keep the form they were made
 with, so `[fn(Int) -> Int]` and `[fn(Int) -> Int Err!]` are different value
 types, and passing one where the other is required reports **E0638**. A
 function type nested in a parameter's type keeps its written contract, as the
-same type does on a binding or a typed literal.
+same type does on a binding or a typed literal. A written place keeps its
+function's contract in both directions, since the callee reads it and may
+replace it: a place lent to `f: ^fn() -> Int Err!` must hold a function that
+can fail, a place lent to `f: ^fn() -> Int` one that can't, and a function
+value fills `fn(^fn() -> Int)` only if its own written parameter promises the
+same. A function value whose read parameter promises no failure
+(`fn(f: fn() -> Int)`) doesn't fill a slot that passes functions that can
+fail (`fn(fn() -> Int Err!)`). Each mismatch is **E0638**.
 
 Every call uses plain parentheses: named functions, methods, fields, indexes,
 lambdas and function-valued expressions alike, so `make_adder(1)(2)` calls the
@@ -4844,14 +4851,17 @@ switches on one. `Type{Rock}` names one explicitly, and `type_of(p)` is the
 static type of a name or field path, read without evaluating it. Two `Type`
 values are equal exactly when they name one type, by its definition, its
 module and its generic arguments: `Box<Int>` and `Box<String>` are different
-keys, and two `Item` structs of two modules are two types. A builtin type's
-name is one as a declared type's is: `counts[Int] = 1` keys a map by `Int`, and
-`type_of(n) == Int` holds for an `Int` binding. Inside a generic body a type
-parameter is one too: `Type{V}`, or `V` where a `Type` is expected, names the
-type each instance fills `V` with, and is equal to that type's written
-`Type{…}`; `Type{Box<V>}` is `Type{Box<Int>}` at `V = Int`. A `Type` displays
-its path, each declared type qualified by its module. Only the compiler builds
-one.
+keys, and two `Item` structs of two modules are two types. A type named
+through its module is one as a bare name is: `Type{geo.Point}`,
+`counts[geo.Point] = 1` and `t == geo.Point` name the `Point` of module `geo`,
+inline or a file, and inside `geo` the bare `Point` names it too. A builtin
+type's name is one as a declared type's is: `counts[Int] = 1` keys a map by
+`Int`, and `type_of(n) == Int` holds for an `Int` binding. Inside a generic
+body a type parameter is one too: `Type{V}`, or `V` where a `Type` is
+expected, names the type each instance fills `V` with, and is equal to that
+type's written `Type{…}`; `Type{Box<V>}` is `Type{Box<Int>}` at `V = Int`. A
+`Type` displays its path, each declared type qualified by its module. Only the
+compiler builds one.
 
 A running program holds a `Type` as one opaque word: it compares, hashes,
 keys a map and displays its path, and no word is promised to be the same in

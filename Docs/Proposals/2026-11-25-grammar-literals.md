@@ -223,7 +223,7 @@ CheckedText: trait {
     Slot: type{TextSlot}              // new: the kind of position a hole sits in
     Shape: type{[String]}             // new: what check learned; embedded as constant data
     check: fn(parts: [String]) -[]> Checked<Shape, Slot> Error!
-    accepts: fn(slot: Slot, hole: TypeId) -[]> String?     // new; default: accepts every type
+    accepts: fn(slot: Slot, hole: Type) -[]> String?     // new; default: accepts every type
     encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole
     build: fn(shape: Shape, holes: [Hole]) -[]> Owner
 }
@@ -1345,7 +1345,7 @@ Critical path:
   performance gate's "no compile cache" rule counts the Core bodies file (and
   the derive records already in it) is not ruled anywhere I found. G-P1
   measures the result either way.
-- **`TypeId` at compile time.** `TypeId` exists as compile-time data. Marker
+- **`Type` at compile time.** `Type` exists as compile-time data. Marker
   rules receive one per argument (`spec.md:142`), and settings carry one
   (`spec.md:215`). Handing one per hole to the CheckedText request is new
   [INFERENCE]; G-B4 settles it.
@@ -1545,6 +1545,6 @@ Repairs are applied in the sections above.
   approval (§14). G-D22b and G-D20b are unblocked.
 - The feasibility of pre-registration staging (G-B8a) is unproven.
 - The Core bodies record is ruled not a compile cache (§14).
-- `TypeId` per hole, compile-time representability, recursive structs and
+- `Type` per hole, compile-time representability, recursive structs and
   the Core.rows treatment of generated items are open [INFERENCE] items, each
   with the item that settles it.

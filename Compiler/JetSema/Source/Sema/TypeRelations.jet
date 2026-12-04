@@ -3,6 +3,7 @@
 use jet_foundation.[
     symbol_key_leaf,
     ASTTables,
+    AccessConvention,
     AST_NODE_GENERATED,
     CORE_RECORD_FIELD_ROWS,
     CORE_RECORD_LITERAL_ROWS,
@@ -680,15 +681,17 @@ sema_never_failing_return_fits: fn(type_table: Interner, type_delta: [InternerDe
 // same place in whether it can fail; the answer is whether the slot's can.
 // The fn-value adapter (IR ir_fn_widen) converts a standalone function value
 // between its failing and non-failing forms, and its converting closure
-// passes each argument on through the same adapter: a non-failing function
-// argument widens into the failing form the value's parameter takes
+// passes each read argument on through the same adapter: a non-failing
+// function argument widens into the failing form the value's parameter takes
 // (sema_type_parameter_fn_failure_gap). Nothing converts the functions a
 // collection already holds or a function returns, so such a value can't
-// fill the slot. `nested` is false for the slot itself, where the two forms
-// convert.
+// fill the slot. A written parameter (`fn(^fn() -> Int)`) is a place the
+// value reads and replaces, so its failure contract can't change either way
+// (sema_type_written_fn_failure_gap). `nested` is false for the slot itself,
+// where the two forms convert.
 sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, nested: Bool) -> Bool? {
     if types_view(type_table, type_delta, required) == {
-        .Fn(required_params, required_ret, _, _, _, _) -> {
+        .Fn(required_params, required_ret, _, _, required_metadata, _) -> {
             if types_view(type_table, type_delta, offered) == .Fn(offered_params, offered_ret, _, _, _, _) {
                 required_fails: sema_fn_return_fails(type_table, type_delta, required_ret)
                 if nested && !sema_fn_return_is_never(required_ret) && !sema_fn_return_is_never(offered_ret) && required_fails != sema_fn_return_fails(type_table, type_delta, offered_ret) {
@@ -696,8 +699,14 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
                 }
                 if required_params.len() == offered_params.len() {
                     loop (index, required_param) in required_params {
-                        found: if nested { sema_type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true) } else { sema_type_parameter_fn_failure_gap(type_table, type_delta, required_param, offered_params[index]) }
-                        if found == .Val(gap) { return Val(gap) }
+                        if nested {
+                            if sema_type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true) == .Val(inner_gap) { return Val(inner_gap) }
+                            skip
+                        }
+                        if sema_call_fn_param_convention(required_metadata, index) == AccessConvention.Write {
+                            if sema_type_written_fn_failure_gap(type_table, type_delta, required_param, offered_params[index]) == .Val(written_gap) { return Val(written_gap) }
+                        }
+                        if sema_type_parameter_fn_failure_gap(type_table, type_delta, required_param, offered_params[index]) == .Val(read_gap) { return Val(read_gap) }
                     }
                 }
                 if !type_is_none(required_ret) && !type_is_none(offered_ret) {
@@ -792,12 +801,19 @@ sema_type_nested_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerD
 // slot parameter that cannot fail, where the value's can, widens (the
 // argument returns Ok of what it returns), but nothing narrows a failing
 // argument for a value that takes a non-failing one, and the functions
-// inside the parameter keep their form.
+// inside the parameter keep their form. A declared function's
+// function-typed parameter holds its effective `Never!` return
+// (type_with_effective_parameter_fn_return), the same Result box as a
+// failing one, so the box alone can't tell them apart: a slot parameter
+// that lets an error escape never fills one that promises none either.
 sema_type_parameter_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID) -> Bool? {
     if types_view(type_table, type_delta, required) == .Fn(required_params, required_ret, _, _, _, _) {
         if types_view(type_table, type_delta, offered) == .Fn(offered_params, offered_ret, _, _, _, _) {
             never: sema_fn_return_is_never(required_ret) || sema_fn_return_is_never(offered_ret)
             if !never && sema_fn_return_fails(type_table, type_delta, required_ret) && !sema_fn_return_fails(type_table, type_delta, offered_ret) {
+                return Val(true)
+            }
+            if !never && sema_fn_return_may_err(type_table, type_delta, required_ret) && !sema_fn_return_may_err(type_table, type_delta, offered_ret) {
                 return Val(true)
             }
             if required_params.len() == offered_params.len() {
@@ -816,6 +832,32 @@ sema_type_parameter_fn_failure_gap: fn(type_table: Interner, type_delta: [Intern
         }
     }
     sema_type_nested_fn_failure_gap(type_table, type_delta, required, offered, true)
+}
+
+// E0638 for a written function place: a written parameter of a function
+// type (`fn(^fn() -> Int)`) or a place lent to a `^` parameter. The callee
+// reads the place and may replace it, so the failure contract its function
+// type promises can't change in either direction. Only the contract counts:
+// a plain return and its effective `Never!` box both promise no error, and
+// the converting closure's store-back (IR ir_fn_store_back) bridges them.
+sema_type_written_fn_failure_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID) -> Bool? {
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required)) == .Fn(_, required_ret, _, _, _, _) {
+        if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, offered)) == .Fn(_, offered_ret, _, _, _, _) {
+            if sema_fn_return_is_never(required_ret) || sema_fn_return_is_never(offered_ret) { return None }
+            required_errs: sema_fn_return_may_err(type_table, type_delta, required_ret)
+            if required_errs != sema_fn_return_may_err(type_table, type_delta, offered_ret) { return Val(required_errs) }
+        }
+    }
+    None
+}
+
+// Whether a function type's return lets an error escape: a Result whose
+// error is not `Never`. `fn() -> Int` promises none, and so does its
+// effective `fn() -> Int Never!` form.
+sema_fn_return_may_err: fn(type_table: Interner, type_delta: [InternerDelta], ret: TypeID) -> Bool {
+    if type_is_none(ret) { return false }
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ret)) == .Result(_, err) { return err != (TYPE_ID_NEVER) }
+    false
 }
 
 // A function type's return is its Result box: the representation a caller

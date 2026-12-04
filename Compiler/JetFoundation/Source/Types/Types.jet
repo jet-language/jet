@@ -1575,7 +1575,7 @@ type_name: fn(ty: Type) -> String {
         // and the unit-fallible `fn(T) IOError!` with no arrow before its contract.
         .Fn(params, ret, effect_bound, param_contract, call_metadata, _) -> {
             prefix: if function_metadata_is_once(call_metadata) { "#Once fn(" } else { "fn(" }
-            ^out: "{prefix}{function_parameter_names(params, param_contract)})"
+            ^out: "{prefix}{function_parameter_names(params, param_contract, call_metadata)})"
             ^shown_ret: ret
             if ret == .Val(value) && type_is_unit_callable_return(value) { shown_ret = None }
             ^unit_fallible: false
@@ -1841,7 +1841,9 @@ type_unqualified_text: fn(name: String, identities_only: Bool) -> String {
     assert_eq(type_name(type_identity_unqualified_nominals(Type.Named{name: "module:3:app:src/geo.jet.Point"})), "Point")
 }
 
-function_parameter_names: fn(params: [Type], param_contract: [CallContractRow]?) -> String {
+// A function type's parameter list as written: each parameter keeps its
+// access mark (`fn(^[Int])`, `fn(^^Map)`), its label and its zone markers.
+function_parameter_names: fn(params: [Type], param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?) -> String {
     ^names: [String]{}
     contracts: param_contract ?? [CallContractRow]{}
     ^star_done: false
@@ -1852,8 +1854,9 @@ function_parameter_names: fn(params: [Type], param_contract: [CallContractRow]?)
             star_done = true
         }
         label: if i < contracts.len() { contracts[i].label } else { "" }
-        if label == "" { names.push(type_name(param)) } else {
-            names.push("{label}: {type_name(param)}")
+        mark: if call_metadata == .Val(metadata) && i < metadata.conventions.len() { access_sigil(metadata.conventions[i]) } else { "" }
+        if label == "" { names.push("{mark}{type_name(param)}") } else {
+            names.push("{label}: {mark}{type_name(param)}")
         }
         next_zone: if i + 1 < contracts.len() { contracts[i + 1].zone } else { ParamZone.Either }
         if zone == ParamZone.PositionalOnly && next_zone != ParamZone.PositionalOnly {

@@ -1158,6 +1158,19 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             sema_type_same_named(program.registration_graph.interner, type_delta, required, value.ty) -> true
             else -> sema_call_type_assignable(^type_delta, required, value.ty, program, environment, check) ?? return None
         }
+        // E0638: a written place is read and replaced by the callee, so the
+        // function type it holds keeps one failure form. A non-failing place
+        // can't take the failing function the callee may store there, and a
+        // failing one can't be read as a function that cannot fail.
+        if compatible && parameter.convention == AccessConvention.Write {
+            written_slot: sema_call_resolved_type(^type_delta, required, environment, program)
+            written_ty: sema_call_resolved_type(^type_delta, value.ty, environment, program)
+            if sema_written_fn_failure_mismatch(program.registration_graph.interner, type_delta, written_slot, written_ty, ast_over_expr_span(tables, check.tables_own, args[index].expr)) == .Val(written_fn) {
+                check.diagnostics.push(written_fn)
+                complete = false
+                skip
+            }
+        }
         // A parameter whose written type names nothing reported E0119 at its
         // declaration; it takes any argument, so the call's own checks (the
         // moves, E0201) still run without a cascade E0112 (#6294).

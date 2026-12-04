@@ -1119,14 +1119,19 @@ IRTypeToken: struct {
 // the same in every part, tier and thread count, and two types of one name
 // in two modules differ. The token is no promise across builds. The module
 // keeps the identity for the display helper; None for a value that is no
-// Type record.
+// Type record. Two identities of one token stop the build, here as across
+// parts (ir_type_tokens_union): a token is never re-salted, since each part
+// must reach the same token for a type without seeing the others.
 ir_type_token_of: fn(m: ^IRModule, value: TComptimeValue) -> Int? {
     if value == .Struct(type_name, fields) && type_name == "Type" {
         loop field in fields {
             if field.name == "identity" && field.value == .String(identity) {
                 token: Int{stable_id("type.token", identity) & U64{4611686018427387903}}
                 loop known in m.type_tokens {
-                    if known.token == token { return Val(token) }
+                    if known.token == token {
+                        if known.identity != identity { panic("Type tokens collide: `{known.identity}` and `{identity}`") }
+                        return Val(token)
+                    }
                 }
                 m.type_tokens.push(IRTypeToken{token: token, identity: identity.copy()})
                 return Val(token)
