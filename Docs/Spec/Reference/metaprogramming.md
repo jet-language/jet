@@ -896,6 +896,19 @@ reads `target.marker(T)` at every site kind a marker body runs on, and
 [`PackageMarker`](../../../Examples/Metaprogramming/Reflection/PackageMarker/run.jet)
 runs one on the package record: a header line above `package.jet`'s first
 field.
+`info.predicates()` on a `TypeInfo` lists the rules the type publishes as
+core.predicate `PredicateInfo` values: each `#Check` rule, the type's first
+and then each field's, then one `Range` rule per `Int(lo..hi)` field. Each
+carries its `origin`, the `site` it is written on (`""` on the type), the key
+`path` a failure is reported at (`""` for the value itself), its `message`
+and its structure (`source()` spells it). These are the values the prover,
+decode, the schema exports, form actions and the test generator read, and a
+type with no rules lists none. The compiler answers it from the reflected
+declaration, so the record is one it knows where the call is written (a
+written `Booking.reflect()`, or a prepared constant's); a record it can't
+name there is E0956. The list is built with `PredicateInfo.of` on every tier
+and while compiling, as
+[`Predicates`](../../../Examples/Data/Predicates.jet) shows.
 A PackageInfo's `settings` lists the built package's settings, one
 SettingInfo each: the setting's `name`, its `type` (a Type), its `default`,
 the value this build `selected`, and its `contributions`, one ContributionInfo

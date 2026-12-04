@@ -452,6 +452,25 @@ action_form_error: fn(error: WebFormActionError, message: String) -> WebFormActi
     out
 }
 
+// A model's own checks (its `#Check` rules or written `impl T.Validate`) as
+// a form action's result: the value, or every failure as the action's
+// errors. Each failure is reported against its key path (`ship_to.country`
+// for a nested field, the dotted path `at:` and decode name it by), and a
+// rule over the whole value (path `""`) against the form.
+action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError! {
+    if value.validate() == .Err(failed) { return Err(action_validation(failed)) }
+    value
+}
+
+// A failed `validate()` as a form action's errors (action_checked).
+action_validation: fn(failed: ValidationError) -> WebFormActionError {
+    ^out: action_error()
+    loop failure in failed.fields {
+        out = if failure.path.len() == 0 { action_form_error(out, failure.reason) } else { action_field_error(out, failure.path, failure.reason) }
+    }
+    out
+}
+
 typed_blur: fn<Model>(form: ^WebFormTyped<Model>, name: String) WebFormError! {
     blur(^form.form, name)!
 }

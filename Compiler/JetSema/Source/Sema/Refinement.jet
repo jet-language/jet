@@ -36,6 +36,7 @@ use {
         NameTable,
         Span,
         TIntegerRange,
+        TComptimeValue,
         TPredicateOrigin,
         TPredicateRule,
         TypeID,
@@ -76,12 +77,45 @@ sema_refinement_rules_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
 // `Int(lo..hi)` field.
 sema_refinement_predicates_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> [TPredicateRule] {
     row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return [TPredicateRule]{}
+    sema_refinement_predicates_at(type_delta, graph, row)
+}
+
+// The rules the nominal at `row` publishes (sema_refinement_predicates_of).
+sema_refinement_predicates_at: fn(type_delta: [InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> [TPredicateRule] {
     nominal: graph.modules[row.module_index].nominals[row.row]
     ^range_fields: [{name: String, lo: Int, hi: Int}]{}
     loop field in nominal.fields {
         if types_view(graph.interner, type_delta, field.ty) == .InlineRange(_, lo, hi) { range_fields.push({name: field.symbol.name.copy(), lo: lo, hi: hi}) }
     }
     sema_predicate_rules(graph.modules[row.module_index].check_rules, nominal.symbol.name, range_fields)
+}
+
+// The nominal row a TypeInfo record `info` describes: the declaration its
+// `module` declares under its `path` (sema_comptime_reflection_type_info
+// writes both). None for a builtin number's record, which no declaration
+// writes, and for a value that is no TypeInfo record.
+sema_refinement_reflected_row: fn(graph: SemaRegistrationGraph, info: TComptimeValue) -> SemaRegistrationRowRef? {
+    fields: if info == .Struct(_, values) { values } else { return None }
+    ^module_path: String?{None}
+    ^type_path: String?{None}
+    loop field in fields {
+        if field.value == .String(text) {
+            if field.name == "module" { module_path = Val(text.copy()) }
+            if field.name == "path" { type_path = Val(text.copy()) }
+        }
+    }
+    wanted_module: module_path ?? return None
+    wanted_path: type_path ?? return None
+    loop module_index in 0..<graph.modules.len() {
+        registered: graph.modules[module_index]
+        if registered.module_path != wanted_module { skip }
+        loop row in 0..<registered.nominals.len() {
+            if sema_name_type_path(graph.interner.names, registered.module_path, registered.program.items, registered.nominals[row].symbol.name) == wanted_path {
+                return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
+            }
+        }
+    }
+    None
 }
 
 // The rules of type `name` as its checked declaration publishes them

@@ -7,6 +7,7 @@ use {
         SNAPSHOT_VERSION,
         SchemaSnapshot,
         SchemaSnapshots,
+        SemaProgramTables,
         SnapshotField,
         check_schema_migrations,
         sema_program_tables_snapshot,
@@ -20,10 +21,26 @@ schema_require: fn(ok: Bool, detail: String) {
     if !ok { panic("SchemaMigration: {detail}") }
 }
 
-schema_items: fn(source: String) -> [Item] {
+// The fixture's items and the snapshot tables that read their names: the
+// parsed names replace the snapshot interner's, as a snapshot check's own
+// program does (CheckProgram.jet).
+schema_items: fn(type_delta: ^[InternerDelta], source: String) -> {items: [Item], program: SemaProgramTables} {
     parsed: parse_source(source.bytes())
-    schema_require(parsed.diagnostics.len() == 0, "fixture parses: {source}")
-    parsed.program.items
+    schema_require(parsed.diagnostics.len() == 0, "fixture parses: {source}{schema_parse_detail(parsed.diagnostics)}")
+    ^program: sema_program_tables_snapshot(^type_delta)
+    program.registration_graph.interner.names = parsed.names.copy()
+    {items: parsed.program.items, program: program}
+}
+
+// The first parse diagnostic of a fixture that should parse, for the report.
+schema_parse_detail: fn(diagnostics: [Diagnostic]) -> String {
+    if diagnostics.len() == 0 { return "" }
+    ": {diagnostics[0].code} {diagnostics[0].what}"
+}
+
+schema_check: fn(type_delta: ^[InternerDelta], source: String, snapshots: SchemaSnapshots) -> [Diagnostic] {
+    fixture: schema_items(^type_delta, source)
+    check_schema_migrations(^type_delta, fixture.items, snapshots, None, fixture.program)
 }
 
 schema_baseline: fn(fields: [SnapshotField]) -> SchemaSnapshots {
@@ -64,24 +81,20 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
         schema_require(invalid, "malformed snapshot")
     }
     ^td: [InternerDelta]{}
-    program: sema_program_tables_snapshot(^td)
     baseline: schema_baseline([SnapshotField]{SnapshotField{name: "name", ty: "String"}})
-    current: schema_items("#Codable(published) Account: struct {{ name: String, verified: Bool }}")
-    added: check_schema_migrations(^td, current, baseline, None, program)
+    current: "#Codable(published) Account: struct {{ name: String, verified: Bool }}"
+    added: schema_check(^td, current, baseline)
     schema_require(added.len() == 1, "added field yields exactly one diagnostic")
     schema_has(added, "added `verified`, but old data has no value for it")
-    schema_require(check_schema_migrations(^td, current, SchemaSnapshots{}, None, program).len() == 0, "first publication has no baseline")
-    grouped: schema_items("#[Codable(published), Rename(.Camel)] Account: struct {{ name: String, verified: Bool }}")
-    schema_has(check_schema_migrations(^td, grouped, baseline, None, program), "added `verified`")
-    dropped: schema_items("#Codable(published) Account: struct {{ }}")
-    schema_has(check_schema_migrations(^td, dropped, baseline, None, program), "dropped `name` since version `1.2.3`")
-    changed: schema_items("#Codable(published) Account: struct {{ name: Int }}")
-    schema_has(check_schema_migrations(^td, changed, baseline, None, program), "changed `name` from `String` to `Int`")
+    schema_require(schema_check(^td, current, SchemaSnapshots{}).len() == 0, "first publication has no baseline")
+    schema_has(schema_check(^td, "#[Codable(published), Rename(.Camel)] Account: struct {{ name: String, verified: Bool }}", baseline), "added `verified`")
+    schema_has(schema_check(^td, "#Codable(published) Account: struct {{ }}", baseline), "dropped `name` since version `1.2.3`")
+    schema_has(schema_check(^td, "#Codable(published) Account: struct {{ name: Int }}", baseline), "changed `name` from `String` to `Int`")
     reorder_baseline: schema_baseline([SnapshotField]{SnapshotField{name: "verified", ty: "Bool"}, SnapshotField{name: "name", ty: "String"}})
-    schema_require(check_schema_migrations(^td, current, reorder_baseline, None, program).len() == 0, "field order is never breaking")
-    checked_source: "#Codable(published) #Check(.name.len() > 0, \"needs a name\") Account: struct {{ name: String, verified: Bool }}"
+    schema_require(schema_check(^td, current, reorder_baseline).len() == 0, "field order is never breaking")
+    checked_source: "#[Codable(published), Check(.name.len() > 0, \"needs a name\")] Account: struct {{ name: String, verified: Bool }}"
     checked: parse_source(checked_source.bytes())
-    schema_require(checked.diagnostics.len() == 0, "fixture parses: {checked_source}")
+    schema_require(checked.diagnostics.len() == 0, "fixture parses: {checked_source}{schema_parse_detail(checked.diagnostics)}")
     loop item in checked.program.items {
         if item == .Struct(definition) {
             published: snapshot_from_struct(checked.names, checked.program.tables, definition, checked_source, "2.0.0")

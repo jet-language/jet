@@ -1,0 +1,76 @@
+// One rule, every reader: a `#Check` rule and an `Int(lo..hi)` field are the
+// rules a type publishes, and `Booking.reflect().predicates()` lists them as
+// the Core `PredicateInfo` values the prover, decode, the schema exports and
+// the test generator read, on every tier and while compiling. Each names the
+// key path a failure is reported at, which a form action uses to put the
+// message beside its field (`ship_to.country` for a nested one), and
+// `predicate.sql_check` writes the part of a rule a table can hold.
+use {
+    core.encoding.json
+    core.predicate
+    forms: core.web.forms
+}
+
+#Check(.end > .start, "ends after it starts")
+Booking: struct {
+    #Check(.len() > 0, "a guest is named") guest: String,
+    start: Int,
+    end: Int,
+    seats: Int(1..8),
+}
+
+Address: struct {
+    city: String,
+    country: String,
+}
+
+Order: struct {
+    id: Int,
+    ship_to: Address,
+}
+
+impl Order.Validate {
+    validate: fn(self) ValidationError! {
+        FieldChecks.over(self)
+            .check(self.id > 0, at: .id, reason: "id must be positive")
+            .check(self.ship_to.country.len() == 2, at: .ship_to.country, reason: "use a two-letter country code")
+            .finish()!
+    }
+}
+
+// The rules are known while the program builds.
+BOOKING_RULES: #run Booking.reflect().predicates().len()
+
+origin_name: fn(rule: PredicateInfo) -> String {
+    if rule.origin == {
+        .Check -> "check"
+        .Range -> "range"
+        .Pre -> "pre"
+        .Post -> "post"
+    }
+}
+
+// A failed check as a form shows it: the value's own rules over the form,
+// each field's beside the field its key path names.
+show_errors: fn(label: String, failed: forms.WebFormActionError, fields: [String]) {
+    print("{label}: form {failed.form_errors}")
+    loop field in fields {
+        print("  {field}: {failed.field_errors.get(field) ?? [String]{}}")
+    }
+}
+
+run: fn() {
+    print("rules while compiling: {BOOKING_RULES}")
+    loop rule in Booking.reflect().predicates() {
+        at: if rule.path == "" { "the value" } else { rule.path.copy() }
+        print("{origin_name(rule)} at {at}: {rule.source()} ({rule.message})")
+        print("  sql: {predicate.sql_check(rule, "booking") ?? "none"}")
+    }
+    if json.decode<Booking>("{{\"guest\":\"\",\"start\":5,\"end\":2,\"seats\":3}}") == .Err(errors) {
+        show_errors("booking", forms.action_validation(ValidationError{fields: errors}), [String]{"guest", "seats"})
+    }
+    order: Order{id: 0, ship_to: Address{city: "Paris", country: "France"}}
+    if forms.action_checked(order) == .Err(failed) {
+        show_errors("order", failed, [String]{"id", "ship_to.country"})
+    }
+}
