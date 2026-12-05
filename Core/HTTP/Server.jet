@@ -10,7 +10,6 @@ use {
     core.encoding.[Dyn]
     core.prelude.[SourceLocation]
     rt: jet.runtime.time
-    net_rt: jet.runtime.net
     realtime_rt: jet.runtime.rt
     sys_rt: jet.runtime.sys
     term_rt: jet.runtime.term
@@ -117,6 +116,17 @@ Custom: struct {
     }
 }
 
+/// `#Server.WebSocket(path)` makes the marked method the WebSocket handler at
+/// `path` once its value is mounted (`app.websocket(path, handler)`): the
+/// route answers the GET handshake, and the handler gets the connection.
+WebSocket: struct {
+    path: Path | String,
+
+    impl Marker {
+        sites: [.Method],
+    }
+}
+
 priv C_MAX_HEAD_BYTES: 32768
 
 priv C_MAX_LINE_BYTES: 8192
@@ -191,7 +201,7 @@ priv HTTPTLSOps: struct {
     // the stream arrives as the one item of a shared list the handshake pops
     // it from: the TLS stream is then its one owner, and the caller, whose
     // list is empty, does not close it again.
-    accept: fn(Shared<[TCPStream]>, String, String, Duration) -[Net, Time, Rand, State.Replace]> HTTPSecure?,
+    accept: fn(Shared<[TCPStream]>, String, String, Duration) -[Net, Time, Rand, State.Replace]> http.HTTPStream?,
 }
 
 /// What one served lifetime did: connections accepted, refused (over the
@@ -285,6 +295,9 @@ priv HTTPRoute: struct {
     contract: String,
     // The registering call, which a later duplicate names.
     at: SourceLocation,
+    // A WebSocket route (`app.websocket`): its GET is the handshake, which
+    // HEAD never reaches.
+    websocket: Bool,
 }
 
 priv HTTPParsedRoute: struct {
@@ -399,7 +412,7 @@ priv route_add: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPH
         route_stop("E2805", "Invalid HTTP route `{pattern}`: {parsed.problem}.", at)
     }
     checked: if contract == "" { "" } else { route_contract(method, pattern, parsed.segments, contract, at) }
-    mux_register(mux, method, pattern, parsed.segments, handler, checked, at)
+    mux_register(mux, method, pattern, parsed.segments, handler, checked, at, false)
 }
 
 // A route whose pattern is a run-time value: its contract (`"pattern":""`)
@@ -410,7 +423,21 @@ priv route_add_dynamic: fn(mux: HTTPMux, method: String, pattern: String, handle
         route_stop("E2805", "Invalid HTTP route `{pattern}`: {parsed.problem}.", at)
     }
     checked: route_contract(method, pattern, parsed.segments, contract, at)
-    mux_register(mux, method, pattern, parsed.segments, handler, checked, at)
+    mux_register(mux, method, pattern, parsed.segments, handler, checked, at, false)
+}
+
+// `app.websocket(pattern, handler)`: GET at `pattern` is the WebSocket
+// handshake, whose connection the handler gets. The route owns GET there, so
+// an equal GET registration is refused either way round, and HEAD is never
+// upgraded (405). Its contract describes the handshake alone.
+priv route_add_websocket: fn(mux: HTTPMux, pattern: String, handler: HTTPHandler, at: SourceLocation) {
+    parsed: route_parse(pattern)
+    if parsed.problem != "" {
+        route_stop("E2805", "Invalid HTTP route `{pattern}`: {parsed.problem}.", at)
+    }
+    contract: websocket_contract(pattern, parsed.segments, at)
+    route_require_contract("GET", pattern, contract, at)
+    mux_register(mux, "GET", pattern, parsed.segments, handler, contract, at, true)
 }
 
 // A custom route whose method token is a run-time value: the token passes
@@ -449,7 +476,7 @@ priv layer_add_outermost: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Re
     guard.value.layers.insert(0, Shared{HTTPLayerCell{wrap: layer.move()}})
 }
 
-priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [HTTPSegment], handler: HTTPHandler, contract: String, at: SourceLocation) {
+priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [HTTPSegment], handler: HTTPHandler, contract: String, at: SourceLocation, websocket: Bool) {
     shape: route_shape(segments)
     loop existing in mux_routes(mux) {
         if existing.method == method && route_shape(existing.segments) == shape {
@@ -457,7 +484,7 @@ priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [
         }
     }
     ^guard: mux.__state.guard_edit()
-    guard.value.routes.push(HTTPRoute{method: method.copy(), pattern: pattern.copy(), segments: segments.copy(), handler: handler.copy(), contract: contract.copy(), at: at.copy()})
+    guard.value.routes.push(HTTPRoute{method: method.copy(), pattern: pattern.copy(), segments: segments.copy(), handler: handler.copy(), contract: contract.copy(), at: at.copy(), websocket: websocket})
 }
 
 // A refused registration, reported at the registering call in the stop
@@ -483,6 +510,15 @@ priv HTTPServerState: struct {
     peers: [String:Int]{[String:Int]{}},
     grace_ns: Int{-1},
     drained: Bool{false},
+    // The cells of the requests being handled, by id, so the server ends an
+    // upgraded connection as it stops (server_going_away).
+    upgrades: [HTTPUpgradeRow]{[HTTPUpgradeRow]{}},
+    upgrade_seq: Int{0},
+}
+
+priv HTTPUpgradeRow: struct {
+    id: Int,
+    cell: Shared<http.HTTPUpgradeCell>,
 }
 
 /// A bound listener and its mux. `serve` answers connections until
@@ -589,6 +625,7 @@ HTTPServer: struct {
         // one. Then the listener closes, so the port is free (a connect is
         // refused), and the server reads Closed once it reports.
         server_mark_stopping(self)
+        server_going_away(self.__state)
         ^left_ms: 0
         #Shield {
             drain_end: rt.clock_mono_ns() + drain_budget(self.__state, self.__deadline)
@@ -736,6 +773,54 @@ priv drain_ended: fn(server: Shared<HTTPServerState>?) -> Bool {
     guard.value.drained
 }
 
+// Accepting has stopped: every upgraded connection is told the server is
+// going away (1001), so its handler ends instead of holding the drain to its
+// budget. A request upgraded later ends the same way as it upgrades.
+priv server_going_away: fn(state: Shared<HTTPServerState>) -[Net, Time.Wait, State.Replace]> {
+    loop cell in server_upgrade_cells(state) { http.upgrade_end(cell, 1001, true) }
+}
+
+priv server_upgrade_cells: fn(state: Shared<HTTPServerState>) -> [Shared<http.HTTPUpgradeCell>] {
+    guard: state.guard_read()
+    ^cells: [Shared<http.HTTPUpgradeCell>]{}
+    loop row in guard.value.upgrades { cells.push(row.cell.copy()) }
+    cells
+}
+
+// Keeps the cell of a request about to be handled where server_going_away
+// finds it: its id, or -1 for a lone `serve_once` connection. A server that
+// is already stopping marks the cell going at once, so whichever of the two
+// comes second still ends the connection.
+priv server_upgrade_track: fn(server: Shared<HTTPServerState>?, cell: Shared<http.HTTPUpgradeCell>) -[Net, Time.Wait, State.Replace]> Int {
+    state: server.copy() ?? return -1
+    id: server_upgrade_add(state, cell)
+    if server_upgrade_stopping(state) { http.upgrade_end(cell, 1001, true) }
+    id
+}
+
+priv server_upgrade_add: fn(state: Shared<HTTPServerState>, cell: Shared<http.HTTPUpgradeCell>) -> Int {
+    ^guard: state.guard_edit()
+    guard.value.upgrade_seq += 1
+    id: guard.value.upgrade_seq
+    guard.value.upgrades.push(HTTPUpgradeRow{id: id, cell: cell.copy()})
+    id
+}
+
+priv server_upgrade_stopping: fn(state: Shared<HTTPServerState>) -> Bool {
+    guard: state.guard_read()
+    guard.value.stopping
+}
+
+priv server_upgrade_untrack: fn(server: Shared<HTTPServerState>?, id: Int) {
+    state: server.copy() ?? return
+    ^guard: state.guard_edit()
+    ^kept: [HTTPUpgradeRow]{}
+    loop row in guard.value.upgrades {
+        if row.id != id { kept.push(row.copy()) }
+    }
+    guard.value.upgrades = kept
+}
+
 priv server_report: fn(server: HTTPServer) -> HTTPShutdownReport {
     guard: server.__state.guard_read()
     guard.value.report.copy() ?? HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0}
@@ -820,7 +905,10 @@ priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]
     }
     served: serve_connection(conn, mux, deadline, Val(state), refusing)
     settle(state, peer, refusing, served.answered)
-    if served.lingers && conn.tcp == .Val(plain) { linger_close(plain) }
+    if served.lingers && conn.tcp == .Val(plain) {
+        socket: plain.guard_read()
+        linger_close(socket.value)
+    }
 }
 
 // One connection's count given back: a `refusing` one's, else a live one's,
@@ -836,8 +924,7 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
 
 // A connection over the limits: a plain one is told 503, then closed.
 priv refuse: fn(stream: ^^TCPStream, tls: HTTPServerTLS?) -[Net, Time]> {
-    ^plain: true
-    if tls == .Val(_) { plain = false }
+    plain: tls == None
     if plain {
         if stream.write_bytes(error_wire(503), deadline: Duration{ns: C_ACCEPT_POLL_NS}) == {
             .Ok(_) -> {}
@@ -977,9 +1064,12 @@ priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, 
         return Err(.IO{operation: "accept: {err:Debug}"})
     }
     peer: peer_host(stream)
-    conn: HTTPConn{tcp: Val(stream), tls: None, peer: peer}
+    conn: HTTPConn{tcp: Val(Shared{stream}), tls: None, peer: peer}
     served: serve_connection(conn, mux, None, None, false)
-    if served.lingers && conn.tcp == .Val(plain) { linger_close(plain) }
+    if served.lingers && conn.tcp == .Val(plain) {
+        socket: plain.guard_read()
+        linger_close(socket.value)
+    }
     Ok()
 }
 
@@ -1078,35 +1168,10 @@ priv taken_stream: fn(accepted: Shared<[TCPStream]>) -> TCPStream? {
     guard.value.pop()
 }
 
-priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: String, budget: Duration) -[Net, Time, Rand, State.Replace]> HTTPSecure? {
+priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: String, budget: Duration) -[Net, Time, Rand, State.Replace]> http.HTTPStream? {
     tcp: taken_stream(accepted) ?? return None
     secure: server_tls.__server(tcp, cert_pem, key_pem, [String]{}, budget) !! return None
-    // The three methods drive the one TLS session; each lambda holds the
-    // shared handle to it, and the stream closes once, through `close`.
-    session: Shared{secure}
-    staged: Shared{[U8]{}}
-    Val(HTTPSecure{
-        read_into: fn(limit: Int, deadline: Duration) {
-            stream: session.guard_read()
-            ^guard: staged.guard_edit()
-            stream.value.read_into(^guard.value, limit, deadline: deadline)!
-        },
-        staged: staged,
-        write_all: fn(bytes: [U8], deadline: Duration) {
-            stream: session.guard_read()
-            if stream.value.write_bytes(bytes, deadline: deadline) == {
-                .Ok(_) -> true
-                .Err(_) -> false
-            }
-        },
-        close: fn() {
-            stream: session.guard_read()
-            if stream.value.finish() == {
-                .Ok(_) -> {}
-                .Err(_) -> {}
-            }
-        },
-    })
+    Val(http.secure_stream(secure))
 }
 
 sse: fn(body: String) -> HTTPResponse {
@@ -1386,21 +1451,28 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
     routes: mux_routes(mux)
     if request.method == "OPTIONS" && request.path == "*" {
         ^everything: [String]{}
+        ^head: false
         loop route in routes {
             if !list_contains(everything, route.method) { everything.push(route.method) }
+            if route.method == "GET" && !route.websocket { head = true }
         }
         ^allowed: empty_response(204)
-        allowed.headers = http.headers_set(allowed.headers, "Allow", allow_value(everything))
+        allowed.headers = http.headers_set(allowed.headers, "Allow", allow_value(everything, head))
         return HTTPPick{answer: Val(allowed), index: -1, request: request.copy(), routes: routes}
     }
     segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request.copy(), routes: routes}
     ^best: -1
     ^matched: [String]{}
+    // Whether a matched GET also serves HEAD: a WebSocket route's GET, the
+    // handshake, does not.
+    ^head: false
     loop index in 0..<routes.len() {
         route: routes[index]
         if !route_matches(route.segments, segments) { skip }
         if !list_contains(matched, route.method) { matched.push(route.method.copy()) }
-        if route.method != request.method && !(request.method == "HEAD" && route.method == "GET") {
+        serves_head: route.method == "GET" && !route.websocket
+        if serves_head { head = true }
+        if route.method != request.method && !(request.method == "HEAD" && serves_head) {
             skip
         }
         if best < 0 || route_better(route.segments, routes[best].segments) { best = index }
@@ -1410,7 +1482,7 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
             return HTTPPick{answer: Val(status_page(404)), index: -1, request: request.copy(), routes: routes}
         }
         ^refused: status_page(405)
-        refused.headers = http.headers_set(refused.headers, "Allow", allow_value(matched))
+        refused.headers = http.headers_set(refused.headers, "Allow", allow_value(matched, head))
         return HTTPPick{answer: Val(refused), index: -1, request: request.copy(), routes: routes}
     }
     ^routed: request.copy()
@@ -1425,10 +1497,11 @@ priv select: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse HTTPError! {
     pick.routes[pick.index].handler.handle(pick.request)!
 }
 
-// Sorted methods, HEAD wherever GET is served, then OPTIONS.
-priv allow_value: fn(methods: [String]) -> String {
+// Sorted methods, HEAD wherever a GET that serves it is (`head`), then
+// OPTIONS.
+priv allow_value: fn(methods: [String], head: Bool) -> String {
     ^names: methods.copy()
-    if list_contains(names, "GET") && !list_contains(names, "HEAD") { names.push("HEAD") }
+    if head && !list_contains(names, "HEAD") { names.push("HEAD") }
     sorted: sorted_text(names)
     ^out: ""
     loop name in sorted {
@@ -1671,6 +1744,57 @@ priv route_openapi_path: fn(segments: [HTTPSegment]) -> String {
         path = "{path}{piece}"
     }
     path
+}
+
+// A WebSocket route's contract: its GET handshake alone, never the frames
+// after it. Each path field is text, and the responses are the handshake's.
+priv websocket_contract: fn(pattern: String, segments: [HTTPSegment], at: SourceLocation) -> String {
+    ^parameters: [Dyn]{}
+    loop segment in segments {
+        if segment == {
+            .Param(name) -> parameters.push(websocket_path_input(name, false))
+            .CatchAll(name) -> parameters.push(websocket_path_input(name, true))
+            .Static(_) -> {}
+        }
+    }
+    responses: [Dyn]{
+        websocket_response(101, "Switching Protocols: the connection is a WebSocket from here on."),
+        websocket_response(400, "Bad Request: not a WebSocket handshake."),
+        websocket_response(403, "Forbidden: the handshake's Origin is not allowed."),
+        websocket_response(426, "Upgrade Required: the handshake's Sec-WebSocket-Version is not 13."),
+    }
+    fields: [{key: String, value: Dyn}]{
+        {key: "method", value: Dyn.Text("GET")},
+        {key: "pattern", value: Dyn.Text(pattern.copy())},
+        {key: "path", value: Dyn.Text(route_openapi_path(segments))},
+        {key: "operation_id", value: Dyn.Text("")},
+        {key: "summary", value: Dyn.Null},
+        {key: "parameters", value: Dyn.Array(parameters)},
+        {key: "request_body", value: Dyn.Null},
+        {key: "responses", value: Dyn.Array(responses)},
+        {key: "security", value: Dyn.Array([Dyn]{})},
+        {key: "provenance", value: Dyn.Text("{at.file}:{at.line}")},
+    }
+    json_codec.dump(Dyn.Object(fields)) !! panic("WebSocket route descriptor does not render: {err.reason}")
+}
+
+priv websocket_path_input: fn(name: String, catch_all: Bool) -> Dyn {
+    Dyn.Object([{key: String, value: Dyn}]{
+        {key: "name", value: Dyn.Text(name.copy())},
+        {key: "in", value: Dyn.Text("path")},
+        {key: "required", value: Dyn.Bool(true)},
+        {key: "catch_all", value: Dyn.Bool(catch_all)},
+        {key: "schema", value: Dyn.Object([{key: String, value: Dyn}]{{key: "type", value: Dyn.Text("string")}})},
+    })
+}
+
+priv websocket_response: fn(status: Int, description: String) -> Dyn {
+    Dyn.Object([{key: String, value: Dyn}]{
+        {key: "status", value: Dyn.Int(status)},
+        {key: "description", value: Dyn.Text(description.copy())},
+        {key: "schema", value: Dyn.Null},
+        {key: "content_type", value: Dyn.Null},
+    })
 }
 
 // A registration's checked contract, completed and checked once
@@ -2094,24 +2218,15 @@ priv HTTPSpoolTo: struct {
 // `tls: server.tls(cert, key)` serves the TCP stream after the TLS handshake
 // (Docs/Spec/syntax-decisions.md:5083).
 priv HTTPConn: struct {
-    tcp: TCPStream?,
-    tls: HTTPSecure?,
+    // Shared so a request upgraded to another protocol (core.net.ws) takes
+    // the socket over while the server still holds it.
+    tcp: Shared<TCPStream>?,
+    // A TLS connection's stream, held only by its operations; `tls_accept`
+    // builds them, so a server without `tls:` reaches no TLS code.
+    tls: http.HTTPStream?,
     // The peer's address without its port, which a request carries as
     // `__peer` for per-network limits ("" when the socket has none).
     peer: String{""},
-}
-
-// A TLS connection's stream, held only by these operations; `tls_accept`
-// builds them, so a server without `tls:` reaches no TLS code.
-priv HTTPSecure: struct {
-    // Appends up to the limit's plaintext bytes to `staged`: the count, 0 at
-    // the end of the stream. `staged` keeps its capacity across reads.
-    read_into: fn(Int, Duration) -[Net, Time.Wait, State.Replace]> Int IOError!,
-    staged: Shared<[U8]>,
-    // Whether every byte was sent within the deadline.
-    write_all: fn([U8], Duration) -[Net, Time.Wait, State.Replace]> Bool,
-    // Sends close_notify and closes the socket the stream owns.
-    close: fn() -[Net, Time.Wait, State.Replace]> (),
 }
 
 // The accepted stream, which the connection now owns, after the server
@@ -2126,7 +2241,7 @@ priv accept_conn: fn(stream: ^^TCPStream, tls: HTTPServerTLS?, deadline: Duratio
         secure: ops.value.accept(accepted, identity.cert_pem, identity.key_pem, Duration{ns: budget}) ?? return None
         return Val(HTTPConn{tcp: None, tls: Val(secure), peer: peer})
     }
-    Val(HTTPConn{tcp: Val(stream), tls: None, peer: peer})
+    Val(HTTPConn{tcp: Val(Shared{stream.move()}), tls: None, peer: peer})
 }
 
 // What serving one connection did: whether its request was answered by the
@@ -2137,13 +2252,17 @@ priv HTTPServed: struct {
     lingers: Bool,
 }
 
-// Serve the connection's request. A request the handler upgraded to a
-// WebSocket gets no HTTP response, and its socket is left to the upgraded
-// connection rather than closed here; once that handler returns, what
-// `__on_upgraded` left on `mux` runs. When the drain of `server` ran out
-// while the handler ran, the connection was reported canceled, so its
-// response is not sent and the socket just closes. The server answers the
-// readiness probe, and a `refusing` connection, itself (server_answer).
+// Serve the connection's request. A request the handler upgraded to another
+// protocol (a WebSocket) gets no HTTP response, and its connection is left to
+// the upgraded protocol rather than closed here; once that handler returns,
+// what `__on_upgraded` left on `mux` runs. A handler that fails after the
+// upgrade has its connection ended with 1011 (internal error), and a server
+// that stops ends it with 1001 (going away); either ending is the upgraded
+// protocol's own, sent only while its connection is open. When the drain of
+// `server` ran out while the handler ran, the connection was reported
+// canceled, so its response is not sent and the socket just closes. The
+// server answers the readiness probe, and a `refusing` connection, itself
+// (server_answer).
 priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time, State]> HTTPServed {
     budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
     ^wire: HTTPWire{buffer: [U8]{}, end_ns: rt.clock_mono_ns() + budget}
@@ -2158,8 +2277,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                 bytes: response_wire(received.method, answer) !! error_wire(503)
                 answered = __send(stream, bytes, rt.clock_mono_ns() + budget)
             } else {
-                fd: if stream.tcp == .Val(plain) { net_rt.tcp_fd(plain) } else { -1 }
-                cell: http.upgrade_cell(fd)
+                cell: http.upgrade_cell(stream.tcp, stream.tls)
                 ^request: received
                 request.__upgrade = Val(cell)
                 request.__peer = stream.peer.copy()
@@ -2168,11 +2286,18 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                 // connection's 500 and serving goes on; it is shielded as its
                 // connection is.
                 routed: request.copy()
+                upgrade: server_upgrade_track(server, cell)
                 handling: task { dispatch_shielded(mux, routed) }
-                reply: handling.join() !! mux_record_error_response(mux, request, 500, err)
+                ^failed: false
+                reply: handling.join() !! {
+                    failed = true
+                    mux_record_error_response(mux, request, 500, err)
+                }
+                server_upgrade_untrack(server, upgrade)
                 upgraded = http.cell_upgraded(cell)
                 if upgraded {
                     answered = true
+                    if failed { http.upgrade_end(cell, 1011, false) }
                     mux_upgraded(mux)
                 } else if !drain_ended(server) {
                     bytes: response_wire(request.method, reply) !! {
@@ -2188,6 +2313,8 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                     }
                     answered = __send(stream, bytes, rt.clock_mono_ns() + budget)
                 }
+                // A request a handler kept holds no connection past here.
+                http.upgrade_release(cell)
             }
         }
         .Err(fault) -> {
@@ -2202,13 +2329,15 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
     // An answered request is a causal-profile progress point; outside
     // `--lens=causal` it records nothing.
     if answered { sys_rt.perf_progress("request") }
-    // A TLS stream sends close_notify and closes the socket it owns.
-    if stream.tls == .Val(secure) { secure.close() }
+    // A TLS stream sends close_notify and closes the socket it owns; an
+    // upgraded one is the upgraded protocol's to close.
+    if !upgraded && stream.tls == .Val(secure) { secure.close() }
     ^lingers: false
     if !upgraded && stream.tcp == .Val(plain) {
         // Past the drain, the socket closes at once.
         if drain_ended(server) {
-            if plain.shutdown(.Both) == {
+            socket: plain.guard_read()
+            if socket.value.shutdown(.Both) == {
                 .Ok(_) -> {}
                 .Err(_) -> {}
             }
@@ -2269,9 +2398,15 @@ priv server_answer: fn(server: Shared<HTTPServerState>?, mux: HTTPMux, request: 
 priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> Bool {
     remaining: end_ns - rt.clock_mono_ns()
     if remaining <= 0 { return false }
-    if stream.tls == .Val(secure) { return secure.write_all(bytes, Duration{ns: remaining}) }
+    if stream.tls == .Val(secure) {
+        return if secure.write_all(bytes, Duration{ns: remaining}) == {
+            .Ok(_) -> true
+            .Err(_) -> false
+        }
+    }
     if stream.tcp == .Val(plain) {
-        return if plain.write_bytes(bytes, deadline: Duration{ns: remaining}) == {
+        socket: plain.guard_read()
+        return if socket.value.write_bytes(bytes, deadline: Duration{ns: remaining}) == {
             .Ok(_) -> true
             .Err(_) -> false
         }
@@ -2296,7 +2431,8 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait, State.Re
         return Ok(true)
     }
     if stream.tcp == .Val(plain) {
-        count: plain.read_into(^wire.buffer, C_READ_BYTES, deadline: Duration{ns: remaining}) !! {
+        socket: plain.guard_read()
+        count: socket.value.read_into(^wire.buffer, C_READ_BYTES, deadline: Duration{ns: remaining}) !! {
             if accept_timed_out(err) { return Err(.Reply(408)) }
             return Ok(false)
         }

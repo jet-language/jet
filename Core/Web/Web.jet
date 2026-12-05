@@ -20,6 +20,8 @@ use {
     web_http: core.http
     core.http.server.[HTTPAdmit, HTTPCorsPolicy, HTTPErrorRecord, HTTPHandler, HTTPMux, HTTPServer, HTTPServerTLS, HTTPSpool]
     http_server: core.http.server
+    ws: core.net.ws
+    core.net.ws.[WsConn, WsError]
     live_json: core.encoding.json
     core.encoding.[Dyn]
     // `web.form(Model, action: handler)` elaborates (in sema) into
@@ -597,6 +599,23 @@ App: struct {
     // `app.custom(method, path, handler)` whose method is a run-time value.
     __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
         http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+        self.copy()
+    }
+
+    /// `app.websocket(pattern, handler)`: GET at `pattern` is a WebSocket
+    /// opening handshake. The app's layers (sessions, auth, CORS) answer it
+    /// first; then a browser's Origin must be the request's own host or one
+    /// of `origins` ("*" for any), else 403, and the handshake must be a
+    /// valid one (else 400, or 426 naming version 13). The handler gets the
+    /// request and the connection and returns nothing: the connection then
+    /// closes with 1000, or with 1011 when the handler fails, unless it is
+    /// closed already. The route owns GET at `pattern`, so an equal GET
+    /// registration is refused; HEAD gets 405, and `web.openapi` lists the
+    /// handshake alone. The connection counts against the server's limits
+    /// until the handler returns, and a server that stops closes it with
+    /// 1001.
+    websocket: fn(self, pattern: String, handler: ^^fn(HTTPRequest, WsConn) -[Net, FS.Read, State]> WsError!, origins: [String]{[String]{}}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add_websocket(app_table(self), pattern, http_server.__handler(fn(request: HTTPRequest) { ws.route_answer(request, handler, origins) }), at)
         self.copy()
     }
 
@@ -2834,8 +2853,7 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     if key.len() > APP_REQUEST_KEY_MAX {
         return app_json(400, app_error_json("an `Idempotency-Key` is at most {APP_REQUEST_KEY_MAX} bytes"))
     }
-    ^account: ""
-    if calls.maybe_caller() == .Val(who) { account = who.raw() }
+    account: if calls.maybe_caller() == .Val(who) { who.raw() } else { "" }
     asked: if key == "" { calls.CallRequest?{None} } else { Val(calls.CallRequest{account: account, key: key, at: request.__received}) }
     ^text: query.copy() ?? ""
     if query == None {

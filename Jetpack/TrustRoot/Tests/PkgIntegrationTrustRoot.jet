@@ -61,7 +61,7 @@ use {
     fixture: trust_fixture_threshold_root(1, now + 86400) !! panic("fixture root")
     root: fixture.root
     keys: fixture.keys
-    signed_root: trust_sign_root(root, [TrustKey]{keys[0], keys[1]}) !! panic("sign root")
+    signed_root: trust_sign_root(root, [TrustKey]{keys[0].copy(), keys[1].copy()}) !! panic("sign root")
     pin: crypto.sha256(trust_canonical_root(root).bytes()).hex()
     ^policy: TrustRootPolicy.default()
     policy.trusted_unix = Val(now)
@@ -81,20 +81,20 @@ use {
             }
         },
     )
-    ^rotated: root
+    ^rotated: root.copy()
     rotated.version = 2
-    eng.recovery_drill_threshold_minus_one(rotated, [TrustKey]{keys[0]}, TrustedClock.Fixed(now)) !! panic("recovery drill")
+    eng.recovery_drill_threshold_minus_one(rotated, [TrustKey]{keys[0].copy()}, TrustedClock.Fixed(now)) !! panic("recovery drill")
     rotated.roles = eng.root.roles
     rotated.public_key_ids = eng.root.public_key_ids
     rotated.delegations = eng.root.delegations
-    signed_rot: trust_sign_root(rotated, [TrustKey]{keys[1], keys[2]}) !! panic("sign rotation")
+    signed_rot: trust_sign_root(rotated, [TrustKey]{keys[1].copy(), keys[2].copy()}) !! panic("sign rotation")
     eng.update_root(signed_rot, TrustedClock.Fixed(now)) !! panic("rotate root")
     ^hashes: [String:String]{}
     hashes["sha256"] = crypto.sha256("pkg".bytes()).hex()
     ^target_map: [String:TargetMeta]{}
     target_map["jetsrc/pkg"] = TargetMeta{length: 3, hashes: hashes, custom: [String:String]{}}
     targets: TargetsMetadata{version: 3, expires_unix: now + 3600, targets: target_map}
-    signed_t: trust_sign_targets(targets, [TrustKey]{keys[3]}) !! panic("sign targets")
+    signed_t: trust_sign_targets(targets, [TrustKey]{keys[3].copy()}) !! panic("sign targets")
     eng.verify_targets(signed_t, Val("jetsrc/pkg"), TrustedClock.Fixed(now)) !! panic("verify targets")
     assert(
         if eng.verify_targets(signed_t, Val("other/pkg"), TrustedClock.Fixed(now)) == {
@@ -111,13 +111,13 @@ use {
     ^meta: [String:SnapshotMetaEntry]{}
     meta["targets"] = SnapshotMetaEntry{version: 3, length: t_canon.bytes().len(), hashes: t_hashes}
     snap: SnapshotMetadata{version: 4, expires_unix: now + 3600, meta: meta}
-    signed_s: trust_sign_snapshot(snap, [TrustKey]{keys[4]}) !! panic("sign snapshot")
+    signed_s: trust_sign_snapshot(snap, [TrustKey]{keys[4].copy()}) !! panic("sign snapshot")
     eng.verify_snapshot(signed_s, t_canon, 3, TrustedClock.Fixed(now)) !! panic("verify snapshot")
     s_canon: trust_canonical_snapshot(snap)
     ^s_hashes: [String:String]{}
     s_hashes["sha256"] = crypto.sha256(s_canon.bytes()).hex()
     ts: TimestampMetadata{version: 5, expires_unix: now + 3600, snapshot: SnapshotMetaEntry{version: 4, length: s_canon.bytes().len(), hashes: s_hashes}}
-    eng.verify_timestamp(trust_sign_timestamp(ts, [TrustKey]{keys[5]}) !! panic("sign timestamp"), s_canon, 4, TrustedClock.Fixed(now)) !! panic("verify timestamp")
+    eng.verify_timestamp(trust_sign_timestamp(ts, [TrustKey]{keys[5].copy()}) !! panic("sign timestamp"), s_canon, 4, TrustedClock.Fixed(now)) !! panic("verify timestamp")
     eng.bind_identity(BoundIdentity.registry("registry.jet-lang.dev")) !! panic("bind registry")
     eng.bind_identity(BoundIdentity.cache_builder("builder.ci")) !! panic("bind builder")
     eng.bind_identity(BoundIdentity.remote_executor("exec.1")) !! panic("bind executor")
@@ -145,10 +145,10 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
     fixture: trust_fixture_threshold_root(1, now + 86400) !! panic("fixture root")
     root: fixture.root
     keys: fixture.keys
-    signed_root: trust_sign_root(root, [TrustKey]{keys[0], keys[1]}) !! panic("sign root")
+    signed_root: trust_sign_root(root, [TrustKey]{keys[0].copy(), keys[1].copy()}) !! panic("sign root")
     pin: crypto.sha256(trust_canonical_root(root).bytes()).hex()
     compromised: TrustKey.generate("compromised-root")
-    forged_root: trust_sign_root(root, [TrustKey]{keys[0], compromised}) !! panic("sign forged root")
+    forged_root: trust_sign_root(root, [TrustKey]{keys[0].copy(), compromised}) !! panic("sign forged root")
     assert(
         if TrustEngine.bootstrap(forged_root, fixture.keyring, TrustRootPolicy.default(), Val(pin), TrustedClock.Fixed(now), None) == {
             .Ok(_) -> false
@@ -158,9 +158,9 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
             }
         },
     )
-    ^replacement: root
+    ^replacement: root.copy()
     replacement.version = 2
-    replacement_root: trust_sign_root(replacement, [TrustKey]{keys[0], keys[1]}) !! panic("sign replacement root")
+    replacement_root: trust_sign_root(replacement, [TrustKey]{keys[0].copy(), keys[1].copy()}) !! panic("sign replacement root")
     assert(
         if TrustEngine.bootstrap(replacement_root, fixture.keyring, TrustRootPolicy.default(), Val(pin), TrustedClock.Fixed(now), None) == {
             .Ok(_) -> false
@@ -175,15 +175,15 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
     ^target_map: [String:TargetMeta]{}
     target_map["jetsrc/pkg"] = TargetMeta{length: 3, hashes: hashes, custom: [String:String]{}}
     ^targets: TargetsMetadata{version: 1, expires_unix: now + 3600, targets: target_map}
-    signed_targets: trust_sign_targets(targets, [TrustKey]{keys[3]}) !! panic("sign targets")
+    signed_targets: trust_sign_targets(targets, [TrustKey]{keys[3].copy()}) !! panic("sign targets")
     ^engine: pkg_integration_trust_boot(fixture, signed_root, pin, now)
     engine.verify_targets(signed_targets, Val("jetsrc/pkg"), TrustedClock.Fixed(now)) !! panic("verify targets v1")
     targets.version = 2
-    signed_v2: trust_sign_targets(targets, [TrustKey]{keys[3]}) !! panic("sign targets v2")
+    signed_v2: trust_sign_targets(targets, [TrustKey]{keys[3].copy()}) !! panic("sign targets v2")
     engine.verify_targets(signed_v2, Val("jetsrc/pkg"), TrustedClock.Fixed(now)) !! panic("verify targets v2")
-    ^old: targets
+    ^old: targets.copy()
     old.version = 1
-    signed_old: trust_sign_targets(old, [TrustKey]{keys[3]}) !! panic("sign older targets")
+    signed_old: trust_sign_targets(old, [TrustKey]{keys[3].copy()}) !! panic("sign older targets")
     assert(
         if engine.verify_targets(signed_old, Val("jetsrc/pkg"), TrustedClock.Fixed(now)) == {
             .Ok(_) -> false
@@ -198,7 +198,7 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
     frozen.expires_unix = now
     ^frozen_engine: pkg_integration_trust_boot(fixture, signed_root, pin, now)
     assert(
-        if frozen_engine.verify_targets(trust_sign_targets(frozen, [TrustKey]{keys[3]}) !! panic("sign frozen targets"), Val("jetsrc/pkg"), TrustedClock.Fixed(now)) == {
+        if frozen_engine.verify_targets(trust_sign_targets(frozen, [TrustKey]{keys[3].copy()}) !! panic("sign frozen targets"), Val("jetsrc/pkg"), TrustedClock.Fixed(now)) == {
             .Ok(_) -> false
             .Err(error) -> if error == {
                 .Expired(role, _, _) -> role == MetadataRole.Targets
@@ -206,11 +206,11 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
             }
         },
     )
-    ^changed_custom: signed_targets
+    ^changed_custom: signed_targets.copy()
     ^custom_target: changed_custom.signed.targets.get("jetsrc/pkg") ?? panic("target")
     custom_target.custom["provenance"] = "attacker"
     changed_custom.signed.targets["jetsrc/pkg"] = custom_target
-    changed_custom.signatures = (trust_sign_targets(changed_custom.signed, [TrustKey]{keys[3]}) !! panic("resign custom metadata")).signatures
+    changed_custom.signatures = (trust_sign_targets(changed_custom.signed, [TrustKey]{keys[3].copy()}) !! panic("resign custom metadata")).signatures
     ^custom_engine: pkg_integration_trust_boot(fixture, signed_root, pin, now)
     custom_engine.verify_targets(signed_targets, Val("jetsrc/pkg"), TrustedClock.Fixed(now)) !! panic("verify before custom mutation")
     assert(
@@ -230,14 +230,14 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
     ^meta: [String:SnapshotMetaEntry]{}
     meta["targets"] = SnapshotMetaEntry{version: 1, length: targets_canonical.bytes().len(), hashes: t_hashes}
     snapshot: SnapshotMetadata{version: 1, expires_unix: now + 3600, meta: meta}
-    signed_snapshot: trust_sign_snapshot(snapshot, [TrustKey]{keys[4]}) !! panic("sign snapshot")
+    signed_snapshot: trust_sign_snapshot(snapshot, [TrustKey]{keys[4].copy()}) !! panic("sign snapshot")
     chain.verify_snapshot(signed_snapshot, targets_canonical, 1, TrustedClock.Fixed(now)) !! panic("verify snapshot")
     snapshot_canonical: trust_canonical_snapshot(snapshot)
     ^s_hashes: [String:String]{}
     s_hashes["sha256"] = crypto.sha256(snapshot_canonical.bytes()).hex()
     timestamp: TimestampMetadata{version: 1, expires_unix: now + 3600, snapshot: SnapshotMetaEntry{version: 1, length: snapshot_canonical.bytes().len() + 1, hashes: s_hashes}}
     assert(
-        if chain.verify_timestamp(trust_sign_timestamp(timestamp, [TrustKey]{keys[5]}) !! panic("sign bad-length timestamp"), snapshot_canonical, 1, TrustedClock.Fixed(now)) == {
+        if chain.verify_timestamp(trust_sign_timestamp(timestamp, [TrustKey]{keys[5].copy()}) !! panic("sign bad-length timestamp"), snapshot_canonical, 1, TrustedClock.Fixed(now)) == {
             .Ok(_) -> false
             .Err(error) -> if error == {
                 .ConsistentSnapshotMismatch(_, _) -> true
@@ -254,7 +254,7 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
     assert(trust_is_cache_witness_allowed(dir, "public", receipt.witness) !! panic("check allowed witness"))
     untrusted_witness: if receipt.witness == "stranger" { "other-stranger" } else { "stranger" }
     assert(!(trust_is_cache_witness_allowed(dir, "public", untrusted_witness) !! panic("check untrusted witness")))
-    ^tampered_witness: receipt
+    ^tampered_witness: receipt.copy()
     tampered_witness.witness = untrusted_witness
     assert(
         if tampered_witness.verify(cache_key, TrustedClock.Fixed(now)) == {
@@ -265,7 +265,7 @@ pkg_integration_trust_boot: fn(fixture: TrustFixtureRoot, signed_root: SignedMet
             }
         },
     )
-    ^tampered_receipt: receipt
+    ^tampered_receipt: receipt.copy()
     tampered_receipt.provenance.output = "sha256:attacker"
     assert(
         if tampered_receipt.verify(cache_key, TrustedClock.Fixed(now)) == {

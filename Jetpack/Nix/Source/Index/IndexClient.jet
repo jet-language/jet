@@ -67,7 +67,7 @@ NixIndexClient: struct {
 
     // The endpoint this client read at construction; later config rewrites
     // do not change it.
-    configured_endpoint: fn(self) -> String { self.endpoint }
+    configured_endpoint: fn(self) -> String { self.endpoint.copy() }
 
     // The configured official index: an explicit endpoint and trust key must
     // both be installed under the Hangar root, and the test key is refused.
@@ -103,7 +103,7 @@ NixIndexClient: struct {
         endpoint: nix_index_parse_endpoint(endpoint_text.trim())!
         public_key: crypto.VerifyKey.from_bytes(key_bytes) !! return Err(NixIndexError.Invalid("nix index public key is invalid"))
         transport: nix_index_native_transport(endpoint)!
-        Ok(NixIndexClient{endpoint: endpoint, root: roots.root, key_id: key_id, public_key: Val(public_key), local_catalog: false, offline: offline, clock: NixIndexClock.System, transport: transport})
+        Ok(NixIndexClient{endpoint: endpoint, root: roots.root.copy(), key_id: key_id, public_key: Val(public_key), local_catalog: false, offline: offline, clock: NixIndexClock.System, transport: transport})
     }
 
     // An explicit local, unsigned catalog directory.
@@ -117,14 +117,14 @@ NixIndexClient: struct {
                 nix_index_unconfigured_get(url, max_bytes)!
             },
         }
-        Ok(NixIndexClient{endpoint: "", root: catalog, key_id: "", public_key: None, local_catalog: true, offline: offline, clock: NixIndexClock.System, transport: transport})
+        Ok(NixIndexClient{endpoint: "", root: catalog.copy(), key_id: "", public_key: None, local_catalog: true, offline: offline, clock: NixIndexClock.System, transport: transport})
     }
 
     // A signed client over an explicit transport and clock.
     with_transport: fn(root: String, endpoint: String, key_id: String, public_key: [U8], transport: ^^NixIndexTransport, clock: NixIndexClock, offline: Bool) -> NixIndexClient NixIndexError! {
         parsed: nix_index_parse_endpoint(endpoint)!
         key: crypto.VerifyKey.from_bytes(public_key) !! return Err(NixIndexError.Invalid("test index public key is invalid"))
-        Ok(NixIndexClient{endpoint: parsed, root: root, key_id: key_id, public_key: Val(key), local_catalog: false, offline: offline, clock: clock, transport: transport.move()})
+        Ok(NixIndexClient{endpoint: parsed, root: root.copy(), key_id: key_id.copy(), public_key: Val(key), local_catalog: false, offline: offline, clock: clock.copy(), transport: transport.move()})
     }
 
     resolve: fn(self, key: NixIndexKey) -[FS, Env, Net, Time, Rand, State]> NixVerifiedIndexRecord NixIndexError! {
@@ -179,15 +179,15 @@ NixIndexClient: struct {
         record: document.record_for(key.attrpath) ?? return Err(document.not_indexed(key))
         proof: NixIndexProof{
             schema: NIX_INDEX_SCHEMA,
-            channel: key.channel,
-            revision: key.revision,
-            system: key.system,
-            attrpath: key.attrpath,
+            channel: key.channel.copy(),
+            revision: key.revision.copy(),
+            system: key.system.copy(),
+            attrpath: key.attrpath.copy(),
             manifest_generation: manifest.manifest.generation,
             manifest_sha256: pkg_sha256_hex(manifest.bytes),
             index_sha256: pkg_sha256_hex(compressed),
             record_sha256: pkg_sha256_hex(record.canonical_json().bytes()),
-            jet_key_id: self.key_id,
+            jet_key_id: self.key_id.copy(),
             jet_signature: signature.signature,
         }
         Ok(NixVerifiedIndexRecord{record: record, proof: proof, trust: NixIndexTrustTier.OfficialSigned})
@@ -252,11 +252,11 @@ NixIndexClient: struct {
             nix_index_validate_revision(candidate)!
             nix_index_ensure_real_directory(entries[index].path)!
             if !nix_index_path_exists(files.join(entries[index].path, system))! { skip }
-            _: self.load_local_index(NixIndexKey{channel: channel_value, revision: candidate, system: system, attrpath: [String]{}})!
+            _: self.load_local_index(NixIndexKey{channel: channel_value.copy(), revision: candidate.copy(), system: system.copy(), attrpath: [String]{}})!
             if revision != None {
                 return Err(NixIndexError.Invalid("local catalog has multiple revisions; provide an explicit channel manifest"))
             }
-            revision = Val(candidate)
+            revision = Val(candidate.copy())
         }
         found: revision ?? return Err(NixIndexError.Invalid("local catalog has no index for {channel_value} on {system}"))
         Ok(found)
@@ -302,7 +302,7 @@ NixIndexClient: struct {
             return Err(NixIndexError.Invalid("local unofficial native catalog has ambiguous recipes for `{package}`"))
         }
         if matches.len() == 0 { return Ok(None) }
-        Ok(Val(matches[0]))
+        Ok(Val(matches[0].copy()))
     }
 
     // The one intact target of a local catalog revision/system directory and
@@ -350,10 +350,10 @@ NixIndexClient: struct {
         record: target.document.record_for(key.attrpath) ?? return Err(target.document.not_indexed(key))
         proof: NixIndexProof{
             schema: NIX_INDEX_SCHEMA,
-            channel: key.channel,
-            revision: key.revision,
-            system: key.system,
-            attrpath: key.attrpath,
+            channel: key.channel.copy(),
+            revision: key.revision.copy(),
+            system: key.system.copy(),
+            attrpath: key.attrpath.copy(),
             manifest_generation: 0,
             manifest_sha256: "",
             index_sha256: target.digest,
@@ -474,7 +474,7 @@ NixIndexClient: struct {
         if lines.len() > 2 {
             return Err(NixIndexError.Invalid("nix index rollback state has trailing data"))
         }
-        Ok(Val({generation: generation, digest: lines[1]}))
+        Ok(Val({generation: generation, digest: lines[1].copy()}))
     }
 
     manifest_dir: fn(self, channel_value: String) -> String NixIndexError! {
@@ -564,7 +564,7 @@ nix_index_parse_network_url: fn(url: String) -> {scheme: String, host: String, p
     }
     ^authority: parts.after
     separators: [String]{"/", "?", "#"}
-    loop separator in separators { authority = authority.split(separator).to_list()[0] }
+    loop separator in separators { authority = authority.split(separator).to_list()[0].copy() }
     if authority == "" || authority.contains("@") {
         return Err(NixIndexError.Invalid("nix index URL authority is malformed"))
     }

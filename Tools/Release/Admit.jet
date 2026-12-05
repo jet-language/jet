@@ -335,12 +335,12 @@ native_suites_of: fn(text: String) -> [String] {
         decl: line.trim()
         if !line.starts_with(NATIVE_SUITES_DECL) || !decl.ends_with("}}") { skip }
         ^out: [String]{}
-        loop part in decl.slice(NATIVE_SUITES_DECL.len()..<decl.len() - 1).split(",").to_list() {
+        loop part in decl.copy().slice(NATIVE_SUITES_DECL.len()..<decl.len() - 1).split(",").to_list() {
             quoted: part.trim()
             if quoted.len() < 3 || !quoted.starts_with("\"") || !quoted.ends_with("\"") {
                 return [String]{}
             }
-            name: quoted.slice(1..<quoted.len() - 1)
+            name: quoted.copy().slice(1..<quoted.len() - 1)
             if name.contains("\"") || name.contains(" ") { return [String]{} }
             out.push(name.copy())
         }
@@ -662,7 +662,7 @@ pack_field: fn(body: String, name: String) -> String {
         loop item in line.split(",").to_list() {
             entry: item.trim()
             if !entry.starts_with("{name}:") { skip }
-            value: entry.slice(name.len() + 1..<entry.len()).trim()
+            value: entry.copy().slice(name.len() + 1..<entry.len()).trim()
             return value.removeprefix("\"").removesuffix("\"").copy()
         }
     }
@@ -832,7 +832,7 @@ preconditions: fn(options: AdmitOptions, root: String) -[Env, Exec, FS, Time.Wai
         parsed: git_in(root, [String]{"rev-parse", "--verify", "{options.commit}^{{commit}}"})
         if parsed.rc != 0 { errors.push("{options.commit} is not a commit of {root}") } else {
             sha = parsed.out.copy()
-            if git_in(root, [String]{"merge-base", "--is-ancestor", sha, "refs/heads/dev"}).rc != 0 {
+            if git_in(root, [String]{"merge-base", "--is-ancestor", sha.copy(), "refs/heads/dev"}).rc != 0 {
                 errors.push("{short(sha, 10)} is not on dev")
             }
             listed: native_suites(root, sha)
@@ -1059,7 +1059,7 @@ gate_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
 chain_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     out: files.join(ctx.work, "chain")
     log: files.join(ctx.work, "logs/chain.log")
-    result: run_logged([String]{ctx.release.jet.copy(), files.join(ctx.root, "Tools/Agent/Chain.jet"), ctx.tree.copy(), "full", "--out", out}, ctx.work, [Var]{set_var("CHAIN_SEED", ctx.release.dir), set_var("JET_COMPILER_IDENTITY", ctx.release.identity), set_var("JET_TOOLCHAIN_ROOT", ctx.root)}, log, 4 * 3600)
+    result: run_logged([String]{ctx.release.jet.copy(), files.join(ctx.root, "Tools/Agent/Chain.jet"), ctx.tree.copy(), "full", "--out", out.copy()}, ctx.work, [Var]{set_var("CHAIN_SEED", ctx.release.dir), set_var("JET_COMPILER_IDENTITY", ctx.release.identity), set_var("JET_TOOLCHAIN_ROOT", ctx.root)}, log, 4 * 3600)
     text: read_text(files.join(out, "RESULT")) ?? {
         row(^ctx, "chain", "FAIL", "Tools/Agent/Chain.jet rc={result.rc} wrote no RESULT: {tail_of(log, 8)}")
         return
@@ -1096,7 +1096,7 @@ chain_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     // release (run_gate), so each names `jet@<next>`, with the identity
     // digest the jet carries (Release.jet identity_digest), not its sha256.
     named: identity_digest_file(s2)
-    ctx.candidate = Built{jet: s2, runtime: files.join(out, "s2/jet-runtime"), sha: sha, identity: "jet@{ctx.next}#{named}", jetpack: "", s2: "jet@{ctx.next}#{named}", s3: "jet@{ctx.next}#{identity_digest_file(s3)}"}
+    ctx.candidate = Built{jet: s2, runtime: files.join(out, "s2/jet-runtime"), sha: sha.copy(), identity: "jet@{ctx.next}#{named}", jetpack: "", s2: "jet@{ctx.next}#{named}", s3: "jet@{ctx.next}#{identity_digest_file(s3)}"}
     ctx.built = true
     row(^ctx, "chain", "PASS", "fixed point s2 == s3 (jet {short(sha, 16)}) from {ctx.release.name}, no Rust ({stages.join(", ")}; {verdict_note})")
 }
@@ -1261,7 +1261,7 @@ jetpack_census: fn(ctx: Ctx, side: String, jet: String, identity: String, root: 
     if !finished {
         return Census{finished: false, keys: [String]{}, detail: "Check.jet did not finish (rc={result.rc}{if result.timed_out { ", timed out" } else { "" }}): {tail_of(log, 8)}"}
     }
-    Census{finished: true, keys: keys, detail: "rc={result.rc}, {keys.len()} rows, {result.wall}s"}
+    Census{finished: true, keys: keys.copy(), detail: "rc={result.rc}, {keys.len()} rows, {result.wall}s"}
 }
 
 read_keys: fn(path: String) -[FS]> [String] {
@@ -1292,7 +1292,7 @@ shown_keys: fn(keys: [String], count: Int) -> String {
 // release must finish for the candidate.
 jetpack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     recorded: files.join(ctx.baseline.dir, "evidence/jetpack-candidate.keys")
-    cache: files.join(files.join(ctx.work_root, "cache"), "jetpack-{cache_key([String]{ctx.baseline.jet_sha, ctx.baseline.commit})}.keys")
+    cache: files.join(files.join(ctx.work_root, "cache"), "jetpack-{cache_key([String]{ctx.baseline.jet_sha.copy(), ctx.baseline.commit.copy()})}.keys")
     ^before: Census{finished: false, keys: [String]{}, detail: ""}
     if {
         files.exists(recorded) -> {
@@ -1639,7 +1639,7 @@ reuse_plan: fn(ctx: Ctx) -[Env, Exec, FS, Time.Wait]> ReusePlan {
     parsed: git_in(ctx.root, [String]{"rev-parse", "--verify", "{file.commit}^{{commit}}"})
     if parsed.rc != 0 { problems.push("{path} names {file.commit}, no commit of this repository") } else {
         plan.prior = parsed.out.copy()
-        if git_in(ctx.root, [String]{"merge-base", "--is-ancestor", plan.prior, ctx.sha}).rc != 0 {
+        if git_in(ctx.root, [String]{"merge-base", "--is-ancestor", plan.prior, ctx.sha.copy()}).rc != 0 {
             problems.push("{short(plan.prior, 10)} is not an ancestor of {short(ctx.sha, 10)}")
         }
     }
@@ -1647,7 +1647,7 @@ reuse_plan: fn(ctx: Ctx) -[Env, Exec, FS, Time.Wait]> ReusePlan {
         plan.error = problems.join("; ")
         return plan
     }
-    changed: git_in(ctx.root, [String]{"diff", "--name-status", "--no-renames", plan.prior, ctx.sha})
+    changed: git_in(ctx.root, [String]{"diff", "--name-status", "--no-renames", plan.prior, ctx.sha.copy()})
     // A changed known-failing ledger reruns the rows whose lines it added or
     // removed, so each row's tracked status is the current ledger's.
     ledger: ledger_changes(git_in(ctx.root, [String]{"show", "{plan.prior}:{KNOWN_LEDGER}"}).out, git_in(ctx.root, [String]{"show", "{ctx.sha}:{KNOWN_LEDGER}"}).out)
@@ -1702,7 +1702,7 @@ merged_rows: fn(prior: [SuiteRow], fresh: [SuiteRow], ids: [String]) -> [SuiteRo
 // carried, as of the commit it gated.
 release_cache: fn(ctx: Ctx) -[FS]> String {
     engine: if ctx.baseline.jetpack != "" { sha256_file(ctx.baseline.jetpack) } else { "" }
-    key: cache_key([String]{ctx.baseline.name, ctx.baseline.jet_sha, ctx.baseline.identity, ctx.baseline.commit, engine, ctx.options.filter, if ctx.options.timeout > 0 { "{ctx.options.timeout}" } else { "0" }})
+    key: cache_key([String]{ctx.baseline.name.copy(), ctx.baseline.jet_sha.copy(), ctx.baseline.identity.copy(), ctx.baseline.commit.copy(), engine, ctx.options.filter.copy(), if ctx.options.timeout > 0 { "{ctx.options.timeout}" } else { "0" }})
     files.join(files.join(ctx.work_root, "cache"), "release-rows-{key}.json")
 }
 
@@ -1714,7 +1714,7 @@ ledger_changes: fn(before: String, after: String) -> [String:Bool] {
     ^out: [String:Bool]{}
     loop raw in "{before}\n{after}".split("\n").to_list() {
         line: raw.trim()
-        fields: line.split("\t").to_list()
+        fields: line.copy().split("\t").to_list()
         if line.starts_with("#") || fields.len() != 3 { skip }
         if old.has_key(fields[0]) != new.has_key(fields[0]) { out[fields[0].copy()] = true }
     }
@@ -1758,7 +1758,7 @@ carried_rows: fn(ctx: Ctx, sources: [String:String]) -[Exec, FS, Time.Wait]> Car
     if file.commit == ctx.sha {
         return Carried{rows: file.rows.copy(), from: file.commit.copy(), dropped: 0}
     }
-    diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", file.commit, ctx.sha})
+    diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", file.commit, ctx.sha.copy()})
     if diff.rc != 0 { return no_carry() }
     ^paths: [String]{}
     loop line in diff.out.split("\n").to_list() {
@@ -1783,8 +1783,8 @@ ledger_ids: fn(text: String) -> [String:Bool] {
     ^out: [String:Bool]{}
     loop raw in text.split("\n").to_list() {
         line: raw.trim()
-        if line == "" || line.starts_with("#") { skip }
-        fields: line.split("\t").to_list()
+        if line.copy() == "" || line.starts_with("#") { skip }
+        fields: line.copy().split("\t").to_list()
         if fields.len() == 3 { out[fields[0].copy()] = true }
     }
     out
@@ -1947,7 +1947,7 @@ judged_release: fn(ran: [SuiteRow], candidate: [SuiteRow]) -> [SuiteRow] {
 // rows, release_cache keeps every row still valid at COMMIT, the fresh ones
 // in place of the carried rows of their IDs.
 release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time.Wait]> SuiteRun {
-    diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", ctx.baseline.commit, ctx.sha})
+    diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", ctx.baseline.commit.copy(), ctx.sha.copy()})
     ^paths: [String]{}
     if diff.rc == 0 {
         loop line in diff.out.split("\n").to_list() {
@@ -2153,7 +2153,7 @@ registries_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     script: files.join(ctx.root, "Tools/Agent/CompilerRegistries.jet")
     log: files.join(ctx.work, "logs/registries.log")
     vars: with_vars(ctx.vars, [Var]{set_var("JET_COMPILER_IDENTITY", ctx.candidate.identity), set_var("JET_TOOLCHAIN_ROOT", ctx.tree)})
-    pinned: run_logged(in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), script, "manifest", ctx.sha.copy(), "--out", dir}), ctx.root, vars, log, 3600)
+    pinned: run_logged(in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), script.copy(), "manifest", ctx.sha.copy(), "--out", dir.copy()}), ctx.root, vars, log, 3600)
     if pinned.rc != 0 {
         why: "CompilerRegistries.jet manifest {short(ctx.sha, 10)} rc={pinned.rc}{if pinned.timed_out { " (timed out)" } else { "" }}: {tail_of(log, 3)}"
         row(^ctx, check, "FAIL", why)
@@ -2164,7 +2164,7 @@ registries_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     loop at in 0..<REGISTRY_SHARDS {
         shard: "{at + 1}/{REGISTRY_SHARDS}"
         receipt: files.join(dir, "receipt.{at + 1}.json")
-        argv: in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), script, "run", "--jet", ctx.candidate.jet.copy(), "--manifest", manifest, "--receipt", receipt, "--shard", shard})
+        argv: in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), script.copy(), "run", "--jet", ctx.candidate.jet.copy(), "--manifest", manifest.copy(), "--receipt", receipt.copy(), "--shard", shard})
         jobs.push(Job{argv: argv, cwd: ctx.root.copy(), vars: vars.copy(), log: files.join(ctx.work, "logs/registries.{at + 1}.log"), seconds: 12 * 3600})
         receipts.push(receipt)
     }
@@ -2392,7 +2392,7 @@ merge_plan: fn(ctx: Ctx) -[Exec, Time.Wait]> MergePlan {
             plan.checkout = line_value(block, "worktree ")
         }
     }
-    merged: git_in(ctx.root, [String]{"merge-tree", "--write-tree", "--name-only", "refs/heads/master", ctx.sha})
+    merged: git_in(ctx.root, [String]{"merge-tree", "--write-tree", "--name-only", "refs/heads/master", ctx.sha.copy()})
     if {
         merged.rc == 1 -> plan.conflicts = merge_tree_conflicts(merged.out)
         merged.rc != 0 -> plan.error = "git merge-tree failed: {merged.err}"
@@ -2404,7 +2404,7 @@ merge_plan: fn(ctx: Ctx) -[Exec, Time.Wait]> MergePlan {
         ours: git_in(ctx.root, [String]{"rev-parse", "--verify", "-q", "refs/heads/master:{path}"}).out
         ^carried: false
         if ours != "" {
-            loop commit in git_in(ctx.root, [String]{"log", "--format=%H", ctx.sha, "--", path}).out.split("\n").to_list() {
+            loop commit in git_in(ctx.root, [String]{"log", "--format=%H", ctx.sha.copy(), "--", path.copy()}).out.split("\n").to_list() {
                 if commit != "" && git_in(ctx.root, [String]{"rev-parse", "--verify", "-q", "{commit}:{path}"}).out == ours {
                     carried = true
                     break

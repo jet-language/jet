@@ -3091,10 +3091,9 @@ sema_ownership_open_write_reference: fn(type_table: Interner, type_delta: ^[Inte
             param_ty: if info.symbol.ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { TYPE_ID_UNIT }
             // A `View<T>` lends read windows only; a `^` marker on it would
             // still be a read view, so the fix names `ViewMut<T>`.
-            ^read_view: false
-            if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, param_ty)))) == .Apply(view_name, _) {
-                read_view = view_name == "View"
-            }
+            read_view: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, param_ty)))) == .Apply(view_name, _) {
+                view_name == "View"
+            } else { false }
             if read_view {
                 diagnostics.push(sema_error("E0205", span, "cannot take a write window through {sema_type_show(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, param_ty)))} — it has read access only", "a `View<T>` may inspect its owner's elements, but it cannot change them", "take the write window from a `ViewMut<T>` or from the mutable owner instead"))
             } else {
@@ -3413,6 +3412,17 @@ sema_ownership_report_moved: fn(type_table: Interner, type_delta: [InternerDelta
         return
     }
     diagnostics.push(sema_ownership_diag_moved(type_table, type_delta, sema_ownership_place_name(moved.place), moved.origin, span))
+}
+
+// Whether a use of a place `moved` took is refused there. An E0209 site
+// (an unwritten retained copy) is the fault, not the use: the program reads
+// as if that site kept a copy, so the use goes on and its own checks still
+// run (a write it makes still counts for E0514, a binding it fills still
+// registers). Mirrors the branches of sema_ownership_report_moved.
+sema_ownership_moved_refuses_use: fn(moved: SemaOwnershipMovedPlace) -> Bool {
+    if moved.origin.once_fn || moved.origin.once_capture != None { return true }
+    if moved.origin.implicit_take != None { return false }
+    moved.origin.take_mark != None || type_is_none(moved.origin.retained_ty)
 }
 
 // E0209, an unwritten retained copy: `consumer` (an owning position, a
@@ -3956,7 +3966,7 @@ sema_ownership_check_use: fn(type_table: Interner, type_delta: ^[InternerDelta],
     loop place in places {
         if sema_ownership_place_moved(state, place) == .Val(origin) {
             sema_ownership_report_moved(type_table, type_delta, origin, place, ast_over_expr_span(tables, own, expr), ^diagnostics)
-            return false
+            if sema_ownership_moved_refuses_use(origin) { return false }
         }
         // A read of a viewed place reports E0220 and the read goes on, so the
         // access that follows still runs its own checks (a write receiver's
@@ -3985,12 +3995,13 @@ sema_ownership_window_operand_read: fn(loan: SemaOwnershipLoan, span: Span) -> B
 
 // A moved-use check reads the written place without chasing a view alias to
 // its source, so a moved view binding (recorded on itself by
-// `sema_ownership_moved_record_places`) answers for its own later uses.
+// `sema_ownership_moved_record_places`) answers for its own later uses. True
+// when the use is refused (sema_ownership_moved_refuses_use).
 sema_ownership_report_own_place_moved: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     own_value: sema_ownership_place_from_expr_inner(ast_names, tables, own, expr, scopes) ?? return false
     moved: sema_ownership_place_moved(state, own_value) ?? return false
     sema_ownership_report_moved(type_table, type_delta, moved, own_value, ast_over_expr_span(tables, own, expr), ^diagnostics)
-    true
+    sema_ownership_moved_refuses_use(moved)
 }
 
 // On a complete projected place (`state.x`), a move of the place, of a part of
@@ -4002,7 +4013,7 @@ sema_ownership_check_moved_place_use: fn(type_table: Interner, type_delta: [Inte
     loop place in places {
         if sema_ownership_place_moved(state, place) == .Val(origin) {
             sema_ownership_report_moved(type_table, type_delta, origin, place, ast_over_expr_span(tables, own, expr), ^diagnostics)
-            return false
+            if sema_ownership_moved_refuses_use(origin) { return false }
         }
     }
     true
@@ -4020,7 +4031,7 @@ sema_ownership_check_root_base_use: fn(type_table: Interner, type_delta: [Intern
     loop place in places {
         if sema_ownership_place_moved_ancestor(check.state, place) == .Val(origin) {
             sema_ownership_report_moved(type_table, type_delta, origin, place, ast_over_expr_span(tables, check.tables_own, expr), ^check.diagnostics)
-            return false
+            if sema_ownership_moved_refuses_use(origin) { return false }
         }
     }
     true
@@ -4445,6 +4456,14 @@ sema_ownership_check_write_as: fn(type_table: Interner, type_delta: ^[InternerDe
     if ok {
         places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
         loop place in places {
+            // A write method on a value an unwritten retained copy took
+            // keeps that E0209 row: the value it changes is still the one
+            // the earlier site would copy, and later uses still reach it.
+            // An assignment puts a new value in place.
+            if action != "be assigned" && sema_ownership_place_moved(state, place) == .Val(moved) && !sema_ownership_moved_refuses_use(moved) {
+                sema_ownership_note_place_reference(ast_names, tables, own, ^state, expr, place, ast_over_expr_span(tables, own, expr), scopes, AccessConvention.Write)
+                skip
+            }
             sema_ownership_clear_moved(^state, place)
             sema_ownership_note_place_reference(ast_names, tables, own, ^state, expr, place, ast_over_expr_span(tables, own, expr), scopes, AccessConvention.Write)
         }
@@ -4671,7 +4690,7 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
         if sema_ownership_place_moved(state, place) == .Val(origin) {
             sema_ownership_report_moved(program.registration_graph.interner, type_delta, origin, place, ast_over_expr_span(tables, own, expr), ^diagnostics)
-            return false
+            if sema_ownership_moved_refuses_use(origin) { return false }
         }
         if sema_ownership_place_deferred(state, place) == .Val(deferred) {
             if deferred.origin.handover_defer_span == .Val(defer_span) {
@@ -5946,7 +5965,7 @@ sema_ownership_forward_once_fn: fn(type_table: Interner, type_delta: [InternerDe
     loop place in places {
         if sema_ownership_place_moved(check.state, place) == .Val(origin) {
             sema_ownership_report_moved(type_table, type_delta, origin, place, span, ^check.diagnostics)
-            return false
+            if sema_ownership_moved_refuses_use(origin) { return false }
         }
     }
     consumer: sema_ownership_callee_text(callee)
@@ -6425,7 +6444,7 @@ sema_ownership_check_call_receiver_with_footprint: fn(type_delta: ^[InternerDelt
         loop place in places {
             if sema_ownership_place_moved(check.state, place) == .Val(origin) {
                 sema_ownership_report_moved(program.registration_graph.interner, type_delta, origin, place, ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
-                return false
+                if sema_ownership_moved_refuses_use(origin) { return false }
             }
             if sema_ownership_conflicting_view_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, AccessConvention.Read, receiver, check.scopes) == .Val(fact) {
                 check.diagnostics.push(sema_ownership_diag_owner_read(program.registration_graph.interner, ^type_delta, fact, place, ast_over_expr_span(tables, check.tables_own, receiver), check.scopes))
@@ -7230,8 +7249,7 @@ sema_ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[InternerDelta],
             if !sema_ownership_bound_contains(bound, place.root) { unbound = true }
         }
         if mode != SemaOwnershipAccessWalk.ConstructCaptures && unbound {
-            ^written: false
-            if ast_over_expr_kind(tables, own, expr) == .Place { written = ast_over_expr_place(tables, own, expr).access == PlaceAccess.Write }
+            written: if ast_over_expr_kind(tables, own, expr) == .Place { ast_over_expr_place(tables, own, expr).access == PlaceAccess.Write } else { false }
             sema_ownership_push_evaluated_access(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, state, expr, if written { AccessConvention.Write } else { AccessConvention.Read }, bound, scopes, ^events)
         }
         if ast_over_expr_kind(tables, own, expr) == {
@@ -8374,8 +8392,7 @@ sema_ownership_mark_capture_move: fn(type_table: Interner, type_delta: ^[Interne
             return
         }
     }
-    ^copied: false
-    if !type_is_none(ty) { copied = sema_ownership_type_cloneable(type_table, ^type_delta, ty) == (Val(true)) }
+    copied: if !type_is_none(ty) { sema_ownership_type_cloneable(type_table, ^type_delta, ty) == (Val(true)) } else { false }
     state.moved.push(SemaOwnershipMovedPlace{place: sema_ownership_place_snapshot(place), origin: SemaOwnershipMoveOrigin{span: span, consumer: "a lambda that captures it", retained_ty: type_none(), copies_each_pass: copied}})
 }
 

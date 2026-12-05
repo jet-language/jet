@@ -119,7 +119,7 @@ FilePlan: struct {
     apply: fn(self) -[FS, Env, State]> FileSyncReport EnvironmentError! { env_files_apply_plan(self)! }
 }
 
-env_files_error: fn(text: String) -> EnvironmentError { EnvironmentError.ManagedFile(text) }
+env_files_error: fn(text: String) -> EnvironmentError { EnvironmentError.ManagedFile(text.copy()) }
 
 // Resolve every managed file, including source bytes and all destination
 // conflicts, without changing the project.
@@ -140,17 +140,17 @@ env_files_plan: fn(project_dir: String, declarations: [ManagedFile]) -[FS, Env]>
     sorted.sort_by(fn(declaration) { declaration.destination })
     ^planned: [PlannedFile]{}
     ^actions: [FileAction]{}
-    ^state_after: state_before
+    ^state_after: state_before.copy()
     loop declaration in sorted {
         destination: env_files_safe_project_path(project_root, declaration.destination, "destination")!
         bytes: env_files_resolve_bytes(project_root, declaration)!
         digest: pkg_sha256_hex(bytes)
         kind: env_files_classify_action(destination, declaration, digest, state_before.entries, objects_dir)!
-        actions.push(FileAction{destination: declaration.destination, digest: digest, mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, kind: kind})
+        actions.push(FileAction{destination: declaration.destination, digest: digest.copy(), mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, kind: kind})
         seed: declaration.mode == FileMode.Seed
         if {
             kind != FileActionKind.Preserve && !seed -> {
-                state_after.entries[declaration.destination] = ManagedStateEntry{digest: digest, mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, generation: declaration.generation}
+                state_after.entries[declaration.destination] = ManagedStateEntry{digest: digest.copy(), mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, generation: declaration.generation}
             }
             else -> { ^_: state_after.entries.remove(declaration.destination) }
         }
@@ -160,7 +160,7 @@ env_files_plan: fn(project_dir: String, declarations: [ManagedFile]) -[FS, Env]>
 }
 
 env_files_resolve_bytes: fn(project_root: String, declaration: ManagedFile) -[FS, Env]> [U8] EnvironmentError! {
-    if declaration.content == .Val(content) { return Ok(content) }
+    if declaration.content == .Val(content) { return Ok(content.copy()) }
     source: declaration.source ?? return Err(env_files_error("managed file `{declaration.destination}` has neither content nor source"))
     path: env_files_safe_project_path(project_root, source, "source")!
     bytes: files.read_bytes(path) !! return Err(env_files_error("couldn't read managed file source `{path}`: {err:Debug}"))
@@ -219,7 +219,7 @@ env_files_canonical_or_none: fn(path: String) -[FS, Env]> String? {
 
 env_files_same_link_target: fn(link: String, current: String, desired: String) -[FS, Env]> Bool {
     parent: files.dirname(link)
-    resolved: if files.is_absolute(current) { current } else { files.join(if parent == "" { "." } else { parent }, current) }
+    resolved: if files.is_absolute(current) { current.copy() } else { files.join(if parent == "" { "." } else { parent }, current) }
     resolved == desired || env_files_canonical_or_none(resolved) == env_files_canonical_or_none(desired)
 }
 
@@ -236,7 +236,7 @@ env_files_object_path: fn(objects_dir: String, declaration: ManagedFile, digest:
 }
 
 env_files_effective_permissions: fn(declaration: ManagedFile, fallback: Int) -> Int {
-    permissions: declaration.permissions ?? fallback
+    permissions: declaration.permissions.copy() ?? fallback
     if declaration.sensitive { return (permissions) & 0o700 }
     permissions
 }
@@ -361,14 +361,14 @@ env_files_apply_steps: fn(plan: FilePlan, backup_dir: String, report: ^FileSyncR
                         }
                         backup: files.join(backup_dir, "{index}.old")
                         files.rename(file.destination, backup) !! return Err(env_files_error("couldn't stage `{file.declaration.destination}` for atomic replacement: {err:Debug}"))
-                        journal.backups.push(ManagedBackup{destination: file.destination, backup: backup})
+                        journal.backups.push(ManagedBackup{destination: file.destination.copy(), backup: backup})
                     }
                     file.action != FileActionKind.Create -> {
                         return Err(env_files_error("managed destination `{file.declaration.destination}` disappeared during sync"))
                     }
                 }
                 env_files_install_file(file, object)!
-                journal.created.push(file.destination)
+                journal.created.push(file.destination.copy())
                 report.applied += 1
             }
         }
@@ -491,7 +491,7 @@ env_files_safe_project_path: fn(project_root: String, raw: String, label: String
         return Err(env_files_error("managed file {label} `{raw}` must stay inside the project"))
     }
     candidate: files.join(project_root, raw)
-    ^probe: candidate
+    ^probe: candidate.copy()
     loop !files.exists(probe) && probe != project_root {
         parent: files.dirname(probe)
         if parent == "" || parent == probe { break }

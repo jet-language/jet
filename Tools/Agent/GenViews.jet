@@ -242,7 +242,7 @@ enum_variants: fn(body: [String]) -> [VariantDef] {
     ^out: [VariantDef]{}
     loop line in body {
         trimmed: line.trim()
-        if line.starts_with("        ") || trimmed == "" || starts_with_comment_at(trimmed.bytes(), 0) {
+        if line.starts_with("        ") || trimmed.is_empty() || starts_with_comment_at(trimmed.bytes(), 0) {
             skip
         }
         bytes: line.bytes()
@@ -285,7 +285,7 @@ struct_fields: fn(body: [String]) -> [FieldDef] {
     ^out: [FieldDef]{}
     loop line in body {
         trimmed: line.trim()
-        if line.starts_with("        ") || trimmed == "" || starts_with_comment_at(trimmed.bytes(), 0) {
+        if line.starts_with("        ") || trimmed.is_empty() || starts_with_comment_at(trimmed.bytes(), 0) {
             skip
         }
         bytes: line.bytes()
@@ -673,23 +673,23 @@ decode_field: fn(vt: String, w0: String, w1: String) -> String GenViewsError! {
         "Int?" -> Ok("ast_dec_opt_int(tables, {w0})")
         "Float" -> Ok("tables.floats[Int{LBRACE}{w0}{RBRACE}]")
         "Float?" -> Ok("ast_dec_opt_float(tables, {w0})")
-        "String" -> Ok("tables.strings[Int{LBRACE}{w0}{RBRACE}]")
+        "String" -> Ok("tables.strings[Int{LBRACE}{w0}{RBRACE}].copy()")
         "String?" -> Ok("ast_dec_opt_string(tables, {w0})")
-        "Type" -> Ok("tables.list_type[Int{LBRACE}{w0}{RBRACE}]")
+        "Type" -> Ok("tables.list_type[Int{LBRACE}{w0}{RBRACE}].copy()")
         "Type?" -> Ok("ast_dec_opt_type(tables, {w0})")
-        "IndexKind" -> Ok("tables.index_kinds[Int{LBRACE}{w0}{RBRACE}]")
-        "Call" -> Ok("tables.calls[Int{LBRACE}{w0}{RBRACE}]")
-        "TypedLitBody" -> Ok("tables.typed_lit_bodies[Int{LBRACE}{w0}{RBRACE}]")
-        "TryConvert" -> Ok("tables.try_converts[Int{LBRACE}{w0}{RBRACE}]")
-        "OrFallback" -> Ok("tables.or_fallbacks[Int{LBRACE}{w0}{RBRACE}]")
-        "Lambda" -> Ok("tables.lambdas[Int{LBRACE}{w0}{RBRACE}]")
+        "IndexKind" -> Ok("tables.index_kinds[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "Call" -> Ok("tables.calls[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "TypedLitBody" -> Ok("tables.typed_lit_bodies[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "TryConvert" -> Ok("tables.try_converts[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "OrFallback" -> Ok("tables.or_fallbacks[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "Lambda" -> Ok("tables.lambdas[Int{LBRACE}{w0}{RBRACE}].copy()")
         "CtValue?" -> Ok("ast_dec_opt_ct_value(tables, {w0})")
         "NamedSpan?" -> Ok("ast_dec_opt_named_span(tables, {w0})")
-        "Binding" -> Ok("tables.bindings[Int{LBRACE}{w0}{RBRACE}]")
-        "ForKind" -> Ok("tables.for_kinds[Int{LBRACE}{w0}{RBRACE}]")
+        "Binding" -> Ok("tables.bindings[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "ForKind" -> Ok("tables.for_kinds[Int{LBRACE}{w0}{RBRACE}].copy()")
         "AutoVectorizationFacts?" -> Ok("ast_dec_opt_auto_vec_facts(tables, {w0})")
-        "Marker" -> Ok("tables.markers[Int{LBRACE}{w0}{RBRACE}]")
-        "TaskGroupArgs" -> Ok("tables.task_group_args[Int{LBRACE}{w0}{RBRACE}]")
+        "Marker" -> Ok("tables.markers[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "TaskGroupArgs" -> Ok("tables.task_group_args[Int{LBRACE}{w0}{RBRACE}].copy()")
         "PatternTypeHead?" -> Ok("ast_dec_opt_pattern_type_head(tables, {w0})")
         "ListPatRest?" -> Ok("ast_dec_opt_list_pat_rest(tables, {w0})")
         else -> Err(views_fail("unsupported AST field type for SoA decode: {vt}"))
@@ -724,7 +724,7 @@ copy_field_expr: fn(vt: String, expr: String, scalars: [String:Bool]) -> String 
         "Marker" -> "ast_copy_marker(src, own, {expr}, ^dst)"
         "TaskGroupArgs" -> "ast_copy_task_group_args(src, own, {expr}, ^dst)"
         else -> {
-            if is_scalar(vt, scalars) { expr } else { "{expr}.move()" }
+            if is_scalar(vt, scalars) { expr.copy() } else { "{expr}.move()" }
         }
     }
 }
@@ -825,7 +825,7 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
                 ^fidx: 0
                 loop f in variant.fields {
                     vt: view_type(f.ty)
-                    param: if functions.has_key(f.name) || f.name == "tables" { "{f.name}_value" } else { f.name }
+                    param: if functions.has_key(f.name) || f.name == "tables" { "{f.name}_value" } else { f.name.copy() }
                     if {
                         is_scalar(vt, scalars) -> params.push("{param}: {vt}")
                         else -> params.push("{param}: ^^{vt}")
@@ -869,11 +869,11 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
             if {
                 word_vars.len() == 0 -> {}
                 word_vars.len() == 1 -> {
-                    a_expr = word_vars[0]
+                    a_expr = "w0"
                 }
                 word_vars.len() == 2 -> {
-                    a_expr = word_vars[0]
-                    b_expr = word_vars[1]
+                    a_expr = "w0"
+                    b_expr = "w1"
                 }
                 else -> {
                     out.push("    extra_base: U32{LBRACE}tables.extra.len(){RBRACE}")

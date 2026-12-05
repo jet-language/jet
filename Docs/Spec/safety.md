@@ -244,9 +244,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1795,
+  "total": 1794,
   "counts": {
-    "Compiler": 878,
+    "Compiler": 877,
     "Core": 190,
     "Docs": 10,
     "Examples": 49,
@@ -5917,13 +5917,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 738,
       "column": 5,
       "reason": "device_mutex is held"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/WsRoutes.jet",
-      "line": 693,
-      "column": 5,
-      "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
@@ -12828,14 +12821,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 
 | crate/package | regions |
 | --- | ---: |
-| Compiler | 878 |
+| Compiler | 877 |
 | Core | 190 |
 | Docs | 10 |
 | Examples | 49 |
 | Jetpack | 7 |
 | Tests | 633 |
 | Tools | 28 |
-| **total** | **1795** |
+| **total** | **1794** |
 
 ### Regions
 
@@ -13650,7 +13643,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 229:5 | "written under the vault test backup mutex" |
 | Compiler | Compiler/JetRuntime/Source/World.jet | 665:5 | "the entry function sets the device store before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/World.jet | 738:5 | "device_mutex is held" |
-| Compiler | Compiler/JetRuntime/Source/WsRoutes.jet | 693:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 17:5 | "the witnesses run one at a time on the main thread" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 24:5 | "a failed allocator witness writes three process-static texts to stderr with raw writes, which take no heap, and terminates this isolated test process" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 45:5 | "both allocations own count bytes; touching their endpoints must not alias each other or their metadata" |

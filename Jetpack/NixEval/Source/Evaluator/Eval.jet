@@ -25,7 +25,7 @@ NixEvaluator: struct {
 
     new: fn(system: String, authority: ^^NixEvalAuthority?) -> NixEvaluator {
         NixEvaluator{
-            system: system,
+            system: system.copy(),
             authority: authority,
             exprs: [NixEvalExpr]{},
             thunks: [NixEvalThunk]{},
@@ -63,7 +63,7 @@ NixEvaluator: struct {
     }
 
     value_thunk: fn(^self, value: NixEvalValue) -> Int {
-        self.thunks.push(NixEvalThunk.Evaluated(value))
+        self.thunks.push(NixEvalThunk.Evaluated(value.copy()))
         self.thunks.len() - 1
     }
 
@@ -82,11 +82,11 @@ NixEvaluator: struct {
         ^bindings: [String:Int]{}
         bindings["pkgs"] = self.value_thunk(NixEvalValue.Packages(NixEvalPackageSet{prefix: "", overlay: None}))
         bindings["legacyPackages"] = self.value_thunk(NixEvalValue.Packages(NixEvalPackageSet{prefix: "", overlay: None}))
-        bindings["system"] = self.value_thunk(NixEvalValue.Str(self.system))
+        bindings["system"] = self.value_thunk(NixEvalValue.Str(self.system.copy()))
         bindings["builtins"] = self.value_thunk(NixEvalValue.BuiltinsNamespace)
         bindings["mkShell"] = self.value_thunk(NixEvalValue.Native(NixEvalNative.MkShell))
         bindings["import"] = self.value_thunk(NixEvalValue.Native(NixEvalNative.Import))
-        self.frames.push(NixEvalFrame{parent: None, bindings: bindings, scopes: [Int]{}, fuel: self.fuel.len() - 1, base_path: base_path})
+        self.frames.push(NixEvalFrame{parent: None, bindings: bindings, scopes: [Int]{}, fuel: self.fuel.len() - 1, base_path: base_path.copy()})
         self.frames.len() - 1
     }
 
@@ -148,9 +148,9 @@ NixEvaluator: struct {
                 }
                 position -= 1
             }
-            index = self.frames[index].parent ?? -1
+            index = self.frames[index].parent.copy() ?? -1
         }
-        Err(NixEvalError.Missing(name))
+        Err(NixEvalError.Missing(name.copy()))
     }
 
     evaluate_expr: fn(^self, expression: Int, frame: Int, depth: Int) -> NixEvalValue NixEvalError! {
@@ -249,7 +249,7 @@ NixEvaluator: struct {
         ^contexts: [String]{}
         loop part in parts {
             text: if part == {
-                .Literal(literal) -> NixEvalText{value: literal, contexts: [String]{}}
+                .Literal(literal) -> NixEvalText{value: literal.copy(), contexts: [String]{}}
                 .Expression(inner) -> {
                     evaluated: self.evaluate_expr(inner, frame, depth + 1)!
                     evaluated.stringify()!
@@ -363,7 +363,7 @@ NixEvaluator: struct {
             }
             .Partial(operation, arguments) -> {
                 self.force(argument)!
-                ^collected: arguments
+                ^collected: arguments.copy()
                 collected.push(argument)
                 self.apply_partial(operation, collected)!
             }
@@ -375,7 +375,7 @@ NixEvaluator: struct {
     import_value: fn(^self, value: NixEvalValue) -> NixEvalValue NixEvalError! {
         if value == {
             .Path(path) -> return self.evaluate_import(path)!
-            .Packages(set) -> return Ok(NixEvalValue.Native(NixEvalNative.ImportPackage(set)))
+            .Packages(set) -> return Ok(NixEvalValue.Native(NixEvalNative.ImportPackage(set.copy())))
             .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Package(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .AttrSet(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> {}
         }
         Err(NixEvalError.TypeMismatch{expected: "path or package-set import argument", actual: value.type_name()})
@@ -383,7 +383,7 @@ NixEvaluator: struct {
 
     select: fn(^self, value: NixEvalValue, field: String) -> Int NixEvalError! {
         selected: self.try_select(value, field)!
-        binding: selected ?? return Err(NixEvalError.Missing(field))
+        binding: selected ?? return Err(NixEvalError.Missing(field.copy()))
         Ok(binding)
     }
 
@@ -428,7 +428,7 @@ NixEvaluator: struct {
             return Err(NixEvalError.Unsupported("cross-system packages require an explicit target and provider authority"))
         }
         package: if field == {
-            "pkgsCross" -> NixEvalValue.CrossPackages(set.prefix)
+            "pkgsCross" -> NixEvalValue.CrossPackages(set.prefix.copy())
             "lib" -> NixEvalValue.LibraryNamespace
             "mkShell" -> NixEvalValue.Native(NixEvalNative.MkShell)
             "extend" -> NixEvalValue.Native(NixEvalNative.ExtendPackage(self.extension_base(set)))
@@ -449,9 +449,9 @@ NixEvaluator: struct {
         if set.overlay == {
             .Val(table) -> {
                 copied: self.overlays[table].copy()
-                NixEvalPackageSet{prefix: set.prefix, overlay: Val(self.new_overlay(copied))}
+                NixEvalPackageSet{prefix: set.prefix.copy(), overlay: Val(self.new_overlay(copied))}
             }
-            .None -> NixEvalPackageSet{prefix: set.prefix, overlay: None}
+            .None -> NixEvalPackageSet{prefix: set.prefix.copy(), overlay: None}
         }
     }
 
@@ -459,7 +459,7 @@ NixEvaluator: struct {
         if self.authority == None {
             return Err(NixEvalError.Unsupported("cross-system packages require an explicit target and provider authority"))
         }
-        target: self.ask(NixEvalRequest.CrossTarget(field))!
+        target: self.ask(NixEvalRequest.CrossTarget(field.copy()))!
         if !nixeval_is_required_system(target) {
             return Err(NixEvalError.Unsupported("cross target authority returned unsupported system {target}"))
         }
@@ -485,7 +485,7 @@ NixEvaluator: struct {
     // The external flake whose sources are being evaluated, if any.
     active_flake: fn(self) -> String? {
         if self.active_flakes.len() == 0 { return None }
-        Val(self.active_flakes[self.active_flakes.len() - 1])
+        Val(self.active_flakes[self.active_flakes.len() - 1].copy())
     }
 
     evaluate_import: fn(^self, path: String) -> NixEvalValue NixEvalError! {
@@ -495,7 +495,7 @@ NixEvaluator: struct {
         if self.imports >= NIXEVAL_IMPORT_LIMIT {
             return Err(NixEvalError.ResourceLimit("foreign flake imports exceed {NIXEVAL_IMPORT_LIMIT} files"))
         }
-        active_path: if self.active_flakes.len() == 0 { path } else { "{self.active_flakes[self.active_flakes.len() - 1]}:{path}" }
+        active_path: if self.active_flakes.len() == 0 { path.copy() } else { "{self.active_flakes[self.active_flakes.len() - 1]}:{path}" }
         if nixeval_contains_text(self.active_imports, active_path) { return Err(NixEvalError.Cycle) }
         self.imports += 1
         self.active_imports.push(active_path)
@@ -512,7 +512,7 @@ NixEvaluator: struct {
     }
 
     import_source: fn(^self, path: String) -> NixEvalValue NixEvalError! {
-        source: self.ask(NixEvalRequest.Import{path: path, flake: self.active_flake()})!
+        source: self.ask(NixEvalRequest.Import{path: path.copy(), flake: self.active_flake()})!
         if source.bytes().len() > NIXEVAL_STRING_BYTES {
             return Err(NixEvalError.ResourceLimit("imported `{path}` exceeds {NIXEVAL_STRING_BYTES} bytes"))
         }
@@ -549,7 +549,7 @@ NixEvaluator: struct {
     }
 
     external_flake_source: fn(^self, reference: String) -> NixEvalValue NixEvalError! {
-        source: self.ask(NixEvalRequest.ExternalFlake(reference))!
+        source: self.ask(NixEvalRequest.ExternalFlake(reference.copy()))!
         if source.bytes().len() > NIXEVAL_STRING_BYTES {
             return Err(NixEvalError.ResourceLimit("external flake {reference} exceeds {NIXEVAL_STRING_BYTES} bytes"))
         }
@@ -587,13 +587,13 @@ NixEvaluator: struct {
         loop name in package_names {
             fields[name] = self.value_thunk(NixEvalValue.Packages(NixEvalPackageSet{prefix: "", overlay: None}))
         }
-        fields["system"] = self.value_thunk(NixEvalValue.Str(self.system))
+        fields["system"] = self.value_thunk(NixEvalValue.Str(self.system.copy()))
         NixEvalValue.AttrSet(fields)
     }
 
     overlay_fields: fn(self, set: NixEvalPackageSet) -> [String:Int] {
         if set.overlay == {
-            .Val(table) -> self.overlays[table]
+            .Val(table) -> self.overlays[table].copy()
             .None -> [String:Int]{}
         }
     }
@@ -605,7 +605,7 @@ NixEvaluator: struct {
     // Apply one overlay function to `current` with `final_table` as the final
     // view, and return the snapshot package set it produces.
     overlay_step: fn(^self, prefix: String, final_table: Int, overlay: NixEvalValue, current: NixEvalValue) -> NixEvalValue NixEvalError! {
-        final_thunk: self.value_thunk(NixEvalValue.Packages(NixEvalPackageSet{prefix: prefix, overlay: Val(final_table)}))
+        final_thunk: self.value_thunk(NixEvalValue.Packages(NixEvalPackageSet{prefix: prefix.copy(), overlay: Val(final_table)}))
         first: self.apply(overlay, final_thunk)!
         current_thunk: self.value_thunk(current)
         result: self.apply(first, current_thunk)!
@@ -615,19 +615,19 @@ NixEvaluator: struct {
         }
         extended: self.overlays[final_table].copy()
         snapshot: self.new_overlay(extended)
-        Ok(NixEvalValue.Packages(NixEvalPackageSet{prefix: prefix, overlay: Val(snapshot)}))
+        Ok(NixEvalValue.Packages(NixEvalPackageSet{prefix: prefix.copy(), overlay: Val(snapshot)}))
     }
 
     // Apply one bounded overlay. Only explicitly named attributes are
     // replaced; untouched packages still resolve through the namespace.
     apply_overlay: fn(^self, base: NixEvalPackageSet, overlay: NixEvalValue) -> NixEvalValue NixEvalError! {
         final_table: self.new_overlay(self.overlay_fields(base))
-        self.overlay_step(base.prefix, final_table, overlay, NixEvalValue.Packages(base))!
+        self.overlay_step(base.prefix, final_table, overlay, NixEvalValue.Packages(base.copy()))!
     }
 
     apply_overlays: fn(^self, base: NixEvalPackageSet, overlays: [Int]) -> NixEvalValue NixEvalError! {
         final_table: self.new_overlay(self.overlay_fields(base))
-        ^current: NixEvalValue.Packages(base)
+        ^current: NixEvalValue.Packages(base.copy())
         loop overlay in overlays {
             function: self.force(overlay)!
             current = self.overlay_step(base.prefix, final_table, function, current)!
@@ -643,7 +643,7 @@ NixEvaluator: struct {
             }
             .AttrSet(fields) -> {
                 additions: nixeval_attribute_set(right, "attribute set")!
-                ^merged: fields
+                ^merged: fields.copy()
                 loop entry in additions { merged[entry.key] = entry.value }
                 return Ok(NixEvalValue.AttrSet(merged))
             }
@@ -655,9 +655,9 @@ NixEvaluator: struct {
     // `pkgs // { ... }` extends an overlaid set's shared table in place and
     // gives a plain package set its first overlay table.
     merge_packages: fn(^self, set: NixEvalPackageSet, fields: [String:Int]) -> NixEvalValue {
-        table: set.overlay ?? return NixEvalValue.Packages(NixEvalPackageSet{prefix: set.prefix, overlay: Val(self.new_overlay(fields))})
+        table: set.overlay ?? return NixEvalValue.Packages(NixEvalPackageSet{prefix: set.prefix.copy(), overlay: Val(self.new_overlay(fields))})
         self.extend_overlay(table, fields)
-        NixEvalValue.Packages(set)
+        NixEvalValue.Packages(set.copy())
     }
 }
 
@@ -665,7 +665,7 @@ NixEvaluator: struct {
 // the package after a `:` so the target stays separable.
 nixeval_package_path: fn(prefix: String, field: String) -> String {
     if {
-        prefix == "" -> field
+        prefix == "" -> field.copy()
         nixeval_has_prefix(prefix, "cross:") -> "{prefix}:{field}"
         else -> "{prefix}.{field}"
     }

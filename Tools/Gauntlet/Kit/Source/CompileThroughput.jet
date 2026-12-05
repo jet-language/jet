@@ -57,7 +57,7 @@ run_compile_throughput_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> Compile
     files.create_dir_all(axis_dir)!
     receipt_path: files.join(axis_dir, "receipt.json")
     harness: files.join(run.repo_dir, text_or_empty(axis, "harness"))
-    argv: [run.jet_bin, harness, "--lane", "full", "--tree", run.repo_dir, "--samples", json.stringify(dyn_at(axis, "samples")), "--warmups", json.stringify(dyn_at(axis, "warmups")), "--work", axis_dir, "--receipt", receipt_path]
+    argv: [run.jet_bin.copy(), harness, "--lane", "full", "--tree", run.repo_dir.copy(), "--samples", json.stringify(dyn_at(axis, "samples")), "--warmups", json.stringify(dyn_at(axis, "warmups")), "--work", axis_dir, "--receipt", receipt_path.copy()]
     done: process.cmd(argv).cwd(run.repo_dir).env("JET", run.jet_bin).stdout(.Inherit).stderr(.Inherit).run()!
     // A missing receipt reads as null: it has no programs, gates or compiler.
     receipt: read_json(receipt_path) ?? Dyn.Null
@@ -81,7 +81,7 @@ run_compile_throughput_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> Compile
             id: "compile_throughput",
             required: text_at(axis, "status") == Val("required"),
             status: if complete { "complete" } else { "incomplete" },
-            contract: axis,
+            contract: axis.copy(),
             schema: member(axis, "schema"),
             metric: member(axis, "metric"),
             receipt: receipt_path,
@@ -113,7 +113,7 @@ test_axis: fn() -> Dyn {
     files.create_dir_all(files.dirname(receipt))!
     passing: "{{\"passed\":true,\"failures\":[],\"compiler\":{{\"sha256\":\"c\"}},\"gates\":{{\"memory\":\"pass\"}},\"programs\":[{{\"id\":\"bench300k\",\"arms\":[{{\"id\":\"default\",\"summary\":{{\"wall_ns\":7,\"peak_rss_bytes\":9}}}},{{\"id\":\"single\",\"summary\":{{\"wall_ns\":8}}}}]}},{{\"id\":\"selfhost\",\"arms\":[{{\"id\":\"default\",\"summary\":{{\"wall_ns\":1}}}},{{\"id\":\"single\",\"summary\":{{\"wall_ns\":2}}}}]}}]}}"
     files.write(receipt, passing)!
-    run: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "true", repo_dir: dir}
+    run: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "true", repo_dir: dir.copy()}
     ready: run_compile_throughput_adapter(test_axis(), run)!
     assert(ready.status == "complete" && ready.publication.status == "ready" && ready.publication.blockers.len() == 0)
     assert_eq(json.stringify(ready.metrics), "{{\"bench300k.default\":{{\"clean_build_wall_ns\":7,\"peak_rss_bytes\":9}},\"bench300k.single\":{{\"clean_build_wall_ns\":8}},\"selfhost.default\":{{\"clean_build_wall_ns\":1}},\"selfhost.single\":{{\"clean_build_wall_ns\":2}}}}")
@@ -121,7 +121,7 @@ test_axis: fn() -> Dyn {
     blocked: run_compile_throughput_adapter(test_axis(), run)!
     assert(blocked.status == "incomplete" && blocked.publication.status == "blocked" && blocked.publication.blockers == ["gate"])
     files.remove(receipt)!
-    failing: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "false", repo_dir: dir}
+    failing: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "false", repo_dir: dir.copy()}
     missing: run_compile_throughput_adapter(test_axis(), failing)!
     assert_eq(missing.publication.blockers, ["Throughput.jet exited 1 without a receipt"])
     assert(missing.compiler == Dyn.Null && missing.gates == Dyn.Null)

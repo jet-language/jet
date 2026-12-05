@@ -86,11 +86,11 @@ build_graph_rules_words: fn() -> BuildSessionDependencies {
 }
 
 build_graph_rules_list: fn(values: [String]) -> BuildSessionValue {
-    BuildSessionValue{kind: BuildSessionValueKind.List, values: [loop value in values { BuildSessionValue{kind: BuildSessionValueKind.Text, text: value} }]}
+    BuildSessionValue{kind: BuildSessionValueKind.List, values: [loop value in values { BuildSessionValue{kind: BuildSessionValueKind.Text, text: value.copy()} }]}
 }
 
 build_graph_rules_error: fn(reply: BuildSessionReply) -> BuildSessionError? {
-    if reply.kind == .Failure && reply.error == .Val(diagnostic) { return diagnostic.error }
+    if reply.kind == .Failure && reply.error == .Val(diagnostic) { return diagnostic.error.copy() }
     None
 }
 
@@ -99,7 +99,7 @@ build_graph_rules_ok: fn(reply: BuildSessionReply) -> Bool {
 }
 
 build_graph_rules_value: fn(reply: BuildSessionReply) -> BuildSessionValue {
-    if reply.kind == .Value { return reply.value }
+    if reply.kind == .Value { return reply.value.copy() }
     panic("build declaration failed")
 }
 
@@ -108,7 +108,7 @@ build_graph_rules_failed: fn(reply: BuildSessionReply) -> Bool {
 }
 
 build_graph_rules_failure: fn(reply: BuildSessionReply) -> BuildSessionDiagnostic? {
-    if reply.kind == .Failure { return reply.error }
+    if reply.kind == .Failure { return reply.error.copy() }
     None
 }
 
@@ -127,10 +127,10 @@ build_graph_rules_step: fn(session: ^BuildSession, operation: fn(^BuildSessionSt
 
 // `^step: b.run(name, tool, caps)`, then `step.output(path)` for each output.
 build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name: String, outputs: [String]) -> BuildSessionReply {
-    step: build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name}, tool, build_graph_rules_list([String]{})}, None, true, 5, 6)
+    step: build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name.copy()}, tool, build_graph_rules_list([String]{})}, None, true, 5, 6)
     if step.kind != .Value { return step }
     loop output in outputs {
-        made: build_graph_rules_step(^session, build_session_step_output, step.value, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: output}})
+        made: build_graph_rules_step(^session, build_session_step_output, step.value, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: output.copy()}})
         if made.kind == .Failure { return made }
     }
     step
@@ -140,8 +140,8 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     ^session: build_graph_rules_session(81)
     tool: build_graph_rules_tool(^session)
     empty: build_graph_rules_list([String]{})
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2)))
-    duplicate_target: build_session_call(^session, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 3, 4)
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty.copy()}, None, false, 1, 2)))
+    duplicate_target: build_session_call(^session, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty}, None, false, 3, 4)
     assert_eq(build_graph_rules_error(duplicate_target), Val(BuildSessionError{kind: BuildSessionErrorKind.DuplicateTargetName, first: "app"}))
     assert(build_graph_rules_ok(build_graph_rules_made(^session, tool, "codegen", [String]{"out.jet"})))
     duplicate_action: build_graph_rules_made(^session, tool, "codegen", [String]{"other.jet"})
@@ -184,17 +184,17 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     empty: build_graph_rules_list([String]{})
     gen: build_graph_rules_value(build_graph_rules_made(^session, tool, "generate-assets", [String]{".jet/generated/assets.jet"}))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_input, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "assets/sprite.png"}})))
-    lib: build_graph_rules_value(build_session_call(^session, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "engine"}, build_graph_rules_list([String]{"src/engine.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{gen}}}, None, false, 3, 4))
-    app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "game"}, build_graph_rules_list([String]{"src/main.jet"}), empty, BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{lib}}}, None, false, 5, 6))
-    on_app: BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{app}}
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_test, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "unit"}, empty, empty, on_app}, None, false, 7, 8)))
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_test, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "frame-time"}, empty, empty, on_app}, None, false, 9, 10)))
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_asset_bundle, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "assets"}, empty, BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{gen}}}, None, false, 11, 12)))
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_doc, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "manual"}, build_graph_rules_list([String]{"docs/manual.md"}), empty}, None, false, 13, 14)))
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_install, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "install"}, empty, empty, on_app}, None, false, 15, 16)))
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_package, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "package"}, empty, empty, on_app}, None, false, 17, 18)))
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_publish, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "publish"}, empty, empty, on_app}, None, false, 19, 20)))
-    plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{app}, None, false, 21, 22))
+    lib: build_graph_rules_value(build_session_call(^session, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "engine"}, build_graph_rules_list([String]{"src/engine.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{gen.copy()}}}, None, false, 3, 4))
+    app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "game"}, build_graph_rules_list([String]{"src/main.jet"}), empty.copy(), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{lib}}}, None, false, 5, 6))
+    on_app: BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{app.copy()}}
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_test, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "unit"}, empty.copy(), empty.copy(), on_app.copy()}, None, false, 7, 8)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_test, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "frame-time"}, empty.copy(), empty.copy(), on_app.copy()}, None, false, 9, 10)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_asset_bundle, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "assets"}, empty.copy(), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{gen}}}, None, false, 11, 12)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_doc, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "manual"}, build_graph_rules_list([String]{"docs/manual.md"}), empty.copy()}, None, false, 13, 14)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_install, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "install"}, empty.copy(), empty.copy(), on_app.copy()}, None, false, 15, 16)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_package, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "package"}, empty.copy(), empty.copy(), on_app.copy()}, None, false, 17, 18)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_add_publish, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "publish"}, empty.copy(), empty, on_app}, None, false, 19, 20)))
+    plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{app.copy()}, None, false, 21, 22))
     // plan.default_target() == app: the plan handle carries the default target's id.
     assert_eq(app, BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildTarget", number: 86, extra: 1})
     assert_eq(plan, BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildPlan", number: 86, extra: 1})
@@ -224,9 +224,9 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     probe: build_graph_rules_value(build_session_call(^b, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "other-cc"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_program"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "cc"}}, None, true, 5, 6))
     empty: build_graph_rules_list([String]{})
     host: BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "BuildToolchain", number: 87, extra: 0}
-    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bad-toolchain"}, empty, empty, empty, empty, toolchain}, None, false, 7, 8)))
-    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bad-signer"}, empty, empty, empty, empty, host, signer}, None, false, 9, 10)))
-    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bad-probe"}, empty, empty, empty, BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{probe}}}, None, false, 11, 12)))
+    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bad-toolchain"}, empty.copy(), empty.copy(), empty.copy(), empty.copy(), toolchain}, None, false, 7, 8)))
+    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bad-signer"}, empty.copy(), empty.copy(), empty.copy(), empty.copy(), host, signer}, None, false, 9, 10)))
+    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bad-probe"}, empty.copy(), empty.copy(), empty, BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{probe.copy()}}}, None, false, 11, 12)))
     assert(build_graph_rules_failed(build_session_call(^a, build_session_found, [BuildSessionValue]{probe}, None, true, 13, 14)))
     assert_eq(a.state.targets.len(), 0)
 }
@@ -261,16 +261,16 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
 #Test("an_output_keeps_its_own_setting_values_as_setting_text") {
     ^a: build_graph_rules_session(89)
     empty: build_graph_rules_list([String]{})
-    args: [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lite"}, empty, empty, empty, empty, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "max_particles"}, BuildSessionValue{kind: BuildSessionValueKind.Int, number: 500}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "label"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "say \"hi\""}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "trails"}, BuildSessionValue{kind: BuildSessionValueKind.Bool, flag: true}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "quality"}, BuildSessionValue{kind: BuildSessionValueKind.Enum, text: "Low"}}
+    args: [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lite"}, empty.copy(), empty.copy(), empty.copy(), empty.copy(), BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "max_particles"}, BuildSessionValue{kind: BuildSessionValueKind.Int, number: 500}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "label"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "say \"hi\""}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "trails"}, BuildSessionValue{kind: BuildSessionValueKind.Bool, flag: true}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "quality"}, BuildSessionValue{kind: BuildSessionValueKind.Enum, text: "Low"}}
     assert(build_graph_rules_ok(build_session_call(^a, build_session_add_executable, args, None, false, 1, 2)))
-    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "odd"}, empty, empty, empty, empty, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "max_particles"}}, None, false, 3, 4)))
-    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "listed"}, empty, empty, empty, empty, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "max_particles"}, empty}, None, false, 5, 6)))
+    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "odd"}, empty.copy(), empty.copy(), empty.copy(), empty.copy(), BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "max_particles"}}, None, false, 3, 4)))
+    assert(build_graph_rules_failed(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "listed"}, empty.copy(), empty.copy(), empty.copy(), empty.copy(), BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Unit}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "max_particles"}, empty}, None, false, 5, 6)))
     assert_eq(a.state.targets.len(), 1)
     target: a.state.targets[0]
     assert_eq(target.toolchain, 0)
     assert_eq(target.signing, None)
-    names: [loop setting in target.settings { setting.name }]
-    values: [loop setting in target.settings { setting.value }]
+    names: [loop setting in target.settings { setting.name.copy() }]
+    values: [loop setting in target.settings { setting.value.copy() }]
     assert_eq(names, [String]{"max_particles", "label", "trails", "quality"})
     assert_eq(values, [String]{"500", "\"say \\\"hi\\\"\"", "true", ".Low"})
 }
@@ -281,8 +281,8 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     ^a: build_graph_rules_session(187)
     ^b: build_graph_rules_session(188)
     empty: build_graph_rules_list([String]{})
-    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2))
-    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 3, 4))
+    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty.copy()}, None, false, 1, 2))
+    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty}, None, false, 3, 4))
     meta: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app.copy()}, None, false, 5, 6))
     foreign: build_graph_rules_value(build_session_call(^b, build_session_compiler, [BuildSessionValue]{other}, None, false, 7, 8))
     assert(build_graph_rules_ok(build_session_call(^a, build_session_compiler_live, [BuildSessionValue]{meta.copy()}, None, false, 9, 10)))
@@ -300,11 +300,11 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
 #Test("meta_rewrite_body_rewrites_of_one_function_compose_in_order") {
     ^a: build_graph_rules_session(189)
     empty: build_graph_rules_list([String]{})
-    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2))
+    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty}, None, false, 1, 2))
     meta: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app}, None, false, 3, 4))
     trace: Val("print(\"enter\")\n#{{f.body}}\n")
     timer: Val("print(\"time start\")\nif true {{\n    #{{g.body}}\n}}\n")
-    assert(build_graph_rules_ok(build_session_call(^a, build_session_compiler_rewrite_body, [BuildSessionValue]{meta.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "load"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "`trace_install` at main.jet:22"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: ""}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "f"}}, trace, false, 5, 6)))
+    assert(build_graph_rules_ok(build_session_call(^a, build_session_compiler_rewrite_body, [BuildSessionValue]{meta.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "load"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "`trace_install` at main.jet:22"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: ""}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "f"}}, trace.copy(), false, 5, 6)))
     assert(build_graph_rules_ok(build_session_call(^a, build_session_compiler_rewrite_body, [BuildSessionValue]{meta.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "load"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "`timer_install` at main.jet:37"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: ""}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "g"}}, timer, false, 7, 8)))
     assert(build_graph_rules_failed(build_session_call(^a, build_session_compiler_rewrite_body, [BuildSessionValue]{meta, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "load"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "`build` at main.jet:50"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: ""}}, trace, false, 9, 10)))
     assert_eq(a.state.generated.len(), 1)
@@ -322,8 +322,8 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     ^a: build_graph_rules_session(191)
     ^b: build_graph_rules_session(192)
     empty: build_graph_rules_list([String]{})
-    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2))
-    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 3, 4))
+    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty.copy()}, None, false, 1, 2))
+    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty}, None, false, 3, 4))
     meta: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app}, None, false, 5, 6))
     foreign: build_graph_rules_value(build_session_call(^b, build_session_compiler, [BuildSessionValue]{other}, None, false, 7, 8))
     once: build_graph_rules_value(build_session_call(^a, build_session_compiler_handoff, [BuildSessionValue]{meta.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "`build` handed it to `install` at main.jet:5"}}, None, false, 9, 10))
@@ -348,10 +348,10 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
 #Test("compiler_sessions_keep_checking_on") {
     ^a: build_graph_rules_session(190)
     empty: build_graph_rules_list([String]{})
-    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2))
-    tool: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool"}, empty, empty}, None, false, 3, 4))
+    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty.copy()}, None, false, 1, 2))
+    tool: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool"}, empty.copy(), empty.copy()}, None, false, 3, 4))
     assert(build_graph_rules_ok(build_session_call(^a, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "optimize"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "O2"}}, None, false, 5, 6)))
-    first: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app}, None, false, 7, 8))
+    first: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app.copy()}, None, false, 7, 8))
     second: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{tool}, None, false, 9, 10))
     assert_eq(first, BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "Compiler", number: 190, extra: 0})
     assert_eq(second, BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "Compiler", number: 190, extra: 1})
@@ -363,7 +363,7 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     assert_eq(pinned.what, "`b.pin(.bounds, .Report)` weakens checking in a build that holds a `Compiler` value")
     assert(build_graph_rules_ok(build_session_call(^a, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bounds"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "fatal"}}, None, false, 15, 16)))
     ^b: build_graph_rules_session(191)
-    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2))
+    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty}, None, false, 1, 2))
     assert(build_graph_rules_ok(build_session_call(^b, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bounds"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "off"}}, None, false, 3, 4)))
     before: build_graph_rules_failure(build_session_call(^b, build_session_compiler, [BuildSessionValue]{other}, None, false, 5, 6)) ?? panic("b.compiler after bounds off was accepted")
     assert_eq(before.code, "E3503")
@@ -377,8 +377,8 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     ^a: build_graph_rules_session(193)
     ^b: build_graph_rules_session(194)
     empty: build_graph_rules_list([String]{})
-    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty, empty}, None, false, 1, 2))
-    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "other"}, empty, empty}, None, false, 3, 4))
+    app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty.copy()}, None, false, 1, 2))
+    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "other"}, empty.copy(), empty}, None, false, 3, 4))
     meta: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app}, None, false, 5, 6))
     foreign: build_graph_rules_value(build_session_call(^b, build_session_compiler, [BuildSessionValue]{other}, None, false, 7, 8))
     texts: [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "mypkg.NoPrintInLib"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "Tidy"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "library code prints"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "the caller owns the terminal"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "log it"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "main.jet"}}
@@ -443,7 +443,7 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
         }
         plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{}, None, false, 11, 12))
         graph: build_session_graph(session, plan).graph ?? panic("plan graph")
-        keys.push(graph.action_keys[0].key)
+        keys.push(graph.action_keys[0].key.copy())
     }
     assert(keys[0] != keys[1])
     assert(keys[0] != keys[2])
@@ -455,17 +455,17 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     caps: build_graph_rules_list([String]{"Exec", "FS"})
     shell: build_graph_rules_value(build_session_call(^session, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "shell"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_program"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "sh"}}, None, true, 1, 2))
     found: build_graph_rules_value(build_session_call(^session, build_session_found, [BuildSessionValue]{shell}, None, true, 3, 4))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_path, [BuildSessionValue]{found}, None, true, 5, 6)))
-    gen: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen"}, found, caps}, None, true, 7, 8))
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_path, [BuildSessionValue]{found.copy()}, None, true, 5, 6)))
+    gen: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen"}, found, caps.copy()}, None, true, 7, 8))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_arg, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "-c"}})))
     assert_eq(build_graph_rules_error(build_graph_rules_step(^session, build_session_step_arg, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: " "}})), Val(BuildSessionError{kind: BuildSessionErrorKind.EmptyActionArgv, first: "gen"}))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_input, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen.sh"}})))
     tool: build_graph_rules_value(build_graph_rules_step(^session, build_session_step_output, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool.sh"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--out="}}))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{tool}, None, true, 11, 12), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool.sh"}})
-    assert(build_graph_rules_failed(build_graph_rules_step(^session, build_session_step_file, gen, [BuildSessionValue]{tool})))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{tool.copy()}, None, true, 11, 12), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool.sh"}})
+    assert(build_graph_rules_failed(build_graph_rules_step(^session, build_session_step_file, gen, [BuildSessionValue]{tool.copy()})))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_timeout, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Int, number: 120_000_000_000}})))
     assert(build_graph_rules_failed(build_graph_rules_step(^session, build_session_step_timeout, gen, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Int, number: 10_000}})))
-    made: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "made"}, tool, caps}, None, true, 13, 14))
+    made: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "made"}, tool.copy(), caps}, None, true, 13, 14))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_reads, made, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data.txt"}})))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_writes, made, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "made.txt"}})))
     first: session.state.actions[0]
@@ -483,7 +483,7 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
 #Test("kept_outputs_stay_outside_jet") {
     ^session: build_graph_rules_session(95)
     tool: build_graph_rules_tool(^session)
-    step: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "table"}, tool, build_graph_rules_list([String]{"FS"})}, None, true, 5, 6))
+    step: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "table"}, tool.copy(), build_graph_rules_list([String]{"FS"})}, None, true, 5, 6))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_output, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "table.jet"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--out="}, BuildSessionValue{kind: BuildSessionValueKind.Bool, flag: true}})))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_writes, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "index.txt"}, BuildSessionValue{kind: BuildSessionValueKind.Bool, flag: true}})))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_output, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "scratch.txt"}, BuildSessionValue{kind: BuildSessionValueKind.Bool, flag: false}})))
@@ -499,24 +499,24 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     ^session: build_graph_rules_session(99)
     caps: build_graph_rules_list([String]{"Exec", "FS"})
     empty: build_graph_rules_list([String]{})
-    gen: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen"}, build_graph_rules_list([String]{"gen/main.jet"}), empty}, None, false, 1, 2))
+    gen: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen"}, build_graph_rules_list([String]{"gen/main.jet"}), empty.copy()}, None, false, 1, 2))
     lib: build_graph_rules_value(build_session_call(^session, build_session_add_library, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lib"}, build_graph_rules_list([String]{"lib.jet"}), empty}, None, false, 3, 4))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_host, [BuildSessionValue]{lib}, None, false, 5, 6)))
-    host: build_graph_rules_value(build_session_call(^session, build_session_host, [BuildSessionValue]{gen}, None, false, 7, 8))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{host}, None, false, 9, 10), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/build/host/gen"}})
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_host, [BuildSessionValue]{lib.copy()}, None, false, 5, 6)))
+    host: build_graph_rules_value(build_session_call(^session, build_session_host, [BuildSessionValue]{gen.copy()}, None, false, 7, 8))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{host.copy()}, None, false, 9, 10), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/build/host/gen"}})
     assert(build_graph_rules_failed(build_session_call(^session, build_session_image, [BuildSessionValue]{lib}, None, false, 21, 22)))
-    image: build_graph_rules_value(build_session_call(^session, build_session_image, [BuildSessionValue]{gen}, None, false, 23, 24))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{image}, None, false, 25, 26), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/build/image/gen"}})
+    image: build_graph_rules_value(build_session_call(^session, build_session_image, [BuildSessionValue]{gen.copy()}, None, false, 23, 24))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{image.copy()}, None, false, 25, 26), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/build/image/gen"}})
     jet: build_graph_rules_value(build_session_call(^session, build_session_jet, [BuildSessionValue]{}, None, false, 11, 12))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_path, [BuildSessionValue]{jet}, None, false, 13, 14)))
-    table: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "table"}, host, caps}, None, true, 15, 16))
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_path, [BuildSessionValue]{jet.copy()}, None, false, 13, 14)))
+    table: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "table"}, host.copy(), caps.copy()}, None, true, 15, 16))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_output, table, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "table.jet"}})))
-    check: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "check"}, jet, caps}, None, true, 17, 18))
+    check: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "check"}, jet.copy(), caps}, None, true, 17, 18))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_arg, check, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "check"}})))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, check, [BuildSessionValue]{host})))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, check, [BuildSessionValue]{image})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, check, [BuildSessionValue]{host.copy()})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, check, [BuildSessionValue]{image.copy()})))
     // `.file(b.jet())` passes the compiler's own path; the executor fills it in.
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, check, [BuildSessionValue]{jet})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, check, [BuildSessionValue]{jet.copy()})))
     toolchain: build_graph_rules_value(build_session_call(^session, build_session_toolchain, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "cross"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "wasm32-wasi"}}, None, false, 19, 20))
     assert(build_graph_rules_failed(build_graph_rules_step(^session, build_session_step_toolchain, check, [BuildSessionValue]{toolchain})))
     assert_eq(session.state.actions[0].argv, [String]{".jet/build/host/gen", "table.jet"})
@@ -532,16 +532,16 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     caps: build_graph_rules_list([String]{"Exec", "FS"})
     assert(build_graph_rules_failed(build_session_call(^session, build_session_dependency, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "other"}}, None, false, 1, 2)))
     words: build_graph_rules_value(build_session_call(^session, build_session_dependency, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "words"}}, None, false, 3, 4))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{words}, None, false, 5, 6), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/deps/words"}})
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_file, [BuildSessionValue]{words, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "../escape.txt"}}, None, false, 7, 8)))
-    data: build_graph_rules_value(build_session_call(^session, build_session_file_file, [BuildSessionValue]{words, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data/answer.txt"}}, None, false, 9, 10))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{data}, None, false, 11, 12), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/deps/words/data/answer.txt"}})
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_file, [BuildSessionValue]{data, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "more.txt"}}, None, false, 13, 14)))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "folder"}, words, caps}, None, true, 15, 16)))
-    gen: build_graph_rules_value(build_session_call(^session, build_session_file_file, [BuildSessionValue]{words, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen.sh"}}, None, false, 17, 18))
-    step: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "answer"}, gen, caps}, None, true, 19, 20))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{words})))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{data, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--in="}})))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{words.copy()}, None, false, 5, 6), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/deps/words"}})
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_file, [BuildSessionValue]{words.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "../escape.txt"}}, None, false, 7, 8)))
+    data: build_graph_rules_value(build_session_call(^session, build_session_file_file, [BuildSessionValue]{words.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data/answer.txt"}}, None, false, 9, 10))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{data.copy()}, None, false, 11, 12), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/deps/words/data/answer.txt"}})
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_file, [BuildSessionValue]{data.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "more.txt"}}, None, false, 13, 14)))
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "folder"}, words.copy(), caps.copy()}, None, true, 15, 16)))
+    gen: build_graph_rules_value(build_session_call(^session, build_session_file_file, [BuildSessionValue]{words.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "gen.sh"}}, None, false, 17, 18))
+    step: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "answer"}, gen.copy(), caps}, None, true, 19, 20))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{words.copy()})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{data.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--in="}})))
     assert_eq(session.state.actions[0].argv, [String]{".jet/deps/words/gen.sh", ".jet/deps/words", "--in=.jet/deps/words/data/answer.txt"})
     assert_eq(session.state.actions[0].inputs, [String]{".jet/deps/words/gen.sh", ".jet/deps/words/data/answer.txt"})
     assert_eq(session.state.files[1].from, Val("/src/words/data/answer.txt"))
@@ -560,16 +560,16 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     }
     assert(build_graph_rules_ok(build_session_call(^session, build_session_folder, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "."}}, None, false, 1, 2)))
     data: build_graph_rules_value(build_session_call(^session, build_session_folder, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data"}}, None, false, 3, 4))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{data}, None, false, 5, 6), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data"}})
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "folder"}, data, build_graph_rules_list([String]{})}, None, true, 7, 8)))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{data.copy()}, None, false, 5, 6), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data"}})
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "folder"}, data.copy(), build_graph_rules_list([String]{})}, None, true, 7, 8)))
     words: build_graph_rules_value(build_session_call(^session, build_session_dependency, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "words"}}, None, false, 9, 10))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_folder, [BuildSessionValue]{words, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lib/"}}, None, false, 11, 12)))
-    lib: build_graph_rules_value(build_session_call(^session, build_session_file_folder, [BuildSessionValue]{words, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lib"}}, None, false, 11, 12))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_folder, [BuildSessionValue]{data, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "sub"}}, None, false, 13, 14)))
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_folder, [BuildSessionValue]{words.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lib/"}}, None, false, 11, 12)))
+    lib: build_graph_rules_value(build_session_call(^session, build_session_file_folder, [BuildSessionValue]{words.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "lib"}}, None, false, 11, 12))
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_folder, [BuildSessionValue]{data.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "sub"}}, None, false, 13, 14)))
     step: build_graph_rules_value(build_graph_rules_made(^session, tool, "pack", [String]{"out/pack.txt"}))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{data, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--dir="}})))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{data})))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{lib})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{data.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--dir="}})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{data.copy()})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{lib.copy()})))
     plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{}, None, false, 15, 16))
     assert(build_session_graph(session, plan).diagnostic == None)
     assert_eq(session.state.actions[0].argv, [String]{"tool", "out/pack.txt", "--dir=data", "data", ".jet/deps/words/lib"})
@@ -586,7 +586,7 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     data: build_graph_rules_value(build_session_call(^session, build_session_folder, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "data"}}, None, false, 1, 2))
     _: build_graph_rules_value(build_graph_rules_made(^session, tool, "gen", [String]{"data/gen.txt"}))
     read: build_graph_rules_value(build_graph_rules_made(^session, tool, "read", [String]{"read.txt"}))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, read, [BuildSessionValue]{data})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, read, [BuildSessionValue]{data.copy()})))
     plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{}, None, false, 3, 4))
     diagnostic: build_session_graph(session, plan).diagnostic ?? panic("an output inside a folder a step reads must refuse the plan")
     assert(diagnostic.what.contains("step `gen` makes `data/gen.txt` inside the folder `data` that step `read` reads whole"))
@@ -599,11 +599,11 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     nested: build_graph_rules_value(build_session_call(^session, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "a/b"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_folder"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "libc.a"}}, None, true, 1, 2))
     assert(build_graph_rules_failed(build_session_call(^session, build_session_found, [BuildSessionValue]{nested}, None, true, 3, 4)))
     musl: build_graph_rules_value(build_session_call(^session, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "musl"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_folder"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "libc.a"}}, None, true, 5, 6))
-    lib: build_graph_rules_value(build_session_call(^session, build_session_found, [BuildSessionValue]{musl}, None, true, 7, 8))
-    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{lib}, None, false, 9, 10), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/found/musl"}})
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "folder"}, lib, build_graph_rules_list([String]{})}, None, true, 11, 12)))
+    lib: build_graph_rules_value(build_session_call(^session, build_session_found, [BuildSessionValue]{musl.copy()}, None, true, 7, 8))
+    assert_eq(build_session_call(^session, build_session_file_path, [BuildSessionValue]{lib.copy()}, None, false, 9, 10), BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.Text, text: ".jet/found/musl"}})
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "folder"}, lib.copy(), build_graph_rules_list([String]{})}, None, true, 11, 12)))
     step: build_graph_rules_value(build_graph_rules_made(^session, tool, "link", [String]{"app"}))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{lib, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "-L"}})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{lib.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "-L"}})))
     assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{lib})))
     plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{}, None, false, 13, 14))
     assert(build_session_graph(session, plan).diagnostic == None)
@@ -623,10 +623,10 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
     tool: build_graph_rules_tool(^session)
     cc_probe: build_graph_rules_value(build_session_call(^session, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "cc"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_program"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "cc"}}, None, true, 1, 2))
     cc: build_graph_rules_value(build_session_call(^session, build_session_found, [BuildSessionValue]{cc_probe}, None, true, 3, 4))
-    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_path, [BuildSessionValue]{cc}, None, false, 5, 6)))
+    assert(build_graph_rules_failed(build_session_call(^session, build_session_file_path, [BuildSessionValue]{cc.copy()}, None, false, 5, 6)))
     step: build_graph_rules_value(build_graph_rules_made(^session, tool, "compile", [String]{"a.o"}))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{cc, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--cc="}})))
-    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{cc})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{cc.copy(), BuildSessionValue{kind: BuildSessionValueKind.Text, text: "--cc="}})))
+    assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_file, step, [BuildSessionValue]{cc.copy()})))
     plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{}, None, false, 7, 8))
     assert(build_session_graph(session, plan).diagnostic == None)
     action: session.state.actions[0]
@@ -656,19 +656,19 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
 // `step.reads(path)` for each of `reads` and `step.writes(path)` for each of
 // `writes`.
 build_graph_rules_schedule_step: fn(session: ^BuildSession, tool: BuildSessionValue, name: String, reads: [String], writes: [String], start: Int) -> BuildSessionValue {
-    step: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name}, tool, build_graph_rules_list([String]{})}, None, true, start, start + 1))
+    step: build_graph_rules_value(build_session_call(^session, build_session_run, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name.copy()}, tool, build_graph_rules_list([String]{})}, None, true, start, start + 1))
     loop path in reads {
-        assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_reads, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: path}})))
+        assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_reads, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: path.copy()}})))
     }
     loop path in writes {
-        assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_writes, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: path}})))
+        assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_writes, step, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: path.copy()}})))
     }
     step
 }
 
 // `b.generate(name) { source }`, made at `.jet/generated/graph/<name>.jet`.
 build_graph_rules_generate: fn(session: ^BuildSession, name: String, source: String) {
-    assert(build_graph_rules_ok(build_session_call(^session, build_session_generate, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name}}, Val(source), false, 1, 2)))
+    assert(build_graph_rules_ok(build_session_call(^session, build_session_generate, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: name.copy()}}, Val(source), false, 1, 2)))
 }
 
 build_graph_rules_schedule_row: fn(state: BuildSessionState, node: BuildSessionScheduleNode) -> String {
@@ -690,10 +690,10 @@ build_graph_rules_schedule_made: fn(plan: BuildSessionPlan) -> [String] {
 
 // The refusal `build: fn` returning leaves, once the session is set up.
 build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDiagnostic {
-    finished: build_session_finish(session.move(), BuildSessionValue{kind: BuildSessionValueKind.Unit})
+    finished: build_session_finish(^^session, BuildSessionValue{kind: BuildSessionValueKind.Unit})
     assert(finished.plan == None, "the schedule refuses the plan")
     assert_eq(finished.diagnostics.len(), 1)
-    finished.diagnostics[0]
+    finished.diagnostics[0].copy()
 }
 
 #Test("generation_schedule_rounds_follow_declared_inputs_and_typed_barriers") {
@@ -706,9 +706,9 @@ build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDia
     render: build_graph_rules_schedule_step(^session, tool, "render", [String]{".jet/generated/graph/facts.jet", "assets/table.csv"}, [String]{".jet/generated/graph/render.jet"}, 10)
     build_graph_rules_generate(^session, "facts", "facts_value: fn() -> Int {{ 7 }}")
     build_graph_rules_generate(^session, "unused", "unused_value: fn() -> Int {{ 1 }}")
-    app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, build_graph_rules_list([String]{"main.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{render}}}, None, false, 40, 41))
+    app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, build_graph_rules_list([String]{"main.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{render.copy()}}}, None, false, 40, 41))
     assert(build_graph_rules_ok(build_session_call(^session, build_session_default, [BuildSessionValue]{app}, None, false, 42, 43)))
-    finished: build_session_finish(session.move(), BuildSessionValue{kind: BuildSessionValueKind.Unit})
+    finished: build_session_finish(^^session, BuildSessionValue{kind: BuildSessionValueKind.Unit})
     plan: finished.plan ?? panic("the schedule admits the plan")
     rows: build_graph_rules_schedule_rows(plan)
     assert_eq(
@@ -737,9 +737,9 @@ build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDia
     // A call in another file has no place in the build file.
     build_session_at(^session, "../tool/tool.jet")
     build_graph_rules_generate(^session, "elsewhere", "elsewhere_value: fn() -> Int {{ 1 }}")
-    app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, build_graph_rules_list([String]{"main.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{render}}}, None, false, 50, 51))
+    app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, build_graph_rules_list([String]{"main.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{render.copy()}}}, None, false, 50, 51))
     assert(build_graph_rules_ok(build_session_call(^session, build_session_default, [BuildSessionValue]{app}, None, false, 52, 53)))
-    finished: build_session_finish(session.move(), BuildSessionValue{kind: BuildSessionValueKind.Unit})
+    finished: build_session_finish(^^session, BuildSessionValue{kind: BuildSessionValueKind.Unit})
     plan: finished.plan ?? panic("the schedule admits the plan")
     made: build_graph_rules_schedule_made(plan)
     assert_eq(
@@ -759,7 +759,7 @@ build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDia
     assert(build_graph_rules_ok(build_session_call(^session, build_session_generate, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "facts"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "helper.jet:4"}}, Val("facts_value: fn() -> Int {{ 7 }}"), false, 37, 42)))
     app: build_graph_rules_value(build_session_call(^session, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, build_graph_rules_list([String]{"main.jet"}), BuildSessionValue{kind: BuildSessionValueKind.List, values: [BuildSessionValue]{}}}, None, false, 50, 51))
     assert(build_graph_rules_ok(build_session_call(^session, build_session_default, [BuildSessionValue]{app}, None, false, 52, 53)))
-    finished: build_session_finish(session.move(), BuildSessionValue{kind: BuildSessionValueKind.Unit})
+    finished: build_session_finish(^^session, BuildSessionValue{kind: BuildSessionValueKind.Unit})
     plan: finished.plan ?? panic("the plan is admitted")
     made: build_graph_rules_schedule_made(plan)
     assert_eq(made, [String]{"facts: `b.generate(\"facts\")` at main.jet:3 with the `#code` at helper.jet:4"})
@@ -769,7 +769,7 @@ build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDia
     ^session: build_graph_rules_session(121)
     tool: build_graph_rules_tool(^session)
     _: build_graph_rules_schedule_step(^session, tool, "grow", [String]{".jet/generated/graph/grow.jet"}, [String]{".jet/generated/graph/grow.jet"}, 10)
-    diagnostic: build_graph_rules_finish_refusal(session.move())
+    diagnostic: build_graph_rules_finish_refusal(^^session)
     assert_eq(diagnostic.error, Val(BuildSessionError{kind: BuildSessionErrorKind.GenerationWaitCycle, list: [String]{"grow", "grow"}}))
     assert_eq(diagnostic.code, "E3511")
     assert_eq(diagnostic.what, "build plan is invalid: generated Jet source waits on itself: `grow` -> `grow`; each step reads Jet source the next one makes")
@@ -784,7 +784,7 @@ build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDia
     _: build_graph_rules_schedule_step(^session, tool, "left", [String]{".jet/generated/graph/right.jet"}, [String]{".jet/generated/graph/left.jet"}, 10)
     _: build_graph_rules_schedule_step(^session, tool, "middle", [String]{".jet/generated/graph/left.jet"}, [String]{"out/middle.txt"}, 20)
     _: build_graph_rules_schedule_step(^session, tool, "right", [String]{"out/middle.txt"}, [String]{".jet/generated/graph/right.jet"}, 30)
-    diagnostic: build_graph_rules_finish_refusal(session.move())
+    diagnostic: build_graph_rules_finish_refusal(^^session)
     assert_eq(diagnostic.error, Val(BuildSessionError{kind: BuildSessionErrorKind.GenerationWaitCycle, list: [String]{"left", "right", "middle", "left"}}))
     assert_eq(diagnostic.code, "E3511")
     assert_eq(diagnostic.start, 10)
@@ -794,7 +794,7 @@ build_graph_rules_finish_refusal: fn(session: ^^BuildSession) -> BuildSessionDia
     ^session: build_graph_rules_session(123)
     tool: build_graph_rules_tool(^session)
     _: build_graph_rules_schedule_step(^session, tool, "stamp", [String]{"out/stamp.txt"}, [String]{"out/stamp.txt"}, 10)
-    diagnostic: build_graph_rules_finish_refusal(session.move())
+    diagnostic: build_graph_rules_finish_refusal(^^session)
     assert_eq(diagnostic.error, Val(BuildSessionError{kind: BuildSessionErrorKind.ActionDependencyCycle, list: [String]{"stamp", "stamp"}}))
     assert_eq(diagnostic.code, "E3502")
     assert_eq(diagnostic.start, 10)
@@ -812,13 +812,13 @@ build_graph_rules_round_chain: fn(session: ^BuildSession, count: Int) {
 #Test("generation_schedule_holds_every_build_to_seventeen_rounds") {
     ^within: build_graph_rules_session(124)
     build_graph_rules_round_chain(^within, 17)
-    finished: build_session_finish(within.move(), BuildSessionValue{kind: BuildSessionValueKind.Unit})
+    finished: build_session_finish(^^within, BuildSessionValue{kind: BuildSessionValueKind.Unit})
     plan: finished.plan ?? panic("seventeen rounds fit the limit")
     rows: build_graph_rules_schedule_rows(plan)
     assert(rows[rows.len() - 1].starts_with("17 step gen16 "), "the last of seventeen rounds holds the last step")
     ^past: build_graph_rules_session(125)
     build_graph_rules_round_chain(^past, 18)
-    diagnostic: build_graph_rules_finish_refusal(past.move())
+    diagnostic: build_graph_rules_finish_refusal(^^past)
     chain: [loop index in 0..<18 { "gen{index}" }]
     assert_eq(diagnostic.error, Val(BuildSessionError{kind: BuildSessionErrorKind.GenerationRoundLimit, first: "gen17", number: 18, list: chain}))
     assert_eq(diagnostic.code, "E3516")

@@ -293,22 +293,22 @@ policy_parse_manifest: fn(text: String) -> PolicyManifest PolicyError! {
             }
         }
         if section == "source" {
-            manifest.sources.push(PolicySourceRow{selector: fields[1], role: fields[2], profile: fields[3], decision: fields[4], proof: fields[5], owner: fields[6], reason: fields[7]})
+            manifest.sources.push(PolicySourceRow{selector: fields[1].copy(), role: fields[2].copy(), profile: fields[3].copy(), decision: fields[4].copy(), proof: fields[5].copy(), owner: fields[6].copy(), reason: fields[7].copy()})
         }
         if section == "scope" {
-            manifest.scopes.push(PolicyScopeRow{rule: fields[1], selector: fields[2], reason: fields[3]})
+            manifest.scopes.push(PolicyScopeRow{rule: fields[1].copy(), selector: fields[2].copy(), reason: fields[3].copy()})
         }
         if section == "producer" {
-            manifest.producers.push(PolicyProducerRow{selector: fields[1], artifact: fields[2], protocol: fields[3], owner: fields[4], reason: fields[5]})
+            manifest.producers.push(PolicyProducerRow{selector: fields[1].copy(), artifact: fields[2].copy(), protocol: fields[3].copy(), owner: fields[4].copy(), reason: fields[5].copy()})
         }
         if section == "artifact" {
-            manifest.artifacts.push(PolicyArtifactRow{selector: fields[1], producer: fields[2], kind: fields[3], reason: fields[4]})
+            manifest.artifacts.push(PolicyArtifactRow{selector: fields[1].copy(), producer: fields[2].copy(), kind: fields[3].copy(), reason: fields[4].copy()})
         }
         if section == "finding" {
-            manifest.findings.push(PolicyFindingRow{id: fields[1], rule: fields[2], owner: fields[3], proof: fields[4]})
+            manifest.findings.push(PolicyFindingRow{id: fields[1].copy(), rule: fields[2].copy(), owner: fields[3].copy(), proof: fields[4].copy()})
         }
         if section == "exception" {
-            manifest.exceptions.push(PolicyExceptionRow{rule: fields[1], selector: fields[2], site: fields[3], expected: policy_unsigned(fields[4]) ?? panic("validated occurrence"), protocol: fields[5], reason: fields[6]})
+            manifest.exceptions.push(PolicyExceptionRow{rule: fields[1].copy(), selector: fields[2].copy(), site: fields[3].copy(), expected: policy_unsigned(fields[4]) ?? panic("validated occurrence"), protocol: fields[5].copy(), reason: fields[6].copy()})
         }
         if fields[0] != "1" {
             return Err(PolicyError{message: "manifest line {number}: unsupported manifest version"})
@@ -336,7 +336,7 @@ policy_source_row: fn(manifest: PolicyManifest, path: String) -> PolicySourceRow
     loop row in manifest.sources {
         rank: policy_specificity(row.selector)
         if policy_selector_matches(row.selector, path) && rank >= best {
-            found = Val(row)
+            found = Val(row.copy())
             best = rank
         }
     }
@@ -401,7 +401,7 @@ policy_role_debug: fn(role: String) -> String {
 policy_validate_manifest: fn(manifest: PolicyManifest) -> [String] {
     ^errors: [String]{}
     ^names: [String]{}
-    loop row in manifest.sources { names.push(row.selector) }
+    loop row in manifest.sources { names.push(row.selector.copy()) }
     loop error in policy_duplicate_errors(names, "source") { errors.push(error) }
     ^scopes: [String]{}
     loop scope in manifest.scopes {
@@ -411,13 +411,13 @@ policy_validate_manifest: fn(manifest: PolicyManifest) -> [String] {
         }
     }
     names = [String]{}
-    loop row in manifest.producers { names.push(row.selector) }
+    loop row in manifest.producers { names.push(row.selector.copy()) }
     loop error in policy_duplicate_errors(names, "producer") { errors.push(error) }
     names = [String]{}
-    loop row in manifest.artifacts { names.push(row.selector) }
+    loop row in manifest.artifacts { names.push(row.selector.copy()) }
     loop error in policy_duplicate_errors(names, "artifact") { errors.push(error) }
     names = [String]{}
-    loop row in manifest.findings { names.push(row.id) }
+    loop row in manifest.findings { names.push(row.id.copy()) }
     loop error in policy_duplicate_errors(names, "finding") { errors.push(error) }
     loop finding in manifest.findings {
         if !policy_registered(finding.rule) {
@@ -577,7 +577,7 @@ policy_validate_occurrences: fn(manifest: PolicyManifest, selector: String, cand
         loop exception in manifest.exceptions {
             if exception.rule == rule && exception.selector == ("file:{selector}") && exception.site == site {
                 matches += 1
-                expected = exception.expected
+                expected = exception.expected.copy()
             }
         }
         if matches != 1 {
@@ -635,7 +635,7 @@ policy_apply_exceptions: fn(manifest: PolicyManifest, path: String, candidates: 
         ^expected: String?{None}
         loop exception in manifest.exceptions {
             if exception.rule == candidate.rule && exception.selector == ("file:{path}") && exception.site == candidate.site {
-                expected = Val(exception.expected)
+                expected = Val(exception.expected.copy())
                 break
             }
         }
@@ -741,7 +741,7 @@ policy_test_invalid_manifest_rows: fn() {
 
 policy_test_duplicate_and_provenance_violations: fn() {
     ^manifest: policy_manifest()
-    manifest.sources.push(manifest.sources[0])
+    manifest.sources.push(manifest.sources[0].copy())
     manifest.artifacts.push(PolicyArtifactRow{selector: "family:planted", producer: "producer:new.rs#render", kind: "generated-output", reason: "planted"})
     errors: policy_validate_manifest(manifest)
     assert(errors.contains("duplicate source selector {manifest.sources[0].selector}"), "duplicate source must fail")
@@ -800,9 +800,9 @@ policy_test_unclassified_inventory_entries: fn() {
 policy_test_occurrence_scoped_exceptions: fn() {
     manifest: policy_manifest()
     selector: "Tests/UI/args_spec_bad_parse_arity.jet"
-    candidate: PolicyOccurrence{file: selector, rule: "raw-cli-fixed-shape", site: "call:process.args@0..0"}
-    assert_eq(policy_validate_occurrences(manifest, selector, [PolicyOccurrence]{candidate}), None)
-    duplicate: policy_validate_occurrences(manifest, selector, [PolicyOccurrence]{candidate, candidate}) ?? panic("a second occurrence cannot reuse one exception")
+    candidate: PolicyOccurrence{file: selector.copy(), rule: "raw-cli-fixed-shape", site: "call:process.args@0..0"}
+    assert_eq(policy_validate_occurrences(manifest, selector, [PolicyOccurrence]{candidate.copy()}), None)
+    duplicate: policy_validate_occurrences(manifest, selector, [PolicyOccurrence]{candidate.copy(), candidate.copy()}) ?? panic("a second occurrence cannot reuse one exception")
     assert(duplicate.contains("expected 1"), "duplicate occurrence must fail")
     assert_eq(duplicate, "file=Tests/UI/args_spec_bad_parse_arity.jet; rule=raw-cli-fixed-shape; site=call:process.args@0..0; why=expected 1 occurrence(s), found 2; replacement=remove the additional occurrence or add a distinct reviewed site")
     applied: policy_apply_exceptions(manifest, selector, [PolicyOccurrence]{candidate}) !! panic("recorded occurrence is accepted")
@@ -817,7 +817,7 @@ policy_test_occurrence_scoped_exceptions: fn() {
 policy_test_missing_and_shifted_exception_sites: fn() {
     manifest: policy_manifest()
     selector: "Tests/UI/args_spec_bad_parse_arity.jet"
-    shifted: PolicyOccurrence{file: selector, rule: "raw-cli-fixed-shape", site: "call:process.args@1..1"}
+    shifted: PolicyOccurrence{file: selector.copy(), rule: "raw-cli-fixed-shape", site: "call:process.args@1..1"}
     assert_eq(policy_validate_occurrences(manifest, selector, [PolicyOccurrence]{shifted}), Val("file=Tests/UI/args_spec_bad_parse_arity.jet; rule=raw-cli-fixed-shape; site=call:process.args@1..1; why=occurrence has no unique exception; replacement=add one exact exception"))
     assert_eq(policy_validate_occurrences(manifest, selector, [PolicyOccurrence]{}), Val("file=Tests/UI/args_spec_bad_parse_arity.jet; rule=raw-cli-fixed-shape; site=call:process.args@0..0; why=expected 1 occurrence(s), found 0; replacement=remove the additional occurrence or update the exact reviewed site"))
     assert_eq(policy_exception_failure(manifest, selector, [PolicyOccurrence]{}), "file=Tests/UI/args_spec_bad_parse_arity.jet; rule=raw-cli-fixed-shape; site=call:process.args@0..0; why=expected 1 occurrence(s), found 0; replacement=remove the additional occurrence or update the exact reviewed site")
@@ -932,14 +932,14 @@ policy_inventory: fn(manifest: PolicyManifest, root: String, discovery: PolicyDi
         ^producer: String?{None}
         loop artifact in manifest.artifacts {
             if artifact.selector == ("path:{path}") {
-                producer = Val(artifact.producer)
+                producer = Val(artifact.producer.copy())
                 break
             }
         }
         if row.role == "generated-output" && producer == None {
             errors.push(policy_inventory_error("generated source has no producer artifact provenance", path, "inventory:provenance"))
         }
-        entries.push(PolicyInventoryEntry{path: path, role: row.role, producer: producer})
+        entries.push(PolicyInventoryEntry{path: path.copy(), role: row.role, producer: producer})
     }
     loop artifact in manifest.artifacts {
         if !artifact.selector.starts_with("path:") { skip }
@@ -963,14 +963,14 @@ policy_inventory: fn(manifest: PolicyManifest, root: String, discovery: PolicyDi
         }
     }
     ^producers: [String]{}
-    loop producer in manifest.producers { producers.push(producer.selector) }
+    loop producer in manifest.producers { producers.push(producer.selector.copy()) }
     ^artifacts: [String]{}
     ^provenance: [PolicyProvenanceEntry]{}
     loop artifact in manifest.artifacts {
-        artifacts.push(artifact.selector)
+        artifacts.push(artifact.selector.copy())
         loop producer in manifest.producers {
             if producer.selector == artifact.producer {
-                provenance.push(PolicyProvenanceEntry{producer: producer.selector, artifact: artifact.selector, protocol: producer.protocol})
+                provenance.push(PolicyProvenanceEntry{producer: producer.selector.copy(), artifact: artifact.selector.copy(), protocol: producer.protocol.copy()})
                 break
             }
         }

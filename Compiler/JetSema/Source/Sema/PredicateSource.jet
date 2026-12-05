@@ -8,20 +8,25 @@
 // The spelling is rebuilt from the checked AST: leading-dot member chains,
 // literals, names, calls, the unary and binary operators and comparison
 // chains, each nested operator parenthesized so the text reads back as the
-// tree it came from. A form the spelling doesn't model is written as its
-// source text when the caller has the file, else as `…`, which Core reads as
-// one opaque leaf; `holds`, the compiled expression, still decides it.
+// tree it came from. A copy (`name.copy()`, or one sema built) reads as the
+// value it copies: it holds the same facts. A form the spelling doesn't model
+// is written as its source text when the caller has the file, else as `…`,
+// which Core reads as one opaque leaf; `holds`, the compiled expression, still
+// decides it.
 use {
     jet_foundation.[
+        ASTExprKind,
         ASTTables,
         EnumLitArg,
         ExprNode,
+        Name,
         NameTable,
         UnOp,
         ast_over_expr_binary,
         ast_over_expr_bool,
         ast_over_expr_call,
         ast_over_expr_compare_chain,
+        ast_over_expr_copy,
         ast_over_expr_enum_lit,
         ast_over_expr_field,
         ast_over_expr_float,
@@ -61,9 +66,11 @@ sema_predicate_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
         }
         .MethodCall -> {
             view: ast_over_expr_method_call(tables, own, expr)
+            if sema_predicate_is_copy(ast_names, own, view.method, view.args.len()) { return sema_predicate_source(ast_names, tables, own, view.receiver, source) }
             args: [loop arg in view.args { sema_predicate_source(ast_names, tables, own, arg.expr, source) }]
             "{sema_predicate_operand(ast_names, tables, own, view.receiver, source)}.{ast_over_name_text(ast_names, own, view.method)}({args.join(", ")})"
         }
+        .Copy -> sema_predicate_source(ast_names, tables, own, ast_over_expr_copy(tables, own, expr).value, source)
         .Call -> {
             call: ast_over_expr_call(tables, own, expr).call
             args: [loop arg in call.args { sema_predicate_source(ast_names, tables, own, arg.expr, source) }]
@@ -109,7 +116,7 @@ sema_predicate_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
             elements: [loop element in ast_over_expr_list_lit(tables, own, expr).elements { sema_predicate_source(ast_names, tables, own, element, source) }]
             "[{elements.join(", ")}]"
         }
-        .StrMatchLit | .BinMatchLit | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_predicate_written(tables, own, expr, source)
+        .StrMatchLit | .BinMatchLit | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_predicate_written(tables, own, expr, source)
     }
 }
 
@@ -117,8 +124,25 @@ sema_predicate_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
 // back as the same tree whatever the operators' precedence.
 sema_predicate_operand: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, source: String) -> String {
     text: sema_predicate_source(ast_names, tables, own, expr, source)
-    if ast_over_expr_kind(tables, own, expr) == .Binary || ast_over_expr_kind(tables, own, expr) == .CompareChain { return "({text})" }
+    kind: sema_predicate_copied_kind(ast_names, tables, own, expr)
+    if kind == .Binary || kind == .CompareChain { return "({text})" }
     text
+}
+
+// Whether a method call of `method` with `arg_count` arguments is a copy.
+sema_predicate_is_copy: fn(ast_names: NameTable, own: ASTTables, method: Name, arg_count: Int) -> Bool {
+    arg_count == 0 && ast_over_name_text(ast_names, own, method) == "copy"
+}
+
+// The kind of the value `expr` spells: a copy's is the kind of what it copies.
+sema_predicate_copied_kind: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> ASTExprKind {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Copy { return sema_predicate_copied_kind(ast_names, tables, own, ast_over_expr_copy(tables, own, expr).value) }
+    if kind == .MethodCall {
+        view: ast_over_expr_method_call(tables, own, expr)
+        if sema_predicate_is_copy(ast_names, own, view.method, view.args.len()) { return sema_predicate_copied_kind(ast_names, tables, own, view.receiver) }
+    }
+    kind
 }
 
 sema_predicate_enum_arg: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, arg: EnumLitArg, source: String) -> String {
@@ -213,7 +237,8 @@ sema_predicate_collect_roots: fn(ast_names: NameTable, tables: ASTTables, own: A
         .ListLit -> {
             loop element in ast_over_expr_list_lit(tables, own, expr).elements { sema_predicate_collect_roots(ast_names, tables, own, element, ^roots) }
         }
-        .Ident | .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+        .Copy -> sema_predicate_collect_roots(ast_names, tables, own, ast_over_expr_copy(tables, own, expr).value, ^roots)
+        .Ident | .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
 }
 
@@ -240,10 +265,12 @@ sema_predicate_collect_captures: fn(ast_names: NameTable, tables: ASTTables, own
         }
         .MethodCall -> {
             view: ast_over_expr_method_call(tables, own, expr)
+            if sema_predicate_is_copy(ast_names, own, view.method, view.args.len()) { return sema_predicate_collect_captures(ast_names, tables, own, view.receiver, ^names) }
             if !SEMA_PREDICATE_STRING_METHODS.contains(ast_over_name_text(ast_names, own, view.method)) { return }
             sema_predicate_collect_captures(ast_names, tables, own, view.receiver, ^names)
             loop arg in view.args { sema_predicate_collect_captures(ast_names, tables, own, arg.expr, ^names) }
         }
+        .Copy -> sema_predicate_collect_captures(ast_names, tables, own, ast_over_expr_copy(tables, own, expr).value, ^names)
         .Unary -> sema_predicate_collect_captures(ast_names, tables, own, ast_over_expr_unary(tables, own, expr).operand, ^names)
         .Binary -> {
             view: ast_over_expr_binary(tables, own, expr)
@@ -254,6 +281,6 @@ sema_predicate_collect_captures: fn(ast_names: NameTable, tables: ASTTables, own
             loop operand in ast_over_expr_compare_chain(tables, own, expr).operands { sema_predicate_collect_captures(ast_names, tables, own, operand, ^names) }
         }
         .Paren -> sema_predicate_collect_captures(ast_names, tables, own, ast_over_expr_paren(tables, own, expr).value, ^names)
-        .Field | .Call | .Index | .ListLit | .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+        .Field | .Call | .Index | .ListLit | .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .UnitLit | .Deref | .RawOf | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
 }

@@ -42,6 +42,8 @@ use jet_foundation.[
     ast_over_expr_field,
     ast_over_expr_ident,
     ast_over_expr_kind,
+    ast_tables_over,
+    ast_tables_swap,
     TYPE_ID_BOOL,
     TYPE_ID_INT,
     TYPE_ID_STRING,
@@ -916,13 +918,39 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
             skip
         }
         declaring: declaring_index ?? skip
-        // A foreign marker keeps, as a Prelude one does, only the defaults
-        // that check where the lookup is written.
+        if !foreign {
+            checked: sema_check_expression(^type_delta, graph.modules[declaring].program.tables, default, type_none(), program, environment, ^check) ?? skip
+            host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
+            host_args.push(checked)
+            skip
+        }
+        // A foreign marker's default checks in its declaring module's names
+        // (sema_default_owner_scope), as an omitted struct field default does
+        // (sema_expression_struct_field_default); the record lacks a member
+        // the evaluator must fill otherwise. A default that refuses there is
+        // the declaration's own problem, reported at its own check: the
+        // lookup leaves it out.
+        owner_tables: graph.modules[declaring].program.tables
+        ^owner_own: ast_tables_over(owner_tables)
+        sema_sync_own_names_from_context(^owner_own, check.context)
+        ast_tables_swap(^check.tables_own, ^owner_own)
+        owner_scope: sema_default_owner_scope(owner_tables, program, environment, check, graph.modules[declaring].module_identity, default)
         ^foreign_refusals: [Diagnostic]{}
-        if foreign { sema_body_check_swap_diagnostics(^check, ^foreign_refusals) }
-        foreign_checked: sema_check_expression(^type_delta, graph.modules[declaring].program.tables, default, type_none(), program, environment, ^check)
-        if foreign { sema_body_check_swap_diagnostics(^check, ^foreign_refusals) }
-        checked: foreign_checked ?? skip
+        sema_body_check_swap_diagnostics(^check, ^foreign_refusals)
+        ^foreign_checked: TExpr?{None}
+        if owner_scope.move() == .Val(scope_val) {
+            ^scope: scope_val
+            sema_body_check_swap_state(^check, ^scope.state)
+            sema_body_check_swap_scopes(^check, ^scope.scopes)
+            foreign_checked = sema_check_expression(^type_delta, owner_tables, default, type_none(), program, scope.environment, ^check)
+            sema_body_check_swap_scopes(^check, ^scope.scopes)
+            sema_body_check_swap_state(^check, ^scope.state)
+        } else {
+            foreign_checked = sema_check_expression(^type_delta, owner_tables, default, type_none(), program, environment, ^check)
+        }
+        sema_body_check_swap_diagnostics(^check, ^foreign_refusals)
+        ast_tables_swap(^check.tables_own, ^owner_own)
+        checked: foreign_checked.move() ?? skip
         if foreign_refusals.len() > 0 { skip }
         host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
         host_args.push(checked)

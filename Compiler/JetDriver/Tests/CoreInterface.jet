@@ -33,7 +33,8 @@ use {
         jet_driver_load,
         jet_driver_runtime_interface_sources,
     ]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CompilerThreads, CompilerTraceSink, Func, Item, Program, Span, compiler_threads_single]
+    jet_codec.[body_codec_out]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CompilerThreads, CompilerTraceSink, Func, Item, NameTable, Program, Span, compiler_threads_single, name_intern, name_table]
     jet_sema.[SEMA_UNITS_CATALOG, sema_units_catalog_names, sema_units_source_mentions]
 }
 
@@ -49,7 +50,7 @@ interface_test_fixture_rows: fn() -> [JetDriverCoreSource] {
 // The interface rows of each Core unit of `rows`
 // (jet_driver_core_interface_units), each made.
 interface_test_units: fn(rows: ^^[JetDriverCoreSource], threads: CompilerThreads) -> [JetDriverCoreInterfaceUnit] Err! {
-    made: jet_driver_core_interface_units(rows.move(), threads)!
+    made: jet_driver_core_interface_units(^^rows, threads)!
     if made.problem == .Val(problem) { panic("the Core interface rows were not made: {problem}") }
     made.units.move()
 }
@@ -57,6 +58,14 @@ interface_test_units: fn(rows: ^^[JetDriverCoreSource], threads: CompilerThreads
 // The text of `start..<end` in `text`.
 interface_test_slice: fn(text: String, start: Int, end: Int) -> String {
     String.from_bytes(text.bytes()[start..<end]) !! panic("the span {start}..{end} cuts a character")
+}
+
+// The program `bytes` (a unit's heads or one of its ready parses) hold,
+// each name they index read from `strings`, the unit's spellings, interned
+// into `table`; None when they don't read back as one whole program.
+interface_test_program: fn(bytes: [U8], strings: [String], table: ^NameTable) -> Program? {
+    names: [loop spelling in strings { name_intern(^table, spelling) }]
+    jet_driver_core_heads_program(bytes, names, strings.copy()).program
 }
 
 // Each unit of `units` encoded, decoded through the directory and encoded
@@ -80,11 +89,15 @@ interface_test_round_trip: fn(units: [JetDriverCoreInterfaceUnit], texts: [Strin
         assert_eq(read.holds, unit.holds)
         if read.heads.len() > 0 {
             // The heads read back as one program, which writes the same bytes.
-            program: jet_driver_core_heads_program(read.heads) ?? panic("{unit.module_name}: its heads do not read back")
-            assert(jet_driver_core_heads_bytes(program) == read.heads)
+            ^table: name_table()
+            program: interface_test_program(read.heads, read.strings, ^table) ?? panic("{unit.module_name}: its heads do not read back")
+            ^out: body_codec_out()
+            out.indexed = true
+            out.names = table.move()
+            assert(jet_driver_core_heads_bytes(^out, program) == read.heads)
         }
-        interface_test_fragments_read(bytes, unit.module_name, read.fragments_at, read.regions)
-        interface_test_fragments_read(bytes, unit.module_name, read.fragments_at, read.held_parses)
+        interface_test_fragments_read(bytes, unit.module_name, read.fragments_at, read.regions, read.strings)
+        interface_test_fragments_read(bytes, unit.module_name, read.fragments_at, read.held_parses, read.strings)
         assert_eq(read.held_parses.len(), if unit.fragments.len() > 0 { unit.words.held.len() } else { 0 })
         loop body in read.bodies {
             if body.start >= body.end || body.end > source.len() {
@@ -100,12 +113,13 @@ interface_test_round_trip: fn(units: [JetDriverCoreInterfaceUnit], texts: [Strin
 }
 
 // Each ready parse of `fragments`, from byte `at` of the interface file
-// `bytes`, reads back as one program.
-interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments: [JetDriverCoreFragment]) {
+// `bytes`, reads back as one program through the unit's `strings`.
+interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments: [JetDriverCoreFragment], strings: [String]) {
     loop fragment in fragments {
         if fragment.size == 0 { skip }
         from: at + fragment.at
-        if jet_driver_core_heads_program(bytes[from..<from + fragment.size]) == None {
+        ^table: name_table()
+        if interface_test_program(bytes[from..<from + fragment.size], strings, ^table) == None {
             panic("{path}: the ready parse at {from} does not read back")
         }
     }
@@ -119,13 +133,14 @@ interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments:
     // The trait's default, the struct's method and its trait block's method,
     // and `twice`; `nothing` has no statements.
     assert_eq(bodies, [String]{"{{ 1 }}", "{{ self.width * 2 }}", "{{ self.width }}", "{{\n    value * 2\n}}"})
-    held: [loop declaration in unit.words.held { declaration.name }]
+    held: [loop declaration in unit.words.held { declaration.name.copy() }]
     assert_eq(held, [String]{"twice", "nothing", "LIMIT"})
     assert_eq(unit.lines, 19)
     // Its heads parse cleanly, holding those three declarations back.
     assert(unit.heads.len() > 0)
     assert(unit.holds)
-    heads: jet_driver_core_heads_program(unit.heads) ?? panic("the fixture's heads do not read back")
+    ^table: name_table()
+    heads: interface_test_program(unit.heads, unit.strings, ^table) ?? panic("the fixture's heads do not read back")
     assert_eq(heads.items.len(), 5)
     interface_test_round_trip(units, [String]{INTERFACE_FIXTURE})
 }
@@ -138,7 +153,7 @@ interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments:
         rows.push(JetDriverCoreSource{module_name: row.module_name, alias: row.alias, path: row.path, owner: row.owner, owned_members: row.owned_members, runtime: row.runtime, text: jet_driver_core_text(text)})
         texts.push(rows[rows.len() - 1].source())
     }
-    units: interface_test_units(rows.move(), compiler_threads_single())!
+    units: interface_test_units(^^rows, compiler_threads_single())!
     ^bodies: 0
     ^headless: [String]{}
     loop unit in units {
@@ -160,7 +175,7 @@ interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments:
     // The header alone reads: a load reads it, then only the blocks it parses.
     assert(jet_driver_core_interface_entries(bytes[0..<entries[0].at]) != None)
     assert(jet_driver_core_interface_entries(bytes[0..<entries[0].at - 1]) == None)
-    cut: JetDriverCoreInterfaceEntry{module_name: entries[0].module_name, at: entries[0].at, size: entries[0].size - 1}
+    cut: JetDriverCoreInterfaceEntry{module_name: entries[0].module_name.copy(), at: entries[0].at, size: entries[0].size - 1}
     assert(jet_driver_core_interface_unit(bytes, cut) == None)
 }
 
@@ -226,14 +241,14 @@ interface_test_sink: fn(trace: ^^InterfaceTestTrace) -> CompilerTraceSink { trac
 // The check request of the one user file `source` over Core `rows`, on at
 // most `threads` compiler threads, reading the interface file `interface`
 // when it has one, its counters going to `path`.
-interface_test_request: fn(source: String, rows: [JetDriverCoreSource], interface: [U8], threads: Int, path: String) -> JetDriverCompileRequest {
+interface_test_request: fn(source: String, rows: ^^[JetDriverCoreSource], interface: [U8], threads: Int, path: String) -> JetDriverCompileRequest {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: "/interface-fixture",
                 identity: "interface-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/interface-fixture/main.jet", relative_path: "main.jet", identity: "interface-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/interface-fixture/main.jet", relative_path: "main.jet", identity: "interface-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -242,8 +257,8 @@ interface_test_request: fn(source: String, rows: [JetDriverCoreSource], interfac
     }
     ^request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(threads), JetDriverCompileMode.Check)
     request.core_sources = rows
-    request.core_interface = if interface.len() > 0 { Val(InterfaceTestReader{bytes: interface}) } else { None }
-    request.trace_sink = Val(interface_test_sink(InterfaceTestTrace{path: path}))
+    request.core_interface = if interface.len() > 0 { Val(InterfaceTestReader{bytes: interface.copy()}) } else { None }
+    request.trace_sink = Val(interface_test_sink(InterfaceTestTrace{path: path.copy()}))
     request
 }
 
@@ -256,7 +271,7 @@ InterfaceTestLoad: struct {
 // The load of `source` over Core `rows` on four compiler threads, reading
 // `interface` (none when empty), and the counters it traced
 // (interface_test_load_on).
-interface_test_load: fn(source: String, rows: [JetDriverCoreSource], interface: [U8]) -> InterfaceTestLoad Err! {
+interface_test_load: fn(source: String, rows: ^^[JetDriverCoreSource], interface: [U8]) -> InterfaceTestLoad Err! {
     interface_test_load_on(source, rows, interface, 4)!
 }
 
@@ -264,7 +279,7 @@ interface_test_load: fn(source: String, rows: [JetDriverCoreSource], interface: 
 // threads, reading `interface` (none when empty), and the counters it
 // traced, `name = value` each, a counter traced more than once (a delta)
 // summed.
-interface_test_load_on: fn(source: String, rows: [JetDriverCoreSource], interface: [U8], threads: Int) -> InterfaceTestLoad Err! {
+interface_test_load_on: fn(source: String, rows: ^^[JetDriverCoreSource], interface: [U8], threads: Int) -> InterfaceTestLoad Err! {
     path: fs.join(interface_sys.temp_dir(), "jet-core-interface-{interface_process.current_pid()}.trace")
     fs.write(path, "") !! panic("cannot start the trace: {err:Debug}")
     load: jet_driver_load(interface_test_request(source, rows, interface, threads, path))!
@@ -287,14 +302,14 @@ interface_test_body_ends: fn(items: [Item]) -> [Int:Bool] {
         ^methods: [Func]{}
         if item == .Func(value) && value.body.len() > 0 { ends[value.span.end] = true }
         if item == .Struct(value) {
-            methods.extend(value.methods)
-            loop block in value.trait_impls { methods.extend(block.methods) }
+            methods.extend(value.methods.copy())
+            loop block in value.trait_impls { methods.extend(block.methods.copy()) }
         }
         if item == .Enum(value) {
-            methods.extend(value.methods)
-            loop block in value.trait_impls { methods.extend(block.methods) }
+            methods.extend(value.methods.copy())
+            loop block in value.trait_impls { methods.extend(block.methods.copy()) }
         }
-        if item == .Impl(value) { methods.extend(value.methods) }
+        if item == .Impl(value) { methods.extend(value.methods.copy()) }
         if item == .Trait(value) {
             loop method in value.methods {
                 if method.default_body == .Val(body) && body.len() > 0 {
@@ -394,7 +409,7 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
         return differ
     }
     ^bodies: [String:[Span]]{}
-    loop unit in units { bodies[unit.module_name] = unit.bodies }
+    loop unit in units { bodies[unit.module_name] = unit.bodies.copy() }
     loop (index, module_row) in eager.modules {
         other: lazy.modules[index]
         name: module_row.module_name
@@ -463,9 +478,9 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
         loop file in lazy.load.source_files {
             if file.path != path { skip }
             ^scanned: [U8]{}
-            jet_driver_core_interface_put_mentions(scanned, Val(sema_units_source_mentions(file.source, catalog)))
+            jet_driver_core_interface_put_mentions(^scanned, Val(sema_units_source_mentions(file.source, catalog)))
             ^held: [U8]{}
-            jet_driver_core_interface_put_mentions(held, module_row.units_mentions)
+            jet_driver_core_interface_put_mentions(^held, module_row.units_mentions)
             assert(held == scanned, path)
             carried += 1
         }

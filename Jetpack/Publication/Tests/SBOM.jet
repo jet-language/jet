@@ -16,12 +16,12 @@ use {
 }
 
 publication_sbom_test_package: fn(name: String, version: String, fingerprint: String) -> LockedPackage {
-    LockedPackage{name: name, version: version, source: LockSource.Path("../{name}"), fingerprint: fingerprint}
+    LockedPackage{name: name.copy(), version: version.copy(), source: LockSource.Path("../{name}"), fingerprint: fingerprint.copy()}
 }
 
 publication_sbom_test_lock: fn(packages: [LockedPackage]) -> LockFile {
     ^lock: LockFile.empty()
-    lock.packages = packages
+    lock.packages = packages.copy()
     lock
 }
 
@@ -139,7 +139,7 @@ publication_sbom_test_cdx: fn(digest: String, root_name: String, root_version: S
 #Test("publication SBOM content hash refusal precedence") {
     loop content in ([String?]{None, Val("sha256-new"), Val("opaque"), Val("")}) {
         ^package: publication_sbom_test_package("root", "1", "sha256-old")
-        package.content_hash = content
+        package.content_hash = content.copy()
         lock: publication_sbom_test_lock([LockedPackage]{package})
         expected: if content == {
             .None -> "SHA256: old"
@@ -172,7 +172,7 @@ publication_sbom_test_cdx: fn(digest: String, root_name: String, root_version: S
 
 #Test("publication SBOM lock identity changes and deterministic fixed timestamps") {
     before: publication_sbom_test_lock([LockedPackage]{publication_sbom_test_package("logger", "1.2.3", "sha256-abcd")})
-    ^after: before
+    ^after: before.copy()
     after.root_dependencies = [String]{"logger"}
     assert(publication_lock_digest(before) != publication_lock_digest(after))
     assert(publication_emit_spdx(before, "app", "1") != publication_emit_spdx(after, "app", "1"))
@@ -186,7 +186,7 @@ publication_sbom_test_cdx: fn(digest: String, root_name: String, root_version: S
     lock: publication_sbom_test_lock([LockedPackage]{publication_sbom_test_package("root", "1", "sha256-abcd")})
     loop subject in ([String]{"sha256-oci", "sha256:oci", "opaque\"\\", ""}) {
         assert_eq(publication_registry_spdx(Val(lock), "root", "1", subject), "{publication_emit_spdx(lock, "root", "1")}# JetSubject: {subject}\n# JetLockDigest: {publication_lock_digest(lock)}\n")
-        checksum: if subject == "sha256-oci" { "oci" } else { subject }
+        checksum: if subject == "sha256-oci" { "oci" } else { subject.copy() }
         assert_eq(publication_registry_spdx(None, "root", "1", subject), "SPDXVersion: SPDX-2.3\nDataLicense: CC0-1.0\nSPDXID: SPDXRef-DOCUMENT\nDocumentNamespace: https://jet-lang.dev/spdx/root-1-{subject}\nDocumentName: root-1\nCreator: Tool: jet\nCreated: 1970-01-01T00:00:00Z\n\nPackageName: root\nSPDXID: SPDXRef-root\nPackageVersion: 1\nFilesAnalyzed: false\nPackageChecksum: SHA256: {checksum}\nPackageDownloadLocation: NOASSERTION\n# JetSubject: {subject}\n# JetLockDigest: absent\n")
     }
 }

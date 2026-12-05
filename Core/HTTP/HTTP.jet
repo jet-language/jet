@@ -328,12 +328,120 @@ priv C_MAX_CONSUME_BYTES: 1073741824
 
 priv C_BODY_CHUNK_BYTES: 65536
 
-// A server request carries its connection's plain TCP socket (-1 over TLS),
-// shared by every copy, so core.net.ws.upgrade can take the connection over.
-// An upgraded connection gets no HTTP response from the server.
+// A connection's byte stream behind one shape over plain TCP and TLS: what
+// the server reads a TLS request through, and what a protocol a request
+// upgrades to (core.net.ws) takes the connection over with. Every copy shares
+// the connection and the staged bytes; each operation takes its own deadline.
+priv HTTPStream: struct {
+    transport: HTTPTransport,
+    // What `read_into` appended and the reader has not taken yet; it keeps
+    // its capacity across reads.
+    staged: Shared<[U8]>,
+
+    // Appends up to `limit` bytes to `staged`: the count, 0 at the end of
+    // the stream.
+    read_into: fn(self, limit: Int, deadline: Duration) -[Net, Time.Wait, State.Replace]> Int IOError! {
+        if self.transport == {
+            .Plain(socket) -> {
+                plain: socket.guard_read()
+                ^guard: self.staged.guard_edit()
+                plain.value.read_into(^guard.value, limit, deadline: deadline) !! return Err(stream_io_error(.Read, err))
+            }
+            .Secure(session) -> {
+                secure: session.guard_read()
+                ^guard: self.staged.guard_edit()
+                secure.value.read_into(^guard.value, limit, deadline: deadline)!
+            }
+        }
+    }
+
+    // Waits until `read_into` would not wait on the socket while it holds
+    // the stream, so a write on another task goes on meanwhile: a TLS
+    // session's wait lets go of its lock (TLSStream.ready), and a plain
+    // socket's reads hold nothing, so it returns at once.
+    await_read: fn(self, deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
+        if self.transport == .Secure(session) {
+            secure: session.guard_read()
+            _: secure.value.ready(NetReadyInterest.Read, deadline: deadline)!
+        }
+        Ok()
+    }
+
+    // Sends every byte within the deadline.
+    write_all: fn(self, bytes: [U8], deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
+        if self.transport == {
+            .Plain(socket) -> {
+                plain: socket.guard_read()
+                plain.value.write_bytes(bytes, deadline: deadline) !! return Err(stream_io_error(.Write, err))
+            }
+            .Secure(session) -> {
+                secure: session.guard_read()
+                secure.value.write_bytes(bytes, deadline: deadline)!
+            }
+        }
+    }
+
+    // Ends the stream: TLS sends close_notify, and the socket shuts both ways.
+    close: fn(self) -[Net, Time.Wait, State.Replace]> {
+        if self.transport == {
+            .Plain(socket) -> {
+                plain: socket.guard_read()
+                if plain.value.shutdown(.Both) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+            .Secure(session) -> {
+                secure: session.guard_read()
+                if secure.value.finish() == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+    }
+}
+
+priv HTTPTransport: enum {
+    Plain(Shared<TCPStream>),
+    Secure(Shared<TLSStream>),
+}
+
+// The stream over a plain socket.
+priv plain_stream: fn(socket: ^^Shared<TCPStream>) -> HTTPStream {
+    HTTPStream{transport: .Plain(socket.move()), staged: Shared{[U8]{}}}
+}
+
+// The stream over a TLS session; it closes once, through `close`.
+priv secure_stream: fn(secure: ^^TLSStream) -> HTTPStream {
+    HTTPStream{transport: .Secure(Shared{secure.move()}), staged: Shared{[U8]{}}}
+}
+
+// A socket failure in the words a TLS stream reports its own: a reset or
+// closed peer is Closed, and a deadline is TimedOut.
+priv stream_io_error: fn(operation: IOOperation, error: NetError) -> IOError {
+    context: IOContext{operation: operation, resource: Val("TCP stream"), os_code: None, cause: Val("{error:Debug}")}
+    if error == {
+        .Timeout(_) -> IOError.TimedOut(context)
+        .Canceled(_) -> IOError.Canceled(context)
+        .ConnectionReset(_) | .NotConnected(_) | .Closed(_) -> IOError.Closed(context)
+        .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> IOError.Other(context)
+    }
+}
+
+// A server request carries its connection, shared by every copy, so
+// core.net.ws.upgrade can take it over; an upgraded connection gets no HTTP
+// response from the server. `endings` holds what the upgraded protocol sends
+// as the server ends the connection (a WebSocket close with the code given):
+// the server runs it as it stops (1001) and when the handler holding the
+// connection fails (1011). `going` marks a server that stopped before the
+// protocol left its ending, which then ends the connection at once.
 priv HTTPUpgradeCell: struct {
-    fd: Int,
+    plain: Shared<TCPStream>?,
+    secure: HTTPStream?,
     upgraded: Bool,
+    endings: [fn(Int) -[Net, Time.Wait, State.Replace]>],
+    going: Bool,
 }
 
 /// One HTTP request: what a client builds and sends, and what a server
@@ -743,8 +851,8 @@ priv take_body: fn(cell: Shared<HTTPBodyCell>?, failure: HTTPError?) HTTPError! 
     Ok()
 }
 
-priv upgrade_cell: fn(fd: Int) -> Shared<HTTPUpgradeCell> {
-    Shared{HTTPUpgradeCell{fd: fd, upgraded: false}}
+priv upgrade_cell: fn(plain: Shared<TCPStream>?, secure: HTTPStream?) -> Shared<HTTPUpgradeCell> {
+    Shared{HTTPUpgradeCell{plain: plain.copy(), secure: secure.copy(), upgraded: false, endings: [fn(Int) -[Net, Time.Wait, State.Replace]>]{}, going: false}}
 }
 
 priv cell_upgraded: fn(cell: Shared<HTTPUpgradeCell>) -> Bool {
@@ -752,14 +860,53 @@ priv cell_upgraded: fn(cell: Shared<HTTPUpgradeCell>) -> Bool {
     guard.value.upgraded
 }
 
-// The request's plain socket, taken at most once; None for a client request,
-// a TLS connection or a connection already upgraded.
-priv upgrade_claim: fn(request: HTTPRequest) -> Int? {
+// The server is done with the request's handler: the cell lets go of the
+// connection and of the endings, so a request a handler kept holds neither.
+// An upgraded connection stays open with whatever the protocol still holds.
+priv upgrade_release: fn(cell: Shared<HTTPUpgradeCell>) {
+    ^guard: cell.guard_edit()
+    guard.value.plain = None
+    guard.value.secure = None
+    guard.value.endings.clear()
+}
+
+// The request's connection, taken at most once; None for a client request
+// or a connection already upgraded.
+priv upgrade_claim: fn(request: HTTPRequest) -> HTTPStream? {
     cell: request.__upgrade ?? return None
     ^guard: cell.guard_edit()
-    if guard.value.upgraded || guard.value.fd < 0 { return None }
+    if guard.value.upgraded { return None }
+    if guard.value.secure == .Val(secure) {
+        guard.value.upgraded = true
+        return Val(secure.copy())
+    }
+    socket: guard.value.plain.copy() ?? return None
     guard.value.upgraded = true
-    Val(guard.value.fd)
+    Val(plain_stream(socket))
+}
+
+// Leaves `ending` for the server to run as it ends the request's upgraded
+// connection. True when the server already stopped: the caller then ends
+// the connection itself, as going away.
+priv upgrade_attach: fn(request: HTTPRequest, ending: ^^fn(Int) -[Net, Time.Wait, State.Replace]>) -> Bool {
+    cell: request.__upgrade ?? return false
+    ^guard: cell.guard_edit()
+    guard.value.endings.push(^^ending)
+    guard.value.going
+}
+
+// Ends the upgraded connection of `cell` with `code` through the endings its
+// protocol left, each run once; `going` (the server stopping) also marks the
+// cell, so a protocol that attaches later ends at once. The endings run
+// after the cell's guard is let go.
+priv upgrade_end: fn(cell: Shared<HTTPUpgradeCell>, code: Int, going: Bool) -[Net, Time.Wait, State.Replace]> {
+    loop ending in upgrade_endings(cell, going) { ending(code) }
+}
+
+priv upgrade_endings: fn(cell: Shared<HTTPUpgradeCell>, going: Bool) -> [fn(Int) -[Net, Time.Wait, State.Replace]>] {
+    ^guard: cell.guard_edit()
+    if going { guard.value.going = true }
+    replace(^guard.value.endings, [fn(Int) -[Net, Time.Wait, State.Replace]>]{})
 }
 
 priv __request: fn(method: String, url: String) -> HTTPRequest {
@@ -877,7 +1024,7 @@ HTTPRouter: struct {
     // `router.get(pattern, handler)` and its sibling verbs land here with the
     // route's checked contract. Kept alongside `__route_checked` for seed
     // bootstrap compatibility.
-    __route: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -[Net, State.Replace]> {
+    __route: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -[Net, FS.Read, State]> {
         state: self.__state
         index: router_handler_count(self.__state)
         routes.route_add(self.__mux, method, pattern, routes.__handler(fn(request: HTTPRequest) { router_call(state, index, request)! }), contract, at)
@@ -888,9 +1035,10 @@ HTTPRouter: struct {
     // `router.get(pattern, handler)` and its sibling verbs land here with the
     // handler's checked contract computed by its `#run` default. The route
     // registers in the router's route table, so duplicates, matching and
-    // `web.openapi` are the table's; the handler keeps its `Net`-only type.
+    // `web.openapi` are the table's; the handler has the one handler type
+    // the route table's own handlers have (core.http.server HTTPHandler).
     // `at` is the registering call's place, handed on to the table.
-    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run routes.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -[Net, State.Replace]> {
+    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run routes.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -[Net, FS.Read, State]> {
         state: self.__state
         index: router_handler_count(self.__state)
         routes.route_add(self.__mux, method, pattern, routes.__handler(fn(request: HTTPRequest) { router_call(state, index, request)! }), contract, at)
@@ -901,11 +1049,12 @@ HTTPRouter: struct {
 
 /// The rule of a route table checked while building: each method call on a
 /// marked value is heard. A route path written as a String literal with
-/// holes is refused (E2805), at a verb and at a page, route or layout alike:
-/// a route's holes are `:name` segments, never interpolation. So is a path
-/// the build knows that the route grammar refuses. A registration
-/// whose method and path are known then has a row, its method and the shape
-/// of its path, so two registrations of one table with one row are two
+/// holes is refused (E2805), at a verb and at a page, route, layout or
+/// websocket alike: a route's holes are `:name` segments, never
+/// interpolation. So is a path the build knows that the route grammar
+/// refuses. A registration whose method and path are known then has a row,
+/// its method and the shape of its path (a websocket's is GET, its
+/// handshake), so two registrations of one table with one row are two
 /// routes that both match the same requests (E2804), reported at the later
 /// one beside the earlier; a convention file's page is reported where the
 /// call it meets registers. A custom route whose path is known then must
@@ -928,7 +1077,7 @@ StaticRoutes: struct {
             custom: call.name.text == "custom"
             at: if custom { 1 } else { 0 }
             standard: if method_parse(call.name.text) == .Custom(_) { false } else { true }
-            served: call.name.text == "route" || call.name.text == "page" || call.name.text == "layout"
+            served: call.name.text == "route" || call.name.text == "page" || call.name.text == "layout" || call.name.text == "websocket"
             registers: custom || standard || served
             if registers && call.args.len() > at && call.args[at].type.name == "String" && call.args[at].written == .Val(parts) && route_written_has_hole(parts) {
                 reject(RouteInterpolated{pattern: route_written_pattern(parts)}, at: call.args[at])
@@ -1220,7 +1369,7 @@ priv static_route: fn(call: CompilerCall) -> StaticRoute? {
     verbs: [String]{"get", "head", "post", "put", "patch", "delete", "options", "trace", "connect"}
     method: if {
         verbs.contains(name) -> name.upper()
-        name == "route" || name == "page" || name == "layout" -> "GET"
+        name == "route" || name == "page" || name == "layout" || name == "websocket" -> "GET"
         else -> {
             return None
         }
@@ -1294,7 +1443,7 @@ priv HTTPRouterState: struct {
 }
 
 priv HTTPRouterHandler: struct {
-    call: fn(HTTPRequest) -[Net]> HTTPResponse HTTPError!,
+    call: fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!,
 }
 
 priv router_handler_count: fn(state: Shared<HTTPRouterState>) -> Int {
@@ -1302,7 +1451,7 @@ priv router_handler_count: fn(state: Shared<HTTPRouterState>) -> Int {
     guard.value.handlers.len()
 }
 
-priv router_call: fn(state: Shared<HTTPRouterState>, index: Int, request: HTTPRequest) -[Net]> HTTPResponse HTTPError! {
+priv router_call: fn(state: Shared<HTTPRouterState>, index: Int, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
     guard: state.guard_read()
     guard.value.handlers[index].call(request)!
 }
@@ -2426,8 +2575,7 @@ with_query: fn(url: String, q: Query) -> String {
     frag: split_fragment(url)
     base: frag.url
     sep: if index_byte_str(base, 63) >= 0 { "&" } else { "?" }
-    ^suffix: ""
-    if frag.fragment.bytes().len() > 0 { suffix = "#{frag.fragment}" }
+    suffix: if frag.fragment.bytes().len() > 0 { "#{frag.fragment}" } else { "" }
     "{base}{sep}{enc}{suffix}"
 }
 

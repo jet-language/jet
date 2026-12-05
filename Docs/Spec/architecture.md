@@ -184,7 +184,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.mod` | Host | `Core/Mod/Mod.jet` owns loader sequencing and typed refusals; mapping a compiled unit stays native. |
 | `core.net.dtls` | Mixed | `Core/Net/DTLS.jet` owns DTLS 1.2 framing, handshakes, cookies and replay protection over `core.net` UDP and `core.net.tls` crypto. |
 | `core.net.ip` | Jet | `Core/Net/IP.jet` owns IPv4 and IPv6 addresses and CIDR networks. |
-| `core.net.ws` | Host | `Core/Net/Ws.jet` validates the URL and handshake; the provider owns socket I/O and the frame codec. |
+| `core.net.ws` | Mixed | `Core/Net/Ws.jet` owns the URL, the opening handshake, the frame codec and the live hub over a `core.net` TCP or `core.net.tls` stream. |
 | `core.package` | Jet | `Core/Package/Package.jet` owns SPDX license expressions: the one parser, checker and writer, over the SPDX License List rows in `Core/Package/SpdxCatalog.jet`. |
 | `core.plugin` | Intrinsic | `Core/Plugin/Plugin.jet` is the WASM Component boundary; the compiler attaches the component interface and `load` is the native route. |
 | `core.predicate` | Jet | `Core/Predicate/Predicate.jet` owns `Predicate<T>`, the one rule value: its compiled `holds` and the node arena its readers translate. |

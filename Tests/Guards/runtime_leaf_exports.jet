@@ -380,10 +380,10 @@ rl_shape: fn(declaration: String, symbol: String) -> RLShape? {
         // `T E!` or a bare `E!` (a Unit success): the success's words, then
         // the error's one (its message Text, or its handle).
         split: rl_split(rest.slice(0, rest.len() - 1), 32)
-        success: if split.len() > 1 { split[0] } else { "" }
+        success: if split.len() > 1 { split[0].copy() } else { "" }
         ok: if success == "" { 0 } else { rl_words(success) }
         if rl_carrier(success) == "Tuple" { rl_fields(success, start, ^fields) }
-        return Val(RLShape{inputs: inputs, outs: ok + 1, fields: fields, returned: "I64", lent: lent, owned: owned})
+        return Val(RLShape{inputs: inputs.copy(), outs: ok + 1, fields: fields.copy(), returned: "I64", lent: lent.copy(), owned: owned.copy()})
     }
     carrier: rl_carrier(rest)
     if carrier == "Unit" {
@@ -451,7 +451,7 @@ rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], fi
         findings.push("{name}: the guard can't read the declaration `{binding.declaration}`")
         return findings
     }
-    found: export ?? {
+    found: export.copy() ?? {
         findings.push("{name}: no runtime source declares `#Export(c) {binding.symbol}`")
         return findings
     }
@@ -685,12 +685,12 @@ rl_functions: fn(source: String, out: ^[String:RLFunction]) {
         }
         ^parts: [String]{}
         loop k in at..<(end + 1) {
-            if k < lines.len() { parts.push(lines[k]) }
+            if k < lines.len() { parts.push(lines[k].copy()) }
         }
         ^doc: [String]{}
         ^above: at - 1
         loop above >= 0 && lines[above].starts_with("//") {
-            doc.push(lines[above])
+            doc.push(lines[above].copy())
             above -= 1
         }
         at = end + 1
@@ -845,7 +845,7 @@ rl_definitions: fn(body: String, local: String) -> [String] {
     loop line in body.lines() {
         text: line.trim()
         loop prefix in prefixes {
-            if text.starts_with(prefix) { out.push(text.slice(prefix.len(), text.len())) }
+            if text.starts_with(prefix) { out.push(text.copy().slice(prefix.len(), text.len())) }
         }
     }
     out
@@ -944,8 +944,8 @@ rl_returns: fn(functions: [String:RLFunction], name: String, depth: Int) -> [Str
             line = line.slice(0, line.rfind("}}") ?? break)
         }
         value: line.trim()
-        if value == "" { skip }
-        loop reason in rl_classify(functions, value, name, depth) { reasons.push(reason) }
+        if value.copy() == "" { skip }
+        loop reason in rl_classify(functions, value.copy(), name, depth) { reasons.push(reason) }
     }
     statements: rl_statements(body)
     if statements.len() == 0 { return reasons }
@@ -1223,7 +1223,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     assert_eq(rows.len(), 2)
     // The taken spec agrees with the row that consumes it; the row that
     // lends its spec disagrees.
-    assert_eq(rl_findings([RLBinding]{bindings[0], bindings[1]}, exports, rows, [String]{}).join("\n"), "jet.runtime.process.spec_detached crosses &[false]; the Core.rows row core.process.__spec_detached gives jet_process_spec_detached &[true]")
+    assert_eq(rl_findings([RLBinding]{bindings[0].copy(), bindings[1].copy()}, exports, rows, [String]{}).join("\n"), "jet.runtime.process.spec_detached crosses &[false]; the Core.rows row core.process.__spec_detached gives jet_process_spec_detached &[true]")
     // A Public binding's `^^` must stay in its interface row.
     public: "process: module {{\n    #Import(c) priv spec_parent_death: fn(spec: ^^ProcessSpec) -[Exec]> ProcessSpec = \"jet_process_spec_parent_death\"\n    #Import(c) priv spec_clear_env: fn(spec: ^^ProcessSpec) -> ProcessSpec = \"jet_process_spec_clear_env\"\n}}\n"
     assert_eq(rl_taken_findings(public, bindings).join("\n"), "jet.runtime.process.spec_clear_env takes `spec: ^^ProcessSpec`, which its interface row does not declare; the interface keeps a taken parameter's `^^`")

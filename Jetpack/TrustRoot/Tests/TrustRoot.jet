@@ -70,7 +70,7 @@ TrustTestBoot: struct {
 trust_test_boot: fn(now: Int) -> TrustTestBoot {
     dir: trust_test_scratch("boot")
     fixture: trust_test_fixture(1, now + 3600)
-    signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0], fixture.keys[1]})
+    signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0].copy(), fixture.keys[1].copy()})
     engine: TrustEngine.bootstrap(signed, fixture.keyring, trust_test_policy_at(now), None, TrustedClock.Fixed(now), Val(dir)) !! panic("bootstrap")
     TrustTestBoot{engine: engine, keys: fixture.keys, dir: dir}
 }
@@ -105,7 +105,7 @@ trust_test_tamper: fn(sig_hex: String) -> String {
         .Err(_) -> false
     }
     assert(verified, "an untampered signature verifies")
-    ^tampered: signature
+    ^tampered: signature.copy()
     tampered.sig_hex = trust_test_tamper(signature.sig_hex)
     rejected: if keyring.verify(key.key_id, "message".bytes(), tampered) == {
         .Ok(_) -> false
@@ -126,7 +126,7 @@ trust_test_tamper: fn(sig_hex: String) -> String {
 #Test("bootstrap pins digest and rejects mismatch") {
     now: TRUST_TEST_NOW
     fixture: trust_test_fixture(1, now + 3600)
-    signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0], fixture.keys[1]})
+    signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0].copy(), fixture.keys[1].copy()})
     digest: crypto.sha256(trust_canonical_root(fixture.root).bytes()).hex()
     engine: TrustEngine.bootstrap(signed, fixture.keyring, TrustRootPolicy.default(), Val(digest), TrustedClock.Fixed(now), None) !! panic("bootstrap")
     assert_eq(engine.root_digest, digest)
@@ -143,7 +143,7 @@ trust_test_tamper: fn(sig_hex: String) -> String {
 #Test("signature stripping rejected") {
     now: TRUST_TEST_NOW
     fixture: trust_test_fixture(1, now + 3600)
-    ^signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0], fixture.keys[1]})
+    ^signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0].copy(), fixture.keys[1].copy()})
     signed.signatures = [TrustSignature]{}
     stripped: if TrustEngine.bootstrap(signed, fixture.keyring, TrustRootPolicy.default(), None, TrustedClock.Fixed(now), None) == {
         .Ok(_) -> false
@@ -161,12 +161,12 @@ trust_test_tamper: fn(sig_hex: String) -> String {
     new_fixture: trust_test_fixture(2, now + 7200)
     ^new_root: new_fixture.root
     new_root.version = 2
-    drill_ok: if boot.engine.recovery_drill_threshold_minus_one(new_root, [TrustKey]{boot.keys[0]}, TrustedClock.Fixed(now)) == {
+    drill_ok: if boot.engine.recovery_drill_threshold_minus_one(new_root, [TrustKey]{boot.keys[0].copy()}, TrustedClock.Fixed(now)) == {
         .Ok(_) -> true
         .Err(_) -> false
     }
     assert(drill_ok, "the drill observes ThresholdUnmet")
-    signed: trust_test_sign_root(new_root, [TrustKey]{boot.keys[0]})
+    signed: trust_test_sign_root(new_root, [TrustKey]{boot.keys[0].copy()})
     ^drill: boot.engine.clone_for_drill()
     unmet: if drill.update_root(signed, TrustedClock.Fixed(now)) == {
         .Ok(_) -> false
@@ -189,12 +189,12 @@ trust_test_tamper: fn(sig_hex: String) -> String {
     new_root.roles = engine.root.roles
     new_root.public_key_ids = engine.root.public_key_ids
     new_root.delegations = engine.root.delegations
-    signed: trust_test_sign_root(new_root, [TrustKey]{boot.keys[0], boot.keys[1]})
+    signed: trust_test_sign_root(new_root, [TrustKey]{boot.keys[0].copy(), boot.keys[1].copy()})
     engine.update_root(signed, TrustedClock.Fixed(now)) !! panic("rotate root")
     assert_eq(engine.versions.get((MetadataRole.Root).label()), Val(2))
     ^older: new_root
     older.version = 1
-    signed_old: trust_test_sign_root(older, [TrustKey]{boot.keys[0], boot.keys[1]})
+    signed_old: trust_test_sign_root(older, [TrustKey]{boot.keys[0].copy(), boot.keys[1].copy()})
     rollback: if engine.update_root(signed_old, TrustedClock.Fixed(now)) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
@@ -218,7 +218,7 @@ trust_test_tamper: fn(sig_hex: String) -> String {
     ^target_map: [String:TargetMeta]{}
     target_map["jetsrc/core"] = TargetMeta{length: 4, hashes: target_hashes, custom: [String:String]{}}
     targets: TargetsMetadata{version: 1, expires_unix: now + 3600, targets: target_map}
-    signed_targets: trust_sign_targets(targets, [TrustKey]{targets_key}) !! panic("sign targets")
+    signed_targets: trust_sign_targets(targets, [TrustKey]{targets_key.copy()}) !! panic("sign targets")
     engine.verify_targets(signed_targets, Val("jetsrc/core"), TrustedClock.Fixed(now)) !! panic("verify delegated targets")
     ^denied_engine: engine.clone_for_drill()
     denied: if denied_engine.verify_targets(signed_targets, Val("evil/core"), TrustedClock.Fixed(now)) == {
@@ -236,21 +236,21 @@ trust_test_tamper: fn(sig_hex: String) -> String {
     ^snapshot_meta: [String:SnapshotMetaEntry]{}
     snapshot_meta["targets"] = SnapshotMetaEntry{version: 1, length: targets_canonical.bytes().len(), hashes: snapshot_hashes}
     snapshot: SnapshotMetadata{version: 1, expires_unix: now + 3600, meta: snapshot_meta}
-    signed_snapshot: trust_sign_snapshot(snapshot, [TrustKey]{snapshot_key}) !! panic("sign snapshot")
+    signed_snapshot: trust_sign_snapshot(snapshot, [TrustKey]{snapshot_key.copy()}) !! panic("sign snapshot")
     engine.verify_snapshot(signed_snapshot, targets_canonical, 1, TrustedClock.Fixed(now)) !! panic("verify snapshot")
 
     snapshot_canonical: trust_canonical_snapshot(snapshot)
     ^timestamp_hashes: [String:String]{}
     timestamp_hashes["sha256"] = crypto.sha256(snapshot_canonical.bytes()).hex()
     timestamp: TimestampMetadata{version: 1, expires_unix: now + 3600, snapshot: SnapshotMetaEntry{version: 1, length: snapshot_canonical.bytes().len(), hashes: timestamp_hashes}}
-    signed_timestamp: trust_sign_timestamp(timestamp, [TrustKey]{timestamp_key}) !! panic("sign timestamp")
+    signed_timestamp: trust_sign_timestamp(timestamp, [TrustKey]{timestamp_key.copy()}) !! panic("sign timestamp")
     engine.verify_timestamp(signed_timestamp, snapshot_canonical, 1, TrustedClock.Fixed(now)) !! panic("verify timestamp")
 }
 
 #Test("bad clock expiry and size limits") {
     now: TRUST_TEST_NOW
     fixture: trust_test_fixture(1, now + 3600)
-    signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0], fixture.keys[1]})
+    signed: trust_test_sign_root(fixture.root, [TrustKey]{fixture.keys[0].copy(), fixture.keys[1].copy()})
 
     ^skewed: trust_test_policy_at(now)
     skewed.max_clock_skew_secs = 30
@@ -294,7 +294,7 @@ trust_test_tamper: fn(sig_hex: String) -> String {
     offline: PublisherIdentity.OfflineEd25519{public_key_hex: "11".repeat(32), key_id: "pub1"}
     engine.bind_identity(BoundIdentity.publisher("alice", offline)) !! panic("bind publisher")
     sigstore: PublisherIdentity.Sigstore{identity: "alice@jet-lang.dev", issuer: "https://accounts.google.com", checkpoint_digest: "aa".repeat(32), bundle_digest: "bb".repeat(32)}
-    mismatch: if engine.bind_identity(BoundIdentity{kind: IdentityKind.Registry, name: "other", proof: Val(sigstore)}) == {
+    mismatch: if engine.bind_identity(BoundIdentity{kind: IdentityKind.Registry, name: "other", proof: Val(sigstore.copy())}) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
             .IdentityKindMismatch(_, _) -> true
@@ -319,7 +319,7 @@ trust_test_tamper: fn(sig_hex: String) -> String {
     boot: trust_test_boot(now)
     pin: RootBootstrap.load(boot.dir) !! panic("load pin")
     assert_eq(pin.pin_digest, boot.engine.root_digest)
-    signed: trust_test_sign_root(boot.engine.root, [TrustKey]{boot.keys[0], boot.keys[1]})
+    signed: trust_test_sign_root(boot.engine.root, [TrustKey]{boot.keys[0].copy(), boot.keys[1].copy()})
     reloaded: TrustEngine.from_bootstrap_pin(boot.dir, signed, boot.engine.keyring, trust_test_policy_at(now), TrustedClock.Fixed(now)) !! panic("reload from pin")
     assert_eq(reloaded.root_digest, boot.engine.root_digest)
 }

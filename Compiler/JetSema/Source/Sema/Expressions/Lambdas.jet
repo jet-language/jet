@@ -32,6 +32,7 @@ use jet_foundation.[
     TEffectFacts,
     TEffectSpan,
     TFailureCarrier,
+    TGenericParam,
     TLocal,
     TTryConvert,
     TYPE_ID_NEVER,
@@ -2688,14 +2689,38 @@ sema_expression_lambda_append_name: fn(names: ^[String], name: String) {
     if !sema_expression_lambda_name_contains(names, name) { names.push(name.copy()) }
 }
 
-// Notes that the escaping lambda at `lambda`, made in the scope frame
-// `frame`, copied the changeable local `id` (L0541). A lambda checked again
-// (a probe, then the kept check) notes it once.
-sema_expression_lambda_note_escaped_copy: fn(context: ^SemaCheckContext, id: SymbolID, lambda: Span, frame: Int) {
+// The call metadata a lambda's own type carries when no slot gives it one:
+// each parameter's mark, with no names, defaults, or variadic tail.
+sema_expression_lambda_call_metadata: fn(conventions: [AccessConvention]) -> FunctionCallMetadata {
+    FunctionCallMetadata{
+        names: [loop _ in conventions { "" }],
+        defaults: [loop _ in conventions { FunctionDefaultRef?{None} }],
+        variadic: [loop _ in conventions { false }],
+        conventions: conventions.copy(),
+    }
+}
+
+// Whether the lambda owns a captured value with no copy: one moved into it
+// (written `^^`, or a resource an escaping lambda takes from its owner) that
+// no clone takes or that holds a resource.
+sema_expression_lambda_owns_uncopyable: fn(type_delta: ^[InternerDelta], captures: [TCapture], moved: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, generic_params: [TGenericParam]) -> Bool {
+    loop capture in captures {
+        if !sema_expression_lambda_name_contains(moved, capture.source) { skip }
+        facts: sema_copy_classify(^type_delta, capture.ty, SemaCopyIntent.Clone, environment, program, generic_params, false)
+        if facts.complete && (!facts.accepted || facts.holds_resource) { return true }
+    }
+    false
+}
+
+// Notes that the escaping lambda at `lambda`, made in the scope keyed
+// `scope_key` (sema_scope_frame_owner_key), copied the changeable local `id`
+// (L0541). A lambda checked again (a probe, then the kept check) notes it
+// once.
+sema_expression_lambda_note_escaped_copy: fn(context: ^SemaCheckContext, id: SymbolID, lambda: Span, scope_key: ^^String) {
     loop copied in context.escaped_copies {
         if copied.id == id && copied.lambda == lambda { return }
     }
-    context.escaped_copies.push(SemaEscapedCopy{id: id, lambda: lambda, frame: frame, reported: false})
+    context.escaped_copies.push(SemaEscapedCopy{id: id, lambda: lambda, scope_key: scope_key, reported: false})
 }
 
 // Whether a task capture of `ty` is one the crossing prover refuses outright:
@@ -2754,8 +2779,9 @@ sema_expression_lambda_tail_is_unit: fn(type_delta: ^[InternerDelta], tables: AS
     false
 }
 
-// A borrowed non-cloneable parameter captured by a lambda that outlives the
-// access, reported at the lambda.
+// A borrowed parameter captured by a lambda that outlives the access, reported
+// at the lambda: a value no clone takes, or one whose kept copy would be
+// unwritten (a stored read-only capture is written `.copy()`).
 sema_expression_lambda_capture_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], name: String, ty: TypeID, task_body: Bool, span: Span) -> Diagnostic {
     destination: if task_body { "a spawned task" } else { "a stored lambda" }
     sema_error("E0120", span, "`{name}` was not moved here, so it cannot be captured by {destination}", "this function can access the parameter, but it does not own the value; a capture here takes ownership", "make the parameter owned: `{name}: ^^{type_name(types_syntax(type_table, type_delta, ty))}`")
@@ -2961,8 +2987,7 @@ sema_expression_lambda_never_rail: fn(type_table: Interner, type_delta: [Interne
 sema_expression_lambda_collection_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_lambda_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(false)
-    ^open_result: false
-    if (!type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, ret, _, _, _, _)) && type_is_none(ret) { open_result = true }
+    open_result: if (!type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, ret, _, _, _, _)) && type_is_none(ret) { true } else { false }
     // `.member` shorthand is the ordinary unary lambda.
     shorthand: sema_expr_subject_shorthand(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, expr, expected, ^check)
     shorthanded: shorthand != None
@@ -4272,7 +4297,10 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                                 return None
                             }
                             if {
-                                facts.accepted -> {
+                                // A read or write parameter's kept copy is
+                                // written unless it is move-equivalent: the
+                                // `borrowed` arm below refuses it.
+                                facts.accepted && (!borrowed || facts.copyable || sema_copy_is_copy(^type_delta, capture_ty, environment, program, check.context.generic_params)) -> {
                                     sema_expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
                                     lambda_context.copy_events.push(SemaCopyEvent{span: binding.symbol.span, facts: facts})
                                     // A changeable local this lambda only reads is copied now; a
@@ -4280,7 +4308,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                                     // sema_stmt_escaped_copy_write). A lambda bound to a local
                                     // that is only called answers at its call instead (E0204).
                                     if binding.mutable && !task_body && !reactive_body && !sema_expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
-                                        sema_expression_lambda_note_escaped_copy(^check.context, key, lambda.span, check.scopes.frames[frame].parent)
+                                        sema_expression_lambda_note_escaped_copy(^check.context, key, lambda.span, sema_scope_frame_owner_key(check.scopes, check.scopes.frames[frame].parent))
                                     }
                                 }
                                 borrowed && type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, capture_ty)) -> {
@@ -4463,15 +4491,18 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             break true
         }
     } ?? false
+    // A lambda that owns a captured value with no copy has no copy itself
+    // (spec `Unique<fn>`): its `.copy()` is refused (E0211), and a task that
+    // captures it takes it, so a later use is E0121.
+    unique: !task_body && sema_expression_lambda_owns_uncopyable(^type_delta, captures, lambda_work.meta.moved_captures, program, environment, check.context.generic_params)
     ^lambda_metadata: expected_metadata
-    if lambda_metadata == None && marked {
-        lambda_metadata = Val(FunctionCallMetadata{
-            names: [loop _ in param_conventions { "" }],
-            defaults: [loop _ in param_conventions { FunctionDefaultRef?{None} }],
-            variadic: [loop _ in param_conventions { false }],
-            // copy: the TLambda below keeps `param_conventions` for the lowered parameters.
-            conventions: param_conventions.copy(),
-        })
+    if {
+        unique -> {
+            ^row: replace(^lambda_metadata, None) ?? sema_expression_lambda_call_metadata(param_conventions)
+            row.unique = true
+            lambda_metadata = Val(row)
+        }
+        lambda_metadata == None && marked -> lambda_metadata = Val(sema_expression_lambda_call_metadata(param_conventions))
     }
     ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     param_types_id: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]

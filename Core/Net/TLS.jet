@@ -157,24 +157,27 @@ TLSStream: struct {
         write_all(^guard.value, bytes, end_ns)!
     }
 
+    // Waits until a read or a write would make progress. The engine's
+    // buffered records are read under the stream's lock, and the socket is
+    // waited on with the lock let go, so a write on another task goes on
+    // while a reader waits here.
     ready: fn(self, interest: NetReadyInterest, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> NetReady IOError! {
         operation: if wants_write_only(interest) { IOOperation.Write } else { IOOperation.Read }
         end_ns: deadline_end(deadline, "tls ready") !! return Err(net_to_io(err))
         if end_ns <= rt.clock_mono_ns() { return Err(net_to_io(deadline_error("tls ready"))) }
         state: __state(self) ?? return Err(io_error(operation, "TLS stream is closed"))
-        ^guard: state.guard_edit()
-        if guard.value.closed { return Err(io_error(operation, "TLS stream is closed")) }
+        socket: open_socket(state) ?? return Err(io_error(operation, "TLS stream is closed"))
         want_read: !wants_write_only(interest)
         want_write: wants_write(interest)
         loop {
             if want_read {
-                buffered: fill_pending(^guard.value, operation, end_ns, false) !! return Err(err)
+                buffered: locked_fill(state, operation, end_ns, false)!
                 if buffered { return Ok(NetReady{readable: true, writable: false}) }
             }
-            raw: ready_wait(guard.value.tcp, interest, end_ns, "tls ready") !! return Err(net_to_io(err))
+            raw: ready_wait(socket, interest, end_ns, "tls ready") !! return Err(net_to_io(err))
             ^readable: false
             if want_read && raw.readable {
-                readable = fill_pending(^guard.value, operation, end_ns, true) !! return Err(err)
+                readable = locked_fill(state, operation, end_ns, true)!
             }
             writable: want_write && raw.writable
             if readable || writable { return Ok(NetReady{readable: readable, writable: writable}) }
@@ -239,7 +242,8 @@ priv TLSContext: struct {
 priv TLSState: struct {
     ssl: ssldefs.SSLContext,
     rng: drbg.HMACDrbg,
-    tcp: TCPStream,
+    // Shared so `ready` waits on the socket without holding the state.
+    tcp: Shared<TCPStream>,
     // The plaintext buffer the engine reads into, C_RECORD_BYTES long.
     buffer: [U8],
     peer: TLSPeerIdentity?,
@@ -270,6 +274,21 @@ priv release: fn(tls: ^TLSState) {
     ssldefs.ssl_wipe(^tls.buffer)
     ssldefs.ssl_wipe(^tls.pending)
     tls.pending = [U8]{}
+}
+
+// The stream's socket, shared with a wait that holds no lock; None once the
+// stream is closed.
+priv open_socket: fn(state: Shared<TLSState>) -> Shared<TCPStream>? {
+    guard: state.guard_read()
+    if guard.value.closed { return None }
+    Val(guard.value.tcp.copy())
+}
+
+// fill_pending under the stream's lock, which a closed stream refuses.
+priv locked_fill: fn(state: Shared<TLSState>, operation: IOOperation, end_ns: Int, readable: Bool) -[Net, Time.Wait, State.Replace]> Bool IOError! {
+    ^guard: state.guard_edit()
+    if guard.value.closed { return Err(io_error(operation, "TLS stream is closed")) }
+    fill_pending(^guard.value, operation, end_ns, readable)!
 }
 
 // One engine read: the byte count or the status, and the bytes read.
@@ -478,7 +497,8 @@ peer_port: fn(stream: TLSStream) -[Net, State.Replace]> Int IOError! {
     state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
     guard: state.guard_edit()
     if guard.value.closed { return Err(io_error(.Read, "TLS stream is closed")) }
-    address: guard.value.tcp.peer_addr() !! return Err(net_to_io(err))
+    socket: guard.value.tcp.guard_read()
+    address: socket.value.peer_addr() !! return Err(net_to_io(err))
     port: parse_peer_port(address) ?? return Err(tls_error("peer_port", address, "invalid peer socket address"))
     Ok(port)
 }
@@ -808,7 +828,7 @@ priv open: fn(context: ^^TLSContext, tcp: ^^TCPStream, hostname: String) -> TLSS
     ^ssl: ssldefs.SSLContext{}
     _: ssltls.ssl_setup(^ssl, conf) !! return Err(err)
     if hostname != "" { _: ssltls.ssl_set_hostname(^ssl, Val(hostname.copy())) !! return Err(err) }
-    Ok(TLSState{ssl: ssl, rng: ctx.rng.move(), tcp: tcp.move(), buffer: ssldefs.ssl_zeros(C_RECORD_BYTES), peer: None, pending: [U8]{}, read_eof: false, write_closed: false, closed: false})
+    Ok(TLSState{ssl: ssl, rng: ctx.rng.move(), tcp: Shared{tcp.move()}, buffer: ssldefs.ssl_zeros(C_RECORD_BYTES), peer: None, pending: [U8]{}, read_eof: false, write_closed: false, closed: false})
 }
 
 priv client_tls_context: fn(server_name: String, config: ClientConfig) -> TLSContext TLSFailure! {
@@ -1247,6 +1267,7 @@ priv flush: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time.Wait]
 
 priv send_queued: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> Int NetError! {
     total: tls.ssl.bio.tx.len()
+    socket: tls.tcp.guard_read()
     ^at: 0
     loop at < total {
         remaining: end_ns - rt.clock_mono_ns()
@@ -1254,12 +1275,12 @@ priv send_queued: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time
         slice: Duration{ns: if remaining > C_WAIT_SLICE_NS { C_WAIT_SLICE_NS } else { remaining }}
         ^sent: 0
         if at == 0 {
-            sent = tls.tcp.write_some(tls.ssl.bio.tx, deadline: slice) !! {
+            sent = socket.value.write_some(tls.ssl.bio.tx, deadline: slice) !! {
                 if !timed_out(err) { return Ok(socket_status(err, C_NET_SEND_FAILED)) }
                 skip
             }
         } else {
-            sent = tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: slice) !! {
+            sent = socket.value.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: slice) !! {
                 if !timed_out(err) { return Ok(socket_status(err, C_NET_SEND_FAILED)) }
                 skip
             }
@@ -1276,7 +1297,8 @@ priv socket_take: fn(tls: ^TLSState, end_ns: Int) -[Net, Time.Wait]> Int {
     remaining: end_ns - rt.clock_mono_ns()
     if remaining <= 0 { return 0 }
     slice: Duration{ns: if remaining > C_WAIT_SLICE_NS { C_WAIT_SLICE_NS } else { remaining }}
-    if tls.tcp.read_into(^tls.ssl.bio.rx, C_RECORD_BYTES, deadline: slice) == {
+    socket: tls.tcp.guard_read()
+    if socket.value.read_into(^tls.ssl.bio.rx, C_RECORD_BYTES, deadline: slice) == {
         .Ok(count) -> {
             if count == 0 { tls.ssl.bio.rx_eof = true }
             0
@@ -1519,9 +1541,10 @@ priv read_into_waiting: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, wait: Dura
 // that failed the send.
 priv flush_each: fn(tls: ^TLSState, wait: Duration) -[Net]> Int NetError! {
     total: tls.ssl.bio.tx.len()
+    socket: tls.tcp.guard_read()
     ^at: 0
     loop at < total {
-        sent: tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: wait) !! {
+        sent: socket.value.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: wait) !! {
             tls.ssl.bio.tx.clear()
             if timed_out(err) { return Err(deadline_error("tls read")) }
             if stopped(err) { return Err(err) }
@@ -1540,15 +1563,16 @@ priv flush_each: fn(tls: ^TLSState, wait: Duration) -[Net]> Int NetError! {
 // await with one socket wait bounded by `wait`: 0 when the engine can be
 // called again, or the socket status that ended the wait.
 priv await_each: fn(tls: ^TLSState, status: Int, wait: Duration) -[Net]> Int NetError! {
+    socket: tls.tcp.guard_read()
     if status == C_WANT_WRITE {
-        if tls.tcp.ready(NetReadyInterest.Write, deadline: wait) == .Err(err) {
+        if socket.value.ready(NetReadyInterest.Write, deadline: wait) == .Err(err) {
             if timed_out(err) { return Err(deadline_error("tls read")) }
             if stopped(err) { return Err(err) }
             return Ok(socket_status(err, C_NET_SEND_FAILED))
         }
         return Ok(0)
     }
-    if tls.tcp.read_into(^tls.ssl.bio.rx, C_RECORD_BYTES, deadline: wait) == {
+    if socket.value.read_into(^tls.ssl.bio.rx, C_RECORD_BYTES, deadline: wait) == {
         .Ok(count) -> {
             if count == 0 { tls.ssl.bio.rx_eof = true }
             Ok(0)
@@ -1881,7 +1905,8 @@ priv send_close_notify: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net
         }
         return Err(io_error(.Close, "TLS close-notify flush failed: {mbedtls_text(status)}"))
     }
-    shutdown_failure: if tls.tcp.shutdown(NetShutdown.Write) == {
+    socket: tls.tcp.guard_read()
+    shutdown_failure: if socket.value.shutdown(NetShutdown.Write) == {
         .Ok(_) -> ""
         .Err(err) -> if not_connected(err) { "" } else { "{err:Debug}" }
     }
@@ -1902,12 +1927,13 @@ priv not_connected: fn(err: NetError) -> Bool {
 // One socket readiness wait bounded by the operation deadline. Long waits are
 // sliced so the runtime never sees an unbounded duration; a timeout that comes
 // before the slice ends (an ambient deadline) is the caller's error as is.
-priv ready_wait: fn(tcp: TCPStream, interest: NetReadyInterest, end_ns: Int, operation: String) -[Net, Time.Wait]> NetReady NetError! {
+priv ready_wait: fn(tcp: Shared<TCPStream>, interest: NetReadyInterest, end_ns: Int, operation: String) -[Net, Time.Wait]> NetReady NetError! {
     started: rt.clock_mono_ns()
     remaining: end_ns - started
     if remaining <= 0 { return Err(deadline_error(operation)) }
     slice: if remaining > C_WAIT_SLICE_NS { C_WAIT_SLICE_NS } else { remaining }
-    if tcp.ready(interest, deadline: Duration{ns: slice}) == {
+    socket: tcp.guard_read()
+    if socket.value.ready(interest, deadline: Duration{ns: slice}) == {
         .Ok(ready) -> Ok(ready)
         .Err(err) -> {
             if timed_out(err) {

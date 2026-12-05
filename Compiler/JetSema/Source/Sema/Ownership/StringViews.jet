@@ -32,12 +32,10 @@ use jet_foundation.[
     ast_over_expr_span,
     ast_over_expr_struct_lit,
     TYPE_ID_STRING,
-    TypeID,
     Interner,
     InternerDelta,
     types_intern_syntax,
     types_syntax,
-    types_view,
     ast_view_owned,
 ]
 
@@ -136,31 +134,14 @@ sema_string_view_exempt_receiver: fn(type_table: Interner, type_delta: [Interner
     }
 }
 
-// A builtin `String` method that only reads its receiver and returns a fresh
-// value (`len`, `is_empty`, `index_of`, `count`, `removeprefix`, `removesuffix`,
-// `partition`, `lower`, `upper`, `words`, `lines`, `parse`, …): its runtime
-// routine borrows the text and keeps none of it, so a view receiver is passed
-// as the view it is and never materialized.
+// A builtin `String` method that only reads its receiver (`len`, `is_empty`,
+// `index_of`, `split`, `lines`, `parse`, …): its runtime routine borrows the
+// text, so a view receiver is passed as the view it is, and a read receiver
+// is no owning destination.
 sema_string_view_read_method: fn(type_table: Interner, type_delta: [InternerDelta], method: String, argument_count: Int) -> Bool {
     if method == "copy" { return false }
     row: builtin_method_row(type_table, type_delta, TYPE_ID_STRING, method, argument_count) ?? return false
-    if row.access != AccessConvention.Read { return false }
-    if row.lowering == .Builtin(_) {
-        ^local_delta: [InternerDelta]{}
-        res_id: types_intern_syntax(type_table, ^local_delta, row.result)
-        return sema_string_view_borrowing_result(type_table, local_delta, res_id)
-    }
-    false
-}
-
-// A result type that a builtin String runtime call constructs freshly without
-// retaining a pointer into the borrowed receiver (excludes lazy Iter handles).
-sema_string_view_borrowing_result: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Option(inner) { return sema_string_view_borrowing_result(type_table, type_delta, inner) }
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .Float | .Bool | .Char | .String | .Tuple(_) | .List(_) | .Result(_, _) -> true
-        .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    row.access == AccessConvention.Read && row.lowering == .Builtin(_)
 }
 
 sema_string_view_owner: fn(check: SemaBodyCheck, name: String) -> String {

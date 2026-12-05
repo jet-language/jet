@@ -256,8 +256,8 @@ measurement_context: fn(identity: Dyn, warmup_orders: [String], trial_orders: [S
 
 // Whether two numbers are both finite and equal within a relative 1e-9.
 close_enough: fn(left: Float?, right: Float?) -> Bool {
-    a: left ?? return false
-    b: right ?? return false
+    a: left.copy() ?? return false
+    b: right.copy() ?? return false
     math.is_finite(a) && math.is_finite(b) && math.abs(a - b) <= max(Float{1e-9}, math.abs(a) * 1e-9, math.abs(b) * 1e-9)
 }
 
@@ -289,8 +289,8 @@ balanced_order: fn(count: Int, seed: Int) -> [String] {
         state = next_state(state)
         swap: state * (index + 1) /% 4294967296
         held: order[index]
-        order[index] = order[swap]
-        order[swap] = held
+        order[index] = order[swap].copy()
+        order[swap] = held.copy()
     }
     order
 }
@@ -360,11 +360,11 @@ paired_bootstrap: fn(surface: [Float], plain: [Float], options: BootstrapOptions
             "statistic": "median(surface_wall_time_ms) / median(plain_wall_time_ms)",
             "difference_statistic": "median(surface_wall_time_ms - plain_wall_time_ms)",
             "confidence": PS_LEVEL,
-            "resamples": options.resamples,
-            "seed": options.seed,
+            "resamples": options.resamples.copy(),
+            "seed": options.seed.copy(),
             "quantile": "nearest_rank_one_based",
-            "lower_rank": options.lower_rank,
-            "upper_rank": options.upper_rank,
+            "lower_rank": options.lower_rank.copy(),
+            "upper_rank": options.upper_rank.copy(),
         }
     }
     out["ratio_lower95"] = nearest_rank(ordered_ratios, options.lower_rank)
@@ -408,7 +408,7 @@ statistics_tree: fn(found: SurfaceStatistics) -> Dyn {
 // The strict verdict: a win only when the ratio and the upper bound are
 // below 1, a loss when either the ratio or the lower bound reaches 1.
 classify_verdict: fn(ratio: Float?, confidence: Dyn) -> String {
-    value: ratio ?? return "unavailable"
+    value: ratio.copy() ?? return "unavailable"
     lower: number_at(confidence, "ratio_lower95") ?? return "unavailable"
     upper: number_at(confidence, "ratio_upper95") ?? return "unavailable"
     if {
@@ -453,7 +453,7 @@ sample_output_matches: fn(sample: Dyn, expected: String) -> Bool {
 // The first of `candidates` that is an array, else none.
 first_array: fn(candidates: [Dyn]) -> [Dyn] {
     loop candidate in candidates {
-        if candidate == .Array(list) { return list }
+        if candidate == .Array(list) { return list.copy() }
     }
     []
 }
@@ -474,7 +474,7 @@ arm_sample: fn(row: Dyn, arm: String) -> Dyn {
 }
 
 priv flag: fn(out: ^[SurfaceIssue], hit: Bool, kind: String, cause: String) {
-    if hit { out.push(SurfaceIssue{kind: kind, cause: cause}) }
+    if hit { out.push(SurfaceIssue{kind: kind.copy(), cause: cause.copy()}) }
 }
 
 texts_differ: fn(tree: Dyn, path: String, expected: String) -> Bool {
@@ -789,7 +789,7 @@ validation_tree: fn(receipt: Dyn, pair: Dyn, issues: [SurfaceIssue], verdict: St
     out["valid"] = Dyn.Bool(valid)
     out["verdict"] = Dyn.Text(verdict.copy())
     out["findings"] = Dyn.Array(findings)
-    out["pair"] = row
+    out["pair"] = row.copy()
     put_present(^out, "statistics", statistics)
     out
 }
@@ -797,7 +797,7 @@ validation_tree: fn(receipt: Dyn, pair: Dyn, issues: [SurfaceIssue], verdict: St
 // The row of `rows` whose id is `id`, else the first; null for none.
 row_for: fn(rows: [Dyn], id: Dyn) -> Dyn {
     loop candidate in rows {
-        if dyn_at(candidate, "id") == id { return candidate }
+        if dyn_at(candidate, "id") == id { return candidate.copy() }
     }
     rows.get(0) ?? Dyn.Null
 }
@@ -945,7 +945,7 @@ build_arm: fn(request: ArmBuild) -> Dyn {
     out["root"] = Dyn.Text(root.copy())
     files.write(files.join(root, "main.jet"), request.source) !! return out
     output_dir: files.join(root, "bin")
-    command: process.cmd([request.binary, "build", "-O2", "--quiet", "--output-dir", output_dir.copy(), "main.jet"]).cwd(root).env("JET_TEST_SCRATCH_DIR", request.scratch_root).timeout(time.duration_ms(request.timeout_ms))
+    command: process.cmd([request.binary.copy(), "build", "-O2", "--quiet", "--output-dir", output_dir.copy(), "main.jet"]).cwd(root).env("JET_TEST_SCRATCH_DIR", request.scratch_root).timeout(time.duration_ms(request.timeout_ms))
     result: command.run() !! {
         out["error_code"] = Dyn.Text("{err:Debug}")
         return out
@@ -1106,7 +1106,7 @@ pair_row: fn(pair: Dyn, identity: Dyn, context: Dyn, sampled: Sampled, statistic
     out["artifact"] = first_present([dyn_at(identity, "artifact/path"), Dyn.Text("jet")])
     out["artifact_sha256"] = dyn_at(identity, "artifact/sha256")
     out["revision"] = dyn_at(identity, "revision")
-    out["measurement_context"] = context
+    out["measurement_context"] = context.copy()
     out["measurement_context_sha256"] = dyn_at(context, "context_sha256")
     out["environment_sha256"] = dyn_at(context, "environment_sha256")
     out["tier"] = PS_TIER
@@ -1131,8 +1131,8 @@ pair_row: fn(pair: Dyn, identity: Dyn, context: Dyn, sampled: Sampled, statistic
     out["plain_wall_time_ms"] = dyn_at(shown, "plain_median_ms")
     out["ratio"] = float_or_null(ratio)
     out["statistics"] = shown
-    out["confidence"] = confidence
-    out["bootstrap"] = confidence
+    out["confidence"] = confidence.copy()
+    out["bootstrap"] = confidence.copy()
     out["verdict"] = Dyn.Text(verdict.copy())
     out["verdict_reason"] = Dyn.Text(verdict_reason(verdict, confidence))
     out["preflight_issues"] = texts(issues)
@@ -1189,7 +1189,7 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn Err!, run: 
     loop step in 0..<(PS_WARMUPS + PS_TRIALS) {
         warmup: step < PS_WARMUPS
         index: if warmup { step } else { step - PS_WARMUPS }
-        order: if warmup { sampled.warmup_orders[index] } else { sampled.trial_orders[index] }
+        order: if warmup { sampled.warmup_orders[index].copy() } else { sampled.trial_orders[index].copy() }
         first: if order == "surface_first" { 0 } else { 1 }
         ^samples: [Dyn.Null, Dyn.Null]
         loop turn in 0..<2 {
@@ -1279,12 +1279,12 @@ measure_pair: fn(options: SurfaceOptions, build: fn(ArmBuild) -> Dyn Err!, run: 
     receipt["source_digests"] = Dyn{[String:Dyn]{"surface_sha256": Dyn.Text(sha_hex(sources[0])), "plain_sha256": Dyn.Text(sha_hex(sources[1]))}}
     receipt["historical_receipts"] = options.historical_receipts
     receipt["prior_canonical_receipt"] = options.prior_canonical_receipt
-    receipt["pairs"] = Dyn.Array([row])
+    receipt["pairs"] = Dyn.Array([row.copy()])
     receipt["status"] = if verdict == "win" && issues.len() == 0 { "pass" } else { "fail" }
     receipt["verdict"] = Dyn.Text(verdict.copy())
     receipt["verdict_reason"] = Dyn.Text(verdict_reason(verdict, dyn_at(row, "confidence")))
     receipt["preflight_issues"] = texts(issues)
-    validation: validate_performance_surface(receipt, first_present([options.pair, compound]))!
+    validation: validate_performance_surface(receipt, first_present([options.pair.copy(), compound]))!
     receipt["validation"] = Dyn{[String:Dyn]{"status": dyn_at(validation, "status"), "valid": dyn_at(validation, "valid"), "findings": dyn_at(validation, "findings")}}
     SurfaceMeasure{receipt: receipt, validation: validation, pair: row}
 }
@@ -1338,7 +1338,7 @@ prepare_history: fn(canonical_path: String, generated_at: String, repo: String, 
     prior: preserved.prior
     ^history: preserved.links
     ^issue: preserved.issue
-    linked: if dyn_at(prior, "historical_receipts") == .Array(_) { texts_at(prior, "historical_receipts") } else { default_links }
+    linked: if dyn_at(prior, "historical_receipts") == .Array(_) { texts_at(prior, "historical_receipts") } else { default_links.copy() }
     loop link in linked.concat(default_links) {
         if !history.contains(link) { history.push(link.copy()) }
     }
@@ -1422,20 +1422,20 @@ performance_surface_main: fn(repo_dir: String, argv: [String]) -> Int Err! {
     canonical_path: resolve(args.canonical ?? files.join(repo_dir, text_at(spec, "evidence_file") ?? "Tools/Gauntlet/performance-surface-evidence.json"))
     generated_at: time.now_utc().format("%Y-%m-%dT%H:%M:%S.%LZ")
     history: prepare_history(canonical_path, generated_at, repo_dir, if spec == Dyn.Null { PS_HISTORY } else { [] })
-    validation_spec: first_present([spec, manifest_row(manifest, PS_PAIR_ID)])
+    validation_spec: first_present([spec.copy(), manifest_row(manifest, PS_PAIR_ID)])
     artifact_path: resolve(args.artifact ?? default_jet_binary())
     // Without --scratch or $JET_TEST_SCRATCH_DIR, pairs run under the scratch
     // root of the dev tool roots (Tools/Agent/roots.env).
     scratch_root: args.scratch ?? process.env_get("JET_TEST_SCRATCH_DIR") ?? files.join(dev_tool_root(repo_dir, "JET_SCRATCH_ROOT")!, "perf-surface-pair")
     options: SurfaceOptions{
-        repo_dir: repo_dir,
-        artifact_path: artifact_path,
+        repo_dir: repo_dir.copy(),
+        artifact_path: artifact_path.copy(),
         scratch_root: resolve(scratch_root),
         identity: collect_identity(repo_dir, artifact_path),
         pair: spec,
         manifest: manifest,
         timeout_ms: args.timeout_ms ?? PS_TIMEOUT_MS,
-        generated_at: generated_at,
+        generated_at: generated_at.copy(),
         generated_command: command_line(),
         build_line: if process.env_get("JET_BUILD_LINE") == .Val(line) { Dyn.Text(line) } else { Dyn.Null },
         historical_receipts: texts(history.links),
@@ -1445,7 +1445,7 @@ performance_surface_main: fn(repo_dir: String, argv: [String]) -> Int Err! {
     ^receipt: measured.receipt
     if history.issue == .Val(issue) {
         // The receipt and its pair row share one preflight list.
-        receipt["preflight_issues"] = Dyn.Array(items_at(receipt, "preflight_issues").concat([Dyn.Text(issue)]))
+        receipt["preflight_issues"] = Dyn.Array(items_at(receipt, "preflight_issues").concat([Dyn.Text(issue.copy())]))
         ^rows: [Dyn]{}
         loop row in items_at(receipt, "pairs") {
             ^shared: row.copy()

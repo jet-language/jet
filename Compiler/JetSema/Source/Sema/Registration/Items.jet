@@ -5268,9 +5268,10 @@ sema_registration_import_is_unqualified: fn(declaration: ImportDecl) -> Bool {
 
 // Records, for keep-going, which module rows registered in full: a row
 // is settled when no registration-blocking error
-// (sema_registration_blocking_diagnostic) lies in one of its source files.
-// An error with no source file could belong to any row, so it leaves every
-// row unsettled.
+// (sema_registration_blocking_diagnostic) lies in one of its source files,
+// apart from one whose rejected declaration leaves every row it touches final
+// (sema_registration_rejection_settles). An error with no source file could
+// belong to any row, so it leaves every row unsettled.
 sema_registration_settle_modules: fn(graph: ^SemaRegistrationGraph) {
     graph.settled_modules = [Bool]{}
     if graph.internal_problem != None {
@@ -5278,7 +5279,7 @@ sema_registration_settle_modules: fn(graph: ^SemaRegistrationGraph) {
     }
     ^settled: ([loop _ in 0..<graph.modules.len() { true }])
     loop diagnostic in graph.diagnostics {
-        if !sema_registration_blocking_diagnostic(diagnostic) { skip }
+        if !sema_registration_blocking_diagnostic(diagnostic) || sema_registration_rejection_settles(diagnostic) { skip }
         path: diagnostic.source_path ?? return
         loop module_index_value in 0..<graph.modules.len() {
             loop segment in graph.modules[module_index_value].source_segments {
@@ -5290,6 +5291,18 @@ sema_registration_settle_modules: fn(graph: ^SemaRegistrationGraph) {
         }
     }
     graph.settled_modules = settled.move()
+}
+
+// A rejected error conversion (E2405 duplicate, E2406 orphan, E2418 cycle,
+// E2419 ambiguous) drops its own route and `From` block and nothing else
+// (sema_error_conversion_items): the rows it touches hold exactly the
+// conversions that were accepted, so its module stays settled and the facts
+// read from it (a nominal's Close impl, its copy facts) stay known. A role
+// case no Core function fills (E1015, sema_core_roles_check_filled) is
+// reported after every declaration registered and drops none, so it settles
+// as well.
+sema_registration_rejection_settles: fn(diagnostic: Diagnostic) -> Bool {
+    diagnostic.code == "E2405" || diagnostic.code == "E2406" || diagnostic.code == "E2418" || diagnostic.code == "E2419" || diagnostic.code == "E1015"
 }
 
 // Whether module row `module_index`'s registered declarations are final: the

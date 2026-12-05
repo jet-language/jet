@@ -47,7 +47,7 @@ peer_comparisons: fn(entry: Dyn, languages: Dyn, rows: Dyn, tiers: Dyn) -> Dyn {
         expert: language.ends_with("-expert")
         configuration: jet_configuration(language)
         matched: row_map.get(configuration) ?? Dyn.Null
-        compared_tiers: if expert { expert_tiers(matched) } else { tiers }
+        compared_tiers: if expert { expert_tiers(matched) } else { tiers.copy() }
         policy: peer_tier_policy(entry, language)
         required: policy.filter(fn(rule) { rule.required }).map(fn(rule) { rule.tier })
         ^ready: true
@@ -92,13 +92,13 @@ peer_comparisons: fn(entry: Dyn, languages: Dyn, rows: Dyn, tiers: Dyn) -> Dyn {
         ^verdicts: Dyn.object()
         loop rule in policy {
             tier_row: compared_tiers.get(rule.tier) ?? Dyn.Null
-            jet_row: if rule.tier == "aot" { matched } else { tier_row }
+            jet_row: if rule.tier == "aot" { matched.copy() } else { tier_row.copy() }
             context: CellContext{
                 ready: text_at(tier_row, "status") == Val("ok"),
                 unavailable_reason: None,
                 jet_metrics: member(jet_row, "metrics") ?? Dyn.Null,
                 jet_runtime: member(jet_row, "runtime") ?? Dyn.Null,
-                peer: peer,
+                peer: peer.copy(),
                 configuration: configuration.copy(),
             }
             ^cells: Dyn.object()
@@ -183,8 +183,8 @@ metric_cell: fn(entry: Dyn, language: String, metric: String, tier: String, cont
         inconclusive -> "inconclusive"
         else -> "unmeasured"
     }
-    cell["jet"] = jet_value
-    cell["peer"] = peer_value
+    cell["jet"] = jet_value.copy()
+    cell["peer"] = peer_value.copy()
     cell["ratio"] = if ratio == .Val(value) { Dyn.Float(value) } else { Dyn.Null }
     cell["verdict"] = if verdict == .Val(text) { Dyn.Text(text) } else { Dyn.Null }
     cell["evidence"] = evidence ?? Dyn.Null
@@ -229,15 +229,15 @@ run_tier_cell: fn(entry: Dyn, language: String, metric: String, run_tier: Dyn, c
             unavailable_reason: if run_ok { Val("matched Jet {context.configuration} run tier has no measured {state} cache state") } else { None },
             jet_metrics: member(measured, "metrics") ?? Dyn.Null,
             jet_runtime: member(measured, "runtime") ?? Dyn.Null,
-            peer: context.peer,
-            configuration: context.configuration,
+            peer: context.peer.copy(),
+            configuration: context.configuration.copy(),
         }
         ordered.push({state: state, cell: metric_cell(entry, language, metric, "run", state_context)})
     }
-    ^chosen: ordered[0]
+    ^chosen: ordered[0].copy()
     unsettled: ordered.filter(fn(item) { text_at(item.cell, "status") != Val("measured") && text_at(item.cell, "status") != Val("not_applicable") })
     if {
-        unsettled.len() > 0 -> chosen = unsettled[0]
+        unsettled.len() > 0 -> chosen = unsettled[0].copy()
         else -> {
             loop item in ordered {
                 if (number_at(item.cell, "ratio") ?? 0.0) > (number_at(chosen.cell, "ratio") ?? 0.0) {
@@ -325,13 +325,13 @@ evidence_side_ready: fn(evidence: Dyn, side: String) -> Bool {
 
 // The Jet and peer `field` of `evidence`, null without evidence.
 evidence_pair: fn(evidence: Dyn?, field: String) -> Dyn {
-    found: evidence ?? return Dyn.Null
+    found: evidence.copy() ?? return Dyn.Null
     Dyn{[String:Dyn]{"jet": member(found, "jet/{field}") ?? Dyn.Null, "peer": member(found, "peer/{field}") ?? Dyn.Null}}
 }
 
 // `value` when it is a positive number, else null.
 positive_or_null: fn(value: Dyn?) -> Dyn {
-    if positive(value) { return value ?? Dyn.Null }
+    if positive(value) { return value.copy() ?? Dyn.Null }
     Dyn.Null
 }
 

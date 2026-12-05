@@ -22,7 +22,7 @@
 // | TAG_INTERNAL | | | | | | | internal tag | |
 // | DIMENSION | | | axis cells | | | | | |
 // | FN | | | effect LIST | contract LIST | CALL | provenance LIST | | |
-// | CALL | | | name cells | default cells | variadic cells | CALL_MORE | once | |
+// | CALL | | | name cells | default cells | variadic cells | CALL_MORE | flags (type_node_call_flags) | |
 // | CALL_MORE | | | convention cells | policy cells | | | | |
 // | DEFAULT | source file | owner key | | | | | parameter index | span |
 // | SOURCE_RECEIVER | | | | | | | | |
@@ -318,7 +318,15 @@ type_node_call: fn(table: ^Interner, metadata: FunctionCallMetadata) -> U32 {
         conventions = type_node_cell(^table, ^cell, conventions)
     }
     more: type_node_put(^table, TypeNode{form: TYPE_NODE_CALL_MORE, first: conventions})
-    type_node_put(^table, TypeNode{form: TYPE_NODE_CALL, first: names, second: defaults, third: variadic, fourth: more, value: if metadata.once { 1 } else { 0 }})
+    type_node_put(^table, TypeNode{form: TYPE_NODE_CALL, first: names, second: defaults, third: variadic, fourth: more, value: type_node_call_flags(metadata)})
+}
+
+// A CALL node's value: 1 for a `#Once` function, plus 2 for one with no copy.
+type_node_call_flags: fn(metadata: FunctionCallMetadata) -> Int {
+    ^flags: 0
+    if metadata.once { flags += 1 }
+    if metadata.unique { flags += 2 }
+    flags
 }
 
 // The FN node of a Fn type's metadata; 0 when it has none.
@@ -492,7 +500,7 @@ delta_node_call: fn(shared: Interner, delta: ^InternerDelta, metadata: FunctionC
         conventions = delta_node_cell(shared, ^delta, ^cell, conventions)
     }
     more: delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_CALL_MORE, first: conventions})
-    delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_CALL, first: names, second: defaults, third: variadic, fourth: more, value: if metadata.once { 1 } else { 0 }})
+    delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_CALL, first: names, second: defaults, third: variadic, fourth: more, value: type_node_call_flags(metadata)})
 }
 
 delta_node_fn: fn(shared: Interner, delta: ^InternerDelta, effect_bound: [EffectRowEntry]?, param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?, return_view_provenance: ViewProvenanceMap?) -> U32 {
@@ -654,7 +662,7 @@ type_node_call_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameT
         conventions.push(type_node_convention(node.value))
         cell = node.second
     }
-    FunctionCallMetadata{names: type_node_names_of(shared, nodes, names, base, call.first), defaults: defaults, variadic: variadic, conventions: conventions, once: call.value != 0}
+    FunctionCallMetadata{names: type_node_names_of(shared, nodes, names, base, call.first), defaults: defaults, variadic: variadic, conventions: conventions, once: call.value % 2 == 1, unique: call.value >= 2}
 }
 
 // The metadata FN node `row` spells; all none for row 0.

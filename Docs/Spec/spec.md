@@ -2160,15 +2160,17 @@ access; parameters requiring `^` or `^^` keep the function direct-call-only
 
 A qualified enum payload case written without a call is that case's
 constructor as an ordinary capture-free function value:
-`Message.Text` is `fn(String) -[]> Message`, so `names.map(Message.Text)`
-builds one case per name. A named payload keeps its labels label-only, so
-`Message.Pair` is `fn(*, left: Int, right: Int) -[]> Message` and fills the
-slots such a declared function fills. A payload that the copy law can't copy
-out of a read parameter is taken, so its constructor value fits only a
-function type that marks the take (`fn(^^FileWriter) -> Sink`); anywhere else
-it reports **E0227**. The enum's type arguments are written on the case
-(`Holder<Int>.Full`) or come from the result of the expected function type. In
-a slot whose function fails (`request: fn(Reply<R>) -> M E!`), the constructor
+`Message.Pair` with move-equivalent payloads is `fn(*, left: Int, right: Int)
+-[]> Message`; a named payload keeps its labels label-only and fills the slots
+such a declared function fills. A payload that is not move-equivalent is taken,
+since a copy is never made on its own: `Message.Text` is `fn(^^String) -[]>
+Message`, so its constructor value fits only a function type that marks the
+take (`fn(^^String) -> Message`, `fn(^^FileWriter) -> Sink`); anywhere else it
+reports **E0227**, and over lent elements the copy is written in a lambda:
+`names.map(fn(n) { Message.Text(n.copy()) })`. The enum's type arguments are
+written on the case (`Holder<Int>.Full`) or come from the result of the expected
+function type. In a slot whose function fails
+(`request: fn(^^Reply<R>) -> M E!`), the constructor
 takes that failing form, as the lambda written there would, with a body that
 never fails: `counter.ask(Count.Total)`. A
 unit case stays a value (`Message.Quit` is a `Message`), a leading-dot case
@@ -3008,11 +3010,14 @@ move it replaces: plain data, with no allocation, reference count, cleanup,
 resource or ownership restriction anywhere inside (`Bool`, `Float`, `Char`,
 the sized integers, a payload-free enum, and structs and tuples of them), at
 any size, since a kept copy and the move it replaces copy the same bytes on
-every tier. A `View<T>` is kept the same way: its copy windows the same
+every tier. `Int` is kept the same way: an inline `Int` is its bits, and a
+heap `Int` is the one counted value, whose reuse counts its shared limbs
+instead of copying them (`Int(lo..hi)` likewise, through its base). A
+`View<T>` is kept the same way too: its copy windows the same
 owner's buffer with no count or cleanup, so it is the work of its move, and
 how long it may live stays the view rules' (E2305). Every other retained copy
-is written `.copy()`: `Int` (which may box), `String`, collections, optionals
-and results, and anything holding one.
+is written `.copy()`: `String`, collections, optionals and results, and
+anything holding one.
 An unwritten one is one E0209 at the site that labels each later use, with the
 Safe edit writing `name.copy()`; `jet fix` applies it.
 A use in `return`, or in a loop's `break` value, is the last use for the loops

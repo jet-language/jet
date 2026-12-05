@@ -29,7 +29,7 @@ MEMBER_INPUT_HASHES: "member-input-hashes"
 MemberSelectError: struct {
     diagnostic: Diagnostic,
 
-    message: fn(self) -> String { self.diagnostic.what }
+    message: fn(self) -> String { self.diagnostic.what.copy() }
 }
 
 impl MemberSelectError.From(AuthorityError) {
@@ -58,7 +58,7 @@ SelectRequest: struct {
 
 // Which workspace members a command should run, in workspace order.
 env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest) -[FS, Env, Exec, Time.Wait]> [WorkspacePlanMember] MemberSelectError! {
-    if !request.is_restricting() { return Ok(plan.members) }
+    if !request.is_restricting() { return Ok(plan.members.copy()) }
     ^selected: [String]{}
     if request.packages.len() > 0 {
         names: env_member_names(plan)
@@ -97,7 +97,7 @@ env_dependency_order: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env
 env_dependency_order_checked: fn(resolver: AuthorityResolver, members: [WorkspacePlanMember]) -[FS, Env]> [WorkspacePlanMember] AuthorityError! {
     ^ordered: [WorkspacePlanMember]{}
     pairs: env_dependency_order_packages_checked(resolver, members)!
-    loop pair in pairs { ordered.push(pair.member) }
+    loop pair in pairs { ordered.push(pair.member.copy()) }
     Ok(ordered)
 }
 
@@ -158,7 +158,7 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
     ^out: [{member: WorkspacePlanMember, package: CheckedPackage}]{}
     loop index in order {
         package: packages.remove(index) ?? panic("each member is ordered exactly once")
-        out.push({member: members[index], package: package.move()})
+        out.push({member: members[index].copy(), package: package.move()})
     }
     Ok(out)
 }
@@ -191,7 +191,7 @@ env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] {
     text: files.read(env_member_input_hash_path(root)) !! return out
     loop raw_line in text.split("\n") {
         line: raw_line.trim()
-        if line == "" || line.starts_with("#") { skip }
+        if line.copy() == "" || line.starts_with("#") { skip }
         pair: line.copy().split_once("=") ?? skip
         hash: pkg_binder_trim_matches(pair.after.trim(), "\"")
         if hash != "" { out[pair.before.trim()] = hash }
@@ -204,7 +204,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
     ^out: [String]{}
     if cached.len() == 0 {
         // No baseline yet: every member is affected (first run, cold cache).
-        loop member in plan.members { out.push(member.name) }
+        loop member in plan.members { out.push(member.name.copy()) }
         return out
     }
     resolver: if AuthorityResolver.open(root) == {
@@ -215,7 +215,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
         current: env_member_current_hash(resolver, member)
         previous: cached.get(member.name)
         unchanged: previous != None && current != None && previous == current
-        if !unchanged && !out.contains(member.name) { out.push(member.name) }
+        if !unchanged && !out.contains(member.name) { out.push(member.name.copy()) }
     }
     out
 }
@@ -246,7 +246,7 @@ env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String
         prefix: env_normalize_member_prefix(member.path)
         loop file in changed_files {
             if env_paths.is_relative_to(env_paths.of(env_trim_leading_dot_slash(file)), env_paths.of(prefix)) {
-                if !out.contains(member.name) { out.push(member.name) }
+                if !out.contains(member.name) { out.push(member.name.copy()) }
                 break
             }
         }
@@ -268,7 +268,7 @@ env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [S
     ^labels: [String]{}
     loop line in receipt.output.split("\n") {
         label: line.trim()
-        if label != "" { labels.push(label.copy()) }
+        if label.copy() != "" { labels.push(label.copy()) }
     }
     pkg_ref_nearest(query, labels)
 }
@@ -301,7 +301,7 @@ env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [Strin
         loop dependency_name in checked.manifest.facts.deps.keys() {
             if !names.contains(dependency_name) { skip }
             if !reverse.has_key(dependency_name) { reverse[dependency_name] = [String]{} }
-            reverse[dependency_name].push(member.name)
+            reverse[dependency_name].push(member.name.copy())
         }
     }
     resolver.revalidate_root()!
@@ -310,7 +310,7 @@ env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [Strin
 
 env_member_names: fn(plan: WorkspacePlan) -> [String] {
     ^names: [String]{}
-    loop member in plan.members { names.push(member.name) }
+    loop member in plan.members { names.push(member.name.copy()) }
     names
 }
 

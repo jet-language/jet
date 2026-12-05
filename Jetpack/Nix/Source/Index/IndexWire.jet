@@ -201,15 +201,15 @@ NixIndexRecordWire: struct {
         ^outputs: [NixIndexOutputWire]{}
         names: nixeval_sorted(record.outputs.keys().to_list())
         loop name in names {
-            outputs.push(NixIndexOutputWire{name: name.copy(), store_path: record.outputs[name]})
+            outputs.push(NixIndexOutputWire{name: name.copy(), store_path: record.outputs[name].copy()})
         }
-        NixIndexRecordWire{attrpath: record.attrpath, version: record.version, drv_path: record.drv_path, outputs: outputs}
+        NixIndexRecordWire{attrpath: record.attrpath.copy(), version: record.version.copy(), drv_path: record.drv_path.copy(), outputs: outputs}
     }
 
     record: fn(self) -> NixIndexRecord {
         ^outputs: [String:String]{}
-        loop output in self.outputs { outputs[output.name] = output.store_path }
-        NixIndexRecord{attrpath: self.attrpath, version: self.version, drv_path: self.drv_path, outputs: nixeval_key_ordered(outputs)}
+        loop output in self.outputs { outputs[output.name] = output.store_path.copy() }
+        NixIndexRecord{attrpath: self.attrpath.copy(), version: self.version.copy(), drv_path: self.drv_path.copy(), outputs: nixeval_key_ordered(outputs)}
     }
 
     tree: fn(self) -> Dyn {
@@ -229,7 +229,7 @@ NixIndexRecordWire: struct {
     sorted: fn(self) -> NixIndexRecordWire {
         ^outputs: self.outputs.copy()
         outputs.sort_by(fn(left: NixIndexOutputWire, right: NixIndexOutputWire) { left.name <=> right.name })
-        NixIndexRecordWire{attrpath: self.attrpath, version: self.version, drv_path: self.drv_path, outputs: outputs}
+        NixIndexRecordWire{attrpath: self.attrpath.copy(), version: self.version.copy(), drv_path: self.drv_path.copy(), outputs: outputs}
     }
 }
 
@@ -310,12 +310,12 @@ NixIndexDocument: struct {
                 if output.name == "" || pkg_text_has_control(output.name) || output_names.contains(output.name) {
                     return Err(NixIndexError.Invalid("nix index record has duplicate output names"))
                 }
-                output_names.push(output.name)
+                output_names.push(output.name.copy())
                 nix_index_validate_store_path(output.store_path, false)!
                 if output_paths.contains(output.store_path) {
                     return Err(NixIndexError.Invalid("nix index assigns one store path to multiple output names"))
                 }
-                output_paths.push(output.store_path)
+                output_paths.push(output.store_path.copy())
             }
             if !output_names.contains("out") && !output_names.contains("bin") {
                 return Err(NixIndexError.Invalid("nix index record has neither a primary `out` nor `bin` output"))
@@ -397,11 +397,11 @@ NixIndexDocument: struct {
         ^reason: "not-listed"
         loop miss in self.coverage.not_indexed {
             if miss.attrpath == key.attrpath {
-                reason = miss.reason
+                reason = miss.reason.copy()
                 break
             }
         }
-        NixIndexError.NotIndexed{attrpath: key.attrpath, channel: key.channel, revision: key.revision, system: key.system, reason: reason}
+        NixIndexError.NotIndexed{attrpath: key.attrpath.copy(), channel: key.channel.copy(), revision: key.revision.copy(), system: key.system.copy(), reason: reason}
     }
 }
 
@@ -572,7 +572,7 @@ NixIndexChannelManifest: struct {
 
     target_for: fn(self, revision: String, system: String) -> NixIndexManifestTarget? {
         loop target in self.targets {
-            if target.revision == revision && target.system == system { return Val(target) }
+            if target.revision == revision && target.system == system { return Val(target.copy()) }
         }
         None
     }
@@ -662,7 +662,7 @@ nix_index_validate_native_recipe_url: fn(url: String) NixIndexError! {
     }
     if (url.starts_with("https://") || url.starts_with("http://")) && !pkg_text_has_control(url) && !url.contains(" ") {
         if url.starts_with("http://") {
-            authority: url.removeprefix("http://").split("/").to_list()[0]
+            authority: url.removeprefix("http://").split("/").to_list()[0].copy()
             if !nix_index_is_loopback_host(authority) {
                 return Err(NixIndexError.Invalid("plain HTTP native recipe URLs must use loopback"))
             }
@@ -816,8 +816,8 @@ nix_index_validate_url: fn(url: String) NixIndexError! {
 // `127.0.0.1`, `localhost` or `::1`, with an optional port or brackets.
 nix_index_is_loopback_host: fn(authority: String) -> Bool {
     ^host: authority
-    if authority.starts_with("[") { host = authority.removeprefix("[").split("]").to_list()[0] } else {
-        host = authority.split(":").to_list()[0]
+    if authority.starts_with("[") { host = authority.removeprefix("[").split("]").to_list()[0].copy() } else {
+        host = authority.split(":").to_list()[0].copy()
     }
     host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
@@ -955,7 +955,7 @@ nix_index_nonempty_text: fn(text: String, label: String) -> String NixIndexError
 nix_index_parse_endpoint: fn(endpoint: String) -> String NixIndexError! {
     nix_index_validate_url(endpoint)!
     if endpoint.starts_with("http://") {
-        authority: endpoint.removeprefix("http://").split("/").to_list()[0]
+        authority: endpoint.removeprefix("http://").split("/").to_list()[0].copy()
         if !nix_index_is_loopback_host(authority) {
             return Err(NixIndexError.Invalid("plain HTTP nix index endpoints must use loopback"))
         }

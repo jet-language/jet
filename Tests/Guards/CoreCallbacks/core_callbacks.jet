@@ -9,7 +9,7 @@
 // callback's failure is not its caller's is listed in CORE_CALLBACKS_REVIEWED
 // with the reason.
 use {
-    jet_foundation.[CORE_DECLARATIONS, CoreDeclarationSource, Func, Type, type_name]
+    jet_foundation.[CORE_DECLARATIONS, CoreDeclarationSource, Func, NameTable, Type, ast_name_text, name_empty, type_name]
     jet_parser.[parse_generated_source]
     corpus_manifest.[guards_enter_root]
     cc_files: core.files
@@ -77,14 +77,14 @@ cc_callback: fn(ty: Type) -> Type? {
 // The failure of a function whose result is `ty`, or None when it fails with
 // nothing it names.
 cc_failure: fn(ty: Type?) -> Type? {
-    result: ty ?? return None
+    result: ty.copy() ?? return None
     if result == .Result(_, err) { return Val(err) }
     None
 }
 
 // Whether `failure` is the type parameter `name`, or a union holding it.
 cc_holds: fn(failure: Type?, name: String) -> Bool {
-    found: failure ?? return false
+    found: failure.copy() ?? return false
     if found == .Named(member) { return member == name }
     if found == .Union(members) {
         loop member in members {
@@ -97,10 +97,10 @@ cc_holds: fn(failure: Type?, name: String) -> Bool {
 cc_public: fn(name: String) -> Bool { !name.starts_with("_") }
 
 // What is wrong with `function`, called `name`, by the rule above. `callers`
-// gains `name` when the function takes a callback.
-cc_problems: fn(name: String, function: Func, callers: ^[String]) -> [String] {
-    ^own: [String]{}
-    loop param in function.type_params { own.push("{param.name}") }
+// gains `name` when the function takes a callback. `names` spells the
+// parsed source's names.
+cc_problems: fn(names: NameTable, name: String, function: Func, callers: ^[String]) -> [String] {
+    own: [loop param in function.type_params { ast_name_text(names, param.name) }]
     ^problems: [String]{}
     ^bound: [String]{}
     loop param in function.params {
@@ -112,7 +112,7 @@ cc_problems: fn(name: String, function: Func, callers: ^[String]) -> [String] {
             bound.push("{parameter}")
             skip
         }
-        problems.push("{name}: the callback `{param.name}: {type_name(callback)}` fails with no type parameter of its own")
+        problems.push("{name}: the callback `{ast_name_text(names, param.name)}: {type_name(callback)}` fails with no type parameter of its own")
     }
     loop parameter in bound {
         if !cc_holds(cc_failure(function.return_type), parameter) {
@@ -130,8 +130,8 @@ cc_reviewed: fn(name: String) -> Bool {
     false
 }
 
-cc_check: fn(name: String, function: Func, out: ^CoreCallbackFindings) {
-    found: cc_problems(name, function, out.callers)
+cc_check: fn(names: NameTable, name: String, function: Func, out: ^CoreCallbackFindings) {
+    found: cc_problems(names, name, function, ^out.callers)
     if !cc_reviewed(name) {
         loop problem in found { out.problems.push(problem) }
         return
@@ -141,13 +141,14 @@ cc_check: fn(name: String, function: Func, out: ^CoreCallbackFindings) {
     }
 }
 
-cc_check_methods: fn(row: CoreDeclarationSource, owner: String, methods: [Func], out: ^CoreCallbackFindings) {
+cc_check_methods: fn(names: NameTable, row: CoreDeclarationSource, owner: String, methods: [Func], out: ^CoreCallbackFindings) {
     if !row.owned_types.contains(owner) {
         return
     }
     loop method in methods {
-        if cc_public(method.name) {
-            cc_check("{row.module_name}.{owner}.{method.name}", method, out)
+        method_name: ast_name_text(names, method.name)
+        if cc_public(method_name) {
+            cc_check(names, "{row.module_name}.{owner}.{method_name}", method, ^out)
         }
     }
 }
@@ -155,14 +156,18 @@ cc_check_methods: fn(row: CoreDeclarationSource, owner: String, methods: [Func],
 // The findings over `source`, the text of the source module `row`.
 cc_read: fn(row: CoreDeclarationSource, source: String, out: ^CoreCallbackFindings) {
     parsed: parse_generated_source(source.bytes())
+    names: parsed.names
     loop item in parsed.program.items {
-        if item == .Func(function) && row.members.contains(function.name) && cc_public(function.name) {
-            cc_check("{row.module_name}.{function.name}", function, out)
+        if item == .Func(function) {
+            function_name: ast_name_text(names, function.name)
+            if row.members.contains(function_name) && cc_public(function_name) {
+                cc_check(names, "{row.module_name}.{function_name}", function, ^out)
+            }
         }
-        if item == .Struct(value) { cc_check_methods(row, value.name, value.methods, out) }
-        if item == .Enum(value) { cc_check_methods(row, value.name, value.methods, out) }
-        if item == .Impl(value) && value.trait_name == None {
-            cc_check_methods(row, value.type_name, value.methods, out)
+        if item == .Struct(value) { cc_check_methods(names, row, ast_name_text(names, value.name), value.methods, ^out) }
+        if item == .Enum(value) { cc_check_methods(names, row, ast_name_text(names, value.name), value.methods, ^out) }
+        if item == .Impl(value) && value.trait_name == name_empty() {
+            cc_check_methods(names, row, ast_name_text(names, value.type_name), value.methods, ^out)
         }
     }
 }
@@ -172,7 +177,7 @@ cc_read: fn(row: CoreDeclarationSource, source: String, out: ^CoreCallbackFindin
     ^out: CoreCallbackFindings{problems: [String]{}, callers: [String]{}}
     loop row in CORE_DECLARATIONS.source_rows {
         if row.runtime { skip }
-        cc_read(row, cc_files.read(row.path) !! panic("read {row.path}: {err}"), out)
+        cc_read(row, cc_files.read(row.path) !! panic("read {row.path}: {err}"), ^out)
     }
     assert(out.callers.len() > 20, "the guard must find Core's callbacks, found {out.callers.len()}")
     ^stale: [String]{}
@@ -187,7 +192,7 @@ cc_read: fn(row: CoreDeclarationSource, source: String, out: ^CoreCallbackFindin
     planted: "sort: fn<T, E>(rows: [T], key: fn(T) -> String E!) -> [T] E! {{ rows }}\nshop: fn<E>(work: fn() -> Int E!) -> Int (ShopError | E)! {{ 0 }}\nkeep: fn(work: fn() -> Int ShopError!) -> Int {{ 0 }}\nplain: fn<T>(rows: [T], key: fn(T) -> String) -> [T] {{ rows }}\nlost: fn<T, E>(rows: [T], key: fn(T) -> String E!) -> [T] {{ rows }}\nlater: fn(handler: fn()?) {{}}\n"
     row: CoreDeclarationSource{module_name: "core.planted", alias: "", path: "planted.jet", owner: "", members: [String]{"sort", "shop", "keep", "plain", "lost", "later"}, owned_types: [String]{}, impl_types: [String]{}, runtime: false, line: 0}
     ^out: CoreCallbackFindings{problems: [String]{}, callers: [String]{}}
-    cc_read(row, planted, out)
+    cc_read(row, planted, ^out)
     assert_eq(out.callers, [String]{"core.planted.sort", "core.planted.shop", "core.planted.keep", "core.planted.plain", "core.planted.lost", "core.planted.later"})
     assert_eq(out.problems.len(), 4)
     assert(out.problems[0].starts_with("core.planted.keep: the callback `work: "))

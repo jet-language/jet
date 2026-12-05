@@ -146,7 +146,7 @@ priv protocol_source: fn(out: ^ProtocolOut, steps: [ProtocolStep], name: String)
         handle: "{name}.{side}"
         sends_client: side == "Client"
         opener: if sends_client { "client" } else { "server" }
-        protocol_emit(^out, "\nimpl {handle} {{\n    {opener}: fn(link: {name}.Link) -> {handle}.S0 {{ {{link: link}} }}\n")
+        protocol_emit(^out, "\nimpl {handle} {{\n    {opener}: fn(link: {name}.Link) -> {handle}.S0 {{ {{link: link.copy()}} }}\n")
         loop (index, step) in steps {
             terminal: index + 1 == steps.len()
             from: "{handle}.S{index}"
@@ -155,7 +155,9 @@ priv protocol_source: fn(out: ^ProtocolOut, steps: [ProtocolStep], name: String)
             if step.from_client == sends_client {
                 protocol_emit(^out, "\n    {step.name}: fn(self: ^^{from}")
                 protocol_emit_params(^out, step.fields)
-                values: [loop field in step.fields { "{field.name}: {field.name}" }]
+                // The parameters are read: each field keeps a written copy, a
+                // move-equivalent one (`Int`) as cheaply as its move.
+                values: [loop field in step.fields { "{field.name}: {field.name}.copy()" }]
                 send: "        ^_protocol_sent: self.link.sent.guard_edit()\n        _protocol_sent.value.push({wire}.{step.name}({message}{{{values.join(", ")}}}))\n"
                 protocol_emit(^out, if terminal { ") {{\n{send}    }}\n" } else { ") -> {to} Err! {{\n{send}        Ok(self)\n    }}\n" })
             } else {

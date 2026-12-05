@@ -49,7 +49,8 @@ SemaWriterTaskEdge: struct {
 }
 
 // A lambda that changes an outer name, at node `value` of function
-// `function_row` of module `module_row`, passed to `to_param` of node `to`.
+// `function_row` of module `module_row`, passed to `to_param` of node `to`
+// by the call at `call` (an index into the function's tree nodes, or -1).
 // A local named function's parameter is `to_param` of the lambda at node
 // `local` of the same function (`to` is -1 then).
 SemaWriterTaskSite: struct {
@@ -61,6 +62,18 @@ SemaWriterTaskSite: struct {
     to: Int,
     to_param: Int,
     local: Int{-1},
+    call: Int{-1},
+}
+
+// A parameter lent to a call of another parameter: `param` of node `node` is
+// the argument at `position` of a call of its own parameter `through`. Whether
+// that call keeps it depends on the function value each caller passes as
+// `through`.
+SemaWriterVia: struct {
+    node: Int,
+    param: Int,
+    through: Int,
+    position: Int,
 }
 
 // A local bound to a lambda that matters where it is passed: one lent to the
@@ -555,12 +568,15 @@ sema_writer_local_param_kept: fn(modules: [SemaGraphModuleResult], facts: SemaWr
 // (`id: fn<T>(x: T) -> T { x }`), wrap or store it (`Val(f)`, a field, a
 // list), or capture it in a lambda that outlives the call. A parameter is
 // kept when any read of it sits anywhere but a call of it, an argument of a
-// closure method that runs it in place, or an argument of a program
-// function's parameter that is not kept itself; or when a lambda that
-// outlives the call captures it. Passing it on is a fixed point over the
+// closure method that runs it in place, or an argument (read or `^` lend) of
+// a program function's parameter that is not kept itself; or when a lambda
+// that outlives the call captures it. Passing it on is a fixed point over the
 // program's call graph, as for tasks above; `task_params` of the facts here
-// holds the kept parameters. A site E0234 or E1102 already reported
-// (`shared`) is not reported again.
+// holds the kept parameters. A parameter passed to a call of another
+// parameter (`apply: fn(g: fn(^fn()), f: ^fn()) { g(^f) }`) is judged at each
+// call site by the program function passed as that other parameter; any
+// other function value there keeps it. A site E0234 or E1102 already
+// reported (`shared`) is not reported again.
 sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], node_count: Int, calls: SemaEffectCallIndex, shared: [SemaWriterTaskSite], diagnostics: ^[Diagnostic]) {
     ^facts: SemaWriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
     loop _ in 0..<node_count {
@@ -584,7 +600,7 @@ sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [
         loop (function_index, function) in modules[module_row.module_index].functions {
             writers: sema_writer_bound_lambdas(function.tree, false)
             at: SemaWriterTaskSite{input: input_index, module_row: module_row.module_index, function_row: function_index, value: -1, span: Span{start: 0, end: 0}, to: -1, to_param: -1}
-            loop node in function.tree.nodes {
+            loop (call_index, node) in function.tree.nodes {
                 if node.kind == .IndirectCall(local_callee, _, local_args, _) {
                     sema_writer_note_local_call(function, writers, local_callee, local_args, false, at, ^sites)
                     skip
@@ -606,27 +622,29 @@ sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [
                     target_callee: callee ?? break
                     if target_callee.node >= node_count { break }
                     target: sema_writer_task_param_index(modules, facts, target_callee.node, target_callee.offset, position, arg) ?? skip
-                    sites.push(SemaWriterTaskSite{input: input_index, module_row: module_row.module_index, function_row: function_index, value: value, span: span, to: target_callee.node, to_param: target})
+                    sites.push(SemaWriterTaskSite{input: input_index, module_row: module_row.module_index, function_row: function_index, value: value, span: span, to: target_callee.node, to_param: target, call: call_index})
                 }
             }
         }
     }
     if sites.len() == 0 { return }
     ^edges: [SemaWriterTaskEdge]{}
+    ^vias: [SemaWriterVia]{}
     loop (input_index, module_row) in inputs {
         loop (function_index, function) in modules[module_row.module_index].functions {
             node_index: function_nodes[input_index][function_index]
             if node_index < 0 || node_index >= node_count || function.params.len() == 0 { skip }
-            facts.task_params[node_index] = sema_writer_escape_kept_params(modules, facts, function, node_index, node_count, calls, ^edges)
+            facts.task_params[node_index] = sema_writer_escape_kept_params(modules, facts, function, node_index, node_count, calls, ^edges, ^vias)
         }
     }
     // A function passing its parameter on to a parameter its callee keeps
-    // keeps it too.
+    // keeps it too; so does one passing it to a parameter its callee lends
+    // on to a call of a function value, which this caller can't see.
     ^changed: true
     loop changed {
         changed = false
         loop edge in edges {
-            if facts.task_params[edge.to][edge.to_param] && !facts.task_params[edge.from][edge.from_param] {
+            if (facts.task_params[edge.to][edge.to_param] || sema_writer_via_open(vias, edge.to, edge.to_param)) && !facts.task_params[edge.from][edge.from_param] {
                 facts.task_params[edge.from][edge.from_param] = true
                 changed = true
             }
@@ -644,7 +662,7 @@ sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [
                 if !sema_writer_local_param_kept(modules, facts, function, site.local, site.to_param, calls, node_count) { skip }
                 param = sema_writer_local_param_name(function.tree, site.local, site.to_param)
             } else {
-                if !facts.task_params[site.to][site.to_param] { skip }
+                if !facts.task_params[site.to][site.to_param] && !sema_writer_via_kept(modules, facts, vias, function, site, calls, node_count) { skip }
                 param = modules[facts.module_rows[site.to]].functions[facts.function_rows[site.to]].params[site.to_param].name.copy()
             }
             lambda: sema_writer_escape_lambda(function.tree, site.value) ?? skip
@@ -677,14 +695,23 @@ sema_writer_site_reported: fn(shared: [SemaWriterTaskSite], site: SemaWriterTask
 // an edge. Reads are judged as the pass-through analysis judges them
 // (sema_effect_pass_mark_chain): a read and its wrappers are safe in a safe
 // slot, and any other read keeps the parameter.
-sema_writer_escape_kept_params: fn(modules: [SemaGraphModuleResult], facts: SemaWriterTaskFacts, function: FnBody, node_index: Int, node_count: Int, calls: SemaEffectCallIndex, edges: ^[SemaWriterTaskEdge]) -> [Bool] {
+sema_writer_escape_kept_params: fn(modules: [SemaGraphModuleResult], facts: SemaWriterTaskFacts, function: FnBody, node_index: Int, node_count: Int, calls: SemaEffectCallIndex, edges: ^[SemaWriterTaskEdge], vias: ^[SemaWriterVia]) -> [Bool] {
     tree: function.tree
     ^kept: [loop _ in function.params { false }]
     ^safe: [loop _ in tree.nodes { false }]
     writers: sema_writer_bound_lambdas(tree, false)
     loop node in tree.nodes {
-        if node.kind == .IndirectCall(callee, _, _, _) {
+        if node.kind == .IndirectCall(callee, _, indirect_args, _) {
             sema_effect_pass_mark_chain(tree, callee, ^safe)
+            // A parameter lent to a call of another parameter is kept only
+            // when the function value a caller passes there keeps it.
+            if sema_writer_escape_param_at(function, callee) == .Val(through) {
+                loop (position, arg) in indirect_args {
+                    lent: sema_writer_lent_param_at(function, arg.value) ?? skip
+                    sema_writer_mark_lent(tree, arg.value, ^safe)
+                    vias.push(SemaWriterVia{node: node_index, param: lent, through: through, position: position})
+                }
+            }
         } else if node.kind == .FnValue(kind) {
             if kind == .Call(callee, _) { sema_effect_pass_mark_chain(tree, callee, ^safe) }
         } else if node.kind == .ClosureMethod(_, _, args) {
@@ -699,12 +726,12 @@ sema_writer_escape_kept_params: fn(modules: [SemaGraphModuleResult], facts: Sema
         callee: sema_writer_callee_of(node, calls) ?? skip
         if callee.node >= node_count { skip }
         loop (position, arg) in args {
-            if arg.mut_borrow { skip }
             target: sema_writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
             ^passed: arg.value
             if sema_writer_bound_at(tree, writers, arg.value) == .Val(bound_lambda) { passed = bound_lambda }
-            if sema_writer_escape_param_at(function, passed) == .Val(param) {
-                sema_effect_pass_mark_chain(tree, passed, ^safe)
+            // A write lend (`^f`) passes the parameter on as a read does.
+            if sema_writer_lent_param_at(function, passed) == .Val(param) {
+                sema_writer_mark_lent(tree, passed, ^safe)
                 edges.push(SemaWriterTaskEdge{from: node_index, from_param: param, to: callee.node, to_param: target})
             } else if sema_writer_escape_lambda(tree, passed) == .Val(lambda) {
                 // A lambda that runs inside the call holds its captured
@@ -753,6 +780,82 @@ sema_writer_escape_param_at: fn(function: FnBody, id: Int) -> Int? {
     if node.kind == .Clone(inner, _) { return sema_writer_escape_param_at(function, inner) }
     if node.kind == .ExplicitCopy(inner) { return sema_writer_escape_param_at(function, inner) }
     if node.kind == .MaterializeView(inner) { return sema_writer_escape_param_at(function, inner) }
+    None
+}
+
+// The parameter of `function` that argument `id` lends: a write lend (`^f`)
+// or a read sema_writer_escape_param_at sees.
+sema_writer_lent_param_at: fn(function: FnBody, id: Int) -> Int? {
+    index: sema_effect_pass_node_index(function.tree, id)
+    if index < 0 { return None }
+    if function.tree.nodes[index].kind == .Borrow(place, access) {
+        if access == AccessConvention.Write { return sema_writer_escape_param_at(function, place) }
+    }
+    sema_writer_escape_param_at(function, id)
+}
+
+// Marks argument `id` safe, through a write lend's place as well.
+sema_writer_mark_lent: fn(tree: BodyTree, id: Int, safe: ^[Bool]) {
+    sema_effect_pass_mark_chain(tree, id, ^safe)
+    index: sema_effect_pass_node_index(tree, id)
+    if index < 0 { return }
+    if tree.nodes[index].kind == .Borrow(place, access) {
+        if access == AccessConvention.Write { sema_effect_pass_mark_chain(tree, place, ^safe) }
+    }
+}
+
+// Whether `param` of `node` is lent to a call of a function value it takes.
+sema_writer_via_open: fn(vias: [SemaWriterVia], node: Int, param: Int) -> Bool {
+    loop via in vias {
+        if via.node == node && via.param == param { return true }
+    }
+    false
+}
+
+// Whether the callee at `site` lends the parameter the site fills to a call of
+// another of its parameters that keeps it: kept unless the site's call passes
+// that parameter a program function that keeps none of what it lends there.
+sema_writer_via_kept: fn(modules: [SemaGraphModuleResult], facts: SemaWriterTaskFacts, vias: [SemaWriterVia], function: FnBody, site: SemaWriterTaskSite, calls: SemaEffectCallIndex, node_count: Int) -> Bool {
+    loop via in vias {
+        if via.node != site.to || via.param != site.to_param { skip }
+        if site.call < 0 || site.call >= function.tree.nodes.len() { return true }
+        call: function.tree.nodes[site.call]
+        args: sema_writer_call_args(call) ?? return true
+        callee: sema_writer_callee_of(call, calls) ?? return true
+        ^passed: -1
+        loop (position, arg) in args {
+            if sema_writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) == Val(via.through) { passed = arg.value }
+        }
+        target: sema_writer_named_fn_node(function.tree, passed, calls) ?? return true
+        if target >= node_count || via.position >= facts.task_params[target].len() { return true }
+        if facts.task_params[target][via.position] || sema_writer_via_open(vias, target, via.position) { return true }
+    }
+    false
+}
+
+// The graph node of the program function argument `id` names, through the
+// wrappers a function value argument gets.
+sema_writer_named_fn_node: fn(tree: BodyTree, id: Int, calls: SemaEffectCallIndex) -> Int? {
+    index: sema_effect_pass_node_index(tree, id)
+    if index < 0 { return None }
+    node: tree.nodes[index]
+    if node.kind == .FnValue(kind) {
+        if kind == .NamedFn(function, _) {
+            decl: function.copy() ?? return None
+            target: sema_effect_decl_node(calls, decl)
+            if target >= 0 { return Val(target) }
+        }
+        return None
+    }
+    if node.kind == .ConstRef(symbol) {
+        key: sema_effect_run_key(calls.symbols, symbol) ?? return None
+        return sema_effect_node_index(calls.node_by_key, key)
+    }
+    if node.kind == .Move(inner) { return sema_writer_named_fn_node(tree, inner, calls) }
+    if node.kind == .Borrow(place, access) {
+        if access == AccessConvention.Write { return None }
+        return sema_writer_named_fn_node(tree, place, calls)
+    }
     None
 }
 

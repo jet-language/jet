@@ -1,0 +1,150 @@
+// WebSocket routes on the HTTP server: `app.websocket(pattern, handler)` and
+// a method marked `#Server.WebSocket(path)`. The app's layers answer the
+// handshake first (a missing token is 401 before any upgrade), then the
+// Origin policy (the request's own host and the listed origins pass, any
+// other is 403), then the handshake check (400 for a plain GET, 426 naming
+// version 13). The route owns GET: HEAD gets 405, and OPTIONS lists GET. The
+// handler gets the connection and returns nothing; the server then closes
+// with 1000, or 1011 when the handler failed, unless the connection is
+// closed already, so a code the handler or the peer closed with is kept.
+// A connection still open when the server stops gets 1001, and the
+// upgraded connections count among the server's own. OpenAPI describes the
+// handshake: the GET and its 101.
+package: {
+    name: "websocket_route"
+    authority: { allow: [Env.Read, FS.Read, IO, Net, Rand, Time] }
+}
+
+use {
+    net: core.net
+    server: core.http.server
+    web: core.web
+    ws: core.net.ws
+}
+
+// Lets a request through only with `token=open` in its query.
+gate: fn(next: HTTPHandler) -> HTTPHandler {
+    owned: next.copy()
+    return fn(request: HTTPRequest) {
+        if !request.path().contains("token=open") { return Ok(server.response(401, "no token")) }
+        owned.handle(request)!
+    }
+}
+
+echo: fn(_request: HTTPRequest, socket: WsConn) WsError! {
+    loop {
+        message: socket.recv()!
+        if message.is_close() { break }
+        socket.send_text("echo:{message.text()!}")!
+    }
+}
+
+// Fails on its first message: the server closes with 1011.
+failing: fn(_request: HTTPRequest, socket: WsConn) WsError! {
+    _: socket.recv()!
+    Err(WsError.Protocol)
+}
+
+// Closes with its own code and returns: the server's 1000 does not replace it.
+custom: fn(_request: HTTPRequest, socket: WsConn) WsError! {
+    _: socket.recv()!
+    socket.finish(4003, "custom")!
+}
+
+Greeter: struct {
+    word: String,
+
+    #Server.WebSocket("/hello") hello: fn(self, _request: HTTPRequest, socket: WsConn) WsError! {
+        message: socket.recv()!
+        socket.send_text("{self.word} {message.text()!}")!
+    }
+}
+
+// The reply's status line and its Allow and Sec-WebSocket-Version fields, as
+// a raw client reads them: the upgraded connection stays open, so the read
+// stops at the end of the head.
+probe: fn(addr: String, method: String, path: String, fields: String) -> String {
+    stream: net.tcp_connect(addr) !! panic("probe connect")
+    stream.write("{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{fields}\r\n", deadline: 5s) !! panic("probe write")
+    ^raw: [U8]{}
+    loop {
+        count: stream.read_into(^raw, 4096, deadline: 5s) !! break
+        if count == 0 { break }
+        text: String.from_bytes(raw) !! panic("probe text")
+        if text.contains("\r\n\r\n") { break }
+    }
+    text: String.from_bytes(raw) !! panic("probe text")
+    lines: text.split("\r\n").to_list()
+    ^out: lines[0].copy()
+    loop index in 1..<lines.len() {
+        line: lines[index]
+        if line == "" { break }
+        if line.starts_with("Allow:") || line.starts_with("Sec-WebSocket-Version:") { out = "{out} | {line}" }
+    }
+    out
+}
+
+upgrade_fields: fn(extra: String) -> String {
+    "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}"
+}
+
+close_line: fn(message: WsMessage) -> String { "close {message.is_close()} {message.close_code() ?? 0} '{message.close_reason() ?? ""}'" }
+
+run: fn() {
+    { sender: seen_tx, receiver: seen_rx }: channel<Int>(capacity: 1)
+    app: web.app()
+    app.middleware(gate)
+    app.websocket("/echo", echo, origins: ["https://allowed.example"])
+    app.websocket("/failing", failing)
+    app.websocket("/custom", custom)
+    app.websocket("/watch", fn(_request: HTTPRequest, socket: WsConn) {
+        message: socket.recv()!
+        seen_tx.send(message.close_code() ?? 0) !! panic("seen send")
+    })
+    app.post("/echo", fn() { Ok(server.response(200, "posted")) })
+    app.mount(Greeter{word: "hello"})
+    http_server: app.bind("127.0.0.1:0") !! panic("bind")
+    addr: http_server.local_addr() !! panic("address")
+    serving: task { http_server.serve() !! panic("serve") }
+
+    print(probe(addr, "GET", "/echo", upgrade_fields("")))
+    print(probe(addr, "GET", "/echo?token=open", upgrade_fields("Origin: http://{addr}\r\n")))
+    print(probe(addr, "GET", "/echo?token=open", upgrade_fields("Origin: https://allowed.example\r\n")))
+    print(probe(addr, "GET", "/echo?token=open", upgrade_fields("Origin: https://elsewhere.example\r\n")))
+    print(probe(addr, "GET", "/echo?token=open", ""))
+    print(probe(addr, "GET", "/echo?token=open", "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\n"))
+    print(probe(addr, "HEAD", "/echo?token=open", ""))
+    print(probe(addr, "OPTIONS", "/echo?token=open", ""))
+
+    client: ws.connect("ws://{addr}/echo?token=open") !! panic("connect echo: {err}")
+    client.send_text("ping") !! panic("send ping")
+    print((client.recv() !! panic("recv echo")).text() !! panic("echo text"))
+    client.finish(1000, "done") !! panic("finish echo")
+
+    failing_client: ws.connect("ws://{addr}/failing?token=open") !! panic("connect failing: {err}")
+    failing_client.send_text("boom") !! panic("send boom")
+    print("failing: {close_line(failing_client.recv() !! panic("recv failing"))}")
+
+    custom_client: ws.connect("ws://{addr}/custom?token=open") !! panic("connect custom: {err}")
+    custom_client.send_text("go") !! panic("send go")
+    print("custom: {close_line(custom_client.recv() !! panic("recv custom"))}")
+
+    watched: ws.connect("ws://{addr}/watch?token=open") !! panic("connect watch: {err}")
+    watched.finish(4001, "leaving") !! panic("finish watch")
+    print("peer code seen by the handler: {seen_rx.receive() !! panic("seen")}")
+
+    greeted: ws.connect("ws://{addr}/hello?token=open") !! panic("connect hello: {err}")
+    greeted.send_text("there") !! panic("send there")
+    print((greeted.recv() !! panic("recv hello")).text() !! panic("hello text"))
+
+    staying: ws.connect("ws://{addr}/echo?token=open") !! panic("connect staying: {err}")
+    staying.send_text("still") !! panic("send still")
+    print((staying.recv() !! panic("recv still")).text() !! panic("still text"))
+    report: http_server.shutdown(100ms) !! panic("shutdown")
+    print("going: {close_line(staying.recv() !! panic("recv going"))}")
+    print("every connection is the server's: {report.completed + report.canceled == report.accepted}")
+    serving.join() !! panic("join")
+
+    doc: web.openapi(app) !! panic("openapi")
+    print("openapi 101: {doc.contains("\"101\"")}, 426: {doc.contains("\"426\"")}, head: {doc.contains("\"head\"")}, post: {doc.contains("\"post\"")}")
+}

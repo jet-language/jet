@@ -3,6 +3,7 @@ use {
     text: core.text
     parse: core.text.parse
     core.net.ws.[WsConn, WsError]
+    ws: core.net.ws
     core.encoding.[Dyn]
     core.time.[Instant]
     tree: __core_encoding_stream
@@ -226,7 +227,7 @@ priv BrowserState: struct {
                 return
             }
             id: self.next_id
-            net_rt.ws_set_timeout(self.conn, self.timeout_ms) !! return
+            self.conn.set_timeout(Duration{ns: self.timeout_ms * 1000000}) !! return
             self.conn.send_text("{{\"id\":{id},\"method\":\"session.end\",\"params\":{{}}}}") !! return
             loop _ in 0..<C_EVENT_LIMIT {
                 message: self.conn.recv() !! return
@@ -1136,8 +1137,8 @@ priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile, t: BrowserTimeou
 
 // The BiDi socket of a session a driver already created: no `session.status`
 // or `session.new`, and close ends it through the engine's driver session.
-priv connect_session: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Net, Time]> Browser BrowserError! {
-    conn: if net_rt.ws_connect(endpoint) == {
+priv connect_session: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
+    conn: if ws.connect(endpoint) == {
         .Ok(value) -> value
         .Err(error) -> {
             return Err(browser_ws_error(error))
@@ -1181,12 +1182,12 @@ priv launched_bidi_port: fn(engine: BrowserEngine, path: String) -[Exec, FS, Tim
     }
 }
 
-connect: fn(endpoint: String) -[Net, Time, State.Replace]> Browser BrowserError! {
+connect: fn(endpoint: String) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
     connect_profile(endpoint, profile("bidi-2025.5")!, BrowserTimeout{milliseconds: 30000})!
 }
 
-connect_profile: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Net, Time, State.Replace]> Browser BrowserError! {
-    conn: if net_rt.ws_connect(endpoint) == {
+connect_profile: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
+    conn: if ws.connect(endpoint) == {
         .Ok(value) -> value
         .Err(error) -> {
             return Err(browser_ws_error(error))
@@ -1259,7 +1260,7 @@ priv browser_session_cdp: fn(session: Dyn) -> Bool BrowserError! {
     Err(BrowserError{kind: "protocol"})
 }
 
-connect_browser_profile: fn(p: BrowserProfile, t: BrowserTimeout) -[Net, Time, State.Replace]> Browser BrowserError! {
+connect_browser_profile: fn(p: BrowserProfile, t: BrowserTimeout) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
     connect_profile(p.name, p, t)!
 }
 
@@ -1428,19 +1429,19 @@ priv remaining_ms: fn(started: Instant, timeout_ms: Int) -[Time]> Int BrowserErr
     Ok(remaining)
 }
 
-priv browser_ws_timeout: fn(browser: Browser, timeout_ms: Int) -[Net]> BrowserError! {
+priv browser_ws_timeout: fn(browser: Browser, timeout_ms: Int) -[State.Replace]> BrowserError! {
     state: browser.__state.guard_read()
-    net_rt.ws_set_timeout(state.value.conn, timeout_ms) !! return Err(browser_ws_error(err))
+    state.value.conn.set_timeout(Duration{ns: timeout_ms * 1000000}) !! return Err(browser_ws_error(err))
     Ok()
 }
 
-priv browser_ws_send: fn(browser: Browser, text: String) -[Net]> BrowserError! {
+priv browser_ws_send: fn(browser: Browser, text: String) -[Net, State.Replace]> BrowserError! {
     state: browser.__state.guard_read()
     state.value.conn.send_text(text) !! return Err(browser_ws_error(err))
     Ok()
 }
 
-priv browser_recv_json: fn(browser: Browser, started: Instant, timeout_ms: Int) -[Net, Time]> Dyn BrowserError! {
+priv browser_recv_json: fn(browser: Browser, started: Instant, timeout_ms: Int) -[Net, Time, State.Replace]> Dyn BrowserError! {
     browser_ws_timeout(browser, remaining_ms(started, timeout_ms)!)!
     state: browser.__state.guard_read()
     message: state.value.conn.recv() !! return Err(browser_ws_error(err))
@@ -2402,8 +2403,7 @@ priv write_report_bytes: fn(path: String, bytes: [U8]) -[FS]> BrowserError! {
 // command and wait for its port. A server that never listens is stopped.
 server_start: fn(config: BrowserTestConfig) -[Exec, Net, Time, Time.Wait, State.Replace]> BrowserTestServer BrowserError! {
     if config.server_url.len() == 0 { return Err(BrowserError{kind: "transport"}) }
-    ^reusable: false
-    if config.server_reuse && server_wait_ready(config.server_url, 100) == .Ok(_) { reusable = true }
+    reusable: config.server_reuse && server_wait_ready(config.server_url, 100) == .Ok(_)
     server: BrowserTestServer{__url: config.server_url.copy(), __state: Shared{BrowserServerState{child: None, logs: ""}}}
     if reusable { return Ok(server) }
     if config.server_command.len() > 0 {

@@ -406,11 +406,6 @@ sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta],
                     checked.eval_answers[ei].captures[ci].ty = type_id_remap(checked.eval_answers[ei].captures[ci].ty, remap)
                 }
             }
-            loop gi in 0..<checked.compute_facts.generic_calls.len() {
-                loop ai in 0..<checked.compute_facts.generic_calls[gi].arguments.len() {
-                    checked.compute_facts.generic_calls[gi].arguments[ai].ty = type_id_remap(checked.compute_facts.generic_calls[gi].arguments[ai].ty, remap)
-                }
-            }
         }
         sema_remap_check_rows(remap, ^requests, req_from, ^checked.comptime_body_sources, ^checked.recorded_calls)
     }
@@ -462,13 +457,6 @@ sema_remap_module_types: fn(module_result: ^SemaGraphModuleResult, remap: Intern
                 module_result.eval_answers[i].captures[j].ty = type_id_remap(module_result.eval_answers[i].captures[j].ty, remap)
             }
         }
-        loop i in 0..<module_result.compute_facts.len() {
-            loop gi in 0..<module_result.compute_facts[i].generic_calls.len() {
-                loop ai in 0..<module_result.compute_facts[i].generic_calls[gi].arguments.len() {
-                    module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty = type_id_remap(module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty, remap)
-                }
-            }
-        }
     }
     sema_remap_check_rows(remap, ^module_result.comptime_requests, 0, ^module_result.comptime_body_sources, ^module_result.recorded_calls)
 }
@@ -500,8 +488,7 @@ sema_finalize_pass_open: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrat
 // (sema_finalize_pass_open); returns how many functions they checked.
 sema_finalize_pass_modules: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, selected: [Int], kind: SemaWaveKind, pending_obligations: Bool, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult]) -> Int Err! {
     // A per-function trace times each check where it runs, in item order.
-    ^trace_functions: false
-    if trace_sink == .Val(sink) { trace_functions = sink.functions() }
+    trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
     ^checked_functions: 0
     // A per-function trace keeps one body pass per module; otherwise the
     // selected modules flow through one body stream.
@@ -717,8 +704,7 @@ sema_finalize_bodies: fn(type_delta: ^[InternerDelta], resolved: ^^SemaRegistrat
     // The Core bodies this pass checks up front are read ahead on compiler
     // threads, as a demand wave's are (sema_core_demand_pass), unless a
     // per-function trace times each load at its turn.
-    ^timed: false
-    if trace_sink == .Val(sink) { timed = sink.functions() }
+    timed: if trace_sink == .Val(sink) { sink.functions() } else { false }
     if !timed { sema_core_bodies_ahead(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads)! }
     // The body pass's facts serve the codec and derive waves after it while
     // the graph rows they read stay unchanged (sema_finalize_check_modules).
@@ -1072,8 +1058,8 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // callee, or a generic it passes the argument on to, moves it; or holds
     // a resource where one copies or takes a value of it out of a place
     // (GenericDuties.jet).
-    ^generic_reports: sema_generic_crossings_validate(final_graph.interner, type_delta, modules)
-    generic_reports.extend(sema_generic_duties_validate(final_graph.interner, type_delta, modules))
+    ^generic_reports: sema_generic_crossings_validate(modules)
+    generic_reports.extend(sema_generic_duties_validate(modules))
     loop report in generic_reports {
         ^located: [Diagnostic]{report.diagnostic}
         if sema_registration_module_index(final_graph, modules[report.module_index].module_identity) == .Val(found_index) {

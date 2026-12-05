@@ -170,7 +170,7 @@ mem_tiers_program: fn(probe: MemTierProbe, imported: Bool, gated: Bool) -> Strin
         text: if imported { line } else { line.replace("mem.", "") }
         lines.push(if gated { "        {text}" } else { "    {text}" })
     }
-    signature: if imported { probe.signature } else { probe.signature.replace("mem.", "") }
+    signature: if imported { probe.signature.copy() } else { probe.signature.replace("mem.", "") }
     head: if imported { "use core.mem\n\n" } else { "" }
     body: if gated { "    #Unsafe(\"the probe is checked, never run\") {{\n{lines.join("\n")}\n    }}" } else { lines.join("\n") }
     "{head}probe: fn{signature} {{\n{body}\n}}\n\nrun: fn() {{}}\n"
@@ -308,14 +308,14 @@ mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String 
     ^runs: [MemTierRun]{}
     ^specs: [ProcessSpec]{}
     loop row in rows {
-        probe: [loop each in MEM_TIERS_PROBES if each.item == row.item { each }][0]
+        probe: [loop each in MEM_TIERS_PROBES if each.item == row.item { each }][0].copy()
         ^forms: [String]{"bare", "unimported"}
         if row.tier == "Audit" { forms.push("gated") }
         loop form in forms {
             path: "{scratch.path}/{row.item.replace(".", "_")}_{form}.jet"
             gated: form == "gated" || (form == "unimported" && row.tier == "Audit")
             mem_tiers_files.write(path, mem_tiers_program(probe, form != "unimported", gated)) !! panic("write {path}: {err}")
-            specs.push(mem_tiers_process.cmd([String]{jet, "check", path}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture))
+            specs.push(mem_tiers_process.cmd([String]{jet.copy(), "check", path.copy()}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture))
             runs.push(MemTierRun{item: row.item.copy(), tier: row.tier.copy(), kernel: probe.kernel, form: form.copy(), path: path.copy()})
         }
     }

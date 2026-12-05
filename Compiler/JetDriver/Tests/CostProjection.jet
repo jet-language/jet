@@ -32,7 +32,7 @@ use {
 cost_projection_source: fn() -> String {
     [String]{
         "helper: fn(value: Int) -> Int {{ value * 2 }}",
-        "pick: fn<T>(value: T) -> T {{ value }}",
+        "pick: fn<T>(value: ^^T) -> T {{ value }}",
         "measure: fn() -> Int {{",
         "    ^total: Int{{0}}",
         "    loop index in 0..<4 {{",
@@ -54,7 +54,7 @@ cost_projection_request: fn(source: String) -> JetDriverCompileRequest {
                 canonical_path: "/cost-fixture",
                 identity: "cost-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/cost-fixture/main.jet", relative_path: "main.jet", identity: "cost-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/cost-fixture/main.jet", relative_path: "main.jet", identity: "cost-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -76,7 +76,7 @@ cost_projection_held: fn(source: String) -> JetDriverHeldState Err! {
 #Test("the cost projection reports the program's own sites, a generic function's per specialization") {
     held: cost_projection_held(cost_projection_source())!
     callees: jet_driver_cost_callees(held.functions, held.modules, held.registration.decls, held.registration.symbols)
-    cover: jet_driver_cost_cover(held.functions, callees)
+    cover: jet_driver_cost_cover(held.functions, callees, held.registration.interner)
     assert_eq(cover.gaps.len(), 0)
     covered: [loop row in cover.covered { row.name }]
     assert(covered.contains("helper") && covered.contains("measure"), "the non-generic functions are covered: {covered}")
@@ -90,7 +90,7 @@ cost_projection_held: fn(source: String) -> JetDriverHeldState Err! {
 #Test("a reachable callee with no checked body is a projection gap at its call") {
     held: cost_projection_held(cost_projection_source())!
     kept: held.functions.filter(fn(row: FnBody) { row.name != "helper" })
-    cover: jet_driver_cost_cover(kept, jet_driver_cost_callees(kept, held.modules, held.registration.decls, held.registration.symbols))
+    cover: jet_driver_cost_cover(kept, jet_driver_cost_callees(kept, held.modules, held.registration.decls, held.registration.symbols), held.registration.interner)
     gaps: [loop gap in cover.gaps { "{kept[gap.caller].name} calls {decl_table_key(held.registration.decls, held.registration.symbols, gap.callee)}" }]
     assert_eq(gaps.len(), 1)
     assert(gaps[0].starts_with("measure calls ") && gaps[0].ends_with("helper"), "the gap names its caller and callee: {gaps}")
@@ -111,17 +111,16 @@ cost_projection_held: fn(source: String) -> JetDriverHeldState Err! {
     assert_eq(lints, [String]{"An exact Int operation may spill to bigint inside a loop"})
 }
 
-// A loop that copies a list it reads again later: the binding takes a copy
-// of `row` on every turn, since `row` is still used after it.
+// A loop that hands a list it reads to a variadic parameter: the variadic
+// list owns its elements, so it takes a copy of the read-only `row` on every
+// turn.
 cost_projection_copy_source: fn() -> String {
     [String]{
-        "hold: fn() -> Int {{",
-        "    row: [Int]{{1, 2}}",
+        "total: fn(rows: ...([Int])) -> Int {{ rows.len() }}",
+        "hold: fn(row: [Int]) -> Int {{",
         "    ^count: Int{{0}}",
         "    loop index in 0..<3 {{",
-        "        ^held: row",
-        "        held.push(index)",
-        "        count += held.len()",
+        "        count += total(row) + index",
         "    }}",
         "    count + row.len()",
         "}}",
@@ -236,10 +235,10 @@ cost_projection_lines_source: fn() -> String {
 }
 
 // `lines()` in a loop as a loop source and under `filter`, `len` and `join`,
-// beside an implicit String copy in a loop.
+// beside an implicit String copy a variadic argument makes in a loop.
 cost_projection_written_lines_source: fn() -> String {
     [String]{
-        "Tag: struct {{ name: String, turn: Int }}",
+        "count: fn(parts: ...String) -> Int {{ parts.len() }}",
         "widths: fn(logs: [String]) -> Int {{",
         "    ^total: 0",
         "    loop log in logs {{",
@@ -250,13 +249,12 @@ cost_projection_written_lines_source: fn() -> String {
         "    }}",
         "    total",
         "}}",
-        "tags: fn(turns: Int) -> [Tag] {{",
-        "    label: \"turn\"",
-        "    ^out: [Tag]{{}}",
+        "tags: fn(label: String, turns: Int) -> Int {{",
+        "    ^total: 0",
         "    loop turn in 0..<turns {{",
-        "        out.push(Tag{{name: label, turn: turn}})",
+        "        total += count(label) + turn",
         "    }}",
-        "    out",
+        "    total",
         "}}",
         "",
     }.join("\n")
@@ -282,7 +280,7 @@ cost_projection_written_lines_source: fn() -> String {
             "ViewMaterialization `String` widths main.jet:6 depth 1",
             "ViewMaterialization `String` widths main.jet:7 depth 1",
             "ViewMaterialization `String` widths main.jet:8 depth 1",
-            "ImplicitCopy `String` tags main.jet:16 depth 1",
+            "ImplicitCopy `String` tags main.jet:15 depth 1",
         },
     )
     ^lints: [String]{}
@@ -309,14 +307,14 @@ cost_projection_written_lines_source: fn() -> String {
 }
 
 // A string view read only as the receiver of a scalar read: `trimmed.len()`
-// reads the view in place, while pushing it stores it into an owned slot.
+// reads the view in place, and storing it takes a written copy.
 cost_projection_view_receiver_source: fn() -> String {
     [String]{
         "widths: fn(lines: [String]) -> [String] {{",
         "    ^out: [String]{{}}",
         "    loop line in lines {{",
         "        trimmed: line.trim()",
-        "        if trimmed.len() > 0 && !trimmed.is_empty() {{ out.push(trimmed) }}",
+        "        if trimmed.len() > 0 && !trimmed.is_empty() {{ out.push(trimmed.copy()) }}",
         "    }}",
         "    out",
         "}}",
@@ -324,7 +322,7 @@ cost_projection_view_receiver_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("a view read as a scalar method's receiver is passed as the view; storing it copies") {
+#Test("a view read as a scalar method's receiver is passed as the view; its written copy is no hidden cost") {
     ^request: cost_projection_request(cost_projection_view_receiver_source())
     request.capture_cost_report = true
     compiled: jet_driver_compile(request)!
@@ -336,38 +334,35 @@ cost_projection_view_receiver_source: fn() -> String {
             copies.push("{site.kind:Debug} `{site.view}` {site.path}:{site.line} depth {site.loop_depth}")
         }
     }
-    assert_eq(copies, [String]{"ViewMaterialization `String` main.jet:5 depth 1"})
+    assert_eq(copies, [String]{})
 }
 
-// Hidden copies inside loops beside copies the source writes, copies that
-// allocate nothing (a struct of Ints, a Shared handle), a String view made
-// owned (a slice sharing a long text's bytes) and one outside any loop: a
-// plain check lists an L2511 warning for each hidden copy a loop repeats
-// that allocates, and nothing for the rest.
+// Hidden copies inside and outside a loop, which a read-only String handed
+// to a variadic parameter takes, beside copies the source writes and copies
+// that allocate nothing (a struct of Ints): a plain check lists an L2511
+// warning for each hidden copy a loop repeats that allocates, and nothing
+// for the rest.
 cost_projection_hidden_copy_source: fn() -> String {
     [String]{
         "Tag: struct {{ name: String, turn: Int }}",
         "Extent: struct {{ start: Int, end: Int }}",
         "Box: struct {{ n: Int }}",
         "Holder: struct {{ cell: Shared<Box>?, extent: Extent }}",
-        "keep: fn(lines: [String]) -> [String] {{",
+        "count: fn(parts: ...String) -> Int {{ parts.len() }}",
+        "trimmed_lines: fn(lines: [String]) -> [String] {{",
         "    ^out: [String]{{}}",
         "    loop line in lines {{",
         "        trimmed: line.trim()",
-        "        out.push(trimmed)",
         "        out.push(trimmed.copy())",
         "    }}",
-        "    first: lines[0].trim()",
-        "    out.push(first)",
         "    out",
         "}}",
-        "tags: fn(turns: Int) -> [Tag] {{",
-        "    label: \"turn\"",
-        "    ^out: [Tag]{{}}",
+        "gather: fn(label: String, turns: Int) -> Int {{",
+        "    ^total: 0",
         "    loop turn in 0..<turns {{",
-        "        out.push(Tag{{name: label, turn: turn}})",
+        "        total += count(label) + turn",
         "    }}",
-        "    out",
+        "    total + count(label)",
         "}}",
         "written: fn(turns: Int) -> [Tag] {{",
         "    label: \"turn\"",
@@ -384,7 +379,7 @@ cost_projection_hidden_copy_source: fn() -> String {
         "    loop turn in 0..<turns {{",
         "        ^held: extent",
         "        held.end = turn",
-        "        out.push(Holder{{cell: Val(cell), extent: held}})",
+        "        out.push(Holder{{cell: Val(cell.copy()), extent: held}})",
         "    }}",
         "    out",
         "}}",
@@ -392,7 +387,7 @@ cost_projection_hidden_copy_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("a plain check lists an L2511 warning for each allocating hidden copy a loop repeats, and none for a written, bitwise, shared-handle or String-view copy or one outside a loop") {
+#Test("a plain check lists an L2511 warning for each allocating hidden copy a loop repeats, and none for a written or bitwise copy or one outside a loop") {
     compiled: jet_driver_compile(cost_projection_request(cost_projection_hidden_copy_source()))!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     if compiled.cost_report == .Val(_) { panic("a plain check keeps no cost report") }
@@ -594,7 +589,7 @@ cost_projection_spill_source: fn() -> String {
         if row.code == "L2511" { tidy.push("{row.what} | {row.fix}") }
     }
     spill: "An exact Int operation may spill to bigint inside a loop | To keep the Int on the packed rail, give it a range type such as `Int(0..1000)` or a fixed width such as `I64`, or cap it in the loop's condition."
-    assert_eq(tidy, [String]{spill, spill, spill, spill})
+    assert_eq(tidy, [String]{spill.copy(), spill.copy(), spill.copy(), spill})
 }
 
 // Hashes a loop multiplies each turn under `wrapping` or `saturating`: an
@@ -675,5 +670,5 @@ cost_projection_wrapping_hash_source: fn() -> String {
         if row.code == "L2511" { tidy.push("{row.what}") }
     }
     spill: "An exact Int operation may spill to bigint inside a loop"
-    assert_eq(tidy, [String]{spill, spill})
+    assert_eq(tidy, [String]{spill.copy(), spill})
 }

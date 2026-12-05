@@ -1,7 +1,7 @@
 // Compiler-AST policy guards are isolated from the filesystem/manifest package.
 // This package requires compiler packages with their Tests/ trees excluded.
 use {
-    jet_foundation.[Program, Expr, Stmt, Type, Func, StructDef, Binding, BinOp, UnOp, AccessConvention, OrFallback, OutputKind, Marker, Span, Pattern, CallArg, TaskForm, task_form_of, DIAGNOSTIC_ERROR, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_span, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_pattern_kind, ast_pattern_or, ast_pattern_struct, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_expr_ident, ast_expr_float, ast_expr_int, ast_lvalue]
+    jet_foundation.[Program, Type, Func, StructDef, Binding, BinOp, UnOp, AccessConvention, OrFallback, OutputKind, Marker, Span, CallArg, TaskForm, task_form_of, DIAGNOSTIC_ERROR, ASTTables, ExprNode, StmtNode, PatternNode, NameTable, ast_name_text, import_alias, ast_view_owned, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_span, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_pattern_kind, ast_pattern_or, ast_pattern_struct, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_expr_ident, ast_expr_float, ast_expr_int, ast_lvalue]
     jet_foundation.[CORE_MODULE_EXPORTS, CORE_SOURCE_OWNED_ROWS]
     jet_parser.[parse_source, jfmt_stmt_span, jet_format_redundant_grouping]
     jet_lexer.[lex, Token, TOKEN_IDENT, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_LBRACE, TOKEN_RBRACE]
@@ -12,7 +12,8 @@ use {
 
 // The dependency contract is exercised on a real parser result, never a text
 // substitute. A build failure in the compiler packages blocks this guard port.
-policy_parse_program: fn(source_label: String, source: String) -> Program PolicyError! {
+// The parsed program and the table that spells its names.
+policy_parse_program: fn(source_label: String, source: String) -> {program: Program, names: NameTable} PolicyError! {
     lexed: lex(source.bytes())
     if lexed.diagnostics.len() > 0 {
         return Err(PolicyError{message: "Jet lexer rejected corpus source `{source_label}`: {lexed.diagnostics}"})
@@ -26,7 +27,7 @@ policy_parse_program: fn(source_label: String, source: String) -> Program Policy
     if errors.len() > 0 {
         return Err(PolicyError{message: "Jet parser rejected corpus source `{source_label}`: {errors.join(",")}"})
     }
-    Ok(parsed.program)
+    Ok({program: parsed.program, names: parsed.names})
 }
 
 policy_strip_inline_package: fn(source: String, tokens: [Token]) -> String {
@@ -53,8 +54,8 @@ policy_strip_inline_package: fn(source: String, tokens: [Token]) -> String {
 }
 
 policy_ast_test_compiler_dependency: fn() {
-    program: policy_parse_program("planted", "run: fn() {{ print(\"process.args()\") }}") !! panic("compiler parser rejected valid source")
-    assert_eq(program.items.len(), 1)
+    parsed: policy_parse_program("planted", "run: fn() {{ print(\"process.args()\") }}") !! panic("compiler parser rejected valid source")
+    assert_eq(parsed.program.items.len(), 1)
 }
 
 #Test("corpus policy compiler AST dependency") {
@@ -67,7 +68,7 @@ policy_without_parens: fn(tables: ASTTables, expression: ExprNode) -> ExprNode {
     loop {
         if ast_expr_kind(tables, current) == .Paren {
             paren_view: ast_expr_paren(tables, current)
-            inner: paren_view.value.move()
+            inner: paren_view.value
             current = inner
         } else {
             break
@@ -80,9 +81,9 @@ policy_site: fn(kind: String, span: Span) -> String { "{kind}@{span.start}..{spa
 
 // Match the Rust corpus walk's preorder without recursion through source depth.
 PolicyWalkNode: enum {
-    Expression(value: Expr),
-    Statement(value: Stmt),
-    MatchPattern(value: Pattern),
+    Expression(value: ExprNode),
+    Statement(value: StmtNode),
+    MatchPattern(value: PatternNode),
     Fallback(value: OrFallback),
 }
 
@@ -113,34 +114,34 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                 if ast_stmt_kind(tables, statement) == {
                     .Expr -> {
                         expr_view: ast_stmt_expr(tables, statement)
-                        value: expr_view.expr.move()
+                        value: expr_view.expr
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .DeferClose -> {
                         defer_close_view: ast_stmt_defer_close(tables, statement)
-                        value: defer_close_view.close.move()
+                        value: defer_close_view.close
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .BreakValue -> {
                         break_value_view: ast_stmt_break_value(tables, statement)
-                        value: break_value_view.value.move()
+                        value: break_value_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Yield -> {
                         yield_view: ast_stmt_yield(tables, statement)
-                        value: yield_view.value.move()
+                        value: yield_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .BreakLabelValue -> {
                         break_label_value_view: ast_stmt_break_label_value(tables, statement)
-                        value: break_label_value_view.value.move()
+                        value: break_label_value_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Val -> {
                         val_view: ast_stmt_val(tables, statement)
-                        binding: val_view.binding.move()
+                        binding: val_view.binding
                         if binding.pattern == .Val(.Refutable(pattern, fallback, _, _)) {
-                            stack.push(PolicyWalkNode.Fallback{value: fallback})
+                            stack.push(PolicyWalkNode.Fallback{value: fallback.copy()})
                             stack.push(PolicyWalkNode.MatchPattern{value: pattern})
                         }
                         stack.push(PolicyWalkNode.Expression{value: binding.init})
@@ -148,7 +149,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     .Assign -> {
                         assign_view: ast_stmt_assign(tables, statement)
                         target: ast_lvalue(tables, assign_view.place)
-                        value: assign_view.value.move()
+                        value: assign_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                         if target == {
                             .Index(base, index, _, _) -> {
@@ -163,23 +164,23 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .Return -> {
                         return_view: ast_stmt_return(tables, statement)
-                        value: return_view.value.move()
+                        value: return_view.value
                         if value == .Val(inner) {
                             stack.push(PolicyWalkNode.Expression{value: inner})
                         }
                     }
                     .While -> {
                         while_view: ast_stmt_while(tables, statement)
-                        condition: while_view.cond.move()
-                        body: while_view.body.move()
-                        policy_push_body(^stack, body)
+                        condition: while_view.cond
+                        body: while_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         stack.push(PolicyWalkNode.Expression{value: condition})
                     }
                     .For -> {
                         for_view: ast_stmt_for(tables, statement)
-                        kind: for_view.kind.move()
-                        body: for_view.body.move()
-                        policy_push_body(^stack, body)
+                        kind: for_view.kind
+                        body: for_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         if kind == {
                             .Range(start, end, step, _) -> {
                                 if step == .Val(value) {
@@ -198,10 +199,10 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .Switch -> {
                         switch_view: ast_stmt_switch(tables, statement)
-                        subject: switch_view.subject.move()
-                        arms: switch_view.arms.move()
-                        other: switch_view.else_body.move()
-                        if other == .Val(body) { policy_push_body(^stack, body) }
+                        subject: switch_view.subject
+                        arms: switch_view.arms
+                        other: switch_view.else_body
+                        if other == .Val(body) { policy_push_body(^stack, ast_view_owned(body)) }
                         ^index: arms.len()
                         loop index > 0 {
                             index -= 1
@@ -212,10 +213,10 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .ComptimeSwitch -> {
                         comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
-                        subject: comptime_switch_view.subject.move()
-                        arms: comptime_switch_view.arms.move()
-                        other: comptime_switch_view.else_body.move()
-                        if other == .Val(body) { policy_push_body(^stack, body) }
+                        subject: comptime_switch_view.subject
+                        arms: comptime_switch_view.arms
+                        other: comptime_switch_view.else_body
+                        if other == .Val(body) { policy_push_body(^stack, ast_view_owned(body)) }
                         ^index: arms.len()
                         loop index > 0 {
                             index -= 1
@@ -226,98 +227,98 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .Loop -> {
                         loop_view: ast_stmt_loop(tables, statement)
-                        body: loop_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: loop_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Reactive -> {
                         reactive_view: ast_stmt_reactive(tables, statement)
-                        body: reactive_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: reactive_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Shield -> {
                         shield_view: ast_stmt_shield(tables, statement)
-                        body: shield_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: shield_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Defer -> {
                         defer_view: ast_stmt_defer(tables, statement)
-                        body: defer_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: defer_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Switched -> {
                         switched_view: ast_stmt_switched(tables, statement)
-                        body: switched_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: switched_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Region -> {
                         region_view: ast_stmt_region(tables, statement)
-                        body: region_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: region_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Policy -> {
                         policy_view: ast_stmt_policy(tables, statement)
-                        body: policy_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: policy_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .AuthorityScope -> {
                         authority_scope_view: ast_stmt_authority_scope(tables, statement)
-                        body: authority_scope_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: authority_scope_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .ComptimeBlock -> {
                         comptime_block_view: ast_stmt_comptime_block(tables, statement)
-                        body: comptime_block_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: comptime_block_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Live -> {
                         live_view: ast_stmt_live(tables, statement)
-                        body: live_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: live_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Transact -> {
                         transact_view: ast_stmt_transact(tables, statement)
-                        body: transact_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: transact_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Layout -> {
                         layout_view: ast_stmt_layout(tables, statement)
-                        body: layout_view.body.move()
-                        policy_push_body(^stack, body)
+                        body: layout_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                     }
                     .Unsafe -> {
                         unsafe_view: ast_stmt_unsafe(tables, statement)
-                        reason: unsafe_view.audit_expr.move()
-                        body: unsafe_view.body.move()
-                        policy_push_body(^stack, body)
+                        reason: unsafe_view.audit_expr
+                        body: unsafe_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         if reason == .Val(value) {
                             stack.push(PolicyWalkNode.Expression{value: value})
                         }
                     }
                     .Impure -> {
                         impure_view: ast_stmt_impure(tables, statement)
-                        reason: impure_view.reason_expr.move()
-                        body: impure_view.body.move()
-                        policy_push_body(^stack, body)
+                        reason: impure_view.reason_expr
+                        body: impure_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         if reason == .Val(value) {
                             stack.push(PolicyWalkNode.Expression{value: value})
                         }
                     }
                     .CountedLoop -> {
                         counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                        init: counted_loop_view.init.move()
-                        condition: counted_loop_view.cond.move()
-                        step: counted_loop_view.step.move()
-                        body: counted_loop_view.body.move()
-                        policy_push_body(^stack, body)
+                        init: counted_loop_view.init
+                        condition: counted_loop_view.cond
+                        step: counted_loop_view.step
+                        body: counted_loop_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         if step == .Val(value) { stack.push(PolicyWalkNode.Statement{value: value}) }
                         stack.push(PolicyWalkNode.Expression{value: condition})
                         stack.push(PolicyWalkNode.Expression{value: init.init})
                     }
                     .TaskGroup -> {
                         task_group_view: ast_stmt_task_group(tables, statement)
-                        args: task_group_view.args.move()
-                        body: task_group_view.body.move()
-                        policy_push_body(^stack, body)
+                        args: task_group_view.args
+                        body: task_group_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         if args.limit == .Val(limit) {
                             stack.push(PolicyWalkNode.Expression{value: limit})
                         }
@@ -327,9 +328,9 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .ContextBlock -> {
                         context_block_view: ast_stmt_context_block(tables, statement)
-                        fields: context_block_view.fields.move()
-                        body: context_block_view.body.move()
-                        policy_push_body(^stack, body)
+                        fields: context_block_view.fields
+                        body: context_block_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         ^index: fields.len()
                         loop index > 0 {
                             index -= 1
@@ -338,25 +339,25 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .AssumeDet -> {
                         assume_det_view: ast_stmt_assume_det(tables, statement)
-                        reason: assume_det_view.reason_expr.move()
-                        body: assume_det_view.body.move()
-                        policy_push_body(^stack, body)
+                        reason: assume_det_view.reason_expr
+                        body: assume_det_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         stack.push(PolicyWalkNode.Expression{value: reason})
                     }
                     .ComptimeIf -> {
                         comptime_if_view: ast_stmt_comptime_if(tables, statement)
-                        condition: comptime_if_view.cond.move()
-                        then_body: comptime_if_view.then_body.move()
-                        other: comptime_if_view.else_body.move()
-                        if other == .Val(body) { policy_push_body(^stack, body) }
-                        policy_push_body(^stack, then_body)
+                        condition: comptime_if_view.cond
+                        then_body: comptime_if_view.then_body
+                        other: comptime_if_view.else_body
+                        if other == .Val(body) { policy_push_body(^stack, ast_view_owned(body)) }
+                        policy_push_body(^stack, ast_view_owned(then_body))
                         stack.push(PolicyWalkNode.Expression{value: condition})
                     }
                     .ScopeMember -> {
                         scope_member_view: ast_stmt_scope_member(tables, statement)
-                        args: scope_member_view.args.move()
-                        body: scope_member_view.body.move()
-                        policy_push_body(^stack, body)
+                        args: scope_member_view.args
+                        body: scope_member_view.body
+                        policy_push_body(^stack, ast_view_owned(body))
                         ^index: args.len()
                         loop index > 0 {
                             index -= 1
@@ -371,7 +372,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                 if ast_expr_kind(tables, expression) == {
                     .Str -> {
                         str_view: ast_expr_str(tables, expression)
-                        parts: str_view.parts.move()
+                        parts: str_view.parts
                         ^index: parts.len()
                         loop index > 0 {
                             index -= 1
@@ -382,7 +383,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .ListLit -> {
                         list_lit_view: ast_expr_list_lit(tables, expression)
-                        values: list_lit_view.elements.move()
+                        values: list_lit_view.elements
                         ^index: values.len()
                         loop index > 0 {
                             index -= 1
@@ -391,7 +392,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .CompareChain -> {
                         compare_chain_view: ast_expr_compare_chain(tables, expression)
-                        values: compare_chain_view.operands.move()
+                        values: compare_chain_view.operands
                         ^index: values.len()
                         loop index > 0 {
                             index -= 1
@@ -400,83 +401,83 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .MemberSpread -> {
                         member_spread_view: ast_expr_member_spread(tables, expression)
-                        value: member_spread_view.base.move()
+                        value: member_spread_view.base
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Spread -> {
                         spread_view: ast_expr_spread(tables, expression)
-                        value: spread_view.value.move()
+                        value: spread_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Deref -> {
                         deref_view: ast_expr_deref(tables, expression)
-                        value: deref_view.value.move()
+                        value: deref_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .RawOf -> {
                         raw_of_view: ast_expr_raw_of(tables, expression)
-                        value: raw_of_view.value.move()
+                        value: raw_of_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Copy -> {
                         copy_view: ast_expr_copy(tables, expression)
-                        value: copy_view.value.move()
+                        value: copy_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Place -> {
                         place_view: ast_expr_place(tables, expression)
-                        value: place_view.value.move()
+                        value: place_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Field -> {
                         field_view: ast_expr_field(tables, expression)
-                        value: field_view.base.move()
+                        value: field_view.base
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .OptField -> {
                         opt_field_view: ast_expr_opt_field(tables, expression)
-                        value: opt_field_view.base.move()
+                        value: opt_field_view.base
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Present -> {
                         present_view: ast_expr_present(tables, expression)
-                        value: present_view.value.move()
+                        value: present_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Ok -> {
                         ok_view: ast_expr_ok(tables, expression)
-                        value: ok_view.value.move()
+                        value: ok_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Err -> {
                         err_view: ast_expr_err(tables, expression)
-                        value: err_view.value.move()
+                        value: err_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Paren -> {
                         paren_view: ast_expr_paren(tables, expression)
-                        value: paren_view.value.move()
+                        value: paren_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Unary -> {
                         unary_view: ast_expr_unary(tables, expression)
-                        value: unary_view.operand.move()
+                        value: unary_view.operand
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Tainted -> {
                         tainted_view: ast_expr_tainted(tables, expression)
-                        value: tainted_view.value.move()
+                        value: tainted_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .PtrFromAddr -> {
                         ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
-                        value: ptr_from_addr_view.addr.move()
+                        value: ptr_from_addr_view.addr
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Try -> {
                         try_view: ast_expr_try(tables, expression)
-                        value: try_view.value.move()
-                        note: try_view.context.move()
+                        value: try_view.value
+                        note: try_view.context
                         if note == .Val(inner) {
                             stack.push(PolicyWalkNode.Expression{value: inner})
                         }
@@ -484,7 +485,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .MapLit -> {
                         map_lit_view: ast_expr_map_lit(tables, expression)
-                        entries: map_lit_view.entries.move()
+                        entries: map_lit_view.entries
                         ^index: entries.len()
                         loop index > 0 {
                             index -= 1
@@ -494,31 +495,31 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .Index -> {
                         index_view: ast_expr_index(tables, expression)
-                        base: index_view.base.move()
-                        index: index_view.index.move()
+                        base: index_view.base
+                        index: index_view.index
                         stack.push(PolicyWalkNode.Expression{value: index})
                         stack.push(PolicyWalkNode.Expression{value: base})
                     }
                     .Binary -> {
                         binary_view: ast_expr_binary(tables, expression)
-                        base: binary_view.left.move()
-                        index: binary_view.right.move()
+                        base: binary_view.left
+                        index: binary_view.right
                         stack.push(PolicyWalkNode.Expression{value: index})
                         stack.push(PolicyWalkNode.Expression{value: base})
                     }
                     .Range -> {
                         range_view: ast_expr_range(tables, expression)
-                        base: range_view.start.move()
-                        index: range_view.end.move()
+                        base: range_view.start
+                        index: range_view.end
                         stack.push(PolicyWalkNode.Expression{value: index})
                         stack.push(PolicyWalkNode.Expression{value: base})
                     }
                     .Slice -> {
                         slice_view: ast_expr_slice(tables, expression)
-                        base: slice_view.base.move()
-                        start: slice_view.start.move()
-                        end: slice_view.end.move()
-                        range: slice_view.range.move()
+                        base: slice_view.base
+                        start: slice_view.start
+                        end: slice_view.end
+                        range: slice_view.range
                         if range == .Val(value) {
                             stack.push(PolicyWalkNode.Expression{value: value})
                         }
@@ -528,33 +529,33 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .Call -> {
                         call_view: ast_expr_call(tables, expression)
-                        call: call_view.call.move()
+                        call: call_view.call
                         policy_push_args(^stack, call.args)
                     }
                     .MethodCall -> {
                         method_call_view: ast_expr_method_call(tables, expression)
-                        receiver: method_call_view.receiver.move()
-                        args: method_call_view.args.move()
-                        policy_push_args(^stack, args)
+                        receiver: method_call_view.receiver
+                        args: method_call_view.args
+                        policy_push_args(^stack, ast_view_owned(args))
                         stack.push(PolicyWalkNode.Expression{value: receiver})
                     }
                     .OptMethodCall -> {
                         opt_method_call_view: ast_expr_opt_method_call(tables, expression)
-                        receiver: opt_method_call_view.receiver.move()
-                        args: opt_method_call_view.args.move()
-                        policy_push_args(^stack, args)
+                        receiver: opt_method_call_view.receiver
+                        args: opt_method_call_view.args
+                        policy_push_args(^stack, ast_view_owned(args))
                         stack.push(PolicyWalkNode.Expression{value: receiver})
                     }
                     .CallValue -> {
                         call_value_view: ast_expr_call_value(tables, expression)
-                        receiver: call_value_view.callee.move()
-                        args: call_value_view.args.move()
-                        policy_push_args(^stack, args)
+                        receiver: call_value_view.callee
+                        args: call_value_view.args
+                        policy_push_args(^stack, ast_view_owned(args))
                         stack.push(PolicyWalkNode.Expression{value: receiver})
                     }
                     .StructLit -> {
                         struct_lit_view: ast_expr_struct_lit(tables, expression)
-                        fields: struct_lit_view.fields.move()
+                        fields: struct_lit_view.fields
                         ^index: fields.len()
                         loop index > 0 {
                             index -= 1
@@ -563,7 +564,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .TupleLit -> {
                         tuple_lit_view: ast_expr_tuple_lit(tables, expression)
-                        fields: tuple_lit_view.fields.move()
+                        fields: tuple_lit_view.fields
                         ^index: fields.len()
                         loop index > 0 {
                             index -= 1
@@ -572,7 +573,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .TypedLit -> {
                         typed_lit_view: ast_expr_typed_lit(tables, expression)
-                        body: typed_lit_view.body.move()
+                        body: typed_lit_view.body
                         if body == {
                             .Fields(fields) -> {
                                 ^index: fields.len()
@@ -602,7 +603,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .EnumLit -> {
                         enum_lit_view: ast_expr_enum_lit(tables, expression)
-                        args: enum_lit_view.args.move()
+                        args: enum_lit_view.args
                         ^index: args.len()
                         loop index > 0 {
                             index -= 1
@@ -615,34 +616,34 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .PatternTest -> {
                         pattern_test_view: ast_expr_pattern_test(tables, expression)
-                        subject: pattern_test_view.subject.move()
-                        pattern: pattern_test_view.pattern.move()
+                        subject: pattern_test_view.subject
+                        pattern: pattern_test_view.pattern
                         stack.push(PolicyWalkNode.MatchPattern{value: pattern})
                         stack.push(PolicyWalkNode.Expression{value: subject})
                     }
                     .OrFallback -> {
                         or_fallback_view: ast_expr_or_fallback(tables, expression)
-                        value: or_fallback_view.value.move()
-                        fallback: or_fallback_view.fallback.move()
-                        stack.push(PolicyWalkNode.Fallback{value: fallback})
+                        value: or_fallback_view.value
+                        fallback: or_fallback_view.fallback
+                        stack.push(PolicyWalkNode.Fallback{value: fallback.copy()})
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .If -> {
                         if_view: ast_expr_if(tables, expression)
-                        condition: if_view.cond.move()
-                        then_body: if_view.then_body.move()
-                        then_value: if_view.then_value.move()
-                        else_body: if_view.else_body.move()
-                        else_value: if_view.else_value.move()
+                        condition: if_view.cond
+                        then_body: if_view.then_body
+                        then_value: if_view.then_value
+                        else_body: if_view.else_body
+                        else_value: if_view.else_value
                         stack.push(PolicyWalkNode.Expression{value: else_value})
-                        policy_push_body(^stack, else_body)
+                        policy_push_body(^stack, ast_view_owned(else_body))
                         stack.push(PolicyWalkNode.Expression{value: then_value})
-                        policy_push_body(^stack, then_body)
+                        policy_push_body(^stack, ast_view_owned(then_body))
                         stack.push(PolicyWalkNode.Expression{value: condition})
                     }
                     .Lambda -> {
                         lambda_view: ast_expr_lambda(tables, expression)
-                        lambda: lambda_view.lambda.move()
+                        lambda: lambda_view.lambda
                         if lambda.body == {
                             .Expr(value) -> { stack.push(PolicyWalkNode.Expression{value: value}) }
                             .Block(body) -> policy_push_body(^stack, body)
@@ -655,7 +656,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                 if ast_pattern_kind(tables, pattern) == {
                     .Or -> {
                         or_view: ast_pattern_or(tables, pattern)
-                        alternatives: or_view.alternatives.move()
+                        alternatives: or_view.alternatives
                         ^index: alternatives.len()
                         loop index > 0 {
                             index -= 1
@@ -664,7 +665,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                     }
                     .Struct -> {
                         struct_view: ast_pattern_struct(tables, pattern)
-                        fields: struct_view.fields.move()
+                        fields: struct_view.fields
                         ^index: fields.len()
                         loop index > 0 {
                             index -= 1
@@ -701,7 +702,7 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
 policy_body_expressions: fn(tables: ASTTables, body: [StmtNode]) -> [ExprNode] {
     ^stack: [PolicyWalkNode]{}
     policy_push_body(^stack, body)
-    ^visited: [Expr]{}
+    ^visited: [ExprNode]{}
     policy_walk(tables, ^stack, ^visited)
     visited
 }
@@ -734,7 +735,7 @@ policy_visit_body: fn(tables: ASTTables, body: [StmtNode], visitor: fn(ExprNode)
 
 policy_visit_expression: fn(tables: ASTTables, expression: ExprNode, visitor: fn(ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     ^stack: [PolicyWalkNode]{PolicyWalkNode.Expression{value: expression}}
-    ^visited: [Expr]{}
+    ^visited: [ExprNode]{}
     policy_walk(tables, ^stack, ^visited)
     loop child in visited { visitor(child) }
 }
@@ -743,32 +744,32 @@ policy_visit_program: fn(program: Program, visitor: fn(ExprNode) -[Mem.Alloc, Me
     loop expression in policy_program_expressions(program) { visitor(expression) }
 }
 
-policy_module_aliases: fn(program: Program) -> [String:String] {
+policy_module_aliases: fn(program: Program, names: NameTable) -> [String:String] {
     ^aliases: [String:String]{}
     loop imported in program.imports {
-        if imported.kind == .Module(name, _) {
+        if imported.kind == .Module(module_name, _) {
+            name: ast_name_text(names, module_name)
             if name == "core" || name == "app" || name.starts_with("core.") {
-                alias: if imported.alias.is_empty() { name } else { imported.alias }
-                aliases[alias] = name
+                aliases[import_alias(names, imported)] = name
             }
         }
     }
     aliases
 }
 
-policy_receiver_is: fn(tables: ASTTables, expression: ExprNode, expected: String, aliases: [String:String]) -> Bool {
+policy_receiver_is: fn(tables: ASTTables, names: NameTable, expression: ExprNode, expected: String, aliases: [String:String]) -> Bool {
     ident_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, ident_subject) == .Ident {
         ident_view: ast_expr_ident(tables, ident_subject)
-        name: ident_view.name.move()
+        name: ast_name_text(names, ident_view.name)
         return name == expected || (aliases.get(name) ?? "") == ("core.{expected}")
     }
     false
 }
 
-policy_ident_is: fn(tables: ASTTables, expression: ExprNode, expected: String) -> Bool {
+policy_ident_is: fn(tables: ASTTables, names: NameTable, expression: ExprNode, expected: String) -> Bool {
     bare: policy_without_parens(tables, expression)
-    if ast_expr_kind(tables, bare) == .Ident { return ast_expr_ident(tables, bare).name == expected }
+    if ast_expr_kind(tables, bare) == .Ident { return ast_name_text(names, ast_expr_ident(tables, bare).name) == expected }
     false
 }
 
@@ -782,36 +783,36 @@ policy_named_type: fn(ty: Type, expected: String) -> Bool {
     }
 }
 
-policy_literal_string: fn(tables: ASTTables, expression: ExprNode, expected: String) -> Bool {
+policy_literal_string: fn(tables: ASTTables, names: NameTable, expression: ExprNode, expected: String) -> Bool {
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
-        if parts.len() == 1 && parts[0] == .Lit(text) { return text == expected }
+        parts: str_view.parts
+        if parts.len() == 1 && parts[0] == .Lit(text) { return ast_name_text(names, text) == expected }
     }
     false
 }
 
-policy_is_process_input: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_process_input: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        return method == "args" && policy_receiver_is(tables, receiver, "process", aliases)
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        return method == "args" && policy_receiver_is(tables, names, receiver, "process", aliases)
     }
     false
 }
 
-policy_is_legacy_digest_call: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_legacy_digest_call: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
         receiver_bare: policy_without_parens(tables, receiver)
         if method == "sha256_bytes" && ast_expr_kind(tables, receiver_bare) == .Ident {
-            return (aliases.get(ast_expr_ident(tables, receiver_bare).name) ?? "") == "core.crypto"
+            return (aliases.get(ast_name_text(names, ast_expr_ident(tables, receiver_bare).name)) ?? "") == "core.crypto"
         }
     }
     false
@@ -840,12 +841,12 @@ policy_nonnegative_numeric_literal: fn(tables: ASTTables, expression: ExprNode) 
 
 policy_constant_expression: fn(tables: ASTTables, expression: ExprNode) -> Bool {
     ^constant: true
-    policy_visit_expression(tables, expression, fn(child) {
+    policy_visit_expression(tables, expression, fn(^constant, child) {
         bare: policy_without_parens(tables, child)
         if ast_expr_kind(tables, bare) == {
             .Str -> {
                 str_view: ast_expr_str(tables, bare)
-                parts: str_view.parts.move()
+                parts: str_view.parts
                 loop part in parts {
                     if part == .Interp(_, _) { constant = false }
                 }
@@ -859,54 +860,54 @@ policy_constant_expression: fn(tables: ASTTables, expression: ExprNode) -> Bool 
     constant
 }
 
-policy_is_constant_duration: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_constant_duration: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
-        return policy_receiver_is(tables, receiver, "Duration", aliases) && policy_duration_method(method) && args.len() > 0 && policy_nonnegative_numeric_literal(tables, args[0].expr) && policy_constant_expression(tables, args[0].expr)
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
+        return policy_receiver_is(tables, names, receiver, "Duration", aliases) && policy_duration_method(method) && args.len() > 0 && policy_nonnegative_numeric_literal(tables, args[0].expr) && policy_constant_expression(tables, args[0].expr)
     }
     false
 }
 
-policy_plain_fixed_projection: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_plain_fixed_projection: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
+        parts: str_view.parts
         if parts.len() == 1 && parts[0] == .Interp(_, .Val(selector)) {
-            if selector.name == "Fixed" { return true }
+            if ast_name_text(names, selector.name) == "Fixed" { return true }
         }
     }
     false
 }
 
-policy_is_redundant_fixed_cleanup: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_redundant_fixed_cleanup: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
-        return method == "replace" && args.len() == 2 && policy_literal_string(tables, args[0].expr, ",") && policy_literal_string(tables, args[1].expr, "") && policy_plain_fixed_projection(tables, receiver)
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
+        return method == "replace" && args.len() == 2 && policy_literal_string(tables, names, args[0].expr, ",") && policy_literal_string(tables, names, args[1].expr, "") && policy_plain_fixed_projection(tables, names, receiver)
     }
     false
 }
 
-policy_is_unit_projection: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_unit_projection: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
         return (args.len() == 0 && method == "raw") || method == "in"
     }
     false
 }
 
-policy_direct_scalar: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_direct_scalar: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     ^current: expression
     loop true {
         bare: policy_without_parens(tables, current)
@@ -915,7 +916,7 @@ policy_direct_scalar: fn(tables: ASTTables, expression: ExprNode) -> Bool {
             .Unary -> {
                 unary_view: ast_expr_unary(tables, bare)
                 op: unary_view.op
-                inner: unary_view.operand.move()
+                inner: unary_view.operand
                 if op != UnOp.Neg { return false }
                 bare_inner: policy_without_parens(tables, inner)
                 if ast_expr_kind(tables, bare_inner) == {
@@ -925,10 +926,10 @@ policy_direct_scalar: fn(tables: ASTTables, expression: ExprNode) -> Bool {
             }
             .MethodCall -> {
                 method_call_view: ast_expr_method_call(tables, bare)
-                receiver: method_call_view.receiver.move()
-                method: method_call_view.method.move()
-                args: method_call_view.args.move()
-                if method != "from_int" || args.len() != 1 || !policy_ident_is(tables, receiver, "Float") {
+                receiver: method_call_view.receiver
+                method: ast_name_text(names, method_call_view.method)
+                args: method_call_view.args
+                if method != "from_int" || args.len() != 1 || !policy_ident_is(tables, names, receiver, "Float") {
                     return false
                 }
                 current = args[0].expr
@@ -938,22 +939,22 @@ policy_direct_scalar: fn(tables: ASTTables, expression: ExprNode) -> Bool {
     }
 }
 
-policy_is_unit_scalar_rewrap: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_unit_scalar_rewrap: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
-        constructor: method.starts_with("from_") || (policy_receiver_is(tables, receiver, "Duration", aliases) && policy_duration_method(method))
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
+        constructor: method.starts_with("from_") || (policy_receiver_is(tables, names, receiver, "Duration", aliases) && policy_duration_method(method))
         if !constructor || args.len() != 1 { return false }
         binary_subject: policy_without_parens(tables, args[0].expr)
         if ast_expr_kind(tables, binary_subject) == .Binary {
             binary_view: ast_expr_binary(tables, binary_subject)
             operator: binary_view.op
-            left: binary_view.left.move()
-            right: binary_view.right.move()
-            return (operator == BinOp.Mul || operator == BinOp.Div) && ((policy_is_unit_projection(tables, left) && policy_direct_scalar(tables, right)) || (operator == BinOp.Mul && policy_direct_scalar(tables, left) && policy_is_unit_projection(tables, right)))
+            left: binary_view.left
+            right: binary_view.right
+            return (operator == BinOp.Mul || operator == BinOp.Div) && ((policy_is_unit_projection(tables, names, left) && policy_direct_scalar(tables, names, right)) || (operator == BinOp.Mul && policy_direct_scalar(tables, names, left) && policy_is_unit_projection(tables, names, right)))
         }
     }
     false
@@ -963,13 +964,13 @@ policy_module_is_files: fn(module_name: String, aliases: [String:String]) -> Boo
     module_name == "fs" || module_name == "files" || (aliases.get(module_name) ?? "") == "core.files"
 }
 
-policy_readonly_file_args: fn(tables: ASTTables, module_name: String, method: String, args: [jet_foundation.CallArg], aliases: [String:String]) -> Bool {
+policy_readonly_file_args: fn(tables: ASTTables, names: NameTable, module_name: String, method: String, args: [jet_foundation.CallArg], aliases: [String:String]) -> Bool {
     if !policy_module_is_files(module_name, aliases) { return false }
     if method != "read" && method != "read_bytes" && method != "read_at" && method != "read_link" && method != "stat" && method != "list_dir" {
         return false
     }
     loop argument in args {
-        if argument.convention == AccessConvention.Read && policy_is_copy_call(tables, policy_without_parens(tables, argument.expr)) {
+        if argument.convention == AccessConvention.Read && policy_is_copy_call(tables, names, policy_without_parens(tables, argument.expr)) {
             return true
         }
     }
@@ -978,10 +979,10 @@ policy_readonly_file_args: fn(tables: ASTTables, module_name: String, method: St
 
 // D-COPY-WORD1=A: this corpus policy runs on parsed source, where `x.copy()`
 // is an ordinary zero-argument method call (sema makes it the copy).
-policy_is_copy_call: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_copy_call: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     if ast_expr_kind(tables, expression) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, expression)
-        method: method_call_view.method
+        method: ast_name_text(names, method_call_view.method)
         type_args: method_call_view.type_args
         args: method_call_view.args
         return method == "copy" && args.is_empty() && type_args.is_empty()
@@ -989,24 +990,25 @@ policy_is_copy_call: fn(tables: ASTTables, expression: ExprNode) -> Bool {
     false
 }
 
-policy_is_readonly_copy: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_readonly_copy: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     bare: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, bare) == {
         .Call -> {
             call_view: ast_expr_call(tables, bare)
-            call: call_view.call.move()
-            parts: call.name.split(".").to_list()
+            call: call_view.call
+            call_name: ast_name_text(names, call.name)
+            parts: call_name.split(".").to_list()
             if parts.len() < 2 { return false }
             method: parts[parts.len() - 1]
-            module_name: policy_slice_bytes(call.name, 0, call.name.bytes().len() - method.bytes().len() - 1)
-            policy_readonly_file_args(tables, module_name, method, call.args, aliases)
+            module_name: policy_slice_bytes(call_name, 0, call_name.bytes().len() - method.bytes().len() - 1)
+            policy_readonly_file_args(tables, names, module_name, method, call.args, aliases)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, bare)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
-            args: method_call_view.args.move()
-            policy_receiver_is(tables, receiver, "files", aliases) && policy_readonly_file_args(tables, "files", method, args, aliases)
+            receiver: method_call_view.receiver
+            method: ast_name_text(names, method_call_view.method)
+            args: method_call_view.args
+            policy_receiver_is(tables, names, receiver, "files", aliases) && policy_readonly_file_args(tables, names, "files", method, ast_view_owned(args), aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
@@ -1017,37 +1019,38 @@ policy_io_module: fn(module_name: String, aliases: [String:String]) -> Bool {
     module_name == "fs" || module_name == "files" || module_name == "io" || module_name == "env" || resolved == "core.files" || resolved == "core.io" || resolved == "core.env"
 }
 
-policy_is_io_call: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_io_call: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, subject) == {
         .Call -> {
             call_view: ast_expr_call(tables, subject)
-            call: call_view.call.move()
-            parts: call.name.split(".").to_list()
+            call: call_view.call
+            call_name: ast_name_text(names, call.name)
+            parts: call_name.split(".").to_list()
             if parts.len() < 2 { return false }
             leaf: parts[parts.len() - 1]
-            policy_io_module(policy_slice_bytes(call.name, 0, call.name.bytes().len() - leaf.bytes().len() - 1), aliases)
+            policy_io_module(policy_slice_bytes(call_name, 0, call_name.bytes().len() - leaf.bytes().len() - 1), aliases)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, subject)
-            receiver: method_call_view.receiver.move()
-            policy_receiver_is(tables, receiver, "files", aliases) || policy_receiver_is(tables, receiver, "io", aliases) || policy_receiver_is(tables, receiver, "env", aliases)
+            receiver: method_call_view.receiver
+            policy_receiver_is(tables, names, receiver, "files", aliases) || policy_receiver_is(tables, names, receiver, "io", aliases) || policy_receiver_is(tables, names, receiver, "env", aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-policy_err_constructor: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_err_constructor: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, subject) == {
         .Call -> {
             call_view: ast_expr_call(tables, subject)
-            call: call_view.call.move()
-            call.name == "Err"
+            call: call_view.call
+            ast_name_text(names, call.name) == "Err"
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, subject)
-            variant: enum_lit_view.variant.move()
+            variant: ast_name_text(names, enum_lit_view.variant)
             variant == "Err"
         }
         .Err -> true
@@ -1055,32 +1058,32 @@ policy_err_constructor: fn(tables: ASTTables, expression: ExprNode) -> Bool {
     }
 }
 
-policy_is_identity_fallback: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_identity_fallback: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     or_fallback_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, or_fallback_subject) == .OrFallback {
         or_fallback_view: ast_expr_or_fallback(tables, or_fallback_subject)
-        value: or_fallback_view.value.move()
-        fallback: or_fallback_view.fallback.move()
+        value: or_fallback_view.value
+        fallback: or_fallback_view.fallback
         if fallback == .Return(error, _) {
-            if !policy_is_io_call(tables, value, aliases) { return false }
+            if !policy_is_io_call(tables, names, value, aliases) { return false }
             if error == {
                 .None -> return true
-                .Val(returned) -> return policy_err_constructor(tables, returned)
+                .Val(returned) -> return policy_err_constructor(tables, names, returned)
             }
         }
     }
     false
 }
 
-policy_is_http_request_value: fn(expression: ExprNode, program: Program) -> Bool {
+policy_is_http_request_value: fn(expression: ExprNode, program: Program, names: NameTable) -> Bool {
     ident_subject: policy_without_parens(program.tables, expression)
     if ast_expr_kind(program.tables, ident_subject) == .Ident {
         ident_view: ast_expr_ident(program.tables, ident_subject)
-        name: ident_view.name.move()
+        name: ast_name_text(names, ident_view.name)
         loop item in program.items {
             if item == .Func(function) {
                 loop parameter in function.params {
-                    if parameter.name == name && policy_named_type(parameter.ty, "HTTPRequest") {
+                    if ast_name_text(names, parameter.name) == name && policy_named_type(parameter.ty, "HTTPRequest") {
                         return true
                     }
                 }
@@ -1090,53 +1093,53 @@ policy_is_http_request_value: fn(expression: ExprNode, program: Program) -> Bool
     false
 }
 
-policy_is_http_ceremony: fn(expression: ExprNode, program: Program) -> Bool {
+policy_is_http_ceremony: fn(expression: ExprNode, program: Program, names: NameTable) -> Bool {
     method_call_subject: policy_without_parens(program.tables, expression)
     if ast_expr_kind(program.tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(program.tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
-        return method == "body" && args.len() > 0 && policy_is_http_request_value(receiver, program)
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
+        return method == "body" && args.len() > 0 && policy_is_http_request_value(receiver, program, names)
     }
     false
 }
 
-policy_is_http_message_text: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_http_message_text: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
         if method == "text" && args.len() > 0 {
             receiver_bare: policy_without_parens(tables, receiver)
             if ast_expr_kind(tables, receiver_bare) == .MethodCall {
-                return ast_expr_method_call(tables, receiver_bare).method == "body"
+                return ast_name_text(names, ast_expr_method_call(tables, receiver_bare).method) == "body"
             }
         }
     }
     false
 }
 
-policy_is_raw_delimited_split: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_raw_delimited_split: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
-        return method == "split" && args.len() > 0 && policy_literal_string(tables, args[0].expr, "\t")
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
+        return method == "split" && args.len() > 0 && policy_literal_string(tables, names, args[0].expr, "\t")
     }
     false
 }
 
-policy_is_build_command_literal: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_build_command_literal: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
+        parts: str_view.parts
         loop part in parts {
-            if part == .Lit(text) && text.contains("jet build") { return true }
+            if part == .Lit(text) && ast_name_text(names, text).contains("jet build") { return true }
         }
     }
     false
@@ -1147,18 +1150,18 @@ policy_is_build_command_literal: fn(tables: ASTTables, expression: ExprNode) -> 
 // alone is not wire JSON: generated Jet source (`module {{`), Debug-style
 // struct text (`Name {{ field: .. }}`), shell scripts and error prose all
 // carry braces and colons without a quoted key.
-policy_is_hand_json_wire: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_hand_json_wire: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     ^interpolated: false
     ^quoted_key: false
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
+        parts: str_view.parts
         loop part in parts {
             if part == {
                 .Interp(_, _) -> { interpolated = true }
                 .Lit(text) -> {
-                    if policy_text_has_quoted_key(text) { quoted_key = true }
+                    if policy_text_has_quoted_key(ast_name_text(names, text)) { quoted_key = true }
                 }
                 .Byte(_) -> {}
             }
@@ -1219,19 +1222,19 @@ policy_json_key_byte: fn(byte: U8) -> Bool {
 // (`"{name}-"`, `"{prefix}."`) are not path containment, and neither is a
 // prefix test on a receiver the source also tests for a URL scheme: that
 // receiver is a URL, and `"{origin}/"` checks its authority.
-policy_is_string_prefix_containment: fn(tables: ASTTables, expression: ExprNode, url_receivers: [String]) -> Bool {
+policy_is_string_prefix_containment: fn(tables: ASTTables, names: NameTable, expression: ExprNode, url_receivers: [String]) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
         if method == "starts_with" && args.len() > 0 && ast_expr_kind(tables, policy_without_parens(tables, args[0].expr)) == .Str {
             prefix_view: ast_expr_str(tables, policy_without_parens(tables, args[0].expr))
-            parts: prefix_view.parts.move()
+            parts: prefix_view.parts
             if parts.len() == 0 { return false }
             receiver_bare: policy_without_parens(tables, receiver)
-            if ast_expr_kind(tables, receiver_bare) == .Ident && url_receivers.contains(ast_expr_ident(tables, receiver_bare).name) {
+            if ast_expr_kind(tables, receiver_bare) == .Ident && url_receivers.contains(ast_name_text(names, ast_expr_ident(tables, receiver_bare).name)) {
                 return false
             }
             ^interpolated: false
@@ -1239,7 +1242,8 @@ policy_is_string_prefix_containment: fn(tables: ASTTables, expression: ExprNode,
                 if part == .Interp(_, _) { interpolated = true }
             }
             last: parts[parts.len() - 1]
-            if last == .Lit(text) {
+            if last == .Lit(literal) {
+                text: ast_name_text(names, literal)
                 if interpolated { return text.ends_with("/") && !text.contains(":") }
                 return parts.len() == 1 && text.len() > 1 && text.starts_with("/") && text.ends_with("/") && !text.contains("//")
             }
@@ -1249,98 +1253,99 @@ policy_is_string_prefix_containment: fn(tables: ASTTables, expression: ExprNode,
 }
 
 // The identifiers a source tests with `starts_with("<scheme>://")`.
-policy_url_receivers: fn(tables: ASTTables, expressions: [ExprNode]) -> [String] {
-    ^names: [String]{}
+policy_url_receivers: fn(tables: ASTTables, names: NameTable, expressions: [ExprNode]) -> [String] {
+    ^receivers: [String]{}
     loop expression in expressions {
         method_call_subject: policy_without_parens(tables, expression)
         if ast_expr_kind(tables, method_call_subject) == .MethodCall {
             method_call_view: ast_expr_method_call(tables, method_call_subject)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
-            args: method_call_view.args.move()
+            receiver: method_call_view.receiver
+            method: ast_name_text(names, method_call_view.method)
+            args: method_call_view.args
             if method != "starts_with" || args.len() == 0 { skip }
             str_subject: policy_without_parens(tables, args[0].expr)
             if ast_expr_kind(tables, str_subject) == .Str {
                 str_view: ast_expr_str(tables, str_subject)
-                parts: str_view.parts.move()
+                parts: str_view.parts
                 if parts.len() != 1 { skip }
                 receiver_bare: policy_without_parens(tables, receiver)
-                if parts[0] == .Lit(text) && text.contains("://") && ast_expr_kind(tables, receiver_bare) == .Ident {
+                if parts[0] == .Lit(text) && ast_name_text(names, text).contains("://") && ast_expr_kind(tables, receiver_bare) == .Ident {
                     ident_view: ast_expr_ident(tables, receiver_bare)
-                    name: ident_view.name.move()
-                    if !names.contains(name) { names.push(name) }
+                    name: ast_name_text(names, ident_view.name)
+                    if !receivers.contains(name) { receivers.push(name) }
                 }
             }
         }
     }
-    names
+    receivers
 }
 
-policy_is_url_query_reparse: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_url_query_reparse: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        method: method_call_view.method.move()
-        args: method_call_view.args.move()
-        return method == "split" && args.len() > 0 && (policy_literal_string(tables, args[0].expr, "&") || policy_literal_string(tables, args[0].expr, "="))
+        method: ast_name_text(names, method_call_view.method)
+        args: method_call_view.args
+        return method == "split" && args.len() > 0 && (policy_literal_string(tables, names, args[0].expr, "&") || policy_literal_string(tables, names, args[0].expr, "="))
     }
     false
 }
 
-policy_is_named_list_equality: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_named_list_equality: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, subject) == {
         .Call -> {
             call_view: ast_expr_call(tables, subject)
-            call: call_view.call.move()
-            call.name == "same_strings"
+            call: call_view.call
+            ast_name_text(names, call.name) == "same_strings"
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, subject)
-            method: method_call_view.method.move()
+            method: ast_name_text(names, method_call_view.method)
             method == "same_strings"
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-policy_is_non_idempotent_directory: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_non_idempotent_directory: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, subject) == {
         .Call -> {
             call_view: ast_expr_call(tables, subject)
-            call: call_view.call.move()
-            parts: call.name.split(".").to_list()
+            call: call_view.call
+            call_name: ast_name_text(names, call.name)
+            parts: call_name.split(".").to_list()
             if parts.len() < 2 { return false }
             method: parts[parts.len() - 1]
-            module_name: policy_slice_bytes(call.name, 0, call.name.bytes().len() - method.bytes().len() - 1)
+            module_name: policy_slice_bytes(call_name, 0, call_name.bytes().len() - method.bytes().len() - 1)
             method == "create_dir" && policy_module_is_files(module_name, aliases)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, subject)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
-            method == "create_dir" && policy_receiver_is(tables, receiver, "files", aliases)
+            receiver: method_call_view.receiver
+            method: ast_name_text(names, method_call_view.method)
+            method == "create_dir" && policy_receiver_is(tables, names, receiver, "files", aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-policy_ascii_literal: fn(tables: ASTTables, expression: ExprNode) -> Int? {
+policy_ascii_literal: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Int? {
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
+        parts: str_view.parts
         if parts.len() != 1 { return None }
         if parts[0] == .Lit(text) {
-            bytes: text.bytes()
+            bytes: ast_name_text(names, text).bytes()
             if bytes.len() == 1 && bytes[0] <= 127 { return Val(Int{bytes[0]}) }
         }
     }
     None
 }
 
-policy_is_ascii_replacement_chain: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_is_ascii_replacement_chain: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     ^current: expression
     ^count: 0
     ^lower: 0
@@ -1349,12 +1354,12 @@ policy_is_ascii_replacement_chain: fn(tables: ASTTables, expression: ExprNode) -
         method_call_subject: policy_without_parens(tables, current)
         if ast_expr_kind(tables, method_call_subject) == .MethodCall {
             method_call_view: ast_expr_method_call(tables, method_call_subject)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
-            args: method_call_view.args.move()
+            receiver: method_call_view.receiver
+            method: ast_name_text(names, method_call_view.method)
+            args: method_call_view.args
             if method != "replace" || args.len() != 2 { break }
-            first: policy_ascii_literal(tables, args[0].expr) ?? break
-            second: policy_ascii_literal(tables, args[1].expr) ?? break
+            first: policy_ascii_literal(tables, names, args[0].expr) ?? break
+            second: policy_ascii_literal(tables, names, args[1].expr) ?? break
             count += 1
             if first >= 65 && first <= 90 && second == first + 32 { lower |= 1 << (first - 65) }
             if first >= 97 && first <= 122 && second == first - 32 { upper |= 1 << (first - 97) }
@@ -1365,7 +1370,7 @@ policy_is_ascii_replacement_chain: fn(tables: ASTTables, expression: ExprNode) -
 }
 
 policy_effect_for_module: fn(module_name: String, aliases: [String:String]) -> String? {
-    resolved: aliases.get(module_name) ?? module_name
+    resolved: aliases.get(module_name) ?? module_name.copy()
     if resolved == {
         "core.files" | "core.fs" -> Val("FS")
         "core.process" | "core.exec" -> Val("Exec")
@@ -1376,27 +1381,28 @@ policy_effect_for_module: fn(module_name: String, aliases: [String:String]) -> S
     }
 }
 
-policy_expression_effect: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> String? {
+policy_expression_effect: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> String? {
     subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, subject) == {
         .Call -> {
             call_view: ast_expr_call(tables, subject)
-            call: call_view.call.move()
-            if call.name == "print" || call.name == "println" || call.name == "eprint" || call.name == "eprintln" {
+            call: call_view.call
+            call_name: ast_name_text(names, call.name)
+            if call_name == "print" || call_name == "println" || call_name == "eprint" || call_name == "eprintln" {
                 return Val("IO")
             }
-            parts: call.name.split(".").to_list()
+            parts: call_name.split(".").to_list()
             if parts.len() < 2 { return None }
             leaf: parts[parts.len() - 1]
-            policy_effect_for_module(policy_slice_bytes(call.name, 0, call.name.bytes().len() - leaf.bytes().len() - 1), aliases)
+            policy_effect_for_module(policy_slice_bytes(call_name, 0, call_name.bytes().len() - leaf.bytes().len() - 1), aliases)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, subject)
-            receiver: method_call_view.receiver.move()
+            receiver: method_call_view.receiver
             ident_subject: policy_without_parens(tables, receiver)
             if ast_expr_kind(tables, ident_subject) == .Ident {
                 ident_view: ast_expr_ident(tables, ident_subject)
-                name: ident_view.name.move()
+                name: ast_name_text(names, ident_view.name)
                 return policy_effect_for_module(name, aliases)
             }
             None
@@ -1405,12 +1411,12 @@ policy_expression_effect: fn(tables: ASTTables, expression: ExprNode, aliases: [
     }
 }
 
-policy_redundant_effect_row: fn(tables: ASTTables, function: Func, aliases: [String:String]) -> Bool {
+policy_redundant_effect_row: fn(tables: ASTTables, names: NameTable, function: Func, aliases: [String:String]) -> Bool {
     declared: function.declared_effects ?? return false
     if declared.len() == 0 { return false }
     ^inferred: [String]{}
     loop expression in policy_body_expressions(tables, function.body) {
-        if policy_expression_effect(tables, expression, aliases) == .Val(effect_name) {
+        if policy_expression_effect(tables, names, expression, aliases) == .Val(effect_name) {
             if !inferred.contains(effect_name) { inferred.push(effect_name) }
         }
     }
@@ -1432,9 +1438,8 @@ policy_is_task_expression: fn(tables: ASTTables, expression: ExprNode, only_all:
         if ast_expr_kind(tables, bare) == {
             .MethodCall -> {
                 method_call_view: ast_expr_method_call(tables, bare)
-                receiver: method_call_view.receiver.move()
-                method: method_call_view.method.move()
-                if task_form_of(receiver, method) == .Val(form) {
+                receiver: method_call_view.receiver
+                if task_form_of(tables, receiver, method_call_view.method) == .Val(form) {
                     if form == TaskForm.All { return true }
                     return !only_all && (form == TaskForm.Race || form == TaskForm.Any)
                 }
@@ -1442,7 +1447,7 @@ policy_is_task_expression: fn(tables: ASTTables, expression: ExprNode, only_all:
             }
             .OrFallback -> {
                 or_fallback_view: ast_expr_or_fallback(tables, bare)
-                value: or_fallback_view.value.move()
+                value: or_fallback_view.value
                 current = value
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
@@ -1492,19 +1497,19 @@ policy_constant_bool_body: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
     false
 }
 
-policy_compares_parameter_pair: fn(tables: ASTTables, function: Func) -> Bool {
+policy_compares_parameter_pair: fn(tables: ASTTables, names: NameTable, function: Func) -> Bool {
     if function.params.len() < 2 { return false }
-    left_name: function.params[0].name
-    right_name: function.params[1].name
+    left_name: ast_name_text(names, function.params[0].name)
+    right_name: ast_name_text(names, function.params[1].name)
     ^found: false
-    policy_visit_body(tables, function.body, fn(expression) {
+    policy_visit_body(tables, function.body, fn(^found, expression) {
         binary_subject: policy_without_parens(tables, expression)
         if ast_expr_kind(tables, binary_subject) == .Binary {
             binary_view: ast_expr_binary(tables, binary_subject)
             operator: binary_view.op
-            left: binary_view.left.move()
-            right: binary_view.right.move()
-            if operator == BinOp.Eq && ((policy_ident_is(tables, left, left_name) && policy_ident_is(tables, right, right_name)) || (policy_ident_is(tables, left, right_name) && policy_ident_is(tables, right, left_name))) {
+            left: binary_view.left
+            right: binary_view.right
+            if operator == BinOp.Eq && ((policy_ident_is(tables, names, left, left_name) && policy_ident_is(tables, names, right, right_name)) || (policy_ident_is(tables, names, left, right_name) && policy_ident_is(tables, names, right, left_name))) {
                 found = true
             }
         }
@@ -1519,38 +1524,38 @@ policy_named_tower_truthiness: fn(path: String, name: String) -> Bool {
     name == "javascript_truthy" || name == "javascript_truthy_null" || name == "javascript_truthy_bool" || name == "javascript_truthy_int" || name == "javascript_truthy_float" || name == "javascript_truthy_text" || name == "javascript_truthy_array" || name == "javascript_truthy_object"
 }
 
-policy_dyn_violations: fn(path: String, program: Program) -> [PolicyOccurrence] {
+policy_dyn_violations: fn(path: String, program: Program, names: NameTable) -> [PolicyOccurrence] {
     ^violations: [PolicyOccurrence]{}
     loop item in program.items {
         if item == .Func(function) {
-            if policy_named_tower_truthiness(path, function.name) { skip }
+            if policy_named_tower_truthiness(path, ast_name_text(names, function.name)) { skip }
             result: function.return_type ?? skip
             if !policy_named_type(result, "Bool") { skip }
             pair: function.params.len() == 2 && policy_dyn_type(function.params[0].ty) && policy_dyn_type(function.params[1].ty)
             constant: policy_constant_bool_body(program.tables, function.body)
-            if (pair && (constant || policy_compares_parameter_pair(program.tables, function))) || (function.params.len() == 1 && policy_named_type(function.params[0].ty, "Dyn") && constant) {
-                violations.push(PolicyOccurrence{file: path, rule: "dyn-domain-policy", site: policy_site("fn:{function.name}", function.span)})
+            if (pair && (constant || policy_compares_parameter_pair(program.tables, names, function))) || (function.params.len() == 1 && policy_named_type(function.params[0].ty, "Dyn") && constant) {
+                violations.push(PolicyOccurrence{file: path.copy(), rule: "dyn-domain-policy", site: policy_site("fn:{ast_name_text(names, function.name)}", function.span)})
             }
         }
     }
     violations
 }
 
-policy_unused_parameter: fn(tables: ASTTables, function: Func, parameter: String) -> Bool {
+policy_unused_parameter: fn(tables: ASTTables, names: NameTable, function: Func, parameter: String) -> Bool {
     ^declared: false
     loop param in function.params {
-        if param.name == parameter { declared = true }
+        if ast_name_text(names, param.name) == parameter { declared = true }
     }
     if !declared { return false }
     ^used: false
     policy_visit_body(tables, function.body, fn(^used, expression) {
-        if policy_ident_is(tables, expression, parameter) { used = true }
+        if policy_ident_is(tables, names, expression, parameter) { used = true }
     })
     !used
 }
 
-policy_response_decoder: fn(function: Func) -> Bool {
-    if function.name != "decode_response" || function.params.len() != 2 || !policy_named_type(function.params[0].ty, "String") || !policy_named_type(function.params[1].ty, "Int") {
+policy_response_decoder: fn(names: NameTable, function: Func) -> Bool {
+    if ast_name_text(names, function.name) != "decode_response" || function.params.len() != 2 || !policy_named_type(function.params[0].ty, "String") || !policy_named_type(function.params[1].ty, "Int") {
         return false
     }
     result: function.return_type ?? return false
@@ -1558,15 +1563,15 @@ policy_response_decoder: fn(function: Func) -> Bool {
     false
 }
 
-policy_ordinary_envelope_decoder: fn(tables: ASTTables, function: Func) -> Bool {
+policy_ordinary_envelope_decoder: fn(tables: ASTTables, names: NameTable, function: Func) -> Bool {
     ^found: false
-    policy_visit_body(tables, function.body, fn(expression) {
+    policy_visit_body(tables, function.body, fn(^found, expression) {
         method_call_subject: policy_without_parens(tables, expression)
         if ast_expr_kind(tables, method_call_subject) == .MethodCall {
             method_call_view: ast_expr_method_call(tables, method_call_subject)
-            method: method_call_view.method.move()
-            args: method_call_view.args.move()
-            if method == "field" && args.len() > 0 && policy_literal_string(tables, args[0].expr, "ok") {
+            method: ast_name_text(names, method_call_view.method)
+            args: method_call_view.args
+            if method == "field" && args.len() > 0 && policy_literal_string(tables, names, args[0].expr, "ok") {
                 found = true
             }
         }
@@ -1578,34 +1583,34 @@ policy_evaluate_generated: fn(manifest: PolicyManifest, producer: String, source
     ^protocol: String?{None}
     loop row in manifest.producers {
         if row.selector == producer {
-            protocol = Val(row.protocol)
+            protocol = Val(row.protocol.copy())
             break
         }
     }
     selected: protocol ?? return Err(PolicyError{message: policy_inventory_error("unclassified generated-source producer", producer, "inventory:producer")})
-    program: policy_parse_program(producer, source)!
+    {program, names}: policy_parse_program(producer, source)!
     if selected == "no-response-protocol" { return Ok([PolicyOccurrence]{}) }
     ^violations: [PolicyOccurrence]{}
     ^count: 0
     ^first: Func?{None}
     loop item in program.items {
         if item == .Func(function) {
-            if !policy_response_decoder(function) { skip }
+            if !policy_response_decoder(names, function) { skip }
             count += 1
             if count == 1 { first = Val(function) } else {
-                violations.push(PolicyOccurrence{file: producer, rule: "bindgen-one-decoder", site: "producer:{producer}#response-decoder@{function.span.start}..{function.span.end}"})
+                violations.push(PolicyOccurrence{file: producer.copy(), rule: "bindgen-one-decoder", site: "producer:{producer}#response-decoder@{function.span.start}..{function.span.end}"})
             }
         }
     }
     if count == 0 {
-        violations.push(PolicyOccurrence{file: producer, rule: "bindgen-one-decoder", site: "producer:{producer}#decode_response@0..0"})
+        violations.push(PolicyOccurrence{file: producer.copy(), rule: "bindgen-one-decoder", site: "producer:{producer}#decode_response@0..0"})
     }
     if count == 1 && selected.starts_with("override:") {
         parts: policy_slice_bytes(selected, 9, selected.bytes().len()).split(":").to_list()
         if parts.len() >= 2 {
             decoder: first ?? panic("one decoder is present")
-            if policy_ordinary_envelope_decoder(program.tables, decoder) {
-                violations.push(PolicyOccurrence{file: producer, rule: "generated-protocol-override", site: "producer:{producer}#protocol:{parts[0]}@{decoder.span.start}..{decoder.span.end}"})
+            if policy_ordinary_envelope_decoder(program.tables, names, decoder) {
+                violations.push(PolicyOccurrence{file: producer.copy(), rule: "generated-protocol-override", site: "producer:{producer}#protocol:{parts[0]}@{decoder.span.start}..{decoder.span.end}"})
             }
         }
     }
@@ -1639,30 +1644,30 @@ PolicyStatementFacts: struct {
 }
 
 PolicyPendingBody: enum {
-    Body(body: [Stmt]),
-    Single(statement: Stmt),
+    Body(body: [StmtNode]),
+    Single(statement: StmtNode),
 }
 
-policy_indexes_sequence: fn(tables: ASTTables, init: Binding, body: [StmtNode]) -> Bool {
+policy_indexes_sequence: fn(tables: ASTTables, names: NameTable, init: Binding, body: [StmtNode]) -> Bool {
     ^found: false
-    policy_visit_body(tables, body, fn(expression) {
+    policy_visit_body(tables, body, fn(^found, expression) {
         index_subject: policy_without_parens(tables, expression)
         if ast_expr_kind(tables, index_subject) == .Index {
             index_view: ast_expr_index(tables, index_subject)
-            index: index_view.index.move()
-            if policy_ident_is(tables, index, init.name) { found = true }
+            index: index_view.index
+            if policy_ident_is(tables, names, index, ast_name_text(names, init.name)) { found = true }
         }
     })
     found
 }
 
-policy_counter_increment: fn(tables: ASTTables, statement: StmtNode, counter: String) -> Bool {
+policy_counter_increment: fn(tables: ASTTables, names: NameTable, statement: StmtNode, counter: String) -> Bool {
     if ast_stmt_kind(tables, statement) == .Assign {
         assign_view: ast_stmt_assign(tables, statement)
         target: ast_lvalue(tables, assign_view.place)
         op: assign_view.op
         value: assign_view.value
-        if target == .Local(name, _) && name == counter && op == .Val(selected_op) && selected_op == BinOp.Add {
+        if target == .Local(name, _) && ast_name_text(names, name) == counter && op == .Val(selected_op) && selected_op == BinOp.Add {
             value_bare: policy_without_parens(tables, value)
             if ast_expr_kind(tables, value_bare) == .Int { return ast_expr_int(tables, value_bare).value == 1 }
         }
@@ -1670,61 +1675,61 @@ policy_counter_increment: fn(tables: ASTTables, statement: StmtNode, counter: St
     false
 }
 
-policy_manual_counter_body: fn(tables: ASTTables, counter: String, body: [StmtNode]) -> Bool {
+policy_manual_counter_body: fn(tables: ASTTables, names: NameTable, counter: String, body: [StmtNode]) -> Bool {
     ^increments: 0
     ^used: false
     loop index in 0..<body.len() {
-        if policy_counter_increment(tables, body[index], counter) {
+        if policy_counter_increment(tables, names, body[index], counter) {
             increments += 1
             skip
         }
         policy_visit_body(tables, body[index..index], fn(^used, expression) {
-            if policy_ident_is(tables, expression, counter) { used = true }
+            if policy_ident_is(tables, names, expression, counter) { used = true }
         })
     }
     increments == 1 && used
 }
 
-policy_is_file_walk: fn(tables: ASTTables, expression: ExprNode, aliases: [String:String]) -> Bool {
+policy_is_file_walk: fn(tables: ASTTables, names: NameTable, expression: ExprNode, aliases: [String:String]) -> Bool {
     method_call_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, method_call_subject) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, method_call_subject)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
-        return method == "walk" && policy_receiver_is(tables, receiver, "files", aliases)
+        receiver: method_call_view.receiver
+        method: ast_name_text(names, method_call_view.method)
+        return method == "walk" && policy_receiver_is(tables, names, receiver, "files", aliases)
     }
     false
 }
 
-policy_negative_directory_filter: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_negative_directory_filter: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     unary_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, unary_subject) == .Unary {
         unary_view: ast_expr_unary(tables, unary_subject)
         op: unary_view.op
-        inner: unary_view.operand.move()
+        inner: unary_view.operand
         inner_bare: policy_without_parens(tables, inner)
         if op == UnOp.Not && ast_expr_kind(tables, inner_bare) == .Field {
-            return ast_expr_field(tables, inner_bare).member == "is_dir"
+            return ast_name_text(names, ast_expr_field(tables, inner_bare).member) == "is_dir"
         }
     }
     false
 }
 
-policy_body_directory_filter: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
+policy_body_directory_filter: fn(tables: ASTTables, names: NameTable, body: [StmtNode]) -> Bool {
     ^found: false
     policy_visit_body(tables, body, fn(^found, expression) {
-        if policy_negative_directory_filter(tables, expression) { found = true }
+        if policy_negative_directory_filter(tables, names, expression) { found = true }
     })
     found
 }
 
-policy_statement_walk_filter: fn(tables: ASTTables, statement: StmtNode, aliases: [String:String]) -> Span? {
+policy_statement_walk_filter: fn(tables: ASTTables, names: NameTable, statement: StmtNode, aliases: [String:String]) -> Span? {
     if ast_stmt_kind(tables, statement) == .For {
         for_view: ast_stmt_for(tables, statement)
         kind: for_view.kind
         nested: for_view.body
         if kind == .In(collection, _, _) {
-            if policy_is_file_walk(tables, collection, aliases) && policy_body_directory_filter(tables, nested) {
+            if policy_is_file_walk(tables, names, collection, aliases) && policy_body_directory_filter(tables, names, ast_view_owned(nested)) {
                 return Val(ast_expr_span(tables, collection))
             }
         }
@@ -1732,28 +1737,28 @@ policy_statement_walk_filter: fn(tables: ASTTables, statement: StmtNode, aliases
     None
 }
 
-policy_body_walk_filter: fn(tables: ASTTables, body: [StmtNode], aliases: [String:String]) -> Span? {
+policy_body_walk_filter: fn(tables: ASTTables, names: NameTable, body: [StmtNode], aliases: [String:String]) -> Span? {
     loop index in 0..<body.len() {
         if ast_stmt_kind(tables, body[index]) == .Val {
             val_view: ast_stmt_val(tables, body[index])
-            binding: val_view.binding.move()
+            binding: val_view.binding
             if index + 1 < body.len() && ast_stmt_kind(tables, body[index + 1]) == .For {
                 for_view: ast_stmt_for(tables, body[index + 1])
-                kind: for_view.kind.move()
-                nested: for_view.body.move()
+                kind: for_view.kind
+                nested: for_view.body
                 if kind == .In(collection, _, _) {
-                    if policy_ident_is(tables, collection, binding.name) && policy_is_file_walk(tables, binding.init, aliases) && policy_body_directory_filter(tables, nested) {
+                    if policy_ident_is(tables, names, collection, ast_name_text(names, binding.name)) && policy_is_file_walk(tables, names, binding.init, aliases) && policy_body_directory_filter(tables, names, ast_view_owned(nested)) {
                         return Val(ast_expr_span(tables, binding.init))
                     }
                 }
             }
         }
-        if policy_statement_walk_filter(tables, body[index], aliases) == .Val(span) { return Val(span) }
+        if policy_statement_walk_filter(tables, names, body[index], aliases) == .Val(span) { return Val(span) }
     }
     None
 }
 
-policy_collect_statement: fn(tables: ASTTables, statement: StmtNode, aliases: [String:String], facts: ^PolicyStatementFacts, pending: ^[PolicyPendingBody]) {
+policy_collect_statement: fn(tables: ASTTables, names: NameTable, statement: StmtNode, aliases: [String:String], facts: ^PolicyStatementFacts, pending: ^[PolicyPendingBody]) {
     if ast_stmt_kind(tables, statement) == {
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
@@ -1766,7 +1771,7 @@ policy_collect_statement: fn(tables: ASTTables, statement: StmtNode, aliases: [S
                 if policy_is_task_statement(tables, child, true) { has_all = true }
             }
             facts.task_groups.push(PolicySpanFact{span: span, matches: combinators == 1 && !has_all})
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
@@ -1774,163 +1779,163 @@ policy_collect_statement: fn(tables: ASTTables, statement: StmtNode, aliases: [S
             step: counted_loop_view.step
             nested: counted_loop_view.body
             span: counted_loop_view.span
-            facts.counted_loops.push(PolicySpanFact{span: span, matches: policy_indexes_sequence(tables, init, nested)})
-            pending.push(PolicyPendingBody.Body{body: nested})
+            facts.counted_loops.push(PolicySpanFact{span: span, matches: policy_indexes_sequence(tables, names, init, ast_view_owned(nested))})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
             if step == .Val(child) { pending.push(PolicyPendingBody.Single{statement: child}) }
         }
         .While -> {
             while_view: ast_stmt_while(tables, statement)
             nested: while_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
             nested: for_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             nested: loop_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, statement)
             nested: unsafe_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Impure -> {
             impure_view: ast_stmt_impure(tables, statement)
             nested: impure_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, statement)
             nested: reactive_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Shield -> {
             shield_view: ast_stmt_shield(tables, statement)
             nested: shield_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             nested: defer_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, statement)
             nested: switched_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Region -> {
             region_view: ast_stmt_region(tables, statement)
             nested: region_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, statement)
             nested: policy_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, statement)
             nested: layout_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             nested: authority_scope_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             nested: comptime_block_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .ContextBlock -> {
             context_block_view: ast_stmt_context_block(tables, statement)
             nested: context_block_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Live -> {
             live_view: ast_stmt_live(tables, statement)
             nested: live_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .AssumeDet -> {
             assume_det_view: ast_stmt_assume_det(tables, statement)
             nested: assume_det_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Transact -> {
             transact_view: ast_stmt_transact(tables, statement)
             nested: transact_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             nested: scope_member_view.body
-            pending.push(PolicyPendingBody.Body{body: nested})
+            pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             arms: switch_view.arms
             else_body: switch_view.else_body
-            if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other}) }
+            if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other.copy()}) }
             ^index: arms.len()
             loop index > 0 {
                 index -= 1
-                pending.push(PolicyPendingBody.Body{body: arms[index].body})
+                pending.push(PolicyPendingBody.Body{body: arms[index].body.copy()})
             }
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
-            if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other}) }
+            if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other.copy()}) }
             ^index: arms.len()
             loop index > 0 {
                 index -= 1
-                pending.push(PolicyPendingBody.Body{body: arms[index].body})
+                pending.push(PolicyPendingBody.Body{body: arms[index].body.copy()})
             }
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other}) }
-            pending.push(PolicyPendingBody.Body{body: then_body})
+            if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other.copy()}) }
+            pending.push(PolicyPendingBody.Body{body: then_body.copy()})
         }
         .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }
 }
 
-policy_collect_body_facts: fn(tables: ASTTables, root: [StmtNode], aliases: [String:String], facts: ^PolicyStatementFacts) {
-    ^pending: [PolicyPendingBody]{PolicyPendingBody.Body{body: root}}
+policy_collect_body_facts: fn(tables: ASTTables, names: NameTable, root: [StmtNode], aliases: [String:String], facts: ^PolicyStatementFacts) {
+    ^pending: [PolicyPendingBody]{PolicyPendingBody.Body{body: root.copy()}}
     loop pending.len() > 0 {
         selected: pending.pop() ?? panic("pending statement body")
         if selected == {
             .Single(statement) -> {
-                if policy_statement_walk_filter(tables, statement, aliases) == .Val(span) {
+                if policy_statement_walk_filter(tables, names, statement, aliases) == .Val(span) {
                     facts.file_walks.push(span)
                 }
-                policy_collect_statement(tables, statement, aliases, ^facts, ^pending)
+                policy_collect_statement(tables, names, statement, aliases, ^facts, ^pending)
             }
             .Body(body) -> {
                 if body.len() > 1 {
                     loop index in 0..<body.len() - 1 {
                         if ast_stmt_kind(tables, body[index]) == .Val && ast_stmt_val(tables, body[index]).binding.mutable {
                             val_view: ast_stmt_val(tables, body[index])
-                            binding: val_view.binding.move()
+                            binding: val_view.binding
                             init_bare: policy_without_parens(tables, binding.init)
                             if ast_expr_kind(tables, init_bare) == .Int && ast_expr_int(tables, init_bare).value == 0 {
                                 if ast_stmt_kind(tables, body[index + 1]) == .For {
                                     for_view: ast_stmt_for(tables, body[index + 1])
-                                    kind: for_view.kind.move()
-                                    nested: for_view.body.move()
-                                    span: for_view.span.move()
-                                    if kind == .In(_, _, _) && policy_manual_counter_body(tables, binding.name, nested) {
+                                    kind: for_view.kind
+                                    nested: for_view.body
+                                    span: for_view.span
+                                    if kind == .In(_, _, _) && policy_manual_counter_body(tables, names, ast_name_text(names, binding.name), ast_view_owned(nested)) {
                                         facts.manual_counter_loops.push(span)
                                     }
                                 }
@@ -1938,28 +1943,28 @@ policy_collect_body_facts: fn(tables: ASTTables, root: [StmtNode], aliases: [Str
                         }
                     }
                 }
-                if policy_body_walk_filter(tables, body, aliases) == .Val(span) {
+                if policy_body_walk_filter(tables, names, body, aliases) == .Val(span) {
                     facts.file_walks.push(span)
                 }
                 ^index: body.len()
                 loop index > 0 {
                     index -= 1
-                    policy_collect_statement(tables, body[index], aliases, ^facts, ^pending)
+                    policy_collect_statement(tables, names, body[index], aliases, ^facts, ^pending)
                 }
             }
         }
     }
 }
 
-policy_statement_facts: fn(program: Program, aliases: [String:String]) -> PolicyStatementFacts {
+policy_statement_facts: fn(program: Program, names: NameTable, aliases: [String:String]) -> PolicyStatementFacts {
     ^facts: PolicyStatementFacts{task_groups: [PolicySpanFact]{}, counted_loops: [PolicySpanFact]{}, manual_counter_loops: [Span]{}, file_walks: [Span]{}}
-    policy_collect_body_facts(program.tables, program.script_body, aliases, ^facts)
+    policy_collect_body_facts(program.tables, names, program.script_body, aliases, ^facts)
     loop item in program.items {
         if item == {
-            .Func(function) -> { policy_collect_body_facts(program.tables, function.body, aliases, ^facts) }
+            .Func(function) -> { policy_collect_body_facts(program.tables, names, function.body, aliases, ^facts) }
             .Struct(structure) -> {
                 loop method in structure.methods {
-                    policy_collect_body_facts(program.tables, method.body, aliases, ^facts)
+                    policy_collect_body_facts(program.tables, names, method.body, aliases, ^facts)
                 }
             }
             .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -1968,54 +1973,55 @@ policy_statement_facts: fn(program: Program, aliases: [String:String]) -> Policy
     facts
 }
 
-policy_anchored_literal: fn(tables: ASTTables, expression: ExprNode) -> Bool {
+policy_anchored_literal: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> Bool {
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
-        if parts.len() == 1 && parts[0] == .Lit(text) {
+        parts: str_view.parts
+        if parts.len() == 1 && parts[0] == .Lit(literal) {
+            text: ast_name_text(names, literal)
             return text.starts_with("^") && text.ends_with("$")
         }
     }
     false
 }
 
-policy_body_anchored_regex_capture: fn(tables: ASTTables, body: [StmtNode], aliases: [String:String]) -> Bool {
+policy_body_anchored_regex_capture: fn(tables: ASTTables, names: NameTable, body: [StmtNode], aliases: [String:String]) -> Bool {
     ^anchored: false
     ^matched: false
     ^captured: false
-    policy_visit_body(tables, body, fn(expression) {
+    policy_visit_body(tables, body, fn(^anchored, ^matched, ^captured, expression) {
         subject: policy_without_parens(tables, expression)
         if ast_expr_kind(tables, subject) == {
             .StructLit -> {
                 struct_lit_view: ast_expr_struct_lit(tables, subject)
-                name: struct_lit_view.type_name.move()
-                fields: struct_lit_view.fields.move()
-                if name == "Regex" && fields.len() > 0 && policy_anchored_literal(tables, fields[0].value) {
+                name: ast_name_text(names, struct_lit_view.type_name)
+                fields: struct_lit_view.fields
+                if name == "Regex" && fields.len() > 0 && policy_anchored_literal(tables, names, fields[0].value) {
                     anchored = true
                 }
             }
             .TypedLit -> {
                 typed_lit_view: ast_expr_typed_lit(tables, subject)
-                literal: typed_lit_view.body.move()
-                if literal == .Value(value) && policy_anchored_literal(tables, value) { anchored = true }
+                literal: typed_lit_view.body
+                if literal == .Value(value) && policy_anchored_literal(tables, names, value) { anchored = true }
             }
             .Call -> {
                 call_view: ast_expr_call(tables, subject)
-                call: call_view.call.move()
-                if call.name == "re.match" { matched = true }
+                call: call_view.call
+                if ast_name_text(names, call.name) == "re.match" { matched = true }
             }
             .MethodCall -> {
                 method_call_view: ast_expr_method_call(tables, subject)
-                receiver: method_call_view.receiver.move()
-                method: method_call_view.method.move()
+                receiver: method_call_view.receiver
+                method: ast_name_text(names, method_call_view.method)
                 if method == "group" { captured = true }
                 // The Rust check matched a dotted `re.match` call; the Jet parser
                 // spells `re.match(...)` as a method call on the `re` identifier.
                 receiver_bare: policy_without_parens(tables, receiver)
                 if method == "match" && ast_expr_kind(tables, receiver_bare) == .Ident {
                     ident_view: ast_expr_ident(tables, receiver_bare)
-                    name: ident_view.name.move()
+                    name: ast_name_text(names, ident_view.name)
                     if name == "re" || (aliases.get(name) ?? "") == "core.regex" { matched = true }
                 }
             }
@@ -2025,16 +2031,16 @@ policy_body_anchored_regex_capture: fn(tables: ASTTables, body: [StmtNode], alia
     anchored && matched && captured
 }
 
-policy_has_anchored_regex_capture: fn(program: Program, aliases: [String:String]) -> Bool {
-    if policy_body_anchored_regex_capture(program.tables, program.script_body, aliases) { return true }
+policy_has_anchored_regex_capture: fn(program: Program, names: NameTable, aliases: [String:String]) -> Bool {
+    if policy_body_anchored_regex_capture(program.tables, names, program.script_body, aliases) { return true }
     loop item in program.items {
         if item == {
             .Func(function) -> {
-                if policy_body_anchored_regex_capture(program.tables, function.body, aliases) { return true }
+                if policy_body_anchored_regex_capture(program.tables, names, function.body, aliases) { return true }
             }
             .Struct(structure) -> {
                 loop method in structure.methods {
-                    if policy_body_anchored_regex_capture(program.tables, method.body, aliases) { return true }
+                    if policy_body_anchored_regex_capture(program.tables, names, method.body, aliases) { return true }
                 }
             }
             .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -2045,12 +2051,12 @@ policy_has_anchored_regex_capture: fn(program: Program, aliases: [String:String]
 
 // A tagged field (`token: #Secret String`) has a storage codec but no wire
 // codec, so the structural derive leaves its type out and `#Codable` opts it in.
-policy_bare_structural_codable: fn(structure: StructDef) -> Bool {
+policy_bare_structural_codable: fn(names: NameTable, structure: StructDef) -> Bool {
     if structure.type_params.len() != 0 || structure.type_markers.len() != 1 || structure.is_published_schema {
         return false
     }
     marker: structure.type_markers[0]
-    if marker.name != "Codable" || marker.negated { return false }
+    if ast_name_text(names, marker.name) != "Codable" || marker.negated { return false }
     loop field in structure.fields {
         if field.serde_markers.len() != 0 || field.computed != None || field.default != None || field.ty == .Tagged(_, _) {
             return false
@@ -2073,7 +2079,7 @@ policy_cli_default: fn(tables: ASTTables, expression: ExprNode) -> Bool {
         .Int | .Float | .Bool -> true
         .Str -> {
             str_view: ast_expr_str(tables, subject)
-            parts: str_view.parts.move()
+            parts: str_view.parts
             if parts.len() == 1 && parts[0] == .Lit(_) { return true }
             false
         }
@@ -2081,9 +2087,9 @@ policy_cli_default: fn(tables: ASTTables, expression: ExprNode) -> Bool {
     }
 }
 
-policy_cli_function_inputs: fn(tables: ASTTables, function: Func) -> Bool {
+policy_cli_function_inputs: fn(tables: ASTTables, names: NameTable, function: Func) -> Bool {
     loop parameter in function.params {
-        if parameter.name == "self" { skip }
+        if ast_name_text(names, parameter.name) == "self" { skip }
         if parameter.ty == {
             .Bool -> {}
             .Option(inner) -> {
@@ -2098,21 +2104,21 @@ policy_cli_function_inputs: fn(tables: ASTTables, function: Func) -> Bool {
     true
 }
 
-policy_local_struct: fn(program: Program, name: String) -> Bool {
+policy_local_struct: fn(program: Program, names: NameTable, name: String) -> Bool {
     loop item in program.items {
-        if item == .Struct(structure) && structure.name == name { return true }
+        if item == .Struct(structure) && ast_name_text(names, structure.name) == name { return true }
     }
     false
 }
 
-policy_direct_run: fn(program: Program) -> Bool {
+policy_direct_run: fn(program: Program, names: NameTable) -> Bool {
     loop item in program.items {
         if item == .Func(function) {
-            if function.name != "run" || function.params.len() == 0 || !policy_cli_function_inputs(program.tables, function) {
+            if ast_name_text(names, function.name) != "run" || function.params.len() == 0 || !policy_cli_function_inputs(program.tables, names, function) {
                 skip
             }
             if function.params.len() == 1 && function.params[0].ty == .Named(name) {
-                if policy_local_struct(program, name) || name.contains(".") { skip }
+                if policy_local_struct(program, names, name) || name.contains(".") { skip }
             }
             return true
         }
@@ -2120,7 +2126,7 @@ policy_direct_run: fn(program: Program) -> Bool {
     false
 }
 
-policy_has_typed_cli_entry: fn(program: Program) -> Bool {
+policy_has_typed_cli_entry: fn(program: Program, names: NameTable) -> Bool {
     ^selected: String?{None}
     ^executable_selected: false
     loop item in program.items {
@@ -2128,18 +2134,18 @@ policy_has_typed_cli_entry: fn(program: Program) -> Bool {
             if value.resolved_output == .Val(output) && output.selected && output.kind == OutputKind.Executable {
                 executable_selected = true
                 if selected == None && output.params.len() == 1 && output.params[0].ty == .Named(name) {
-                    selected = Val(name)
+                    selected = Val(name.copy())
                 }
             }
         }
     }
-    direct: policy_direct_run(program)
+    direct: policy_direct_run(program, names)
     if selected == None {
         loop item in program.items {
-            if item == .Func(function) && function.name == "run" {
+            if item == .Func(function) && ast_name_text(names, function.name) == "run" {
                 if function.params.len() == 1 && function.params[0].ty == .Named(name) {
-                    if policy_local_struct(program, name) || name.contains(".") || name.contains("::") || !direct {
-                        selected = Val(name)
+                    if policy_local_struct(program, names, name) || name.contains(".") || name.contains("::") || !direct {
+                        selected = Val(name.copy())
                         break
                     }
                 }
@@ -2155,26 +2161,26 @@ policy_has_typed_cli_entry: fn(program: Program) -> Bool {
     leaf: parts[parts.len() - 1]
     if leaf == "run" && !executable_selected && direct { return true }
     loop item in program.items {
-        if item == .Struct(structure) && structure.name == leaf {
+        if item == .Struct(structure) && ast_name_text(names, structure.name) == leaf {
             loop marker in structure.derives {
-                if marker.name == "CLI" { return true }
+                if ast_name_text(names, marker.name) == "CLI" { return true }
             }
         }
     }
     false
 }
 
-policy_has_args_builder: fn(program: Program) -> Bool {
-    aliases: policy_module_aliases(program)
+policy_has_args_builder: fn(program: Program, names: NameTable) -> Bool {
+    aliases: policy_module_aliases(program, names)
     ^specification: false
     ^parsed: false
-    policy_visit_program(program, fn(expression) {
+    policy_visit_program(program, fn(^specification, ^parsed, expression) {
         method_call_subject: policy_without_parens(program.tables, expression)
         if ast_expr_kind(program.tables, method_call_subject) == .MethodCall {
             method_call_view: ast_expr_method_call(program.tables, method_call_subject)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
-            if method == "spec" && policy_receiver_is(program.tables, receiver, "args", aliases) {
+            receiver: method_call_view.receiver
+            method: ast_name_text(names, method_call_view.method)
+            if method == "spec" && policy_receiver_is(program.tables, names, receiver, "args", aliases) {
                 specification = true
             }
             if method == "parse" || method == "parse_or_exit" { parsed = true }
@@ -2183,11 +2189,11 @@ policy_has_args_builder: fn(program: Program) -> Bool {
     specification && parsed
 }
 
-policy_has_raw_process_boundary: fn(program: Program) -> Bool {
-    aliases: policy_module_aliases(program)
+policy_has_raw_process_boundary: fn(program: Program, names: NameTable) -> Bool {
+    aliases: policy_module_aliases(program, names)
     ^found: false
     policy_visit_program(program, fn(^found, expression) {
-        if policy_is_process_input(program.tables, expression, aliases) { found = true }
+        if policy_is_process_input(program.tables, names, expression, aliases) { found = true }
     })
     found
 }
@@ -2197,14 +2203,14 @@ policy_guidance_lint: fn(name: String) -> Bool {
 }
 
 // The lint type path an `#Allow` names (`Jet.UnitScalarRewrap`).
-policy_allow_lint: fn(tables: ASTTables, expression: ExprNode) -> String? {
+policy_allow_lint: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> String? {
     if ast_expr_kind(tables, expression) == .Field {
         field_view: ast_expr_field(tables, expression)
         base: field_view.base
-        member: field_view.member
+        member: ast_name_text(names, field_view.member)
         if ast_expr_kind(tables, base) == .Ident {
             ident_view: ast_expr_ident(tables, base)
-            package: ident_view.name.move()
+            package: ast_name_text(names, ident_view.name)
             return Val("{package}.{member}")
         }
     }
@@ -2217,24 +2223,24 @@ policy_marker_expression: fn(marker: Marker, index: Int) -> ExprNode? {
     None
 }
 
-policy_validate_lint_allows: fn(path: String, row: PolicySourceRow, program: Program) PolicyError! {
+policy_validate_lint_allows: fn(path: String, row: PolicySourceRow, program: Program, names: NameTable) PolicyError! {
     if row.role != "canonical-teaching" && row.role != "expert-lesson" { return Ok() }
     loop application in program.rule_facts {
         marker: application.marker
-        if marker.name != "Allow" { skip }
+        if ast_name_text(names, marker.name) != "Allow" { skip }
         first: policy_marker_expression(marker, 0) ?? skip
-        if policy_allow_lint(program.tables, first) == .Val(rule) {
+        if policy_allow_lint(program.tables, names, first) == .Val(rule) {
             if !policy_guidance_lint(rule) { skip }
             ^explained: false
             if policy_marker_expression(marker, 1) == .Val(reason) {
                 if ast_expr_kind(program.tables, reason) == .Str && ast_expr_str(program.tables, reason).parts.len() > 0 {
                     str_view: ast_expr_str(program.tables, reason)
-                    parts: str_view.parts.move()
+                    parts: str_view.parts
                     explained = true
                     loop part in parts {
                         if part == {
                             .Lit(text) -> {
-                                if text.trim().is_empty() { explained = false }
+                                if ast_name_text(names, text).trim().is_empty() { explained = false }
                             }
                             .Interp(_, _) | .Byte(_) -> explained = false
                         }
@@ -2267,13 +2273,13 @@ policy_applies: fn(manifest: PolicyManifest, path: String, row: PolicySourceRow,
 }
 
 policy_occurrence: fn(path: String, rule: String, kind: String, span: Span) -> PolicyOccurrence {
-    PolicyOccurrence{file: path, rule: rule, site: policy_site(kind, span)}
+    PolicyOccurrence{file: path.copy(), rule: rule.copy(), site: policy_site(kind, span)}
 }
 
-policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicySourceRow, program: Program) -> [PolicyOccurrence] {
+policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicySourceRow, program: Program, names: NameTable) -> [PolicyOccurrence] {
     ^violations: [PolicyOccurrence]{}
-    aliases: policy_module_aliases(program)
-    facts: policy_statement_facts(program, aliases)
+    aliases: policy_module_aliases(program, names)
+    facts: policy_statement_facts(program, names, aliases)
     ^argv_sites: [Span]{}
     // Keep Rust's per-expression rule order: occurrence diagnostics are ordered.
     rules: [String]{
@@ -2317,7 +2323,7 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
     ^first_build: Span?{None}
     if policy_applies(manifest, path, row, "first-hour-doc-recipe") && path == "Examples/Types/TypedLiteralForms.jet" {
         policy_visit_program(program, fn(^first_build, expression) {
-            if first_build == None && policy_is_build_command_literal(program.tables, expression) {
+            if first_build == None && policy_is_build_command_literal(program.tables, names, expression) {
                 first_build = Val(ast_expr_span(program.tables, expression))
             }
         })
@@ -2328,30 +2334,30 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
     ^enabled: [Bool]{}
     loop rule in rules { enabled.push(policy_applies(manifest, path, row, rule)) }
     expressions: policy_program_expressions(program)
-    url_receivers: policy_url_receivers(program.tables, expressions)
+    url_receivers: policy_url_receivers(program.tables, names, expressions)
     loop expression in expressions {
         span: ast_expr_span(program.tables, expression)
-        if policy_is_process_input(program.tables, expression, aliases) { argv_sites.push(span.copy()) }
+        if policy_is_process_input(program.tables, names, expression, aliases) { argv_sites.push(span.copy()) }
         loop index in 0..<rules.len() {
             rule: rules[index]
             if !enabled[index] { skip }
             matches: if rule == {
-                "raw-cli-fixed-shape" -> policy_is_process_input(program.tables, expression, aliases)
-                "duration-constant-safe" -> policy_is_constant_duration(program.tables, expression, aliases)
-                "unit-scalar-rewrap" -> policy_is_unit_scalar_rewrap(program.tables, expression, aliases)
-                "readonly-copy" -> policy_is_readonly_copy(program.tables, expression, aliases)
-                "error-identity" -> policy_is_identity_fallback(program.tables, expression, aliases)
-                "http-wrapper-json" | "http-typed-json" -> policy_is_http_ceremony(expression, program)
-                "http-message-text" -> policy_is_http_message_text(program.tables, expression)
-                "delimited-reader-config" -> policy_is_raw_delimited_split(program.tables, expression)
-                "plain-format-fact" -> policy_is_redundant_fixed_cleanup(program.tables, expression)
-                "dogfood-path-containment" -> policy_is_string_prefix_containment(program.tables, expression, url_receivers)
-                "dogfood-json" -> policy_is_hand_json_wire(program.tables, expression)
-                "dogfood-url-query" -> policy_is_url_query_reparse(program.tables, expression)
-                "dogfood-list-equality" -> policy_is_named_list_equality(program.tables, expression)
-                "dogfood-directory-setup" -> policy_is_non_idempotent_directory(program.tables, expression, aliases)
-                "dogfood-ascii" -> policy_is_ascii_replacement_chain(program.tables, expression)
-                "crypto-naming-fact" -> policy_is_legacy_digest_call(program.tables, expression, aliases)
+                "raw-cli-fixed-shape" -> policy_is_process_input(program.tables, names, expression, aliases)
+                "duration-constant-safe" -> policy_is_constant_duration(program.tables, names, expression, aliases)
+                "unit-scalar-rewrap" -> policy_is_unit_scalar_rewrap(program.tables, names, expression, aliases)
+                "readonly-copy" -> policy_is_readonly_copy(program.tables, names, expression, aliases)
+                "error-identity" -> policy_is_identity_fallback(program.tables, names, expression, aliases)
+                "http-wrapper-json" | "http-typed-json" -> policy_is_http_ceremony(expression, program, names)
+                "http-message-text" -> policy_is_http_message_text(program.tables, names, expression)
+                "delimited-reader-config" -> policy_is_raw_delimited_split(program.tables, names, expression)
+                "plain-format-fact" -> policy_is_redundant_fixed_cleanup(program.tables, names, expression)
+                "dogfood-path-containment" -> policy_is_string_prefix_containment(program.tables, names, expression, url_receivers)
+                "dogfood-json" -> policy_is_hand_json_wire(program.tables, names, expression)
+                "dogfood-url-query" -> policy_is_url_query_reparse(program.tables, names, expression)
+                "dogfood-list-equality" -> policy_is_named_list_equality(program.tables, names, expression)
+                "dogfood-directory-setup" -> policy_is_non_idempotent_directory(program.tables, names, expression, aliases)
+                "dogfood-ascii" -> policy_is_ascii_replacement_chain(program.tables, names, expression)
+                "crypto-naming-fact" -> policy_is_legacy_digest_call(program.tables, names, expression, aliases)
                 else -> false
             }
             if matches { violations.push(policy_occurrence(path, rule, kinds[index], span)) }
@@ -2369,15 +2375,15 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
     }
     if policy_applies(manifest, path, row, "codable-structural") {
         loop item in program.items {
-            if item == .Struct(structure) && policy_bare_structural_codable(structure) {
-                violations.push(policy_occurrence(path, "codable-structural", "type:{structure.name}", structure.name_span))
+            if item == .Struct(structure) && policy_bare_structural_codable(names, structure) {
+                violations.push(policy_occurrence(path, "codable-structural", "type:{ast_name_text(names, structure.name)}", structure.name_span))
             }
         }
     }
     if policy_applies(manifest, path, row, "effect-row-inference") {
         loop item in program.items {
-            if item == .Func(function) && function.name == "run" && policy_redundant_effect_row(program.tables, function, aliases) {
-                violations.push(policy_occurrence(path, "effect-row-inference", "fn:{function.name}", function.span))
+            if item == .Func(function) && ast_name_text(names, function.name) == "run" && policy_redundant_effect_row(program.tables, names, function, aliases) {
+                violations.push(policy_occurrence(path, "effect-row-inference", "fn:{ast_name_text(names, function.name)}", function.span))
             }
         }
     }
@@ -2399,12 +2405,12 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
         }
     }
     if policy_applies(manifest, path, row, "dyn-domain-policy") {
-        loop violation in policy_dyn_violations(path, program) { violations.push(violation) }
+        loop violation in policy_dyn_violations(path, program, names) { violations.push(violation) }
     }
     if policy_applies(manifest, path, row, "walk-files-filter") && facts.file_walks.len() > 0 {
         violations.push(policy_occurrence(path, "walk-files-filter", "call:fs.walk", facts.file_walks[0]))
     }
-    if policy_applies(manifest, path, row, "regex-capture-recipe") && !policy_has_anchored_regex_capture(program, aliases) {
+    if policy_applies(manifest, path, row, "regex-capture-recipe") && !policy_has_anchored_regex_capture(program, names, aliases) {
         ^span: Span{start: 0, end: 0}
         loop item in program.items {
             if item == .Func(function) {
@@ -2418,7 +2424,7 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
         loop item in program.items {
             if item == .Func(function) {
                 loop parameter in function.params {
-                    if policy_named_type(parameter.ty, "HTTPRequest") && policy_unused_parameter(program.tables, function, parameter.name) {
+                    if policy_named_type(parameter.ty, "HTTPRequest") && policy_unused_parameter(program.tables, names, function, ast_name_text(names, parameter.name)) {
                         violations.push(policy_occurrence(path, "http-unused-request", "param:req", function.span))
                         break
                     }
@@ -2436,11 +2442,11 @@ policy_markdown_fences: fn(source: String, language: String) -> [String] {
     loop line in source.lines() {
         trimmed: line.trim()
         if !inside {
-            if trimmed == ("```{language}") {
+            if trimmed.copy() == ("```{language}") {
                 inside = true
                 current = ""
             }
-        } else if trimmed == "```" {
+        } else if trimmed.copy() == "```" {
             fences.push(current.copy())
             inside = false
         } else { current += "{line}\n" }
@@ -2455,7 +2461,7 @@ policy_has_jet_run_command: fn(source: String) -> Bool {
             loop raw in fence.lines() {
                 line: raw.trim()
                 if line.is_empty() || line.starts_with("#") { skip }
-                words: policy_split_whitespace(line)
+                words: policy_split_whitespace(line.copy())
                 ^index: 0
                 loop index < words.len() && words[index] != "#" {
                     word: words[index]
@@ -2484,10 +2490,10 @@ policy_evaluate_source: fn(manifest: PolicyManifest, path: String, source: Strin
     ^all: [PolicyOccurrence]{}
     ^typed: false
     loop program_source in policy_source_programs(path, source) {
-        program: policy_parse_program(path, program_source)!
-        policy_validate_lint_allows(path, row, program)!
-        if policy_has_typed_cli_entry(program) { typed = true }
-        loop violation in policy_evaluate_program(manifest, path, row, program) {
+        {program, names}: policy_parse_program(path, program_source)!
+        policy_validate_lint_allows(path, row, program, names)!
+        if policy_has_typed_cli_entry(program, names) { typed = true }
+        loop violation in policy_evaluate_program(manifest, path, row, program, names) {
             all.push(violation)
         }
     }
@@ -2559,7 +2565,7 @@ policy_check_fixture_inventory: fn(manifest: PolicyManifest, root: String) Polic
         }
         compatible: if row.profile == "generated" { row.role == "raw-protocol" || row.role == "generated-output" } else { expected.is_empty() || expected == row.role }
         if !compatible {
-            path: if row.selector.starts_with("file:") || row.selector.starts_with("root:") { policy_slice_bytes(row.selector, 5, row.selector.bytes().len()) } else { row.selector }
+            path: if row.selector.starts_with("file:") || row.selector.starts_with("root:") { policy_slice_bytes(row.selector, 5, row.selector.bytes().len()) } else { row.selector.copy() }
             errors.push(policy_violation(path, "fixture-cli-role", "manifest:fixture-profile@0..0"))
         }
     }
@@ -2592,11 +2598,11 @@ policy_check_cli_recipe_inventory: fn(manifest: PolicyManifest, root: String) Po
         ^builder: false
         ^raw: false
         loop program_source in policy_source_programs(entry.path, source) {
-            program: policy_parse_program(entry.path, program_source)!
+            {program, names}: policy_parse_program(entry.path, program_source)!
             count += 1
-            if policy_has_typed_cli_entry(program) { typed_count += 1 }
-            if policy_has_args_builder(program) { builder = true }
-            if policy_has_raw_process_boundary(program) { raw = true }
+            if policy_has_typed_cli_entry(program, names) { typed_count += 1 }
+            if policy_has_args_builder(program, names) { builder = true }
+            if policy_has_raw_process_boundary(program, names) { raw = true }
         }
         valid: if {
             profile == "typed-cli" -> count > 0 && typed_count == count
@@ -3033,8 +3039,8 @@ policy_ast_test_engine_entry_protocol: fn() PolicyError! {
     }
     assert(found, "engine protocol source is inventoried")
     source: policy_ast_files.read("Jetpack/CLI/Source/Entry/Main.jet") !! panic("read the engine entry: {err}")
-    program: policy_parse_program("Jetpack/CLI/Source/Entry/Main.jet", source)!
-    assert(!policy_has_typed_cli_entry(program), "the engine entry must not grow a typed CLI entry")
+    {program, names}: policy_parse_program("Jetpack/CLI/Source/Entry/Main.jet", source)!
+    assert(!policy_has_typed_cli_entry(program, names), "the engine entry must not grow a typed CLI entry")
     symbols: [String]{"cli_jetpack_main", "ENGINE_PROTOCOL_FLAG", "JET_VERSION", "EXTENSION_HOST_SUBCOMMAND", "BUILD_PLUGIN_HOST_SUBCOMMAND", "cli_run"}
     loop symbol in symbols { assert(source.contains(symbol), "engine protocol lost {symbol}") }
     Ok()
@@ -3319,13 +3325,16 @@ policy_core_api_names: fn(module_name: String, known: ^[String:[String]]) -> [St
         source: policy_ast_files.read(row.path) !! return Err(PolicyError{message: "read {row.path}: {err}"})
         // Core spells its private names with the reserved `__` prefix, which
         // user-mode lexing reports; the declarations still parse.
-        loop item in parse_source(source.bytes()).program.items {
-            if item == .Func(function) && !function.name.starts_with("_") {
-                names.push(function.name.copy())
+        parsed: parse_source(source.bytes())
+        loop item in parsed.program.items {
+            if item == .Func(function) {
+                function_name: ast_name_text(parsed.names, function.name)
+                if !function_name.starts_with("_") { names.push(function_name) }
             }
             if item == .Struct(structure) {
                 loop method in structure.methods {
-                    if !method.name.starts_with("_") { names.push(method.name.copy()) }
+                    method_name: ast_name_text(parsed.names, method.name)
+                    if !method_name.starts_with("_") { names.push(method_name) }
                 }
             }
         }
@@ -3352,14 +3361,14 @@ policy_literal_words: fn(text: String) -> [String] {
 }
 
 // The text of a string literal with no interpolation.
-policy_plain_literal: fn(tables: ASTTables, expression: ExprNode) -> String? {
+policy_plain_literal: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> String? {
     str_subject: policy_without_parens(tables, expression)
     if ast_expr_kind(tables, str_subject) == .Str {
         str_view: ast_expr_str(tables, str_subject)
-        parts: str_view.parts.move()
+        parts: str_view.parts
         ^text: ""
         loop part in parts {
-            if part == .Lit(piece) { text = "{text}{piece}" } else { return None }
+            if part == .Lit(piece) { text = "{text}{ast_name_text(names, piece)}" } else { return None }
         }
         return Val(text)
     }
@@ -3367,9 +3376,9 @@ policy_plain_literal: fn(tables: ASTTables, expression: ExprNode) -> String? {
 }
 
 policy_api_name_only_sites: fn(path: String, source: String, known: ^[String:[String]]) -> [String] PolicyError! {
-    program: policy_parse_program(path, source) !! return Ok([String]{})
+    {program, names}: policy_parse_program(path, source) !! return Ok([String]{})
     ^modules: [String]{}
-    loop (_, imported) in policy_module_aliases(program) {
+    loop (_, imported) in policy_module_aliases(program, names) {
         if !modules.contains(imported) { modules.push(imported.copy()) }
     }
     ^sites: [String]{}
@@ -3379,9 +3388,9 @@ policy_api_name_only_sites: fn(path: String, source: String, known: ^[String:[St
     ^called: [String]{}
     loop expression in expressions {
         bare: policy_without_parens(program.tables, expression)
-        if ast_expr_kind(program.tables, bare) == .Call { called.push(ast_expr_call(program.tables, bare).call.name.copy()) }
+        if ast_expr_kind(program.tables, bare) == .Call { called.push(ast_name_text(names, ast_expr_call(program.tables, bare).call.name)) }
         if ast_expr_kind(program.tables, bare) == .MethodCall {
-            called.push(ast_expr_method_call(program.tables, bare).method.copy())
+            called.push(ast_name_text(names, ast_expr_method_call(program.tables, bare).method))
         }
     }
     loop expression in expressions {
@@ -3389,9 +3398,9 @@ policy_api_name_only_sites: fn(path: String, source: String, known: ^[String:[St
         bare: policy_without_parens(program.tables, expression)
         if ast_expr_kind(program.tables, bare) == .Call {
             call_view: ast_expr_call(program.tables, bare)
-            call: call_view.call.move()
-            if call.name == "print" && call.args.len() == 1 {
-                printed = policy_plain_literal(program.tables, call.args[0].expr)
+            call: call_view.call
+            if ast_name_text(names, call.name) == "print" && call.args.len() == 1 {
+                printed = policy_plain_literal(program.tables, names, call.args[0].expr)
             }
         }
         text: printed ?? skip

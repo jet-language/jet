@@ -2513,10 +2513,9 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 }
                 return None
             }
-            ^fallback_fits: true
-            if !statement_arm && payload != (TYPE_ID_NEVER) && checked.ty != (TYPE_ID_NEVER) {
-                fallback_fits = sema_expr_expected_assignable(^type_delta, payload, checked.ty, environment, program) ?? return None
-            }
+            fallback_fits: if !statement_arm && payload != (TYPE_ID_NEVER) && checked.ty != (TYPE_ID_NEVER) {
+                sema_expr_expected_assignable(^type_delta, payload, checked.ty, environment, program) ?? return None
+            } else { true }
             if {
                 statement_arm -> fallback_payload = TYPE_ID_UNIT
                 payload == (TYPE_ID_NEVER) -> fallback_payload = checked.ty
@@ -3501,10 +3500,13 @@ SEMA_OR_BINDING_PREFIX: "__jet_or_"
 // matched: `(if a { Val(n) } else if b { Val(n) } else { None }) == .Val(n)`, so
 // the success branch binds `n` from either side and each side's names stay
 // inside its own test. Several names travel as one record under a generated
-// name, `… == .Val(__jet_or_S) && Val(__jet_or_S.n) == .Val(n) && …`. A name
-// both sides bind holds a copy of the matched value. A name is visible from
-// its binding on, so each side reads its names at their binding spans, and
-// the branch's names are bound at the left side's.
+// name, `… == .Val(__jet_or_S) && Val(__jet_or_S.n) == .Val(n) && …`. The
+// carrier fills an owned `Val`, so a name both sides bind leaves its side as
+// it would leave for any owned slot: a value whose copy costs what a move
+// does, or one bound from an owned subject; from a place read in place it is
+// ReadOnlyValueNotOwned, and the generated read takes no `.copy()`. A name
+// is visible from its binding on, so each side reads its names at their
+// binding spans, and the branch's names are bound at the left side's.
 sema_expression_or_binding_test: fn(ast_names: NameTable, tables: ASTTables, left: ExprNode, right: ExprNode, names: [BindName], right_names: [BindName], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     carrier_name: if names.len() == 1 { sema_check_name_text(ast_names, check.context, names[0].name) } else { "{SEMA_OR_BINDING_PREFIX}{span.start}" }
     carrier_span: if names.len() == 1 { names[0].span } else { span }

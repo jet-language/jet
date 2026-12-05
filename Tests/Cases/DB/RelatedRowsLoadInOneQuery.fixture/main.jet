@@ -58,11 +58,11 @@ account_of: fn(who: db.Who) -> String? {
 }
 
 members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> {
-    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account} })
+    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account.copy()} })
 }
 
 // Whether the caller is a member of `project`: one key lookup.
-member_may: fn(store: db.Store, project: Int, who: db.Who) -[DB.Read]> Bool db.DBError! {
+member_may: fn(store: db.Store, project: Int, who: db.Who) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     if members_in(store).get(MemberKey{project: project, account: account}) == {
         .Ok(found) -> Ok(found != None)
@@ -71,15 +71,15 @@ member_may: fn(store: db.Store, project: Int, who: db.Who) -[DB.Read]> Bool db.D
 }
 
 // Members read a project, its tasks and its members.
-project_policy: fn(row: Project, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+project_policy: fn(row: Project, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     member_may(store, row.id, who)!
 }
 
-task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     member_may(store, row.project, who)!
 }
 
-member_policy: fn(row: Member, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+member_policy: fn(row: Member, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     member_may(store, row.project, who)!
 }
 
@@ -98,7 +98,7 @@ STORE: Shared{Stores{store: None}}
 
 the_store: fn() -> db.Store {
     stores: STORE.guard_read()
-    stores.value.store ?? panic("the store is open")
+    stores.value.store.copy() ?? panic("the store is open")
 }
 
 projects: fn() -> db.Table<Int, Project> {
@@ -112,12 +112,12 @@ tasks: fn() -> db.Table<Int, Task> {
 members: fn() -> db.Table<MemberKey, Member> { members_in(the_store()).guard(member_policy) }
 
 profiles: fn() -> db.Table<String, Profile> {
-    the_store().table("profiles", key: fn(row: Profile) { row.account }).guard(profile_policy)
+    the_store().table("profiles", key: fn(row: Profile) { row.account.copy() }).guard(profile_policy)
 }
 
 // The board of `project`: its tasks, and its members by their profile names,
 // which one read of the profiles table loads.
-board: fn(project: Int) -[DB.Read, State.Read]> Board db.DBError! {
+board: fn(project: Int) -[DB.Read, State]> Board db.DBError! {
     name: if projects().get(project) == {
         .Ok(found) -> if found == {
             .Val(row) -> row.name
@@ -142,7 +142,7 @@ board: fn(project: Int) -[DB.Read, State.Read]> Board db.DBError! {
 }
 
 // The names of `project`'s members, each profile read on its own.
-names_one_by_one: fn(project: Int) -[DB.Read, State.Read]> [String] db.DBError! {
+names_one_by_one: fn(project: Int) -[DB.Read, State]> [String] db.DBError! {
     member_query: members().query() !! return Err(err)
     member_rows: member_query.filter(fn(row: Member) { row.project == project }).collect() !! return Err(db.DBError.Failed(err.reason))
     ^names: [String]{}
@@ -175,7 +175,7 @@ one_by_one_as_mia: fn(project: Int) -> Int {
 }
 
 // The titles of the first `count` tasks mia may read, in key order.
-first_tasks: fn(count: Int) -[DB.Read, State.Read]> String {
+first_tasks: fn(count: Int) -[DB.Read, State]> String {
     query: tasks().query() !! return "unreadable"
     first: query.limit(count)
     rows: first.collect() !! return "uncollected"

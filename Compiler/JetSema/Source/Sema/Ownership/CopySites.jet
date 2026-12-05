@@ -137,14 +137,19 @@ sema_copy_site_find: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: 
 }
 
 // The `.copy()` edit only when the copy is accepted (SemaCopyFacts
-// `accepted`), the gate every written-copy fix shares.
+// `accepted`), the gate every written-copy fix shares; a value no clone takes
+// is handed over instead.
 sema_copy_site_report: fn(type_delta: ^[InternerDelta], site: SemaCopySite, what: String, why: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    sema_copy_site_push(^type_delta, sema_error("E0120", site.span, what, why, "copy it explicitly with `{site.name}.copy()`"), site, program, environment, ^check)
+    facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+    fix: if facts.accepted { "copy it explicitly with `{site.name}.copy()`" } else { "declare the parameter `{site.name}: ^^{type_name(types_syntax(program.registration_graph.interner, type_delta, site.ty))}` so the caller hands the value over" }
+    sema_copy_site_push(^type_delta, sema_error("E0120", site.span, what, why, fix), site, program, environment, ^check)
 }
 
 // One report per site: a site an earlier audit already refused (the field
 // rule and the binding rule can both reach one bare name) is not reported
-// again.
+// again. An incomplete copy judgment reports nothing: a type of a module a
+// blocking registration error left unsettled has no known facts, and that
+// error already says what is wrong.
 sema_copy_site_push: fn(type_delta: ^[InternerDelta], diagnostic: ^^Diagnostic, site: SemaCopySite, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     loop reported in check.diagnostics {
         if reported.code == "E0120" && reported.span == .Val(known) {
@@ -152,6 +157,7 @@ sema_copy_site_push: fn(type_delta: ^[InternerDelta], diagnostic: ^^Diagnostic, 
         }
     }
     facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+    if !facts.complete { return }
     if facts.accepted {
         check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: site.span.end, end: site.span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
         return
@@ -244,9 +250,10 @@ sema_copy_site_check_owned_walk: fn(type_delta: ^[InternerDelta], tables: ASTTab
             left && right
         }
         // `x ?? fallback` yields the payload `x` holds in its place, or the
-        // fallback's value.
+        // fallback's value. A move-equivalent payload (`value.ty`, not the
+        // optional's type) is copied out as a move would take it.
         .OrFallback(inner, fallback, _) -> {
-            left: sema_copy_site_check_owned_walk(^type_delta, tables, inner, program, environment, ^check, forwarding)
+            left: sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params) || sema_copy_site_check_owned_walk(^type_delta, tables, inner, program, environment, ^check, forwarding)
             right: if fallback == {
                 .Value(other) -> sema_copy_site_check_owned_walk(^type_delta, tables, other, program, environment, ^check, forwarding)
                 .Return(_) | .Panic(_, _) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> true
@@ -501,13 +508,31 @@ sema_copy_site_subject_key: fn(name: String, span: Span) -> SemaPatternSourceKey
     SemaPatternSourceKey{name: name.copy(), start: span.start, end: span.end}
 }
 
-// `root.a.b` for a field chain, the name for a local.
+// `root.a.b` for a field chain, the name for a local; a field below an
+// element names it (`items[0].a`, `items[i].a`). Empty when the place has no
+// name to show (a bare element, a call result).
 sema_copy_site_place_text: fn(value: TExpr) -> String {
     if value.kind == {
-        .Field(receiver, field) -> "{sema_copy_site_place_text(receiver)}.{field.name}"
+        .Field(receiver, field) -> {
+            base: sema_copy_site_place_base_text(receiver)
+            if base == "" { "" } else { "{base}.{field.name}" }
+        }
         .Local(local) -> local.name.copy()
         .IntLit(_, _) | .StrLit(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> ""
     }
+}
+
+// The place text of a field's receiver: an element with a literal or named
+// index names it (`items[0]`, `items[i]`); otherwise the place text.
+sema_copy_site_place_base_text: fn(receiver: TExpr) -> String {
+    if receiver.kind == .Index(base, index, _, _, _, _) {
+        root: sema_copy_site_place_base_text(base)
+        if root == "" { return "" }
+        if index.kind == .IntLit(value, _) { return "{root}[{value}]" }
+        if index.kind == .Local(local) { return "{root}[{local.name}]" }
+        return ""
+    }
+    sema_copy_site_place_text(receiver)
 }
 
 // Whether a matched subject leaves its payloads in storage this scope does
@@ -748,9 +773,16 @@ sema_copy_site_check_borrowed_return: fn(type_delta: ^[InternerDelta], tables: A
 }
 
 // An owned struct or variant field filled from a read or write parameter
-// `value` names.
-sema_copy_site_check_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+// `value` names: its copy is written (E0120), and a value no clone takes is
+// refused (E0201), as in a stored argument (sema_copy_site_record_stored).
+// `consumer` names the literal in the report.
+sema_copy_site_check_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, consumer: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     site: sema_copy_site_find(^type_delta, tables, value, program, environment, check) ?? return
+    facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+    if facts.complete && !facts.accepted {
+        check.diagnostics.push(sema_copy_site_borrowed_diagnostic(program.registration_graph.interner, type_delta, site, consumer))
+        return
+    }
     sema_copy_site_report(^type_delta, site, "`{site.name}` was not moved here, so it cannot fill an owned field", "this function has read access only and does not own the value", program, environment, ^check)
 }
 

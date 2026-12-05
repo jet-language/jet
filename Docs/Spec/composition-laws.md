@@ -148,7 +148,11 @@ non-condition position (binding, argument, field, return) as E0520
 `||` whose sides bind the same names binds them in the true branch from the
 side that matched; the right side does not see the left side's names. Each
 name has one type on both sides, or the test is E0522
-([`Tests/UI/or_binding_type_mismatch`](../../Tests/UI/or_binding_type_mismatch.jet)). `!p`
+([`Tests/UI/or_binding_type_mismatch`](../../Tests/UI/or_binding_type_mismatch.jet)).
+The true branch receives each name as a value carried out of the matched
+side, never a hidden copy: a name whose copy costs more than a move, bound
+from a place read in place, is ReadOnlyValueNotOwned, and a pattern can't
+write `.copy()`, so such a test splits into one `if` per side. `!p`
 binds nothing in its own branch, and its names hold in its `else` (value and
 statement `if`, including an `else if` arm), as `if p` with the branches
 exchanged. An exiting guard `if !(x == .Val(v)) { return/break/next/panic }`
@@ -161,6 +165,10 @@ binds `v` to the end of the enclosing block, as `x == .Val(v) ?? { … }` does
   block.
 - **G3.2.** If `||` with mismatched bindings gets a precise registered code, the
   code must be new, not a reuse (I4).
+- **G3.3.** A name both sides of `||` bind should be a read view of the
+  matched side's place, so a read-only subject binds any type without a copy.
+  Today the names travel in a generated owned `Val` carrier
+  (`sema_expression_or_binding_carrier`), which forces the split above.
 
 ## Law 4: Top-down expected-type propagation
 

@@ -163,18 +163,18 @@ NixEvalOracleDraft: struct {
         ^builds: [String:NixEvalOracleBuild]{}
         loop entry in self.builds {
             status: NixEvalOracleBuildStatus.parse(entry.value.status) ?? return Err(NixEvalError.Manifest("nix.builds.{entry.key}.status must be `blocked` or `ready`"))
-            builds[entry.key] = NixEvalOracleBuild{build_nar_hash: entry.value.build_nar_hash, executable_nar_hash: entry.value.executable_nar_hash, status: status}
+            builds[entry.key] = NixEvalOracleBuild{build_nar_hash: entry.value.build_nar_hash.copy(), executable_nar_hash: entry.value.executable_nar_hash.copy(), status: status}
         }
         corpus_status: NixEvalCorpusStatus.parse(self.corpus_status) ?? return Err(NixEvalError.Manifest("`corpus_status` must be `blocked_on_oracle_build_hashes` or `bit_exact`"))
         Ok(
             NixEvalOracleManifest{
-                nix_version: self.nix_version,
-                nix_tag_object: self.nix_tag_object,
-                nix_source_commit: self.nix_source_commit,
+                nix_version: self.nix_version.copy(),
+                nix_tag_object: self.nix_tag_object.copy(),
+                nix_source_commit: self.nix_source_commit.copy(),
                 builds: builds,
-                nixpkgs_revision: self.nixpkgs_revision,
+                nixpkgs_revision: self.nixpkgs_revision.copy(),
                 nixpkgs_last_modified: self.nixpkgs_last_modified,
-                nixpkgs_nar_hash: self.nixpkgs_nar_hash,
+                nixpkgs_nar_hash: self.nixpkgs_nar_hash.copy(),
                 corpus_status: corpus_status,
             },
         )
@@ -201,20 +201,20 @@ NixEvalOracleManifest: struct {
     }
 
     verify_oracle: fn(self, observed: NixEvalOracleIdentity) -> NixEvalVerifiedOracle NixEvalError! {
-        expected: self.builds.get(observed.system) ?? return Err(NixEvalError.UnsupportedOracleSystem(observed.system))
-        build_hash: expected.build_nar_hash ?? return Err(NixEvalError.MissingOracleIdentity{system: observed.system, field: "build_nar_hash"})
-        executable_hash: expected.executable_nar_hash ?? return Err(NixEvalError.MissingOracleIdentity{system: observed.system, field: "executable_nar_hash"})
+        expected: self.builds.get(observed.system) ?? return Err(NixEvalError.UnsupportedOracleSystem(observed.system.copy()))
+        build_hash: expected.build_nar_hash ?? return Err(NixEvalError.MissingOracleIdentity{system: observed.system.copy(), field: "build_nar_hash"})
+        executable_hash: expected.executable_nar_hash ?? return Err(NixEvalError.MissingOracleIdentity{system: observed.system.copy(), field: "executable_nar_hash"})
         nixeval_oracle_compare_identity(observed.system, "build_nar_hash", build_hash, observed.build_nar_hash)!
         nixeval_oracle_compare_identity(observed.system, "executable_nar_hash", executable_hash, observed.executable_nar_hash)!
         if expected.status != NixEvalOracleBuildStatus.Ready {
-            return Err(NixEvalError.OracleBuildBlocked{system: observed.system, status: expected.status.label()})
+            return Err(NixEvalError.OracleBuildBlocked{system: observed.system.copy(), status: expected.status.label()})
         }
-        Ok(NixEvalVerifiedOracle{system: observed.system})
+        Ok(NixEvalVerifiedOracle{system: observed.system.copy()})
     }
 
     evaluator_identity: fn(self, system: String) -> String NixEvalError! {
         if !nixeval_is_required_system(system) {
-            return Err(NixEvalError.UnsupportedOracleSystem(system))
+            return Err(NixEvalError.UnsupportedOracleSystem(system.copy()))
         }
         Ok("native-nix:{self.nix_version}:{self.nixpkgs_revision}:{system}")
     }
@@ -249,7 +249,7 @@ NixEvalOracleIdentity: struct {
         if !nixeval_is_canonical_sha256_sri(executable_nar_hash) {
             return Err(NixEvalError.MalformedSRI("executable_nar_hash"))
         }
-        Ok(NixEvalOracleIdentity{system: system, build_nar_hash: build_nar_hash, executable_nar_hash: executable_nar_hash})
+        Ok(NixEvalOracleIdentity{system: system.copy(), build_nar_hash: build_nar_hash.copy(), executable_nar_hash: executable_nar_hash.copy()})
     }
 }
 
@@ -331,7 +331,7 @@ nixeval_oracle_exact: fn(field: String, actual: String, expected: String) NixEva
 
 nixeval_oracle_compare_identity: fn(system: String, field: String, expected: String, actual: String) NixEvalError! {
     if expected != actual {
-        return Err(NixEvalError.OracleIdentityMismatch{system: system, field: field, expected: expected, actual: actual})
+        return Err(NixEvalError.OracleIdentityMismatch{system: system.copy(), field: field.copy(), expected: expected.copy(), actual: actual.copy()})
     }
 }
 
@@ -393,5 +393,5 @@ nixeval_debug_string: fn(value: String) -> String {
         }
     }
     nixeval_push_byte(^out, 34)
-    String.from_bytes(out) !! value
+    String.from_bytes(out) !! value.copy()
 }

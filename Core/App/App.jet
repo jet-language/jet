@@ -21,6 +21,7 @@ use {
     core.encoding.[Dyn]
     core.reactive.loadable.[Loadable]
     core.net.ws.[WsConn]
+    ws: core.net.ws
     tasks: core.tasks
     tasks_rt: jet.runtime.tasks
     core.tasks.[TaskID]
@@ -1635,8 +1636,8 @@ priv live_run: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>)
 // the handler holds `binding` because it read it for its own caller under
 // that caller's policy. Once the last connection watching `binding` closes,
 // its caller is present nowhere through it (__live_left_settle).
-watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net]> {
-    rt_web.live_watch(socket, "live:{binding.id}")
+watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net, State.Read, State.Replace]> {
+    ws.hub_watch(socket, "live:{binding.id}")
 }
 
 // `changes` counts stored results that differed from the one before;
@@ -1666,8 +1667,7 @@ priv live_query_count: fn(registry: LiveRegistry) -> Int {
 
 // `subscribe(source, args..., every:)`: a binding polled every `every`.
 #Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, State]> T E!) -> Live<T, E> {
-    ^every_ns: 0
-    if every == .Val(interval) && interval.ns > 0 { every_ns = interval.ns }
+    every_ns: if every == .Val(interval) && interval.ns > 0 { interval.ns } else { 0 }
     acting: acting_now(tasks.current_task())
     Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), every_ns), run: run, acting: acting}
 }
@@ -1908,7 +1908,7 @@ priv live_present: fn(address: String, asking: String) -> [auth.AccountID] {
 // nowhere (live_left). A server runs this once each upgraded connection's
 // handler returns, and every presence read runs it first, so a closed
 // session is never counted.
-priv __live_left_settle: fn() { live_left(rt_web.live_left()) }
+priv __live_left_settle: fn() { live_left(ws.hub_left()) }
 
 // Ends the presence of each binding `topics` names, one hub topic
 // (`live:<id>`, `watch`'s) per line, and re-runs every binding that reads an
@@ -6611,8 +6611,8 @@ take_photo: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? {
             fields: app_page_answer(WEB_DEVICE_PHOTO, "")
             app_settle(Permission.Camera, app_grant_web(app_page_first(fields)))
             if fields.len() < 3 { return None }
-            number: Int.parse(fields[1]) ?? return None
-            size: Int.parse(fields[2]) ?? return None
+            number: Int.parse(fields[1]) !! return None
+            size: Int.parse(fields[2]) !! return None
             return Val(PickedFile{name: app_photo_name(), bytes: size, media: Val(Media.Image), source: .Page(number)})
         }
         .Wasm -> { return None }
@@ -7997,8 +7997,7 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time, State]> Str
     endpoint: graph_endpoint(path) ?? return Err(.Unreachable("no service the app graph mounts answers `{path}`"))
     answer: endpoint.answer ?? return Err(.SignedOut)
     tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
-    ^account: ""
-    if maybe_caller() == .Val(who) { account = who.raw() }
+    account: if maybe_caller() == .Val(who) { who.raw() } else { "" }
     asked: CallRequest{account: account, key: key.copy(), at: time.now_utc().to_timestamp()}
     held: answer.guard_read()
     loop _ in 0..<transactions.attempts() {
@@ -9866,7 +9865,7 @@ priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
         }
         if live_cell_replace(seen, live_encode(registry)) {
             if event == "" { return LiveCurrent{value: None, generation: generation} }
-            rt_web.live_publish("live:{id}", event)
+            ws.hub_publish("live:{id}", event)
             return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}  // copy: the registry snapshot is dropped here
         }
     }
@@ -9934,7 +9933,7 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
         if event != "" { registry.ws_pushes += 1 }
         if now >= 0 { registry.records[index].ran_ns = now }
         if live_cell_replace(seen, live_encode(registry)) {
-            if event != "" { rt_web.live_publish("live:{id}", event) }
+            if event != "" { ws.hub_publish("live:{id}", event) }
             if started == None && changed { app_window_wake([Int]{id}) }
             return
         }
@@ -9983,7 +9982,7 @@ priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip
         registry.invalidations += hits.len()
         registry.ws_pushes += 1
         if live_cell_replace(seen, live_encode(registry)) {
-            loop at in 0..<hits.len() { rt_web.live_publish("live:{hits[at]}", events[at]) }
+            loop at in 0..<hits.len() { ws.hub_publish("live:{hits[at]}", events[at]) }
             app_window_wake(hits)
             return
         }

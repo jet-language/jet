@@ -43,9 +43,13 @@ use {
         ast_expr_kind,
         ast_expr_span,
         ast_name_text,
+        ast_over_expr_call_value,
         ast_over_expr_ident,
         ast_over_expr_kind,
+        ast_over_expr_lambda,
+        ast_over_expr_method_call,
         ast_over_expr_span,
+        ast_over_expr_try,
         ast_over_stmt_expr,
         ast_over_stmt_kind,
         ast_over_stmt_switch,
@@ -340,8 +344,7 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
         // A structural impl's methods (`impl [T#N].Trait`) see its head's
         // parameters; a fixed array's length is a number parameter.
         names: type_structural_head_names(types_syntax(graph.interner, type_delta, normalized_owner_type)) ?? return SemaGenericParamsResult{params: [TGenericParam]{}, complete: complete}
-        ^fixed: false
-        if types_view(graph.interner, type_delta, normalized_owner_type) == .FixedList(_, _) { fixed = true }
+        fixed: types_view(graph.interner, type_delta, normalized_owner_type) == .FixedList(_, _)
         return SemaGenericParamsResult{params: [loop (index, name) in names { TGenericParam{name: name, bounds: [SymbolID]{}, number: fixed && index == 1} }], complete: complete}
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
@@ -1127,7 +1130,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             tail: ast_over_stmt_expr(tables, check.tables_own, func.body[func.body.len() - 1]).expr
             if {
                 returns_value -> check.context.value_tail_span = Val(ast_over_expr_span(tables, check.tables_own, tail))
-                func.return_type_span == None && !func.compiler_generated -> {
+                func.return_type_span == None && !func.compiler_generated && !sema_function_marked_block_statement(tables, check.tables_own, tail) -> {
                     check.context.lost_tail_span = Val(ast_over_expr_span(tables, check.tables_own, tail))
                 }
                 else -> {}
@@ -1376,6 +1379,40 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^result: sema_function_result(Val(flat), owner_key, check.context.move())
     result.failure = Val(stand_in.failure)
     result
+}
+
+// Whether the last line `expr` is a marked block statement `#M(args) { … }`
+// after its wraps lowered it (sema_user_wrap_lower_expressions): a generated
+// `M{…}.wrap(fn() { … })` around the block called in place as a value block.
+// A block on its own line drops its last value (metaprogramming.md, marked
+// blocks), so a function that ends in one loses no value (L0508).
+sema_function_marked_block_statement: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    ast_over_expr_kind(tables, own, expr) == .MethodCall && sema_function_marked_block_wrap(tables, own, expr)
+}
+
+// One layer of a lowered marked block statement: a generated wrap call whose
+// closure's one line is the next layer, the `?` a failing wrap adds, or the
+// block's own value-block call.
+sema_function_marked_block_wrap: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .CallValue {
+        call: ast_over_expr_call_value(tables, own, expr)
+        if call.id != AST_NODE_GENERATED || ast_over_expr_kind(tables, own, call.callee) != .Lambda { return false }
+        return ast_over_expr_lambda(tables, own, call.callee).lambda.meta.value_block != None
+    }
+    if kind == .Try {
+        attempt: ast_over_expr_try(tables, own, expr)
+        return attempt.id == AST_NODE_GENERATED && sema_function_marked_block_wrap(tables, own, attempt.value)
+    }
+    if kind != .MethodCall { return false }
+    wrap: ast_over_expr_method_call(tables, own, expr)
+    if wrap.id != AST_NODE_GENERATED { return false }
+    args: ast_view_owned(wrap.args)
+    if args.len() != 1 || ast_over_expr_kind(tables, own, args[0].expr) != .Lambda { return false }
+    if ast_over_expr_lambda(tables, own, args[0].expr).lambda.body == .Block(body) {
+        return body.len() == 1 && ast_over_stmt_kind(tables, own, body[0]) == .Expr && sema_function_marked_block_wrap(tables, own, ast_over_stmt_expr(tables, own, body[0]).expr)
+    }
+    false
 }
 
 // Hands the rows the pass interned to the scope table, whose drain merges

@@ -718,6 +718,7 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
         problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^own, capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, ^context)
         if problem == .Val(value) {
             sema_taskgroup_note_detach_problem(^context, value.kind == SemaSendProblemKind.ViewBorrow)
+            if value.kind == SemaSendProblemKind.ViewBorrow { sema_taskgroup_drop_view_fill(capture.source, span, ^diagnostics) }
             diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, value, SemaSendCrossing.TaskCapture, span))
             skip
         }
@@ -736,6 +737,24 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
         }
     }
     lambda.capture_facts.lent = lent
+}
+
+// A string view the task body hands back as it is (`task d`) fills the
+// task's owned result, which the body check refuses (E0120,
+// sema_string_view_check_read) at the same span the capture's ViewBorrow
+// crossing names. The crossing is the cause: the view cannot reach the task
+// at all, so its fill report goes and the one report is the crossing's.
+sema_taskgroup_drop_view_fill: fn(name: String, span: Span, diagnostics: ^[Diagnostic]) {
+    what: "`{name}` shares "
+    ^index: diagnostics.len()
+    loop index > 0 {
+        index -= 1
+        if diagnostics[index].code == "E0120" && diagnostics[index].span == .Val(at) {
+            if at == span && diagnostics[index].what.starts_with(what) {
+                ^_: diagnostics.remove(index, .Slot)
+            }
+        }
+    }
 }
 
 sema_taskgroup_window_owner: fn(lambda: TLambda, owner: String, state: SemaOwnershipState) -> Bool {

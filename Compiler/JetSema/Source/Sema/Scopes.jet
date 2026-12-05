@@ -1355,18 +1355,18 @@ SemaCheckContext: struct {
 SemaEscapedCopy: struct {
     id: SymbolID,
     lambda: Span,
-    frame: Int,
+    // The lexical owner path of the scope the lambda was made in
+    // (sema_scope_frame_owner_key): frame indices are reused once a
+    // rolled-back arm pops its frame, so the sibling arm would match one.
+    scope_key: String,
     reported: Bool,
 }
 
-// True when the scope frame `inner` is `outer` or nested inside it.
-sema_scope_frame_within: fn(table: SemaScopeTable, inner: Int, outer: Int) -> Bool {
-    ^frame: inner
-    loop {
-        if frame == outer { return true }
-        if frame <= 0 { return false }
-        frame = table.frames[frame].parent
-    }
+// True when the current scope is the scope keyed `outer` or nested inside it.
+sema_scope_within_key: fn(table: SemaScopeTable, outer: String) -> Bool {
+    if outer == "" { return true }
+    inner: sema_scope_local_owner_key(table)
+    inner == outer || inner.starts_with("{outer}/")
 }
 
 // The parts one body check owns: its entry makes them and they end with it.
@@ -2825,8 +2825,13 @@ sema_scope_inside_impure: fn(table: SemaScopeTable) -> Bool {
 // A local identity is rooted at its enclosing function/lambda and includes
 // every lexical frame owner; frame indices are traversal-order artifacts.
 sema_scope_local_owner_key: fn(table: SemaScopeTable) -> String {
+    sema_scope_frame_owner_key(table, table.current)
+}
+
+// The lexical owner path of scope frame `start`, outermost owner first.
+sema_scope_frame_owner_key: fn(table: SemaScopeTable, start: Int) -> String {
     ^owner: ""
-    ^frame: table.current
+    ^frame: start
     loop frame > 0 {
         frame_owner: table.frames[frame].owner
         owner = if owner == "" { frame_owner.copy() } else { "{frame_owner}/{owner}" }

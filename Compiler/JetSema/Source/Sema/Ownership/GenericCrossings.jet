@@ -11,7 +11,6 @@ use jet_foundation.[
     Diagnostic,
     NameTable,
     Span,
-    Type,
     name_find,
     name_index,
     name_intern,
@@ -41,14 +40,16 @@ SemaGenericCrossing: struct {
 
 // One settled type argument of a generic call, with what it meets crossing:
 // given away, kept by its owner, and at a boundary that refuses every
-// function value. `reaches` are the caller's own type parameters it holds.
+// function value. `shown` is the type as the call's own module writes it,
+// spelled where the call is checked. `reaches` are the caller's own type
+// parameters it holds.
 // `holds_resource` answers the callee's implicit copy and move sites, and
 // `copy_why` (why the argument can't be copied, None when it can) the
 // callee's written copies, which a generic caller passes on to each of its
 // own type parameters in `copy_reaches` (GenericDuties.jet).
 SemaGenericCallArgument: struct {
     param: String,
-    ty: TypeID,
+    shown: String,
     given: SemaSendabilityProblem?,
     kept: SemaSendabilityProblem?,
     strict: SemaSendabilityProblem?,
@@ -120,7 +121,7 @@ sema_generic_call_note: fn(type_delta: ^[InternerDelta], callee: String, name: S
         }
         copy_reaches: sema_copy_generic_reach(^type_delta, binding.ty, environment, program, context.generic_params)
         if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource && copy_why == None && copy_reaches.len() == 0 { skip }
-        SemaGenericCallArgument{param: binding.name.copy(), ty: binding.ty.copy(), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copy_why, copy_reaches: copy_reaches}
+        SemaGenericCallArgument{param: binding.name.copy(), shown: type_name(types_syntax(program.registration_graph.interner, type_delta, binding.ty)), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copy_why, copy_reaches: copy_reaches}
     }]
     if arguments.len() == 0 {
         return
@@ -171,7 +172,7 @@ sema_generic_crossing_boundary: fn(crossing: SemaSendCrossing) -> String {
     }
 }
 
-sema_generic_crossing_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], call: SemaGenericCall, argument: SemaGenericCallArgument, crossing: SemaGenericCrossing, problem: SemaSendabilityProblem) -> Diagnostic {
+sema_generic_crossing_diagnostic: fn(call: SemaGenericCall, argument: SemaGenericCallArgument, crossing: SemaGenericCrossing, problem: SemaSendabilityProblem) -> Diagnostic {
     boundary: sema_generic_crossing_boundary(crossing.crossing)
     reason: if crossing.crossing == SemaSendCrossing.ParallelWorker || crossing.crossing == SemaSendCrossing.Kernel { "this concurrent boundary moves owned values between workers" } else { "tasks and channels move owned values between threads" }
     fix: if problem.kind == {
@@ -181,7 +182,7 @@ sema_generic_crossing_diagnostic: fn(type_table: Interner, type_delta: [Interner
     sema_error(
         "E1102",
         call.span,
-        "`{call.name}` moves its `{argument.param}` {boundary}, and here `{argument.param}` is `{type_name(types_syntax(type_table, type_delta, argument.ty))}`, which isn't sendable",
+        "`{call.name}` moves its `{argument.param}` {boundary}, and here `{argument.param}` is `{argument.shown}`, which isn't sendable",
         "{sema_ownership_crossing_describe(problem)}; {reason}",
         fix,
     )
@@ -191,7 +192,7 @@ sema_generic_crossing_diagnostic: fn(type_table: Interner, type_delta: [Interner
 // generic caller's inherited ones, then one report per call argument that
 // meets a problem. `crossings` is indexed by the function key's id in
 // `keys`; only a function with a crossing has one.
-sema_generic_crossings_validate: fn(type_table: Interner, type_delta: [InternerDelta], modules: [SemaGraphModuleResult]) -> [SemaGenericCrossingReport] {
+sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGenericCrossingReport] {
     ^reports: [SemaGenericCrossingReport]{}
     ^keys: name_table_sized(64)
     ^crossings: [[SemaGenericCrossing]]{[SemaGenericCrossing]{}}
@@ -246,7 +247,7 @@ sema_generic_crossings_validate: fn(type_table: Interner, type_delta: [InternerD
                     loop crossing in crossings[callee] {
                         if argument.param != crossing.param { skip }
                         problem: sema_generic_crossing_problem(crossing, argument) ?? skip
-                        reports.push(SemaGenericCrossingReport{module_index: module_index, diagnostic: sema_generic_crossing_diagnostic(type_table, type_delta, call, argument, crossing, problem)})
+                        reports.push(SemaGenericCrossingReport{module_index: module_index, diagnostic: sema_generic_crossing_diagnostic(call, argument, crossing, problem)})
                         break
                     }
                 }

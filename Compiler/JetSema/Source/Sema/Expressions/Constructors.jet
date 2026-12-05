@@ -366,10 +366,9 @@ sema_expression_enum_variant_call: fn(type_delta: ^[InternerDelta], tables: ASTT
     carrier: path.enum_name.split(".").to_list().last() ?? path.enum_name
     if path.variant == method && sema_data_is_dyn_name(carrier) {
         owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, path.enum_name)
-        ^declared_enum: false
-        if owner == .Val(symbol) {
-            declared_enum = sema_scope_declaration_is(program, environment, check, symbol.id, SemaScopeDeclarationKind.Enum)
-        }
+        declared_enum: if owner == .Val(symbol) {
+            sema_scope_declaration_is(program, environment, check, symbol.id, SemaScopeDeclarationKind.Enum)
+        } else { false }
         if !declared_enum {
             named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: carrier})
             return sema_call_try_data_literal(^type_delta, tables, named_id, path.variant, args, method_span, expected, program, environment, ^check)
@@ -551,7 +550,7 @@ sema_expression_struct_field_value: fn(type_delta: ^[InternerDelta], tables: AST
 sema_expression_struct_field_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, fact: SemaStructFieldFact, field_value: ExprNode, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
     field_ty: fact.field_ty
     expected_ty: if atomic_payload { type_or(sema_atomic_field_inner(program.registration_graph.interner, type_delta, field_ty), field_ty)} else { field_ty }
-    sema_copy_site_check_field(^type_delta, tables, field_value, program, environment, ^check)
+    sema_copy_site_check_field(^type_delta, tables, field_value, "the struct literal", program, environment, ^check)
     checked: sema_check_expression_with_lambda_escapes(^type_delta, tables, field_value, expected_ty, program, environment, ^check, Val(true)) ?? return None
     sema_expression_struct_field_finish(^type_delta, tables, fact, checked, field_value, field_reference_span, atomic_payload, owner, program, environment, ^check)
 }
@@ -640,7 +639,7 @@ sema_expression_struct_field_inferred: fn(type_delta: ^[InternerDelta], tables: 
         inferred_args: sema_expression_struct_inferred_args(program.registration_graph.interner, ^type_delta, name_texts, bindings)
         return sema_expression_struct_field_value(^type_delta, tables, field, field_value, field_reference_span, true, owner, name_texts, inferred_args, program, environment, ^check)
     }
-    sema_copy_site_check_field(^type_delta, tables, field_value, program, environment, ^check)
+    sema_copy_site_check_field(^type_delta, tables, field_value, "the struct literal", program, environment, ^check)
     checked: sema_check_expression_with_lambda_escapes(^type_delta, tables, field_value, type_none(), program, environment, ^check, Val(true)) ?? return None
     ^inference: sema_inference_context(environment.module_identity, environment.package_identity, sema_inference_type_params(program.registration_graph.interner.names, open), environment.generic_params, type_none())
     result: sema_infer_callable(^type_delta, program.registration_graph, ^inference, [TypeID]{declared}, type_none(), [TypeID]{checked.ty}, [TypeID]{}, ast_over_expr_span(tables, check.tables_own, field_value), ^check.diagnostics) ?? return None
@@ -715,7 +714,7 @@ sema_expression_core_record_name: fn(type_delta: ^[InternerDelta], struct_name: 
 }
 
 sema_expression_core_record_field_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner_name: String, field: TypeTupleField, field_value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
-    sema_copy_site_check_field(^type_delta, tables, field_value, program, environment, ^check)
+    sema_copy_site_check_field(^type_delta, tables, field_value, "the struct literal", program, environment, ^check)
     ty_id: if Val(field.ty) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     checked: sema_check_expression_with_lambda_escapes(^type_delta, tables, field_value, ty_id, program, environment, ^check, Val(true)) ?? return None
     if !sema_copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
@@ -1355,10 +1354,9 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     if type_name_value == "" {
         inferred_owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, resolved_name)
-        ^inferred_is_enum: false
-        if inferred_owner == .Val(inferred_symbol) {
-            inferred_is_enum = sema_scope_declaration_is(program, environment, check, inferred_symbol.id, SemaScopeDeclarationKind.Enum)
-        }
+        inferred_is_enum: if inferred_owner == .Val(inferred_symbol) {
+            sema_scope_declaration_is(program, environment, check, inferred_symbol.id, SemaScopeDeclarationKind.Enum)
+        } else { false }
         if !inferred_is_enum {
             check.diagnostics.push(sema_error("E0330", span, "can't infer the enum type for `.{variant}`", "a leading-dot variant needs a known enum type from context", "write the full form `EnumName.{variant}`, or use it where its enum type is already expected"))
             return None
@@ -1492,7 +1490,7 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
             generic_name_texts: [loop _n in generic_names { sema_name_text(program, check.context, _n) }]
             owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, raw_ty, generic_name_texts)
             field_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type, generic_name_texts, generic_args)
-            sema_copy_site_check_field(^type_delta, tables, payload_expr, program, environment, ^check)
+            sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
             diagnostic_start: check.diagnostics.len()
             checked_value: sema_check_expression(^type_delta, tables, payload_expr, field_ty, program, environment, ^check)
             if checked_value == None {
@@ -1563,7 +1561,7 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
             owner_type2: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id, generic_name_texts2)
             payload_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type2, generic_name_texts2, generic_args)
-            sema_copy_site_check_field(^type_delta, tables, payload_expr, program, environment, ^check)
+            sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
             diagnostic_start: check.diagnostics.len()
             checked: sema_check_expression(^type_delta, tables, payload_expr, payload_ty, program, environment, ^check) ?? {
                 sema_expression_enum_payload_replace_mismatch(^type_delta, tables, owner.name, variant, None, payload_ty, payload_expr, diagnostic_start, program, environment, ^check)
@@ -1624,7 +1622,7 @@ sema_expression_enum_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, fields[found].ty)
                 owner_type3: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id2, generic_name_texts3)
                 field_ty: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type3, generic_name_texts3, generic_args)
-                sema_copy_site_check_field(^type_delta, tables, payload_expr, program, environment, ^check)
+                sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
                 diagnostic_start: check.diagnostics.len()
                 checked_value: sema_check_expression(^type_delta, tables, payload_expr, field_ty, program, environment, ^check)
                 if checked_value == None {
@@ -1677,12 +1675,13 @@ SemaEnumConstructorSignature: struct {
 // constructor as an ordinary capture-free function value, checked as the
 // lambda that makes the call: `fn(String) -> Message`, or
 // `fn(*, left: Int, right: Int) -> Message` for a named payload, whose labels
-// stay label-only as a declared function's would. A payload the copy law
-// can't copy out of a read parameter is taken (`fn(^^File) -> Message`), so
-// the value fits only a slot that marks the take, as a named function with a
-// `^^` parameter does (E0227). Unhandled, so the literal's own diagnostics
-// apply, for a unit case, a case of no known enum, unknown type arguments,
-// or an expected type that is no function.
+// stay label-only as a declared function's would. A payload that is no
+// move-equivalent value is taken (`fn(^^String) -> Message`): filling the
+// variant from a read parameter would copy it, and a copy is never made on
+// its own. So the value fits only a slot that marks the take, as a named
+// function with a `^^` parameter does (E0227). Unhandled, so the literal's
+// own diagnostics apply, for a unit case, a case of no known enum, unknown
+// type arguments, or an expected type that is no function.
 sema_expression_enum_constructor_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, path: SemaExpressionEnumPath, type_args: [TypeID], variant_span: Span, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     if !type_is_none(expected) {
@@ -1694,7 +1693,9 @@ sema_expression_enum_constructor_value: fn(type_delta: ^[InternerDelta], tables:
     conventions: [loop ty in signature.params { if sema_expression_enum_payload_taken(^type_delta, ty, program, environment, check) { AccessConvention.Move } else { AccessConvention.Read } }]
     display: "{path.enum_name}.{path.variant}"
     if sema_expression_enum_constructor_unmarked(program.registration_graph.interner, type_delta, conventions, expected) == .Val(index) {
-        check.diagnostics.push(sema_expression_enum_constructor_taken(program.registration_graph.interner, type_delta, display, signature.labels[index], signature.params[index], span))
+        taken_ty: signature.params[index]
+        copyable: sema_copy_classify(^type_delta, taken_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false).accepted
+        check.diagnostics.push(sema_expression_enum_constructor_taken(program.registration_graph.interner, type_delta, display, signature.labels[index], taken_ty, copyable, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     params: [loop (index, convention) in conventions { LambdaParam{name: sema_intern_name(program, ^check.context, "__payload_{index}"), name_span: variant_span, ty: None, ty_span: None, convention: convention} }]
@@ -1840,14 +1841,14 @@ sema_expression_core_constructor_signature: fn(type_table: Interner, type_delta:
     Val(SemaEnumConstructorSignature{labels: labels, params: params_id, result: types_make(type_table, ^type_delta, TypeView.Named{name: enum_name.copy()})})
 }
 
-// A payload slot the constructor takes: a complete type whose clone the copy
-// law refuses can't be copied out of a read parameter into the variant.
+// A payload slot the constructor takes: a complete type that is no
+// move-equivalent value can't fill the variant from a read parameter without
+// a copy, and a copy is never made on its own.
 sema_expression_enum_payload_taken: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if sema_copy_is_copy(^type_delta, ty, environment, program, check.context.generic_params) || sema_copy_site_is_type_parameter(type_delta, program.registration_graph.interner, ty, check.context) {
         return false
     }
-    facts: sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
-    facts.complete && !facts.accepted
+    sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false).complete
 }
 
 // The first taken payload slot when `expected` doesn't mark every slot the
@@ -1868,10 +1869,18 @@ sema_expression_enum_constructor_unmarked: fn(type_table: Interner, type_delta: 
     Val(taken)
 }
 
-sema_expression_enum_constructor_taken: fn(type_table: Interner, type_delta: [InternerDelta], display: String, label: String, ty: TypeID, span: Span) -> Diagnostic {
+// A `copyable` payload could be copied, but only where `.copy()` is written,
+// so the fix writes it in a lambda; one that can't be copied is only taken.
+sema_expression_enum_constructor_taken: fn(type_table: Interner, type_delta: [InternerDelta], display: String, label: String, ty: TypeID, copyable: Bool, span: Span) -> Diagnostic {
     slot: if label == "" { "payload" } else { "payload field `{label}`" }
     direct: if label == "" { "{display}(…)" } else { "{display}{{…}}" }
-    sema_error("E0227", span, "`{display}` can't be used as a function value here because it takes its {slot} (`^^{type_name(types_syntax(type_table, type_delta, ty))}`)", "`{type_name(types_syntax(type_table, type_delta, ty))}` can't be copied out of a read parameter into the variant, so the constructor takes it, and a function type gives each parameter plain read access unless it marks a take (`fn(^^T)`)", "mark the parameter in the function type (`fn(^^{type_name(types_syntax(type_table, type_delta, ty))})`), or build the case directly with `{direct}`")
+    shown: type_name(types_syntax(type_table, type_delta, ty))
+    what: "`{display}` can't be used as a function value here because it takes its {slot} (`^^{shown}`)"
+    if !copyable {
+        return sema_error("E0227", span, what, "`{shown}` can't be copied out of a read parameter into the variant, so the constructor takes it, and a function type gives each parameter plain read access unless it marks a take (`fn(^^T)`)", "mark the parameter in the function type (`fn(^^{shown})`), or build the case directly with `{direct}`")
+    }
+    lambda: if label == "" { "`fn(value) {{ {display}(value.copy()) }}`" } else { "one that builds `{display}{{…}}` with `{label}: {label}.copy()`" }
+    sema_error("E0227", span, what, "a `{shown}` read from a read parameter would be copied into the variant, and a copy is never made on its own, so the constructor takes it; a function type gives each parameter plain read access unless it marks a take (`fn(^^T)`)", "write the copy in a lambda, {lambda}, or mark the parameter in the function type (`fn(^^{shown})`) so callers hand the value over")
 }
 
 // A variant of a Core enum without a loaded declaration: unit variants take no
@@ -1970,7 +1979,7 @@ sema_expression_core_enum_positional_literal: fn(type_delta: ^[InternerDelta], t
             }
         }
         payload_ty: payload_types[index]
-        sema_copy_site_check_field(^type_delta, tables, payload_expr, program, environment, ^check)
+        sema_copy_site_check_field(^type_delta, tables, payload_expr, "the variant payload", program, environment, ^check)
         diagnostic_start: check.diagnostics.len()
         checked: sema_check_expression(^type_delta, tables, payload_expr, payload_ty, program, environment, ^check) ?? {
             sema_expression_enum_payload_replace_mismatch(^type_delta, tables, display_name, variant, None, payload_ty, payload_expr, diagnostic_start, program, environment, ^check)
