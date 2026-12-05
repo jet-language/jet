@@ -954,7 +954,7 @@ with_scalar_owners: fn(table: Table) -> Table {
 // The aliases a program starts with: `core`, `app`, every prelude function and
 // type, every typed-literal kind and every built-in scalar a Core module gives
 // methods (a user names them unqualified) and, for a doctest, the names of its
-// own module.
+// own module, which win over a same-named prelude function such as `min`.
 initial_aliases: fn(table: Table, context: String) -> [String:String] {
     ^aliases: [String:String]{"core": "core", "app": "app"}
     loop kind in LITERAL_KINDS {
@@ -963,11 +963,16 @@ initial_aliases: fn(table: Table, context: String) -> [String:String] {
     loop index in 0..<table.ids.len() {
         head: first_part(table.names[index])
         if table.units[index] == "core.prelude" { aliases[head.copy()] = "core.prelude.{head}" }
-        if context != "" && table.units[index] == context {
-            aliases[head.copy()] = "{context}.{head}"
-        }
         if head != table.names[index] && (BUILTIN_SCALARS.contains(head) || BUILTIN_HANDLES.contains(head)) && !aliases.has_key(head) {
             aliases[head.copy()] = "{table.units[index]}.{head}"
+        }
+    }
+    if context != "" {
+        loop index in 0..<table.ids.len() {
+            if table.units[index] == context {
+                head: first_part(table.names[index])
+                aliases[head.copy()] = "{context}.{head}"
+            }
         }
     }
     // A doctest names its own module's copy of a family size: `I8` in a
@@ -2375,6 +2380,21 @@ find_function: fn(report: Report, name: String) -> Function {
     report: census(root) !! panic(err.message)
     assert_eq(find_function(report, "Place.display").tests, [String]{"Tests/place.jet:3"})
     assert_eq(report.total_uncovered, 0)
+    files.remove_all(root) !! ()
+}
+
+#Test("a doctest's own module names win over a same-named prelude function") {
+    root: files.mkdtemp("core-coverage-own-names") !! panic("a temporary directory cannot be made: {err:Debug}")
+    // Core/Alpha lists before Core/Prelude, so its rows precede the prelude's.
+    put(root, "Core/Alpha/Alpha.jet", "/// ```jet\n/// least([Int]{{2, 1}}) // => 1\n/// min([Int]{{2, 1}}) // => 1\n/// ```\nleast: fn(xs: [Int]) -> Int {{ 1 }}\nmin: fn(xs: [Int]) -> Int {{ 1 }}\n")
+    put(root, "Core/Prelude/Prelude.jet", "min: fn(a: Int, b: Int) -> Int {{ a }}\n")
+    put(root, PARTS, "# module\towner\tpath\talias\towns\timpls\n")
+    put(root, "Examples/Basics/none.jet", "run: fn() {{}}")
+    put(root, "Tests/none.jet", "run: fn() {{}}")
+    report: census(root) !! panic(err.message)
+    ^credited: report.functions.map(fn(row) { "{row.unit}.{row.name} {row.doctests.len()}" })
+    credited.sort()
+    assert_eq(credited, [String]{"core.alpha.least 1", "core.alpha.min 1", "core.prelude.min 0"})
     files.remove_all(root) !! ()
 }
 

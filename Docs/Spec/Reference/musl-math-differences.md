@@ -7,7 +7,7 @@ the correctly rounded IEEE 754-2019 / MPFR result, Jet matches the correctly
 rounded result rather than reproducing musl's misroundings or domain bugs.
 
 Executable evidence lives in the committed MPFR comparison corpora under
-[`Tests/Cases/CoreMathNumeric/CoreMathCorrectlyRoundedFunctionsMatchMpfrOnEveryTier.fixture/corpus`](../../../Tests/Cases/CoreMathNumeric/CoreMathCorrectlyRoundedFunctionsMatchMpfrOnEveryTier.fixture/corpus/)
+[`Tests/Cases/Math/F64MpfrCorpus.fixture/corpus`](../../../Tests/Cases/Math/F64MpfrCorpus.fixture/corpus/)
 (`Float` / binary64) and
 [`Tests/Cases/CoreMathNumeric/CoreMathCorrectlyRoundedF32FormsMatchMpfrOnEveryTier.fixture/corpus`](../../../Tests/Cases/CoreMathNumeric/CoreMathCorrectlyRoundedF32FormsMatchMpfrOnEveryTier.fixture/corpus/)
 (`F32` / binary32). Each corpus row records the input bits, the MPFR correctly
@@ -28,7 +28,7 @@ rounded bits, and (prefixed with `~`) musl 1.2.5's differing bits.
 
 ## Binary64 (`Float`) corpus summary
 
-Every function below is verified across its committed corpus (`Tests/Cases/CoreMathNumeric/CoreMathCorrectlyRoundedFunctionsMatchMpfrOnEveryTier.fixture/corpus/<fn>.txt`). The representative row cites one input where musl 1.2.5 differs from the correctly rounded MPFR / Jet result:
+Every function below is verified across its committed corpus (`Tests/Cases/Math/F64MpfrCorpus.fixture/corpus/<fn>.txt`). The representative row cites one input where musl 1.2.5 differs from the correctly rounded MPFR / Jet result:
 
 | Function | Differing rows / total | Sample input (hex bits) | Correctly rounded (MPFR / Jet) | musl 1.2.5 |
 | --- | --- | --- | --- | --- |
@@ -98,4 +98,7 @@ Note: `cbrtf`, `exp2f`, and `sqrtf` have 0 differing rows against MPFR on the
 committed binary32 corpus. The C23 half-turn (`*_pi`), `exp2_m1`, `exp10_m1`,
 `log2_1p`, `log10_1p`, `pow_n`, `pow_r`, `root_n`, `compound_n`, and `rsqrt`
 functions are not provided by musl 1.2.5 and are implemented directly from
-CORE-MATH in [`Core/Math/Math.jet`](../../../Core/Math/Math.jet).
+CORE-MATH in [`Core/Math/Math.jet`](../../../Core/Math/Math.jet). `lerp`,
+`degrees`, `radians`, `hypot3`, `log(n, base)` (`logbase.txt`) and `cot` have no
+musl counterpart either; they are correctly rounded in `Core/Math/Math.jet` and
+checked against MPFR in the binary64 corpus.

@@ -113,12 +113,12 @@ use {
         EXP10M1_SUB_HARD,
         EXP10M1_HARD,
     ]
-    __core_math_precise.[clz64, exact_bit_length, fast_sum_dd, fast_sum_ddd, fast_two_sub, fast_two_sum, float_floor, float_trunc, hard_case, mul_dd, mul_dd_d, mul_dd_tiny, mul_high, muuh, pi_trig_special, poly_dd, round_ties_even, s_mul, two_sum_dd, u128, whole_i64, wrap_i64]
+    __core_math_precise.[clz64, exact_bit_length, fast_sum_dd, fast_sum_ddd, fast_two_sub, fast_two_sum, float_floor, float_trunc, hard_case, mul_dd, mul_dd_d, mul_dd_tiny, mul_high, muuh, pi_trig_special, poly_dd, round_ties_even, s_mul, two_sum, two_sum_dd, u128, whole_i64, wrap_i64]
     __core_math_trig_kernels.[acos_pi_accurate, acos_pi_div_pi, acos_refine, asin_core, asin_pi_acc, asin_pi_div_pi, asin_pi_round, asin_pi_small, asin_pi_tiny, asin_refine, atan2_accurate, atan2_pi_accurate, atan2_pi_fast, atan2_refine, atan2_special, atan_pi_refine, atan_pi_small, atan_refine, cos_large, cos_moderate, cos_pi_small, pi_trig_reduced, sin_large, sin_moderate, sin_pi_small, sincos_pi_coarse, sqrt_dd, tan_accurate, tan_fast, tan_pi_combine, tan_pi_hard, tan_pi_pole_or_zero]
     __core_math_exp_log_kernels.[dd_minus_one, dint_from_float, dint_log, dint_mul, dint_to_float, exp10_cr_accurate, exp10_m1_accurate_tiny, exp10_m1_fast, exp2_cr_accurate, exp2_cr_mulddd, exp2_m1_accurate_tiny, exp2_m1_fast, exp_cr_accurate, exp_cr_muldd, exp_cr_scale, exp_cr_subnormal, exp_dd_tail, exp_m1_cr_accurate, exp_m1_cr_opolyddd, exp_q2, ln_1p_cr_large, ln_1p_cr_refine, ln_1p_cr_small, ln_cr_tiny, log10_1p_accurate, log2_1p_accurate, log_1p_fast, log_1p_fast_small, log_cr_fast, log_cr_special, one_plus]
     __core_math_hyperbolic_kernels.[acosh_one, acosh_refine, ah_reduce, asinh_refine, asinh_zero, atanh_refine, atanh_zero, cosh_zero, hyp_exp_accurate, hyp_listed, sinh_cosh, sinh_zero, tanh_zero]
     __core_math_special_kernels.[BESSEL_INVSQRTPI, BESSEL_SCALE, bessel_high, bessel_j0, bessel_j1, bessel_y0, bessel_y1, erf_accurate, erf_fast, erfc_asympt_accurate, erfc_fast, gamma_log, gamma_polyddd, gamma_sin_pi, lgamma_accurate, lgamma_piece, lgamma_piece_poly, lgamma_sin_pi, tgamma_accurate, tgamma_exp, tgamma_lgamma_asym]
-    __core_math_pow_kernels.[bit_len, cbrt_step, compound_cr, float_parts, hypot_exact, log2_cr_refine, log2_cr_split, nearest_scaled, pow_big, pow_cr, pow_side, root_cr, rsqrt_exact]
+    __core_math_pow_kernels.[bit_len, cbrt_step, compound_cr, float_parts, hypot_exact, isqrt_floor, log2_cr_refine, log2_cr_split, nearest_scaled, pow_big, pow_cr, pow_side, root_cr, round_scaled, rsqrt_exact]
     __core_math_f32_kernels.[add_odd, atan2_f32_tiny, div_odd, f32_listed, f32_midpoint, f32_narrow, f32_step, fma_odd, mul_odd, scaled_at, sqrt_odd]
     __core_math_bits.[bswap16, bswap32, bswap64, bytes_from_u16_raw, bytes_from_u32_raw, bytes_from_u64_raw, nan_pair, payload_bits, payload_bits_f32, remquo_exponent, remquo_significand, round_in_mode, total_order_key, total_order_key_f32, u16_raw_from_bytes, u32_raw_from_bytes, u64_raw_from_bytes]
     __core_math_complex_kernels.[ComplexScalar, complex32_from_core, complex32_to_core, complex_acos, complex_acosh, complex_arg, complex_asin, complex_asinh, complex_atan, complex_atanh, complex_core_abs, complex_core_acos, complex_core_acosh, complex_core_add, complex_core_arg, complex_core_asin, complex_core_asinh, complex_core_atan, complex_core_atanh, complex_core_conj, complex_core_cos, complex_core_cosh, complex_core_div, complex_core_exp, complex_core_ln, complex_core_mul, complex_core_pow, complex_core_proj, complex_core_sin, complex_core_sinh, complex_core_sqrt, complex_core_sub, complex_core_tan, complex_core_tanh, complex_core_to_string, complex_cos, complex_cosh, complex_exp, complex_from_core, complex_ln, complex_part_text, complex_pow, complex_proj, complex_sin, complex_sinh, complex_sqrt, complex_tan, complex_tanh, complex_to_core]
@@ -1886,16 +1886,105 @@ log10_1p: fn(n: Float) -> Float {
     log10_1p_accurate(n)
 }
 
-/// The logarithm of `n` in `base`, as `ln(n) / ln(base)`: rounded twice, so not
-/// always exact at whole powers.
+/// The logarithm of `n` in `base`, `ln(n) / ln(base)` correctly rounded: the
+/// quotient of the exact logarithms, rounded once, so it is exact wherever
+/// the true value is a Float, as at whole powers. Off the positive finite
+/// Floats, and where `n` or `base` is 1, it is `ln(n) / ln(base)`.
 ///
 /// ```jet
 /// log(8.0, 2.0) // => 3.0
 /// log(100.0, 10.0) // => 2.0
-/// log(1000.0, 10.0) // => 2.9999999999999996
+/// log(1000.0, 10.0) // => 3.0
+/// log(2.0, 8.0) // => 0.3333333333333333
 /// log(1.0, 0.5) // => -0.0
+/// log(0.0, 2.0) // => -inf
 /// ```
-log: fn(n: Float, base: Float) -> Float { ln(n) / ln(base) }
+log: fn(n: Float, base: Float) -> Float {
+    if !(n > 0.0 && base > 0.0 && n < INFINITY && base < INFINITY) || n == 1.0 || base == 1.0 { return ln(n) / ln(base) }
+    // ln(n) = a.hi + a.lo and ln(base) = c.hi + c.lo, each within 2^-68.22,
+    // renormalized so that each lo is below half a unit of its hi
+    a0: log_cr_fast(n, true)
+    c0: log_cr_fast(base, true)
+    a: fast_two_sum(a0.hi, a0.lo)
+    c: fast_two_sum(c0.hi, c0.lo)
+    q: a.hi / c.hi
+    ql: ((fma(-q, c.hi, a.hi) + a.lo) - q * c.lo) / c.hi
+    // the logarithms' errors, relative to each, 1% over, and 2^-100 for the
+    // quotient's own rounding
+    err: fabs(q) * (Float{2.9274e-21} * (Float{1.0} / fabs(a.hi) + Float{1.0} / fabs(c.hi)) + Float{7.888609052210118e-31})
+    low: q + (ql - err)
+    if low == q + (ql + err) { return low }
+    log_base_exact(n, base)
+}
+
+// log(n, base) for positive finite n and base other than 1 in whole numbers:
+// both logarithms to p bits, p doubling until the bounds of their quotient
+// round alike. The quotient is never a midpoint of two Floats (a rational
+// logarithm has a numerator below 2^11), so the loop ends.
+priv log_base_exact: fn(n: Float, base: Float) -> Float {
+    pn: float_parts(n)
+    pb: float_parts(base)
+    ^p: 128
+    loop {
+        // each within 2 units of 2^-p
+        a: ln_fixed(pn.m, pn.e, p)
+        b: ln_fixed(pb.m, pb.e, p)
+        r: quotient_rounded(a, b, 2, p)
+        if !is_nan(r) { return r }
+        p *= 2
+    }
+}
+
+// num / den rounded to nearest, both within err units: the Float both ends of
+// the quotient's interval round to, or NaN when they differ (or when either
+// interval holds 0). The quotient keeps at least p + 60 bits.
+priv quotient_rounded: fn(num: Int, den: Int, err: Int, p: Int) -> Float {
+    an: if num < 0 { -num } else { num }
+    ad: if den < 0 { -den } else { den }
+    if an <= err || ad <= err { return NAN }
+    gap: bit_len(ad) - bit_len(an)
+    s: (if gap > 0 { gap } else { 0 }) + p + 64
+    lo_n: (an - err) << s
+    hi_n: (an + err) << s
+    lo: lo_n /% (ad + err)
+    hi: (hi_n + (ad - err) - 1) /% (ad - err)
+    neg: (num < 0) != (den < 0)
+    low: round_signed(if neg { -lo } else { lo }, -s)
+    high: round_signed(if neg { -hi } else { hi }, -s)
+    if low == high { return low }
+    NAN
+}
+
+// ln(m 2^e) 2^p for a whole m > 0, within 2 units: k ln(2) + 2 atanh(z) for
+// m 2^e = 2^k y, y in [3/4, 3/2) and z = (y - 1) / (y + 1), |z| <= 1/5.
+priv ln_fixed: fn(m: Int, e: Int, p: Int) -> Int {
+    w: p + 40
+    lm: bit_len(m)
+    // y = m / 2^j, k = e + j
+    j: if lm >= 2 && m >= 3 << (lm - 2) { lm } else { lm - 1 }
+    one: Int{1} << j
+    z: atanh_fixed(m - one, m + one, w)
+    ln2: atanh_fixed(1, 3, w)
+    ((e + j) * 2 * ln2 + 2 * z) >> 40
+}
+
+// atanh(num / den) 2^w truncated term by term, within w / 2 units, for
+// |num / den| <= 1/3.
+priv atanh_fixed: fn(num: Int, den: Int, w: Int) -> Int {
+    neg: num < 0
+    an: if neg { -num } else { num }
+    z: (an << w) /% den
+    z2: (z * z) >> w
+    ^t: z
+    ^s: z
+    ^i: 1
+    loop t != 0 {
+        t = (t * z2) >> w
+        s += t /% (2 * i + 1)
+        i += 1
+    }
+    if neg { -s } else { s }
+}
 
 /// log10(x), correctly rounded (C23 log10; CORE-MATH log10.c): -inf at a
 /// zero, NaN below 0, +inf at +inf, and k exactly at every 10^k.
@@ -3050,7 +3139,7 @@ tan: fn(n: Float) -> Float {
         if (n == Float{0.0}) { return n }
         return fma(n, Float{5.551115123125783e-17}, n)
     }
-    f: tan_fast(n)
+    f: tan_fast(n, false)
     left: f.hi + (f.lo - f.err)
     if left == f.hi + (f.lo + f.err) { return left }
     tan_accurate(n)
@@ -3173,14 +3262,114 @@ trunc: fn<T: Roundable>(n: T) -> T { n.rounded(.TowardZero) }
 /// ```
 truncate: fn(n: Float) -> Float { float_trunc(n) }
 
-/// The cotangent, `1 / tan(n)`: infinite at a zero, with the zero's sign.
+/// The cotangent, `cos(n) / sin(n)`, correctly rounded: infinite at a zero,
+/// with the zero's sign, and NaN at an infinity or NaN.
 ///
 /// ```jet
-/// cot(0.7853981633974483) // => 1.0000000000000002
+/// cot(0.7853981633974483) // => 1.0
+/// cot(1.0) // => 0.6420926159343308
 /// cot(0.0) // => inf
 /// cot(-0.0) // => -inf
+/// cot(5e-324) // => inf
 /// ```
-cot: fn(n: Float) -> Float { 1.0 / tan(n) }
+cot: fn(n: Float) -> Float {
+    if !is_finite(n) { return n - n }
+    if n == 0.0 { return Float{1.0} / n }
+    ax: fabs(n)
+    if ax <= Float{1.3538603431225862e-8} {
+        // cot x = 1/x - x/3 - x^3/45 - ..., the x^3 term below 2^-109 of 1/x
+        h: Float{1.0} / n
+        // below 2^-1000, x/3 is far below 1/x's distance from any midpoint
+        if ax < Float{9.332636185032189e-302} { return h }
+        t: fma(-h, n, Float{1.0}) / n - n / Float{3.0}
+        err: fabs(h) * Float{7.888609052210118e-31}
+        low: h + (t - err)
+        if low == h + (t + err) { return low }
+        return cot_exact(n)
+    }
+    f: tan_fast(n, true)
+    left: f.hi + (f.lo - f.err)
+    if left == f.hi + (f.lo + f.err) { return left }
+    cot_exact(n)
+}
+
+// cot x for a finite x != 0 in whole numbers: r = |x| - k pi/2 to f bits past
+// the point (p + 64 past x's last bit), then cos r / sin r or -sin r / cos r
+// by their series, p doubling until the bounds round alike. The cot of a
+// nonzero Float is transcendental, never a midpoint, so the loop ends.
+priv cot_exact: fn(x: Float) -> Float {
+    parts: float_parts(x)
+    m: parts.m
+    e: parts.e
+    top: bit_len(m) + e
+    ^p: 128
+    loop {
+        f: p + 64 + (if e < 0 { -e } else { 0 })
+        g: f + (if top > 0 { top } else { 0 }) + 8
+        // pi/2 2^g within a unit; x 2^g exactly
+        half_pi: pi_fixed(g) >> 1
+        xs: m << (e + g)
+        k: (2 * xs + half_pi) /% (2 * half_pi)
+        // within 2 units, |r| <= pi/4
+        r: (xs - k * half_pi) >> (g - f)
+        sc: sin_cos_fixed(r, f)
+        odd: k %% 2 == 1
+        c: quotient_rounded(if odd { -sc.sin } else { sc.cos }, if odd { sc.cos } else { sc.sin }, 8, p)
+        if !is_nan(c) { return if x < 0.0 { -c } else { c } }
+        p *= 2
+    }
+}
+
+// pi 2^g within a unit: Machin's 16 atan(1/5) - 4 atan(1/239) at 32 more
+// bits.
+priv pi_fixed: fn(g: Int) -> Int {
+    w: g + 32
+    (16 * atan_inv_fixed(5, w) - 4 * atan_inv_fixed(239, w)) >> 32
+}
+
+// atan(1/k) 2^w for a whole k > 1, truncated term by term: within 2 units
+// per term.
+priv atan_inv_fixed: fn(k: Int, w: Int) -> Int {
+    k2: k * k
+    ^t: (Int{1} << w) /% k
+    ^s: t
+    ^i: 1
+    loop t != 0 {
+        t = t /% k2
+        d: t /% (2 * i + 1)
+        if i %% 2 == 1 { s -= d } else { s += d }
+        i += 1
+    }
+    s
+}
+
+// sin r and cos r 2^f for r 2^-f with |r| <= pi/4, each within 2 units: their
+// series at 32 more bits.
+priv sin_cos_fixed: fn(r: Int, f: Int) -> {sin: Int, cos: Int} {
+    w: f + 32
+    neg: r < 0
+    x: (if neg { -r } else { r }) << 32
+    x2: (x * x) >> w
+    ^s: x
+    ^c: Int{1} << w
+    ^ts: x
+    ^tc: Int{1} << w
+    ^i: 1
+    loop ts != 0 || tc != 0 {
+        ts = ((ts * x2) >> w) /% ((2 * i) * (2 * i + 1))
+        tc = ((tc * x2) >> w) /% ((2 * i - 1) * (2 * i))
+        if i %% 2 == 1 {
+            s -= ts
+            c -= tc
+        } else {
+            s += ts
+            c += tc
+        }
+        i += 1
+    }
+    sv: s >> 32
+    {sin: if neg { -sv } else { sv }, cos: c >> 32}
+}
 
 /// `value`'s magnitude with `sign_value`'s sign bit, so a zero's or a NaN's
 /// sign counts.
@@ -3331,31 +3520,136 @@ signum: fn(n: Float) -> Float {
     1.0
 }
 
-/// Radians `n` in degrees.
+/// Radians `n` in degrees: `n * 180 / pi`, correctly rounded.
 ///
 /// ```jet
 /// degrees(3.141592653589793) // => 180.0
 /// degrees(-1.5707963267948966) // => -90.0
+/// degrees(1.0) // => 57.29577951308232
+/// degrees(1.0e307) // => inf
 /// ```
-degrees: fn(n: Float) -> Float { n * 57.29577951308232 }
+degrees: fn(n: Float) -> Float {
+    // 180 / pi is hi + mid + lo to 2^-159, and bits / 2^314 to 2^-319.
+    times_constant(n, Float{57.295779513082323}, Float{-1.9878495670576283e-15}, Float{-1.6833394980391744e-31}, degrees_bits(), 314)
+}
 
-/// Degrees `n` in radians.
+/// Degrees `n` in radians: `n * pi / 180`, correctly rounded.
 ///
 /// ```jet
 /// radians(180.0) // => 3.141592653589793
 /// radians(90.0) // => 1.5707963267948966
+/// radians(1.0) // => 0.017453292519943295
+/// radians(5e-324) // => 0.0
 /// ```
-radians: fn(n: Float) -> Float { n * 0.017453292519943295 }
+radians: fn(n: Float) -> Float {
+    // pi / 180 is hi + mid + lo to 2^-159, and bits / 2^325 to 2^-319.
+    times_constant(n, Float{0.017453292519943295}, Float{2.9486522708701687e-19}, Float{-1.3427726813345382e-35}, radians_bits(), 325)
+}
 
-/// The point a fraction `t` of the way from `a` to `b`; `t` outside [0, 1]
-/// extrapolates.
+// 180 / pi truncated to 320 bits, as a whole number: 180 / pi times 2^314.
+priv degrees_bits: fn() -> Int {
+    (Int{0xE52E_E0D3_1E0F_BDC3} << 256) + (Int{0x0A97_537F_40D2_57D7} << 192) + (Int{0x3482_A25F_7CBF_02DC} << 128) + (Int{0xCDA2_7429_B138_0D91} << 64) + Int{0x698B_3B01_ED3D_708B}
+}
+
+// pi / 180 truncated to 320 bits, as a whole number: pi / 180 times 2^325.
+priv radians_bits: fn() -> Int {
+    (Int{0x8EFA_3512_94E9_C8AE} << 256) + (Int{0x0EC5_F66E_9485_C4D9} << 192) + (Int{0x00B7_AEF5_01B5_E6B8} << 128) + (Int{0xE502_A9B4_C94C_8512} << 64) + Int{0xB6F6_1167_8191_1487}
+}
+
+// n times an irrational constant c, correctly rounded. c is hi + mid + lo
+// to 2^-159 relative, and bits / 2^k truncated to 320 bits. The product
+// is first hi n exactly (an fma holds its error) plus mid n, settled when
+// both ends of its error interval round alike; that fails only near a
+// midpoint of two Floats or at the ends of the range, where the truncated
+// whole-number product decides. No Float's product with 180 / pi or
+// pi / 180 comes within 2^-56 units in the last place of a midpoint (a
+// search over every significand), so 320 bits round it as the exact
+// product would.
+priv times_constant: fn(n: Float, hi: Float, mid: Float, lo: Float, bits: Int, k: Int) -> Float {
+    if !is_finite(n) || n == 0.0 { return n * hi }
+    ph: n * hi
+    // 2^-969: from here up, fma(n, hi, -ph) is the exact error of ph.
+    if is_finite(ph) && fabs(ph) >= Float{2.0041683600089728e-292} {
+        pl: fma(n, hi, -ph)
+        w: pl + (n * mid + n * lo)
+        // n c - (ph + w) is below 2^-102 |ph|; 2^-96 covers the rounding of
+        // w plus and minus it too.
+        err: fabs(ph) * Float{1.262177448353619e-29}
+        low: ph + (w - err)
+        if low == ph + (w + err) { return low }
+    }
+    p: signed_parts(n)
+    round_signed(p.m * bits, p.e - k)
+}
+
+// A finite n as m 2^e with m a signed whole number.
+priv signed_parts: fn(n: Float) -> {m: Int, e: Int} {
+    p: float_parts(n)
+    if sign_bit(n) { return {m: -p.m, e: p.e} }
+    p
+}
+
+// The Float nearest m 2^e for a whole m != 0, ties to even, with the sign
+// of m: a negative m that rounds to zero gives -0.
+priv round_signed: fn(m: Int, e: Int) -> Float {
+    if m < 0 { return -round_scaled(-m, e) }
+    round_scaled(m, e)
+}
+
+/// The point a fraction `t` of the way from `a` to `b`, `a + t (b - a)`,
+/// correctly rounded: the sum is exact before its one rounding, so the result
+/// is `a` at `t` = 0 and `b` at `t` = 1, and it overflows only when it
+/// is past the largest Float (`lerp(-MAX, MAX, 0.5)` is 0). `t` outside
+/// [0, 1] extrapolates. With an infinite or NaN argument it is
+/// `a + (b - a) * t`.
 ///
 /// ```jet
 /// lerp(10.0, 20.0, 0.25) // => 12.5
 /// lerp(10.0, 20.0, 0.0) // => 10.0
 /// lerp(10.0, 20.0, 2.0) // => 30.0
+/// lerp(0.1, 0.7, 1.0) // => 0.7
+/// lerp(-1.7976931348623157e308, 1.7976931348623157e308, 0.5) // => 0.0
+/// lerp(1.7976931348623157e308, 1.7976931348623157e308, 3.0) // => 1.7976931348623157e308
 /// ```
-lerp: fn(a: Float, b: Float, t: Float) -> Float { a + (b - a) * t }
+lerp: fn(a: Float, b: Float, t: Float) -> Float {
+    if !(is_finite(a) && is_finite(b) && is_finite(t)) { return a + (b - a) * t }
+    // b - a = d.hi + d.lo exactly, and t d.hi = ph + pl exactly unless ph
+    // overflows or falls below 2^-969, where fma loses the error.
+    d: two_sum(b, -a)
+    ph: t * d.hi
+    if is_finite(ph) && (t == 0.0 || d.hi == 0.0 || fabs(ph) >= Float{2.0041683600089728e-292}) {
+        pl: fma(t, d.hi, -ph)
+        s: two_sum(a, ph)
+        if is_finite(s.hi) {
+            q: t * d.lo
+            u: pl + q
+            w: s.lo + u
+            // a + t (b - a) = s.hi + w within 2^-53 (|q| + |u| + |w|) and
+            // 3 2^-1075 (the rounding of q, u and w); err is 8 times that,
+            // which covers the rounding of w plus and minus err too.
+            err: (fabs(q) + fabs(u) + Float{2.0} * fabs(w)) * Float{8.881784197001252e-16} + Float{1.0e-320}
+            low: s.hi + (w - err)
+            if low == s.hi + (w + err) { return low }
+        }
+    }
+    lerp_exact(a, b, t)
+}
+
+// lerp of finite a, b and t in whole numbers: a + t (b - a) = v 2^e0 exactly.
+priv lerp_exact: fn(a: Float, b: Float, t: Float) -> Float {
+    pa: signed_parts(a)
+    pb: signed_parts(b)
+    pt: signed_parts(t)
+    e_ab: if pa.e < pb.e { pa.e } else { pb.e }
+    d: pb.m * (Int{1} << (pb.e - e_ab)) - pa.m * (Int{1} << (pa.e - e_ab))
+    ep: pt.e + e_ab
+    e0: if pa.e < ep { pa.e } else { ep }
+    v: pa.m * (Int{1} << (pa.e - e0)) + pt.m * d * (Int{1} << (ep - e0))
+    // An exact zero is +0, as a sum of opposite terms rounds, except when a
+    // is a zero: then t (b - a) is a zero too and the formula is exact.
+    if v == 0 { return if a == 0.0 { a + (b - a) * t } else { 0.0 } }
+    round_signed(v, e0)
+}
 
 /// |n|: n with its sign bit cleared, a NaN's payload kept.
 ///
@@ -3677,22 +3971,26 @@ significand: fn(n: Float) -> Float {
     copysign(from_bits((1023 << 52) | (bits & 4503599627370495)), n)
 }
 
-/// The gap from |n| to the next Float up, so `ulp(n)` is the spacing at `n`;
-/// +inf for an infinity and NaN for a NaN.
+/// The spacing of the Floats at `n`: the gap from |n| to the next Float up,
+/// or, for the largest Float, which has no finite neighbour above, the gap
+/// down to the one below. +inf for an infinity and NaN for a NaN.
 ///
 /// ```jet
 /// ulp(1.0) // => 2.220446049250313e-16
 /// ulp(0.0) // => 5e-324
 /// ulp(-1024.0) // => 2.2737367544323206e-13
 /// ulp(1.0e-310) // => 5e-324
+/// ulp(1.7976931348623157e308) // => 1.99584030953472e292
 /// ulp(-INFINITY) // => inf
 /// ```
 ulp: fn(n: Float) -> Float {
     if is_nan(n) { return NAN }
     if is_inf(n) { return INFINITY }
-    magnitude: fabs(n)
-    if magnitude == 0.0 { return from_bits(1) }
-    from_bits(to_bits(magnitude) + 1) - magnitude
+    bits: to_bits(fabs(n))
+    if bits == 0 { return from_bits(1) }
+    // 0x7FEFFFFFFFFFFFFF: the largest Float, whose next bit pattern is +inf.
+    if bits == 9218868437227405311 { return from_bits(bits) - from_bits(bits - 1) }
+    from_bits(bits + 1) - from_bits(bits)
 }
 
 /// ilogb.c from musl 1.2.5: the unbiased exponent, a subnormal's counted
@@ -4610,13 +4908,72 @@ dist: fn(left: [Float], right: [Float]) -> Float {
     sqrt(total)
 }
 
-/// sqrt(a^2 + b^2 + c^2), as `hypot` of `hypot(a, b)` and `c`.
+/// sqrt(a^2 + b^2 + c^2), correctly rounded: the squares are summed
+/// exactly, so it overflows only when the result does and never underflows
+/// to zero. An infinite argument gives inf, even beside a NaN; otherwise a
+/// NaN gives NaN.
 ///
 /// ```jet
 /// hypot3(2.0, 3.0, 6.0) // => 7.0
 /// hypot3(1.0e200, 1.0e200, 1.0e200) // => 1.7320508075688773e200
+/// hypot3(1.0e308, 1.0e308, 0.0) // => 1.4142135623730951e308
+/// hypot3(3e-320, 4e-320, 0.0) // => 5e-320
+/// hypot3(INFINITY, NAN, 1.0) // => inf
 /// ```
-hypot3: fn(a: Float, b: Float, c: Float) -> Float { hypot(hypot(a, b), c) }
+hypot3: fn(a: Float, b: Float, c: Float) -> Float {
+    if is_inf(a) || is_inf(b) || is_inf(c) { return INFINITY }
+    if is_nan(a) || is_nan(b) || is_nan(c) { return NAN }
+    x: fabs(a)
+    y: fabs(b)
+    z: fabs(c)
+    ^top: x
+    if y > top { top = y }
+    if z > top { top = z }
+    if top == 0.0 { return 0.0 }
+    // 2^-k top is in [1, 2): scaling is exact, and so is each square with its
+    // fma error, unless top is subnormal or another argument lies below
+    // 2^-484 of it.
+    k: frexp(top).exp - 1
+    xs: ldexp(x, -k)
+    ys: ldexp(y, -k)
+    zs: ldexp(z, -k)
+    if k >= -1022 && (x == 0.0 || xs >= Float{1.0e-140}) && (y == 0.0 || ys >= Float{1.0e-140}) && (z == 0.0 || zs >= Float{1.0e-140}) {
+        hx: xs * xs
+        hy: ys * ys
+        hz: zs * zs
+        t1: two_sum(hx, hy)
+        t2: two_sum(t1.hi, hz)
+        // s.hi + s.lo is the sum of squares, in [1, 12), within 2^-99.
+        s: fast_two_sum(t2.hi, ((fma(xs, xs, -hx) + fma(ys, ys, -hy)) + fma(zs, zs, -hz)) + (t1.lo + t2.lo))
+        r: sqrt(s.hi)
+        rr: r * r
+        // One Newton step: the root is r + delta within 2^-98 r; err is 2^-95 r.
+        delta: (((s.hi - rr) - fma(r, r, -rr)) + s.lo) / (Float{2.0} * r)
+        err: r * Float{2.524354896707238e-29}
+        low: r + (delta - err)
+        if low == r + (delta + err) { return ldexp(low, k) }
+    }
+    hypot3_exact(x, y, z)
+}
+
+// hypot3 of x, y, z >= 0, not all zero, in whole numbers: the sum of
+// squares is n 2^(2 e) exactly, and its root is rounded from a whole root of
+// at least 55 bits with a sticky bit for any remainder.
+priv hypot3_exact: fn(x: Float, y: Float, z: Float) -> Float {
+    px: float_parts(x)
+    py: float_parts(y)
+    pz: float_parts(z)
+    ^e: px.e
+    if py.e < e { e = py.e }
+    if pz.e < e { e = pz.e }
+    n: ((px.m * px.m) << (2 * (px.e - e))) + ((py.m * py.m) << (2 * (py.e - e))) + ((pz.m * pz.m) << (2 * (pz.e - e)))
+    bits: bit_len(n)
+    s: if bits < 110 { (111 - bits) /% 2 } else { 0 }
+    scaled: n << (2 * s)
+    root: isqrt_floor(scaled)
+    sticky: if root * root == scaled { 0 } else { 1 }
+    round_scaled(2 * root + sticky, e - s - 1)
+}
 
 /// `value` held to [low, high]; it panics when `low > high` or either bound is
 /// NaN.
@@ -4665,14 +5022,30 @@ max_float: fn(a: Float, b: Float) -> Float {
     a
 }
 
-/// The point halfway from `a` to `b`, as `a + (b - a) * 0.5`.
+/// The point halfway between `a` and `b`, correctly rounded (a tie goes to
+/// the even Float). It never overflows: `midpoint(-MAX, MAX)` is 0. Halving
+/// before adding is kept to the operands too large to sum, and never applied
+/// to a subnormal, whose low bit it would lose.
 ///
 /// ```jet
 /// midpoint(2.0, 4.0) // => 3.0
 /// midpoint(-1.0, 1.0) // => 0.0
 /// midpoint(1.0, 1.0000000000000002) // => 1.0
+/// midpoint(-1.7976931348623157e308, 1.7976931348623157e308) // => 0.0
+/// midpoint(1.7976931348623157e308, 1.7976931348623157e308) // => 1.7976931348623157e308
+/// midpoint(5e-324, 1.5e-323) // => 1e-323
 /// ```
-midpoint: fn(a: Float, b: Float) -> Float { a + (b - a) * 0.5 }
+midpoint: fn(a: Float, b: Float) -> Float {
+    // Below MAX / 2 the sum cannot overflow, and it is exact whenever it is
+    // small enough for halving to round, so `(a + b) / 2` rounds once.
+    half_max: 8.988465674311579e307
+    if fabs(a) <= half_max && fabs(b) <= half_max { return (a + b) / 2.0 }
+    // 2^-1021: below it, halving an operand could drop its last bit.
+    tiny: 4.450147717014403e-308
+    if fabs(a) < tiny { return a + b / 2.0 }
+    if fabs(b) < tiny { return a / 2.0 + b }
+    a / 2.0 + b / 2.0
+}
 
 /// The sum of `values` with Kahan compensation, which carries the low bits
 /// that plain addition drops; 0.0 for an empty list.
@@ -5423,6 +5796,86 @@ set_payload_signaling: fn(payload: Float) -> Float? {
     assert(sign_bit(split.fract) && split.fract == 0.0 && split.whole == -INFINITY)
     assert_eq(to_bits(next_after(-0.0, 1.0)), 1)
     assert_eq(to_bits(next_after(0.0, -0.0)), to_bits(-0.0))
+}
+
+#Test("math ulp and midpoint at the edges of the Floats") {
+    largest: 1.7976931348623157e308
+    below_largest: next_down(largest)
+    smallest: from_bits(1)
+    largest_subnormal: from_bits(4503599627370495)
+    smallest_normal: from_bits(4503599627370496)
+    assert_eq(ulp(largest), ldexp(1.0, 971))
+    assert_eq(ulp(-largest), ldexp(1.0, 971))
+    assert_eq(ulp(below_largest), ldexp(1.0, 971))
+    assert_eq(ulp(ldexp(1.0, 1023)), ldexp(1.0, 971))
+    assert_eq(ulp(smallest), smallest)
+    assert_eq(ulp(-smallest), smallest)
+    assert_eq(ulp(largest_subnormal), smallest)
+    assert_eq(ulp(smallest_normal), smallest)
+    assert_eq(ulp(-0.0), smallest)
+    assert(is_nan(ulp(NAN)))
+    assert_eq(midpoint(-largest, largest), 0.0)
+    assert_eq(midpoint(largest, -largest), 0.0)
+    assert_eq(midpoint(largest, largest), largest)
+    assert_eq(midpoint(-largest, -largest), -largest)
+    // The exact midpoint ties between below_largest and largest; the even one wins.
+    assert_eq(midpoint(largest, below_largest), below_largest)
+    assert_eq(midpoint(largest, smallest), largest / 2.0)
+    assert_eq(midpoint(smallest, largest), largest / 2.0)
+    assert_eq(midpoint(largest, 0.0), largest / 2.0)
+    assert_eq(midpoint(smallest, from_bits(3)), from_bits(2))
+    assert_eq(midpoint(smallest, smallest), smallest)
+    assert_eq(midpoint(-smallest, smallest), 0.0)
+    // 2.5e-324 ties between 0 and the smallest subnormal; 0 is even.
+    assert_eq(to_bits(midpoint(0.0, smallest)), 0)
+    // A tie across the subnormal boundary goes to the even smallest normal.
+    assert_eq(midpoint(largest_subnormal, smallest_normal), smallest_normal)
+    assert_eq(midpoint(1.0, 3.0), 2.0)
+    assert_eq(midpoint(3.0, 1.0), 2.0)
+    assert_eq(midpoint(INFINITY, 1.0), INFINITY)
+    assert_eq(midpoint(-INFINITY, -largest), -INFINITY)
+    assert(is_nan(midpoint(-INFINITY, INFINITY)))
+    assert(is_nan(midpoint(NAN, 1.0)))
+}
+
+#Test("math lerp, degrees, radians, hypot3, log with a base and cot round once at the edges") {
+    largest: 1.7976931348623157e308
+    // a + t (b - a) overflows in its intermediate but not in its value
+    assert_eq(lerp(-largest, largest, 0.5), 0.0)
+    assert_eq(lerp(largest, largest, 3.0), largest)
+    // halfway between 1 and the Float above it: the even one
+    assert_eq(lerp(1.0, 1.0000000000000002, 0.5), 1.0)
+    assert_eq(lerp(0.1, 0.7, 1.0), 0.7)
+    assert_eq(degrees(5e-324), 2.8161741812951053e-322)
+    assert_eq(degrees(largest), INFINITY)
+    assert_eq(degrees(largest / 57.29577951308232), 1.7976931348623155e308)
+    assert_eq(degrees(1e-307), 5.7295779513082313e-306)
+    assert_eq(to_bits(radians(5e-324)), 0)
+    assert_eq(to_bits(radians(-5e-324)), to_bits(-0.0))
+    assert_eq(radians(largest), 3.1375664143845872e306)
+    assert_eq(radians(180.0), 3.141592653589793)
+    assert_eq(radians(2.2250738585072014e-308), 3.8834864931005159e-310)
+    assert_eq(hypot3(3e-320, 4e-320, 0.0), 4.999944335913415e-320)
+    assert_eq(hypot3(1e-310, 1e-310, 1e-310), 1.7320508075688881e-310)
+    assert_eq(hypot3(1e308, 1e308, 0.0), 1.4142135623730951e308)
+    assert_eq(hypot3(largest, largest, largest), INFINITY)
+    assert_eq(hypot3(2.0, 3.0, 6.0), 7.0)
+    assert_eq(hypot3(NAN, INFINITY, 1.0), INFINITY)
+    assert(is_nan(hypot3(NAN, 0.0, 1.0)))
+    assert_eq(log(1000.0, 10.0), 3.0)
+    assert_eq(log(3.0, 7.0), 0.56457503405357956)
+    // arguments a unit from 1, where both logarithms' errors matter most
+    assert_eq(log(1.0000000000000002, 10.0), 9.6432746655328696e-17)
+    assert_eq(log(10.0, 1.0000000000000002), 10369921366796844.0)
+    assert_eq(log(5e-324, 2.0), -1074.0)
+    assert_eq(cot(1.0), 0.64209261593433076)
+    assert_eq(cot(1e300), 0.70350756439764184)
+    // the Floats nearest pi / 2 and pi
+    assert_eq(cot(1.5707963267948966), 6.123233995736766e-17)
+    assert_eq(cot(3.141592653589793), -8165619676597685.0)
+    assert_eq(cot(5e-324), INFINITY)
+    assert_eq(cot(-0.0), -INFINITY)
+    assert_eq(cot(1e-10), 10000000000.0)
 }
 
 #Test("math C23 exact operations follow IEEE 754-2019") {
