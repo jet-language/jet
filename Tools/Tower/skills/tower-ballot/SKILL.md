@@ -17,9 +17,9 @@ description: >-
 - **Supplied inputs:** The card and unresolved choice, ratified decisions,
   current and in-the-wild examples, project priorities, and the required
   profile.
-- **Allowed child result:** In `full`, one fresh adversarial reader returns
-  challenge findings. The reader does not author, decide, publish, or open
-  follow-on work. The reader may share the author's model family.
+- **Allowed child result:** One fresh adversarial reader from a different
+  model family than the author reviews and repairs every ballot, short or
+  full. The reader does not decide, publish, or open follow-on work.
 - **Completion owner:** `tower-ballot` owns drafting and repair. The owner owns
   the choice and ratification.
 - **Return point:** Reader results return to the ballot's readiness and
@@ -28,23 +28,43 @@ description: >-
   loss is removed or reduced to a negligible cost with a mitigation, and Tower accepts the ready ballot. Do not
   implement the choice.
 
-## Use this route only for an owner gate
+## The owner's bar: ballot only matters of taste
 
-An unresolved choice belongs in a `decision` only when the owner must choose
-among alternatives. Examples are:
+The owner sees a ballot only when all of these hold:
 
-- new public syntax, API, command, or external standard-library dependency;
-- an invariant or safety change, including an I1–I9 carve-out;
-- product behavior, epoch or scope direction, or another explicit owner ruling;
-- visual, user-experience, or developer-experience taste and direction; or
-- a card the owner explicitly marks `full`.
+- **Taste, not implementation.** The question is one the owner's philosophy
+  leaves open or ambiguous: surface feel, product direction, visual or
+  developer-experience taste. Implementation belongs to the implementer, who
+  decides it by the philosophy in `Docs/Spec/philosophy.md`. That means machine
+  code that matches hand-optimised code; aggressive, rigorous engineering
+  that finds provably better ways where convention causes friction; beginner
+  magic with full expert control; the commonest work made frictionless first;
+  safe, auditable defaults; and the compiler as an excellent interface to
+  source code.
+- **Not already answered.** Search every ratified, declined, and superseded
+  decision, owner briefing, and card ruling in the area first. If a ruling
+  already implies the answer, apply it and do not ask again.
+- **Deduplicated.** One ballot per real choice. Merge overlapping questions,
+  and batch routine criteria alignment (wording made stale by a later ruling)
+  into one occasional ballot instead of a stream of them.
+- **Far-and-away recommendation.** Option `A` is the clear choice. Every
+  downside of `A` is engineered away or reduced to a negligible cost with a
+  concrete mitigation. If the recommendation is not easy, keep researching
+  and designing; the ballot is not ready.
+- **Reworked across model families.** The draft goes through a fresh
+  adversarial rework by a reviewer from another model family. The reviewer
+  verifies every claim against code and the compiler, checks each cited
+  ruling really says what the ballot claims, adds missing options, makes
+  every changed criterion or acceptance term explicit, and repairs the draft.
+  The owner judged ballots reworked this way substantially better; this is
+  the standard for every ballot.
 
-Do not ballot routine implementation under an approved contract. A plan may
-propose implementation details, and an implementer may choose among them,
-when no owner gate changes. A performance-motivated surface choice still needs
-an executable candidate/plain two-program cell in the canonical gauntlet
-matrix before ratification. Apply the standing comparator and keep every loss
-carded.
+Typical owner gates that can meet this bar: new public syntax, API, command,
+or external standard-library dependency; an I1–I9 carve-out; product, epoch,
+or scope direction; visual or developer-experience direction. A
+performance-motivated surface choice still needs an executable
+candidate/plain two-program cell in the canonical gauntlet matrix before
+ratification.
 
 Substantive owner decisions, including durable choices awaiting approval, live
 in Tower ballots. A card log or briefing may link one, never record a substitute
@@ -66,24 +86,24 @@ below.
 
 ## Choose the profile
 
-Owner direction 2026-10-28: a new full ballot needs one fresh adversarial pass
-before it is posted. Stored ballots from earlier processes keep their
-historical review records and render unchanged; never rewrite them.
+Every new ballot, short or full, gets one fresh cross-family adversarial
+rework before it is posted (see the owner's bar above). Stored ballots from
+earlier processes keep their historical review records and render unchanged;
+never rewrite them.
 
 - **`short`** is the default for one mechanism with at most three options. It
   is one complete base draft: reading surface, every decision field, complete
-  options, recommendation, and no review passes. Set `ballotMode: "short"`;
-  `shortAuthorizedBy` is not needed.
-- **`full`** is required for new syntax (anything touching `Syntax.rs`), an
-  I1–I9 invariant carve-out, or a card the owner marks `full`. It is the same
-  base draft plus one fresh adversarial pass recorded in
-  `reviewPasses.adversarial`.
+  options, and recommendation, plus the cross-family rework. Set
+  `ballotMode: "short"`; `shortAuthorizedBy` is not needed.
+- **`full`** is required for new syntax (anything touching
+  `Compiler/JetFoundation/Data/Syntax/`), an I1–I9 invariant carve-out, or a
+  card the owner marks `full`. It is the same base draft, with the rework
+  recorded in `reviewPasses.adversarial`.
 
 The first line of the `adversarial` summary must begin exactly:
 `Author model family: <family>. Adversarial model family: <family>.` It must
 identify the actual reviewer with `Fresh agent: <agent-id>.` The reviewer did
-not author the ballot. A different model family is optional. Follow the
-owner's requested reader and routing.
+not author the ballot and comes from a different model family.
 
 ## Situation summary
 
