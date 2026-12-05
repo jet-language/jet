@@ -70,11 +70,16 @@ Repeat this sequence for each requested card or bounded slice:
    spellings on the obsolete contract.
 5. Verify in three stages on the integrated tree after one batch build:
    (a) **Stage 1 (zero-token mechanical pre-flight):** run the exact focused
-   proof named by each card's observable criterion plus `.case` syntax checks
-   and ledger grep; bounce any `FAIL`/`REFUSED`/`0 selected` card straight to
-   its owner without spending an adversarial reviewer. (b) **Stage 2 (one
-   fresh-context adversarial pass):** run once per preflight-green card to
-   catch missed edge cases, cutover leftovers, and tier drift. (c) **Stage 3
+   proof named by each card's observable criterion, its named cases, UI
+   snapshots and goldens, `.case` syntax checks (`# reason` on `~`, `!~` and
+   `.filter(`; adjacent `unset:`), the `Tests/known-failing.tsv` rows, and the
+   card's open ballots; bounce any `FAIL`/`REFUSED`/`0 selected` card straight
+   to its owner, and skip review for a ballot-blocked card, without spending an
+   adversarial reviewer. (b) **Stage 2 (one fresh-context adversarial pass):**
+   run once per preflight-green card to catch missed edge cases, cutover
+   leftovers, and tier drift, with a high-reasoning model for compiler, sema,
+   IR, memory-safety and security cards and a lighter pass for docs, CLI and
+   table cards. (c) **Stage 3
    (delta-only re-check):** after a surgical fix for an isolated blocker,
    re-check only the fixed blocker and its regression filter (mechanically for
    test/ledger/snapshot/wording fixes; targeted check for localized code fixes)

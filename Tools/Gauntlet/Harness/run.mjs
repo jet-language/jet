@@ -90,7 +90,7 @@ const TIER_POLICY = {
 };
 // One comparator for every peer, Rust included: Jet/peer below 1 wins, anything else loses.
 const RATIO_VERDICTS = { win: "<1", loss: ">=1" };
-// The AGENTS.md Performance gate paragraphs the gate encodes, word for word.
+// The performance gate's policy, word for word (Tools/Gauntlet/Kit/Source/Policy.jet).
 const STRICT_PERFORMANCE_POLICY_TEXT = [
   "Jet's performance target has two stages. The first stage is the peer floor, and it is a hard, structural requirement: a Jet program must be faster and use less peak memory than the same program in every other language. Jet/peer must be below `1.00` for every matched peer, for each required cell and for both wall time and peak memory. Rust is judged like every other peer, with no parity band. A loss to any peer on either metric is a codegen, runtime or Core failure. It is fixed generally and structurally, so that any Jet program beats the other languages, never only the measured one. The second and final stage is the machine ceiling: hand-written, maximally optimized machine code for the same workload, which Jet must match or beat in both cycles and bytes (Jet/ceiling at most `1.00`). Jet aims as close to the ceiling as it can. Closing the remaining ceiling gap is the hill-climbing stage: until the owner opens it, a cell passes the gate on the peer floor, and its ceiling ratio is measured and reported but does not fail the gate.",
   "",

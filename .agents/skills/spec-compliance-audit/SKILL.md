@@ -25,7 +25,7 @@ execution mode. Source coordinates and mutable line hashes are useful locators,
 but they do not establish cross-revision identity.
 
 For the bounded map-extrema rerun retained by
-[`mine-for-jet`](../../Docs/audits/mine-for-jet-2026-09-10.md#f2-production-comptime-map-extrema-return-the-wrong-numeric-answer),
+[`mine-for-jet`](../../../Docs/Audits/mine-for-jet-2026-09-10.md#f2-production-comptime-map-extrema-return-the-wrong-numeric-answer),
 freeze these two cases across the applicable paths:
 
 - `{ "first": 2, "second": 10 }` requires `min = 2` and `max = 10`.

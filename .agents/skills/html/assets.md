@@ -63,10 +63,4 @@ Reports: 03, 11, 12, 13–17. Tools: 01, 02, 04–10, 18–24.
 | 23 | System architecture | `assets/23-system-architecture.html` | Layered node diagram (clients → gateway → services → data → external). SVG connectors. Legend bar. |
 | 24 | Timeline / Gantt | `assets/24-timeline-gantt.html` | CSS grid gantt by week. Group headers. Task bars with progress. Milestone marks. "Today" highlight. |
 
-## Tower
-
-| # | Use case | File | Pattern summary |
-|---|---|---|---|
-| 25 | Ballot reading surface | `Docs/proposals/prototypes/ballot-surface.html` | One decision, the owner-ruled order: question, lesson, Current and In the wild (side by side only when both fit), every option in one shape with recommended first and full-width highlighted code, recommendation panel, folded long form. Tower Focus Mode renders the same layout. |
-
 `assets/index.html` is the gallery of all 24.

@@ -1,0 +1,364 @@
+// Rules of the agent contract that a check holds instead of prose:
+//   - an agent-facing document names only paths that exist: each backticked
+//     repository path and each relative Markdown link in AGENTS.md,
+//     CONTRIBUTING.md, Tools/Tower/AGENTS.md, .agents, Tools/Tower/skills and
+//     Docs/Spec/Contributing resolves, and each `AGENTS.md#...` link in the
+//     tree names a heading of AGENTS.md;
+//   - the repository carries no harness configuration;
+//   - an example's golden shows the example's own output, never only `ok`;
+//   - a compiler package depends on other packages by path only;
+//   - no skill or agent document contradicts an AGENTS.md law, as
+//     Tools/Agent/SkillRules.jet reports.
+// Docs/Audits, Docs/Research and Docs/Proposals keep dated evidence as it was
+// written, so their links are not read.
+use {
+    agents_contract_files: core.files
+    agents_contract_process: core.process
+}
+
+// Agent guidance: these files, and the Markdown under these folders.
+AGENTS_CONTRACT_DOC_ROOTS: [String]{"AGENTS.md", "CONTRIBUTING.md", "Tools/Tower/AGENTS.md", ".agents/", "Tools/Tower/skills/", "Docs/Spec/Contributing/"}
+
+// A backticked word is a repository path when it starts with one of these.
+AGENTS_CONTRACT_PATH_ROOTS: [String]{".agents/", "Compiler/", "Core/", "Docs/", "Examples/", "Jetpack/", "Tests/", "Tools/"}
+
+// Paths a document may name that a command creates: build output, and the
+// Tower board that `tower-setup` initializes.
+AGENTS_CONTRACT_GENERATED: [String]{"Docs/Site/Dist/", "Tools/Tower/.tower/"}
+
+// Text that makes a backticked path a pattern or a placeholder, not one file.
+AGENTS_CONTRACT_PLACEHOLDERS: [String]{"<", ">", "*", "{{", "}}", "$", "…", "...", "YYYY", "|"}
+
+// Harness configuration: a folder or file a single agent tool reads as its
+// settings or instructions. Agent tools keep their settings globally.
+AGENTS_CONTRACT_HARNESS_DIRS: [String]{".claude", ".cursor", ".codex", ".omp", ".windsurf", ".continue", ".aider", ".roo", ".clinerules"}
+
+AGENTS_CONTRACT_HARNESS_FILES: [String]{"CLAUDE.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".mcp.json", "copilot-instructions.md"}
+
+// A reference a document makes to a path that is gone, and why it stays
+// until the work named here deletes or repoints it. A row only goes: a row
+// whose path resolves again, or whose document no longer names it, fails.
+AgentsContractKept: struct {
+    doc: String,
+    path: String,
+    why: String,
+}
+
+AGENTS_CONTRACT_PRIOR_ART: "the prior-art registry was removed when the specs were distilled to durable contracts; the skill's registry step and scripts/check_coverage.mjs still read it, so the skill owes a new registry home or the step's removal"
+
+AGENTS_CONTRACT_DANGLING: [AgentsContractKept]{
+    AgentsContractKept{doc: ".agents/skills/mine-for-jet-v3/SKILL.md", path: "Docs/Spec/Reference/prior-art.md", why: AGENTS_CONTRACT_PRIOR_ART},
+    AgentsContractKept{doc: ".agents/skills/mine-for-jet-v3/references/depth.md", path: "Docs/Spec/Reference/prior-art.md", why: AGENTS_CONTRACT_PRIOR_ART},
+    AgentsContractKept{doc: ".agents/skills/mine-for-jet-v3/references/output.md", path: "Docs/Spec/Reference/prior-art.md", why: AGENTS_CONTRACT_PRIOR_ART},
+    AgentsContractKept{doc: "Docs/Spec/Contributing/bootstrap.md", path: "Tools/stage0-repack/", why: "the stage-zero tooling lives on the frozen `rust` reference branch, which the step tells the reader to check out"},
+}
+
+// One path a document names: as written, resolved against the repository
+// root, the anchor after `#` ("" without one), and its line.
+AgentsContractRef: struct {
+    line: Int,
+    written: String,
+    path: String,
+    anchor: String,
+}
+
+agents_contract_git: fn(args: [String]) -> [String] {
+    ran: agents_contract_process.cmd(args).stdout(.Capture).stderr(.Capture).run() !! panic("run {args.join(" ")}: {err}")
+    // git grep exits 1 when nothing matches.
+    assert(ran.code == 0 || (args[1] == "grep" && ran.code == 1), "{args.join(" ")} failed: {agents_contract_process.combined_output(ran).trim()}")
+    ^lines: [String]{}
+    loop line in agents_contract_process.stdout_lines(ran) {
+        if line.len() > 0 { lines.push(line.copy()) }
+    }
+    lines
+}
+
+// Tracked paths still in the working tree: a deletion not yet committed
+// already counts.
+agents_contract_tracked: fn() -> [String] {
+    agents_contract_git([String]{"git", "-c", "core.quotePath=false", "ls-files"}).filter(fn(path) { agents_contract_files.exists(path) })
+}
+
+agents_contract_is_doc: fn(path: String) -> Bool {
+    loop root in AGENTS_CONTRACT_DOC_ROOTS {
+        folder: root.ends_with("/")
+        if folder && path.starts_with(root) && path.ends_with(".md") { return true }
+        if !folder && path == root { return true }
+    }
+    false
+}
+
+// `path` joined to `directory` with `.` and `..` folded; "" when it climbs
+// out of the repository.
+agents_contract_join: fn(directory: String, path: String) -> String {
+    whole: if directory == "" || directory == "." { path.copy() } else { "{directory}/{path}" }
+    ^parts: [String]{}
+    loop part in whole.split("/") {
+        if part == {
+            "" | "." -> {}
+            ".." -> {
+                if parts.len() == 0 { return "" }
+                ^_: parts.pop()
+            }
+            else -> parts.push(part.copy())
+        }
+    }
+    joined: parts.join("/")
+    if path.ends_with("/") && joined != "" { "{joined}/" } else { joined }
+}
+
+agents_contract_directory: fn(path: String) -> String {
+    if path.contains("/") { path.rpartition("/").head.copy() } else { "" }
+}
+
+// The repository path a backticked span names, if it names one: its first
+// word, without a `:line` suffix, an `#anchor` or closing punctuation.
+agents_contract_span_path: fn(span: String) -> String? {
+    ^word: span.trim().partition(" ").head.copy()
+    word = word.partition("#").head.copy()
+    if word.contains(":") { word = word.partition(":").head.copy() }
+    loop word.ends_with(".") || word.ends_with(",") || word.ends_with(";") || word.ends_with(")") {
+        word = word.slice(0, word.len() - 1)
+    }
+    loop mark in AGENTS_CONTRACT_PLACEHOLDERS {
+        if word.contains(mark) { return None }
+    }
+    loop root in AGENTS_CONTRACT_PATH_ROOTS {
+        if word.starts_with(root) && word.len() > root.len() { return Val(word) }
+    }
+    None
+}
+
+// Every repository path `doc` names outside fenced code: backticked paths,
+// read from the root, and relative Markdown link targets, read from the
+// document's folder.
+agents_contract_refs: fn(doc: String, text: String) -> [AgentsContractRef] {
+    ^refs: [AgentsContractRef]{}
+    ^fenced: false
+    folder: agents_contract_directory(doc)
+    loop (index, line) in text.split("\n").to_list() {
+        opener: line.trim().copy()
+        if opener.starts_with("```") || opener.starts_with("~~~") {
+            fenced = !fenced
+            skip
+        }
+        if fenced { skip }
+        spans: line.split("`").to_list()
+        // A span sits between two backticks: every odd piece but a last, unclosed one.
+        loop (at, span) in spans {
+            if at % 2 == 0 || at == spans.len() - 1 { skip }
+            if agents_contract_span_path(span) == .Val(path) {
+                refs.push(AgentsContractRef{line: index + 1, written: path.copy(), path: path.copy(), anchor: ""})
+            }
+        }
+        loop (at, piece) in line.split("](").to_list() {
+            if at == 0 { skip }
+            target: piece.partition(")").head.copy()
+            if target == "" || target.contains(" ") || target.starts_with("#") || target.contains("://") || target.starts_with("mailto:") { skip }
+            file: target.partition("#").head.copy()
+            refs.push(AgentsContractRef{line: index + 1, written: target.copy(), path: agents_contract_join(folder, file), anchor: target.partition("#").tail.copy()})
+        }
+    }
+    refs
+}
+
+// The anchor a Markdown heading gets: lowercase, spaces as hyphens, every
+// character but a letter, a digit, `-` and `_` dropped.
+agents_contract_slug: fn(heading: String) -> String {
+    ^slug: [String]{}
+    loop scalar in heading.trim().lower().chars() {
+        text: "{scalar}"
+        mapped: if text == " " { "-" } else { text }
+        if "abcdefghijklmnopqrstuvwxyz0123456789-_".contains(mapped) { slug.push(mapped) }
+    }
+    slug.join("")
+}
+
+// The anchors of a Markdown document's headings, outside fenced code.
+agents_contract_anchors: fn(text: String) -> [String] {
+    ^anchors: [String]{}
+    ^fenced: false
+    loop line in text.split("\n") {
+        if line.trim().starts_with("```") || line.trim().starts_with("~~~") {
+            fenced = !fenced
+            skip
+        }
+        if fenced || !line.starts_with("#") { skip }
+        heading: line.split_once(" ") ?? skip
+        if heading.before.replace("#", "") != "" { skip }
+        anchors.push(agents_contract_slug(heading.after))
+    }
+    anchors
+}
+
+agents_contract_kept: fn(doc: String, path: String) -> Bool {
+    loop row in AGENTS_CONTRACT_DANGLING {
+        if row.doc == doc && row.path == path { return true }
+    }
+    false
+}
+
+agents_contract_generated: fn(path: String) -> Bool {
+    loop root in AGENTS_CONTRACT_GENERATED {
+        if path.starts_with(root) { return true }
+    }
+    false
+}
+
+// Each reference in an agent-facing document that names a missing path, as
+// `doc:line: written`, and each AGENTS_CONTRACT_DANGLING row that no longer
+// matches a missing reference.
+agents_contract_path_findings: fn(docs: [String]) -> [String] {
+    ^findings: [String]{}
+    ^matched: [String]{}
+    loop doc in docs {
+        text: agents_contract_files.read(doc) !! panic("read {doc}: {err}")
+        loop ref in agents_contract_refs(doc, text) {
+            if ref.path == "" {
+                findings.push("{doc}:{ref.line}: `{ref.written}` climbs out of the repository")
+                skip
+            }
+            if agents_contract_generated(ref.path) || agents_contract_files.exists(ref.path) { skip }
+            if agents_contract_kept(doc, ref.path) {
+                matched.push("{doc}|{ref.path}")
+                skip
+            }
+            findings.push("{doc}:{ref.line}: `{ref.written}` names a missing path")
+        }
+    }
+    loop row in AGENTS_CONTRACT_DANGLING {
+        if !matched.contains("{row.doc}|{row.path}") {
+            findings.push("AGENTS_CONTRACT_DANGLING keeps `{row.path}` for {row.doc}, which no longer names it as a missing path; delete the row")
+        }
+    }
+    findings.sort()
+    findings
+}
+
+// Each `AGENTS.md#...` link in the tree, outside dated evidence, whose anchor
+// names no heading of AGENTS.md, as `path:line: anchor`.
+agents_contract_anchor_findings: fn() -> [String] {
+    anchors: agents_contract_anchors(agents_contract_files.read("AGENTS.md") !! panic("read AGENTS.md: {err}"))
+    ^findings: [String]{}
+    hits: agents_contract_git([String]{"git", "grep", "-n", "-I", "-o", "-E", "AGENTS\\.md#[A-Za-z0-9_-]+", "--", ".", ":!Docs/Audits", ":!Docs/Research", ":!Docs/Proposals", ":!Tools/Tower/.tower"})
+    loop hit in hits {
+        anchor: hit.rpartition("#").tail
+        if !anchors.contains(anchor) {
+            findings.push("{hit.rpartition(":").head}: AGENTS.md has no heading `#{anchor}`")
+        }
+    }
+    findings
+}
+
+// Each tracked path that is harness configuration.
+agents_contract_harness: fn(tracked: [String]) -> [String] {
+    ^found: [String]{}
+    loop path in tracked {
+        parts: path.split("/").to_list()
+        ^hit: AGENTS_CONTRACT_HARNESS_FILES.contains(parts[parts.len() - 1])
+        loop index in 0..<parts.len() - 1 {
+            if AGENTS_CONTRACT_HARNESS_DIRS.contains(parts[index]) { hit = true }
+        }
+        if hit { found.push(path.copy()) }
+    }
+    found
+}
+
+// Whether a golden shows nothing but `ok` lines.
+agents_contract_ok_only: fn(golden: String) -> Bool {
+    ^lines: 0
+    loop line in golden.split("\n") {
+        trimmed: line.trim().copy()
+        if trimmed == "" { skip }
+        if trimmed != "ok" { return false }
+        lines += 1
+    }
+    lines > 0
+}
+
+// The dependencies of a package manifest that are not paths, as `name: value`.
+agents_contract_registry_deps: fn(manifest: String) -> [String] {
+    ^found: [String]{}
+    deps: manifest.split_once("deps:") ?? return found
+    body: deps.after.partition("{{").tail.partition("}}").head
+    loop line in body.split("\n") {
+        loop entry in line.split(",") {
+            item: entry.trim().copy()
+            if item == "" || item.starts_with("//") { skip }
+            pair: item.split_once(":") ?? skip
+            value: pair.after.trim()
+            if !value.starts_with(".") && !value.starts_with("/") {
+                found.push("{pair.before.trim()}: {value}")
+            }
+        }
+    }
+    found
+}
+
+#Test("agent-facing documents name only paths that exist") {
+    guards_enter_root()
+    ^docs: [String]{}
+    loop path in agents_contract_tracked() {
+        if agents_contract_is_doc(path) { docs.push(path.copy()) }
+    }
+    assert(docs.contains("AGENTS.md"), "AGENTS.md is not tracked")
+    findings: agents_contract_path_findings(docs)
+    assert(findings.len() == 0, "{findings.len()} agent-doc reference(s) name a missing path; repoint or delete each:\n{findings.join("\n")}")
+}
+
+#Test("every AGENTS.md anchor link names a heading") {
+    guards_enter_root()
+    findings: agents_contract_anchor_findings()
+    assert(findings.len() == 0, "{findings.len()} link(s) name an AGENTS.md heading that does not exist:\n{findings.join("\n")}")
+}
+
+#Test("the repository carries no harness configuration") {
+    guards_enter_root()
+    found: agents_contract_harness(agents_contract_tracked())
+    assert(found.len() == 0, "agent tools keep their settings globally; delete these tracked harness files:\n{found.join("\n")}")
+}
+
+#Test("an example golden shows the example's own output") {
+    guards_enter_root()
+    ^found: [String]{}
+    loop path in agents_contract_tracked() {
+        if !path.starts_with("Examples/") || !path.ends_with(".out") { skip }
+        if agents_contract_ok_only(agents_contract_files.read(path) !! panic("read {path}: {err}")) { found.push(path.copy()) }
+    }
+    assert(found.len() == 0, "a golden shows the feature's own output (a report, value or diagnostic), never only `ok`:\n{found.join("\n")}")
+}
+
+#Test("compiler packages depend on packages by path only") {
+    guards_enter_root()
+    ^found: [String]{}
+    loop path in agents_contract_tracked() {
+        if !path.starts_with("Compiler/") || !path.ends_with("package.jet") { skip }
+        loop dep in agents_contract_registry_deps(agents_contract_files.read(path) !! panic("read {path}: {err}")) {
+            found.push("{path}: {dep}")
+        }
+    }
+    assert(found.len() == 0, "a compiler package names a dependency that is not a path; a new external dependency is an owner decision:\n{found.join("\n")}")
+}
+
+#Test("no skill or agent document contradicts an AGENTS.md law") {
+    guards_enter_root()
+    ran: agents_contract_process.cmd([String]{md_jet(), "Tools/Agent/SkillRules.jet"}).stdout(.Capture).stderr(.Capture).run() !! panic("run Tools/Agent/SkillRules.jet: {err}")
+    assert(ran.code == 0, agents_contract_process.combined_output(ran))
+}
+
+#Test("references, anchors and placeholders are read as written") {
+    text: "See `Tools/Agent/LaneCheck.jet --personal-info` and `Compiler/X.jet:75-77`.\n`Docs/Audits/x-YYYY-MM-DD.md`, `Core/*.jet`, `<dir>/a` and `jet check` are not files.\nRead [the law](../../AGENTS.md#strict-performance-gate) and [web](https://example.com/x).\n```sh\n`Tools/Fenced.jet`\n```\nLast `Docs/Spec/`."
+    refs: agents_contract_refs(".agents/skills/x/SKILL.md", text)
+    assert_eq(refs.map(fn(ref) { "{ref.line}|{ref.path}|{ref.anchor}" }), [String]{"1|Tools/Agent/LaneCheck.jet|", "1|Compiler/X.jet|", "3|.agents/AGENTS.md|strict-performance-gate", "7|Docs/Spec/|"})
+    assert_eq(agents_contract_refs("AGENTS.md", "[up](../outside.md)")[0].path, "")
+    assert_eq(agents_contract_anchors("# AGENTS.md — Jet agent contract\n## Strict performance gate\n```\n# not a heading\n```\n### Git, Tower, and resource limits\n#Marker"), [String]{"agentsmd--jet-agent-contract", "strict-performance-gate", "git-tower-and-resource-limits"})
+}
+
+#Test("harness files, ok-only goldens and registry dependencies are found") {
+    assert_eq(agents_contract_harness([String]{".claude/settings.json", "Tools/Tower/.claude-plugin/plugin.json", "docs/CLAUDE.md", ".agents/skills/x/SKILL.md", ".github/copilot-instructions.md"}), [String]{".claude/settings.json", "docs/CLAUDE.md", ".github/copilot-instructions.md"})
+    assert(agents_contract_ok_only("ok\n\nok\n"))
+    assert(!agents_contract_ok_only("ok\nsum 3\n"))
+    assert(!agents_contract_ok_only(""))
+    assert_eq(agents_contract_registry_deps("name: \"x\"\ndeps: {{\n    a: ../A,\n    b: \"1.2\",\n    c: /abs/C, d: git(\"u\")\n}}\n"), [String]{"b: \"1.2\"", "d: git(\"u\")"})
+    assert_eq(agents_contract_registry_deps("name: \"x\"\n"), [String]{})
+}
