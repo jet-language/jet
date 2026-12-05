@@ -848,30 +848,16 @@ body_codec_get_bool_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Bool] {
 
 // Serialize all flat SoA columns of `ASTTables` once per Program so every
 // `ExprNode`, `StmtNode`, and `PatternNode` handle id resolves against them.
+// A node's inline Name word (ast_tables_collect_node_names) is written as the
+// list of names after the columns; its word in the columns is written as
+// NAME_WELL_KNOWN_COUNT (body_codec_blank_node_names).
 body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
-    body_codec_put_u32(^out, t.expr_base)
-    body_codec_put_u32(^out, t.stmt_base)
-    body_codec_put_u32(^out, t.pattern_base)
-
-    body_codec_put_count(^out, t.expr_tag.len())
-    loop v in t.expr_tag { body_codec_put_astexprkind(^out, v) }
-    body_codec_put_u32_col(^out, t.expr_span_start)
-    body_codec_put_u32_col(^out, t.expr_span_end)
-    body_codec_put_int_col(^out, t.expr_fact_id)
-    body_codec_put_u32_col(^out, t.expr_a)
-    body_codec_put_u32_col(^out, t.expr_b)
-
-    body_codec_put_count(^out, t.stmt_tag.len())
-    loop v in t.stmt_tag { body_codec_put_aststmtkind(^out, v) }
-    body_codec_put_u32_col(^out, t.stmt_a)
-    body_codec_put_u32_col(^out, t.stmt_b)
-
-    body_codec_put_count(^out, t.pattern_tag.len())
-    loop v in t.pattern_tag { body_codec_put_astpatternkind(^out, v) }
-    body_codec_put_u32_col(^out, t.pattern_a)
-    body_codec_put_u32_col(^out, t.pattern_b)
-
-    body_codec_put_u32_col(^out, t.extra)
+    ^node_names: [Name]{}
+    ast_tables_collect_node_names(t, ^node_names)
+    if {
+        node_names.len() == 0 -> body_codec_put_asttables_nodes(^out, t, t)
+        else -> body_codec_put_asttables_nodes(^out, t, body_codec_blank_node_names(t, node_names.len()))
+    }
     body_codec_put_int_col(^out, t.ints)
     body_codec_put_float_col(^out, t.floats)
     body_codec_put_string_col(^out, t.strings)
@@ -954,10 +940,58 @@ body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
     body_codec_put_count(^out, t.call_closes.len())
     loop v in t.call_closes { body_codec_put_callclose(^out, v) }
 
-    ^node_names: [Name]{}
-    ast_tables_collect_node_names(t, ^node_names)
     body_codec_put_count(^out, node_names.len())
     loop n in node_names { body_codec_put_name(^out, n) }
+}
+
+// The node columns of `t` up to `extra`, with the columns that hold inline
+// Name words (expr_a, expr_b, extra) taken from `words`.
+body_codec_put_asttables_nodes: fn(out: ^BodyCodecOut, t: ASTTables, words: ASTTables) {
+    body_codec_put_u32(^out, t.expr_base)
+    body_codec_put_u32(^out, t.stmt_base)
+    body_codec_put_u32(^out, t.pattern_base)
+
+    body_codec_put_count(^out, t.expr_tag.len())
+    loop v in t.expr_tag { body_codec_put_astexprkind(^out, v) }
+    body_codec_put_u32_col(^out, t.expr_span_start)
+    body_codec_put_u32_col(^out, t.expr_span_end)
+    body_codec_put_int_col(^out, t.expr_fact_id)
+    body_codec_put_u32_col(^out, words.expr_a)
+    body_codec_put_u32_col(^out, words.expr_b)
+
+    body_codec_put_count(^out, t.stmt_tag.len())
+    loop v in t.stmt_tag { body_codec_put_aststmtkind(^out, v) }
+    body_codec_put_u32_col(^out, t.stmt_a)
+    body_codec_put_u32_col(^out, t.stmt_b)
+
+    body_codec_put_count(^out, t.pattern_tag.len())
+    loop v in t.pattern_tag { body_codec_put_astpatternkind(^out, v) }
+    body_codec_put_u32_col(^out, t.pattern_a)
+    body_codec_put_u32_col(^out, t.pattern_b)
+
+    body_codec_put_u32_col(^out, words.extra)
+}
+
+// The node columns of `t` that hold its `count` inline Name words, each word
+// NAME_WELL_KNOWN_COUNT. A word is an id of the writer's NameTable, set by
+// the order its compile interned the spellings, which its parse threads
+// interleave, so it differs between two compiles of one tree. The names go
+// after the columns as their text, and the reader replaces each word with
+// its name (ast_tables_apply_node_names), which reads only whether a word is
+// well-known.
+body_codec_blank_node_names: fn(t: ASTTables, count: Int) -> ASTTables {
+    ^words: ast_tables()
+    words.expr_tag = t.expr_tag.copy()
+    words.expr_a = t.expr_a.copy()
+    words.expr_b = t.expr_b.copy()
+    words.stmt_tag = t.stmt_tag.copy()
+    words.stmt_a = t.stmt_a.copy()
+    words.pattern_tag = t.pattern_tag.copy()
+    words.pattern_a = t.pattern_a.copy()
+    words.extra = t.extra.copy()
+    blank: [loop _ in 0..<count { Name{id: U32{NAME_WELL_KNOWN_COUNT}} }]
+    _: ast_tables_apply_node_names(^words, blank)
+    words
 }
 
 body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
@@ -1225,4 +1259,24 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
     assert(!inp2.failed)
     assert_eq(ast_name_text(inp2.name_table, ast_expr_int(decoded2.tables, e1).raw), "42")
     assert_eq(ast_name_text(inp2.name_table, ast_pattern_variant(decoded2.tables, pat).variant), "Ok")
+}
+
+#Test("A node's Name word writes the same bytes whatever id its writer's NameTable gave it") {
+    ^encoded: [[U8]]{}
+    loop shift in 0..<2 {
+        ^names: name_table_compilation()
+        loop extra in 0..<shift { _: name_intern(^names, "shift_{extra}") }
+        n_raw: name_intern(^names, "probe_42")
+        n_variant: name_intern(^names, "ProbeVariant")
+        n_v: name_intern(^names, "probe_v")
+        ^t: ast_tables()
+        s: Span{start: 0, end: 2}
+        _: ast_add_expr_int(^t, 42, s, None, n_raw, 1000000000001)
+        _: ast_add_pattern_variant(^t, n_variant, [PatSlot]{PatSlot.Bind{name: n_v, span: s}}, true, s)
+        ^out: body_codec_out()
+        out.names = names.move()
+        body_codec_put_asttables(^out, t)
+        encoded.push(out.bytes.move())
+    }
+    assert_eq(encoded[0], encoded[1])
 }
