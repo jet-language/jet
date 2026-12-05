@@ -622,12 +622,14 @@ corpus_source: fn(options: Options, inputs: [String]) -> Source {
     source
 }
 
-// A fresh toolchain tree under `project`: every file of `Compiler/` and of
-// `Core/` but their `.jet` build folders (the build.jet steps read
-// the generators, the Prelude and the runtime there, and the compiler's
-// `toolchain:` embeds read both), then every other input.
+// A fresh toolchain tree under `project`: every file of `Compiler/`, `Core/`
+// and `Jetpack/` but their `.jet` build folders (the build.jet steps read
+// the generators, the Prelude and the runtime there, the compiler's
+// `toolchain:` embeds read Compiler and Core, and `b.source_key()` hashes all
+// three, which the running jet's prebuilt Core must match), then every other
+// input.
 copy_project: fn(options: Options, inputs: [String], project: String) -> String? {
-    loop folder in ([String]{"Compiler", "Core"}) {
+    loop folder in ([String]{"Compiler", "Core", "Jetpack"}) {
         root: files.join(options.tree, folder)
         entries: files.walk_files(root, None, [String]{".jet"}).list() !! return Val("cannot list {root}: {err:Debug}")
         loop entry in entries {
@@ -637,7 +639,7 @@ copy_project: fn(options: Options, inputs: [String], project: String) -> String?
         }
     }
     loop input in inputs {
-        if input.starts_with("Core/") || input.starts_with("Compiler/") { skip }
+        if input.starts_with("Core/") || input.starts_with("Compiler/") || input.starts_with("Jetpack/") { skip }
         if copy_input(options.tree, project, input) == .Val(problem) { return Val(problem) }
     }
     None
@@ -682,6 +684,10 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     ^argv: if compiler == "" { [String]{jet} } else { [String]{options.tool.copy(), "perf", "attach", "--lens", "counts", "--quiet", "--out", counts_file.copy(), "--", jet} }
     argv.extend(mode_args(mode, options.threads))
     argv.extend([String]{"--trace-file", trace_file.copy()})
+    // A gate's seed was built from other sources than the tree, so the Core
+    // it carries can't stand in for the tree's (Jet.PrebuiltCoreMismatch):
+    // both compilers of a gate build Core from the tree, the same work.
+    if compiler != "" && mode != "check" { argv.extend([String]{"--", "--rebuild-core"}) }
     ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("XDG_CACHE_HOME", cache)
     if identity != "" { spec = spec.env("JET_COMPILER_IDENTITY", identity) }
     spec = spec.memory_scope(options.memory).timeout(time.duration_seconds(options.timeout)).output_limit(GIB)

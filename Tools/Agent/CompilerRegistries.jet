@@ -1096,15 +1096,16 @@ codec_export: fn(name: String) -> String {
 
 // The generated C driver of a codec fixture: it runs the export as the body
 // of jet_rt_main and exits with the runtime status, else the export's. The
-// file-leaf export takes the path it writes, which the driver then unlinks.
+// file-leaf export takes the path it writes, a String value the driver owns
+// (the export clones it into the reader), which the driver then unlinks.
 codec_driver: fn(name: String, export: String) -> String {
     leaves: name == "CompilerFileLeaves"
     signature: if leaves { "int64_t" } else { "void" }
-    call: if leaves { "Text *path = jet_rt_string_from_static(fixture_path, (int64_t)strlen(fixture_path));\nfixture_result = {export}((int64_t)(intptr_t)path);\njet_rt_string_drop(path);" } else { "fixture_result = {export}();" }
+    call: if leaves { "JetString path;\njet_rt_string_from_static_into(&path, fixture_path, (int64_t)strlen(fixture_path));\nfixture_result = {export}((int64_t)(intptr_t)&path);\njet_rt_string_drop(&path);" } else { "fixture_result = {export}();" }
     declaration: if leaves { "static char *fixture_path;\n" } else { "" }
     setup: if leaves { "if (argc != 2) return 99;\nfixture_path = argv[1];\n" } else { "" }
     cleanup: if leaves { "if (unlink(fixture_path) != 0 && fixture_result == 0 && status == 0) return 98;\n" } else { "" }
-    "#include <stdint.h>\n#include <string.h>\n#include <unistd.h>\ntypedef struct Text Text;\nextern char **environ;\nextern void jet_rt_host_arguments(int64_t, char **, char **);\nextern int32_t jet_rt_main(void (*body)(void));\nextern Text *jet_rt_string_from_static(const void *, int64_t);\nextern void jet_rt_string_drop(Text *);\nextern int64_t {export}({signature});\nstatic int64_t fixture_result;\n{declaration}static void exercise(void) {{\n{call}\n}}\nint main(int argc, char **argv) {{\n{setup}jet_rt_host_arguments(argc, argv, environ);\nint32_t status = jet_rt_main(exercise);\n{cleanup}return status != 0 ? status : (int)fixture_result;\n}}\n"
+    "#include <stdint.h>\n#include <string.h>\n#include <unistd.h>\ntypedef struct {{ int64_t w0, w1, w2; }} JetString;\nextern char **environ;\nextern void jet_rt_host_arguments(int64_t, char **, char **);\nextern int32_t jet_rt_main(void (*body)(void));\nextern void jet_rt_string_from_static_into(JetString *, const void *, int64_t);\nextern void jet_rt_string_drop(JetString *);\nextern int64_t {export}({signature});\nstatic int64_t fixture_result;\n{declaration}static void exercise(void) {{\n{call}\n}}\nint main(int argc, char **argv) {{\n{setup}jet_rt_host_arguments(argc, argv, environ);\nint32_t status = jet_rt_main(exercise);\n{cleanup}return status != 0 ? status : (int)fixture_result;\n}}\n"
 }
 
 // The committed inputs a crypto row's verdict reads beside its witness.
@@ -2147,6 +2148,17 @@ package_run_key: fn(entry: Dyn) -> String? {
     if package == "" { None } else { Val("package:{package}") }
 }
 
+// The directory of the package that holds `path`: the nearest folder above
+// it with a `package.jet`.
+package_root: fn(path: String) -[FS]> String? {
+    ^dir: files.dirname(path)
+    loop dir != "/" && dir != "" {
+        if files.exists("{dir}/package.jet") { return Val(dir) }
+        dir = files.dirname(dir)
+    }
+    None
+}
+
 // One `jet test` run of a package, kept for its other registry entries.
 PackageRun: struct {
     command: [String],
@@ -2391,7 +2403,11 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
         if mode == "test" {
             command.extend([String]{"--capture", "all", "--color", "never"})
         }
-        command.push(path)
+        // One run of a package judges each of its test entries. `jet test
+        // FILE.jet` runs that file's own #Tests alone, so the run names the
+        // package's folder, which runs every #Test of the package.
+        key: package_run_key(entry) ?? ""
+        command.push(if key == "" { path } else { package_root(path) ?? return Err(problem("`{path}` lies in no package")) })
         sources: array_field(entry, "sources").map(fn(source) { if source == .Text(text) { text.copy() } else { "" } })
         environment: field(entry, "environment")
         if canonical(environment) != canonical(registry_environment(repo, cwd, sources)) {
@@ -2412,8 +2428,6 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
         // it runs from the repository root; its scratch (TMPDIR) stays under
         // the entry's own directory.
         if kind == "package" { cwd = repo.copy() }
-        // One run of a package judges each of its test entries.
-        key: package_run_key(entry) ?? ""
         if key != "" && runs.has_key(key) {
             kept: runs[key].copy()
             command = kept.command.copy()
@@ -2443,7 +2457,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
     result["milliseconds"] = Dyn.Int((time.unix_ns() - started) /% 1000000)
     result["stdoutLog"] = Dyn.Text("{stem}.stdout")
     result["stderrLog"] = Dyn.Text("{stem}.stderr")
-    // `jet test FILE` of a file inside a package runs every #Test of the
+    // A package's run (`jet test <package folder>`) runs every #Test of the
     // package, so a package test entry is judged by its own tests in the
     // package's report: a failing test of another file is that file's entry's
     // failure, not this one's. Every other entry runs exactly its registry's

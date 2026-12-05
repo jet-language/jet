@@ -24,6 +24,11 @@ pack_roots_defined: fn(c: LinkContext, name: String, binding: Int) {
     if link_sym_shndx(c, 0, k) < 0 { panic("pack lost definition for {name}") }
 }
 
+// Each pack consumes its inputs, so every pack reads its own bytes.
+pack_roots_read: fn(path: String) -> [U8] {
+    files.read_bytes(path) !! panic("read {path}")
+}
+
 run: fn() {
     rust_symbols: [String]{"_RNvRustSymbol", "_ZN3old", "__rust_alloc", "__rdl_alloc"}
     loop name in rust_symbols {
@@ -32,14 +37,12 @@ run: fn() {
     if link_pack_rust_symbol("jet_rt_alloc") || link_pack_rust_symbol("_Rpack_private_helper") {
         panic("ordinary fixture/runtime name mistaken for Rust")
     }
-    object: files.read_bytes("runtime.o") !! panic("read runtime object")
-    archive: files.read_bytes("runtime.a") !! panic("read runtime archive")
     consumer: files.read_bytes("consumer.o") !! panic("read consumer object")
     missing: files.read_bytes("missing.o") !! panic("read missing-import object")
-    result: x64_link_runtime_pack([String]{"runtime.o", "runtime.a"}, [[U8]]{object, archive}, [String]{"jet_archive_fixture"})
+    result: x64_link_runtime_pack([String]{"runtime.o", "runtime.a"}, [[U8]]{pack_roots_read("runtime.o"), pack_roots_read("runtime.a")}, [String]{"jet_archive_fixture"})
     if result.errors.len() != 0 { panic("hybrid pack failed: {result.errors}") }
     ^c: link_context([[U8]]{result.bytes}, LINK_BASE)
-    link_load_inputs(c, [String]{"hybrid.pack.o"})
+    link_load_inputs(^c, [String]{"hybrid.pack.o"})
     if c.errors.len() != 0 { panic("pack is not a valid object: {c.errors}") }
     public_names: [String]{"jet_rt_fixture_export", "jet_rt_fixture_unreferenced", "jet_rt_fixture_protected", "jet_archive_fixture"}
     loop name in public_names { pack_roots_defined(c, name, 1) }
@@ -64,19 +67,19 @@ run: fn() {
     files.write_bytes("consumer", linked.bytes) !! panic("write consumer")
     files.set_mode("consumer", 0o755) !! panic("make consumer executable")
     archive_object: files.read_bytes("archive.o") !! panic("read standalone platform object")
-    object_only: x64_link_runtime_pack([String]{"runtime.o", "archive.o"}, [[U8]]{object, archive_object}, [String]{})
+    object_only: x64_link_runtime_pack([String]{"runtime.o", "archive.o"}, [[U8]]{pack_roots_read("runtime.o"), archive_object}, [String]{})
     if object_only.errors.len() != 0 {
         panic("object-only runtime pack required an archive: {object_only.errors}")
     }
     ^o: link_context([[U8]]{object_only.bytes}, LINK_BASE)
-    link_load_inputs(o, [String]{"object.pack.o"})
+    link_load_inputs(^o, [String]{"object.pack.o"})
     if o.errors.len() != 0 { panic("object-only pack is not a valid object") }
     loop name in public_names { pack_roots_defined(o, name, 1) }
-    archive_only: x64_link_runtime_pack([String]{"runtime.a"}, [[U8]]{archive}, [String]{})
+    archive_only: x64_link_runtime_pack([String]{"runtime.a"}, [[U8]]{pack_roots_read("runtime.a")}, [String]{})
     if archive_only.errors.len() == 0 || archive_only.bytes.len() != 0 {
         panic("pack accepted an archive without a Jet runtime object")
     }
-    broken: x64_link_runtime_pack([String]{"runtime.o", "missing.o", "runtime.a"}, [[U8]]{object, missing, archive}, [String]{})
+    broken: x64_link_runtime_pack([String]{"runtime.o", "missing.o", "runtime.a"}, [[U8]]{pack_roots_read("runtime.o"), missing, pack_roots_read("runtime.a")}, [String]{})
     ^found_missing: false
     loop error in broken.errors {
         if error.contains("undefined symbol `jet_rt_fixture_absent_provider`") {

@@ -14,6 +14,8 @@ extern int64_t jet_rt_logical_env_set(JetString *, JetString *);
 extern int64_t jet_rt_logical_env_unset(JetString *);
 extern void jet_rt_free(void *, int64_t, int64_t);
 extern void jet_rt_string_drop(Text *);
+extern void jet_rt_thread_attach(void);
+extern void jet_rt_thread_detach(void);
 
 static Text text(const char *s) { return (Text){(unsigned char *)s, (int64_t)strlen(s), 0}; }
 static void drop_text(Text *t) { jet_rt_string_drop(t); }
@@ -40,30 +42,36 @@ static void raw(Text *key, int64_t presence, const char *expected, int64_t lengt
         jet_rt_free(data, length, 1);
     }
 }
+// A logical write belongs to the writing task's context, never the process
+// default cell (#7016). Each host thread attaches (a raw pthread inherits its
+// creator's thread block, so it would share main's context unsynchronized)
+// and starts with an empty context: it reads the process default, its own
+// writes, and never another thread's.
 static Text concurrent_key = {(unsigned char *)"CONCURRENT", 10, 0};
 static void *writer(void *unused) {
     (void)unused;
+    jet_rt_thread_attach();
     Text alpha = text("alpha"), beta = text("beta");
-    for (int i = 0; i < 500; ++i)
-        assert(jet_rt_logical_env_set(JET_STRING_ARG(&concurrent_key), JET_STRING_ARG(i & 1 ? &alpha : &beta)) == 0);
+    for (int i = 0; i < 500; ++i) {
+        assert(jet_rt_logical_env_set(JET_STRING_ARG(&concurrent_key), JET_STRING_ARG(i & 1 ? &beta : &alpha)) == 0);
+        strict(&concurrent_key, i & 1 ? "beta" : "alpha");
+        raw(&concurrent_key, 1, i & 1 ? "beta" : "alpha", i & 1 ? 4 : 5);
+    }
+    jet_rt_thread_detach();
     return 0;
 }
 static void *reader(void *unused) {
     (void)unused;
+    jet_rt_thread_attach();
+    Text a = text("A");
     for (int i = 0; i < 500; ++i) {
-        JetString value;
-        assert(jet_rt_logical_env_get(&concurrent_key, &value) == 1);
-        int64_t value_len = jet_string_len(&value);
-        assert((value_len == 5 && memcmp(jet_string_data(&value), "alpha", 5) == 0) ||
-               (value_len == 4 && memcmp(jet_string_data(&value), "beta", 4) == 0));
-        drop_text((Text *)(void *)&value);
-        unsigned char *bytes = 0;
-        int64_t length = 0;
-        assert(jet_rt_logical_env_get_os(JET_STRING_ARG(&concurrent_key), &bytes, &length) == 1);
-        assert((length == 5 && memcmp(bytes, "alpha", 5) == 0) ||
-               (length == 4 && memcmp(bytes, "beta", 4) == 0));
-        jet_rt_free(bytes, length, 1);
+        // Neither main's nor the writer's CONCURRENT, nor main's unset of A.
+        assert(absent_text(&concurrent_key) == 0);
+        raw(&concurrent_key, 0, "", 0);
+        strict(&a, "last");
+        raw(&a, 1, "last", 4);
     }
+    jet_rt_thread_detach();
     return 0;
 }
 int main(void) {
@@ -113,5 +121,7 @@ int main(void) {
     assert(pthread_join(reads[0], 0) == 0);
     assert(pthread_join(reads[1], 0) == 0);
     assert(pthread_join(writes, 0) == 0);
+    // The writer's last write (beta) stayed in its own context.
+    strict(&concurrent_key, "alpha");
     return 0;
 }

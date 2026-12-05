@@ -85,7 +85,7 @@ static unsigned frees[3];
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *p, int64_t bytes, int64_t align) {
     for (unsigned i=0; i<3; ++i) if (watched[i] && p==watched[i]) {
-        assert(bytes==(i?8:96) && align==8 && ++frees[i]==1);
+        assert(bytes==(i?8:104) && align==8 && ++frees[i]==1);
         watched[i]=NULL; // Later genuine allocator reuse is a different owner.
     }
 }

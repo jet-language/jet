@@ -26,29 +26,30 @@ use {
     time: core.time
 }
 
+// Whether the first argument is the mode flag `name`.
+lr_mode: fn(args: [String], name: String) -> Bool { args.len() > 0 && args[0] == name }
+
 lr_status: fn(args: [String]) -> Int {
-    mode: if args.len() > 0 && args[0].starts_with("--") { args[0] } else { "" }
-    if mode == "--image-compare" {
+    if lr_mode(args, "--image-compare") {
         if args.len() != 3 {
             print("usage: LinkRuntime.jet --image-compare <runtime pack> <runtime image>")
             return 64
         }
         return lr_image_compare(args[1], args[2])
     }
-    first: if mode == "" { 0 } else { 1 }
-    if args.len() < first + 2 || (mode == "--image" && args.len() != 3) || (mode == "--bind" && args.len() != 4) {
+    first: if args.len() > 0 && args[0].starts_with("--") { 1 } else { 0 }
+    if args.len() < first + 2 || (lr_mode(args, "--image") && args.len() != 3) || (lr_mode(args, "--bind") && args.len() != 4) {
         print("usage: LinkRuntime.jet [--pack | --image | --bind] <output> <input>...")
         return 64
     }
     output: args[first]
-    ^names: [String]{}
+    names: args.slice(first + 1, args.len())
     ^bufs: [[U8]]{}
     read_started: time.instant()
-    loop index in first + 1..<args.len() {
-        names.push(args[index])
+    loop name in names {
         bufs.push(
-            files.read_bytes(args[index]) !! {
-                print("cannot read {args[index]}")
+            files.read_bytes(name) !! {
+                print("cannot read {name}")
                 return 66
             },
         )
@@ -56,12 +57,12 @@ lr_status: fn(args: [String]) -> Int {
     read_ms: read_started.elapsed_millis()
     started: time.instant()
     result: if {
-        mode == "--pack" -> x64_link_runtime_pack(names, bufs, [String]{})
-        mode == "--image" -> {
+        lr_mode(args, "--pack") -> x64_link_runtime_pack(names, bufs, [String]{})
+        lr_mode(args, "--image") -> {
             pack: bufs.pop() ?? return 66
             x64_link_runtime_image(names[0], pack, compiler_threads_single())
         }
-        mode == "--bind" -> {
+        lr_mode(args, "--bind") -> {
             program: bufs.pop() ?? return 66
             image: bufs.pop() ?? return 66
             x64_link_with_runtime_image(names[1], program, image)
@@ -78,7 +79,7 @@ lr_status: fn(args: [String]) -> Int {
         print("cannot write {output}")
         return 73
     }
-    if mode != "--pack" {
+    if !lr_mode(args, "--pack") {
         files.set_mode(output, 0o755) !! {
             print("cannot make {output} executable")
             return 73
@@ -100,15 +101,15 @@ lr_image_compare: fn(pack_path: String, image_path: String) -> Int {
     }
     ^exports: [String]{}
     ^p: link_context([[U8]]{pack.copy()}, LINK_RUN_BASE)
-    link_load_inputs(p, [String]{pack_path})
+    link_load_inputs(^p, [String]{pack_path})
     loop g in 0..<p.g_name.len() {
         if p.g_kind[g] == LINK_G_FILE && p.g_alias[g] < 0 && p.g_section[g] >= 0 {
-            exports.push(p.g_name[g])
+            exports.push(p.g_name[g].copy())
         }
     }
     ^stub: link_synth()
-    link_synth_function(stub, "main")
-    link_synth_code(stub, [Int]{0xc3})
+    link_synth_function(^stub, "main")
+    link_synth_code(^stub, [Int]{0xc3})
     request: X64ResidentLinkRequest?{Val(X64ResidentLinkRequest{runtime_input: 0, callable_exports: exports})}
     linked: link_executable_image([String]{pack_path, "stub.o"}, [[U8]]{pack.move(), link_synth_object(stub)}, LINK_RUN_BASE, request, compiler_threads_single(), true, None, [String]{})
     reference: linked.image.bytes
@@ -116,8 +117,8 @@ lr_image_compare: fn(pack_path: String, image_path: String) -> Int {
         loop error in linked.image.errors { print("reference link: {error}") }
         return 1
     }
-    ^c: link_context([[U8]]{[U8]{}, image.copy()}, LINK_RUN_BASE)
-    view: link_image_view(c, 1, 0, 0)
+    ^c: link_context([[U8]]{[U8]{}, image}, LINK_RUN_BASE)
+    view: link_image_view(^c, 1, 0, 0)
     if c.errors.len() > 0 {
         loop error in c.errors { print("image: {error}") }
         return 1
@@ -128,7 +129,7 @@ lr_image_compare: fn(pack_path: String, image_path: String) -> Int {
     ^gap_bytes: 0
     ^unexplained: 0
     loop at in 0..<view.load_end {
-        if at < reference.len() && reference[at] == image[at] { skip }
+        if at < reference.len() && reference[at] == c.bufs[1][at] { skip }
         if at < headers {
             header_bytes += 1
             skip

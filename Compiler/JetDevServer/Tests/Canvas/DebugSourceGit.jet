@@ -32,7 +32,7 @@ debug_test_state: fn(path: String, source_id: String) -> Shared<CanvasHostState>
 }
 
 debug_test_answer: fn(sessions: ^DebugSessions, host: ^PausedEvaluateHost, path: String, source_id: String, request: String) -> String {
-    sessions.answer(host, jet_cli_canvas_debug_host(), debug_test_state(path, source_id), path, source_id, request) !! panic("answer: {err.kind}: {err.message}")
+    sessions.answer(^host, jet_cli_canvas_debug_host(), debug_test_state(path, source_id), path, source_id, request) !! panic("answer: {err.kind}: {err.message}")
 }
 
 debug_test_contains: fn(document: String, wanted: [String]) {
@@ -50,12 +50,12 @@ debug_test_contains: fn(document: String, wanted: [String]) {
     revision: source_revision(src)
     ^sessions: debug_sessions(jet)
     ^host: PausedEvaluateHost{session: None, evaluator_result: None}
-    first: debug_test_answer(sessions, host, path, "prog.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"prog.jet\",\"breakpoints\":[2],\"commands\":[\"continue\"],\"watches\":[\"x\"]}}")
+    first: debug_test_answer(^sessions, ^host, path, "prog.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"prog.jet\",\"breakpoints\":[2],\"commands\":[\"continue\"],\"watches\":[\"x\"]}}")
     debug_test_contains(first, [String]{"\"id\":\"canvas-debug-1\"", "\"state\":\"running\"", "\"tier\":\"native\"", "\"active_line\":2", "\"name\":\"x\",\"type\":\"Int\",\"value\":\"0\""})
     assert(sessions.adapters.has_key("canvas-debug-1"), "the paused stop has no adapter")
-    second: debug_test_answer(sessions, host, path, "prog.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"prog.jet\",\"session_id\":\"canvas-debug-1\",\"commands\":[\"continue\"],\"watches\":[\"x\"]}}")
+    second: debug_test_answer(^sessions, ^host, path, "prog.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"prog.jet\",\"session_id\":\"canvas-debug-1\",\"commands\":[\"continue\"],\"watches\":[\"x\"]}}")
     debug_test_contains(second, [String]{"\"active_line\":2", "\"name\":\"x\",\"type\":\"Int\",\"value\":\"1\""})
-    stopped: debug_test_answer(sessions, host, path, "prog.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"prog.jet\",\"session_id\":\"canvas-debug-1\",\"tier\":\"native\",\"stop\":true}}")
+    stopped: debug_test_answer(^sessions, ^host, path, "prog.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"prog.jet\",\"session_id\":\"canvas-debug-1\",\"tier\":\"native\",\"stop\":true}}")
     debug_test_contains(stopped, [String]{"\"state\":\"stopped\"", "\"overlay\":null"})
     assert(sessions.debugs.sessions.len() == 0)
     assert(sessions.adapters.len() == 0)
@@ -70,15 +70,15 @@ debug_test_contains: fn(document: String, wanted: [String]) {
     src: "Score: struct {{\n    count: Int,\n}}\n\ndouble: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nbump: fn(rounds: Int, tally: Shared<Score>) -> Int {{\n    loop _ in 0..<rounds {{ tally.count += 1 }}\n    rounds\n}}\n\nrun: fn() {{\n    tally: Shared{{Score{{count: 0}}}}\n    helper: task bump(3, tally)\n    ^total: 0\n    loop k in 0..<3 {{\n        d: double(k)\n        total += d\n    }}\n    print(\"total {{total}} tally {{tally.count + (helper.join() !! 0)}}\")\n}}\n"
     scratch: debug_test_scratch("main.jet", src)
     debug_test_files.write(debug_test_files.join(scratch, "package.jet"), "name: \"canvas_replay\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO, Time]\n}}\n") !! panic("package: {err}")
-    recorded: debug_test_process.cmd([String]{jet, "run", "--record", "canvas", "main.jet"}).cwd(scratch).stdout(.Capture).stderr(.Capture).run() !! panic("jet run --record: {err}")
+    recorded: debug_test_process.cmd([String]{jet.copy(), "run", "--record", "canvas", "main.jet"}).cwd(scratch).stdout(.Capture).stderr(.Capture).run() !! panic("jet run --record: {err}")
     assert(recorded.success, "jet run --record canvas main.jet failed: {recorded.output}{recorded.errors}")
     path: debug_test_files.join(scratch, "main.jet")
     revision: source_revision(src)
     ^sessions: debug_sessions(jet)
     ^host: PausedEvaluateHost{session: None, evaluator_result: None}
-    replayed: debug_test_answer(sessions, host, path, "main.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"main.jet\",\"recording\":\"canvas\",\"breakpoints\":[21],\"commands\":[\"continue\",\"continue\",\"continue\"]}}")
+    replayed: debug_test_answer(^sessions, ^host, path, "main.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"main.jet\",\"recording\":\"canvas\",\"breakpoints\":[21],\"commands\":[\"continue\",\"continue\",\"continue\"]}}")
     debug_test_contains(replayed, [String]{"\"tier\":\"native-recorded\"", "\"active_line\":21", "\"name\":\"d\",\"type\":\"Int\",\"value\":\"4\""})
-    back: debug_test_answer(sessions, host, path, "main.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"main.jet\",\"session_id\":\"canvas-debug-1\",\"tier\":\"native-recorded\",\"commands\":[\"reverse-continue\"]}}")
+    back: debug_test_answer(^sessions, ^host, path, "main.jet", "{{\"schema_version\":1,\"revision\":\"{revision}\",\"source_id\":\"main.jet\",\"session_id\":\"canvas-debug-1\",\"tier\":\"native-recorded\",\"commands\":[\"reverse-continue\"]}}")
     debug_test_contains(back, [String]{"\"tier\":\"native-recorded\"", "\"active_line\":21", "\"name\":\"d\",\"type\":\"Int\",\"value\":\"2\""})
     sessions.debugs.release_all()
     debug_test_files.remove_all(scratch) !! panic("scratch cleanup: {err}")
@@ -94,7 +94,7 @@ debug_test_contains: fn(document: String, wanted: [String]) {
     ^sessions: debug_sessions(jet)
     ^host: PausedEvaluateHost{session: None, evaluator_result: None}
     request: "{{\"schema_version\":1,\"revision\":\"{source_revision(src)}\",\"source_id\":\"prog.jet\",\"tier\":\"interpreted\"}}"
-    if sessions.answer(host, jet_cli_canvas_debug_host(), debug_test_state(path, "prog.jet"), path, "prog.jet", request) == {
+    if sessions.answer(^host, jet_cli_canvas_debug_host(), debug_test_state(path, "prog.jet"), path, "prog.jet", request) == {
         .Err(failure) -> {
             assert(failure.kind == "bad_request", "{failure.kind}: {failure.message}")
         }

@@ -78,7 +78,7 @@ int main(int argc, char **argv, char **envp) {
     jet_rt_native_shared_drop(shared);
     puts("shared read=7 edit=8 read=8");
 
-    W tx, rx, payload = 42, arm = -99, selected = 0;
+    W tx = 0, rx = 0, payload = 42, arm = -99, selected = 0;
     jet_rt_native_channel(0, 0, addr(&tx), addr(&rx));
     jet_rt_native_sender_send(tx, addr(&payload), addr(&word_meta));
     Header recvs = receiver_list(rx), timers = {0};
