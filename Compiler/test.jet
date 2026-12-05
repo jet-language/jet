@@ -245,7 +245,7 @@ package_suite_rows: fn(rows: TestRows) {
         first = 1
     }
     loop run in runs {
-        ^args: [String]{"test", run}
+        ^args: [String]{"test", run.copy()}
         if run_filter(rows, run, held.get(run) ?? [String]{}) == .Val(filter) {
             args.push("--filter")
             args.push(filter)
@@ -481,7 +481,7 @@ jetpack_engine_rows: fn(rows: TestRows, setup: SuiteSetup, prep: JetpackPrep, bu
             else -> rows.fail(id, verdict)
         }
     }
-    JetpackUnit{ran: true, files: map.files, claims: reported}
+    JetpackUnit{ran: true, files: map.files.copy(), claims: reported}
 }
 
 // Whether the engine unit ran to its summary, its source files, from the
@@ -507,7 +507,7 @@ jetpack_claim_id: fn(claim: JetpackClaim) -> String { "Jetpack/{claim.section}: 
 jetpack_assemble: fn(setup: SuiteSetup, scratch: String, mode: String) -> String Err! {
     script: files.join(setup.checkout, "Jetpack/Bootstrap/Assemble.jet")
     bootstrap: ENV_PREFIX_JETPACK_BOOTSTRAP
-    ran: jet_command(setup, setup.jet, [String]{script, mode}).env(ENV_JET_BIN, setup.jet).env("{bootstrap}SCRATCH", scratch).env("{bootstrap}TEST_AREAS", JETPACK_ENGINE_SECTIONS).env_remove("{bootstrap}SOURCE_ROOT").env_remove("{bootstrap}AREAS").env_remove("{bootstrap}OWN_AREA").run() !! return Err("couldn't run `{setup.jet} {script} {mode}`: {err:Debug}")
+    ran: jet_command(setup, setup.jet, [String]{script.copy(), mode}).env(ENV_JET_BIN, setup.jet).env("{bootstrap}SCRATCH", scratch).env("{bootstrap}TEST_AREAS", JETPACK_ENGINE_SECTIONS).env_remove("{bootstrap}SOURCE_ROOT").env_remove("{bootstrap}AREAS").env_remove("{bootstrap}OWN_AREA").run() !! return Err("couldn't run `{setup.jet} {script} {mode}`: {err:Debug}")
     if !ran.success {
         return Err("`Assemble.jet {mode}` exited {ran.code}: {failure_line(ran.errors)}")
     }
@@ -754,7 +754,7 @@ test_names: fn(text: String) -> [String] {
     loop line in text.split("\n") {
         declaration: line.trim()
         if !declaration.starts_with("#Test(\"") { skip }
-        rest: declaration.slice(7, declaration.len())
+        rest: declaration.copy().slice(7, declaration.len())
         if rest.index_of("\"") == .Val(end) { names.push(rest.slice(0, end).copy()) }
     }
     names
@@ -808,13 +808,13 @@ core_rows: fn(rows: TestRows) {
     ^specs: [ProcessSpec]{}
     ^run_ids: [String]{}
     loop run in runs {
-        ^args: [String]{"test", tested[at[run].file], "-{CORE_LEVELS[at[run].level]}"}
+        ^args: [String]{"test", tested[at[run].file].copy(), "-{CORE_LEVELS[at[run].level]}"}
         if run_filter(rows, ids[run], held[run]) == .Val(filter) {
             args.push("--filter")
             args.push(filter)
         }
         specs.push(jet_command(setup, setup.jet, args))
-        run_ids.push(ids[run])
+        run_ids.push(ids[run].copy())
     }
     if specs.len() == 0 {
         return
@@ -1125,14 +1125,14 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
     pins: if runs { fuzz_pins(directory) } else { [String:String]{} }
     loop name in names {
         id: "{relative}/{name}"
-        ^run_selected: false
+        ^run_level_selected: false
         if runs {
             loop level in CORE_LEVELS {
-                if rows.selects("{id} [{level}]") { run_selected = true }
+                if rows.selects("{id} [{level}]") { run_level_selected = true }
             }
         }
         checked: rows.selects(id)
-        if !checked && !run_selected { skip }
+        if !checked && !run_level_selected { skip }
         text: files.read(files.join(directory, name)) !! {
             rows.fail(id, "couldn't read `{id}`: {err:Debug}")
             skip
@@ -1147,14 +1147,14 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
         }
         pin: pins.get(name) ?? ""
         ^pinned: ""
-        if run_selected && pin != "" {
+        if run_level_selected && pin != "" {
             pinned = files.read(files.join(directory, pin)) !! {
                 rows.fail("{id} [{CORE_LEVELS[0]}]", "couldn't read `{relative}/{pin}`, the output {FUZZ_MANIFEST} pairs it with: {err:Debug}")
                 skip
             }
         }
         // copy: the program row outlives the loop's names and the manifest map
-        programs.push(FuzzProgram{id: id, name: name.copy(), cwd: cwd, refused: dir == FUZZ_REFUSED, runs: run_selected, pin: pin.copy(), pinned: pinned, checked: checked})
+        programs.push(FuzzProgram{id: id, name: name.copy(), cwd: cwd, refused: dir == FUZZ_REFUSED, runs: run_level_selected, pin: pin.copy(), pinned: pinned, checked: checked})
     }
 }
 
@@ -1230,7 +1230,7 @@ fuzz_named_code: fn(name: String) -> String {
 // Why one run row fails; "" when it passes. The first level's run exits 0
 // and prints its pinned output; a later level's ends as the first one did.
 fuzz_run_failure: fn(program: FuzzProgram, first: FuzzOutcome, this: FuzzOutcome, is_first: Bool) -> String {
-    if this.failure != "" { return this.failure }
+    if this.failure != "" { return this.failure.copy() }
     if is_first {
         if this.code != 0 { return "`jet run` exited {this.code}: {this.errors}" }
         // copy: Dyn.Text owns its text
