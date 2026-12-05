@@ -112,12 +112,22 @@ JetCLIReplStatus: enum {
 }
 
 // What a session fixes when it starts: the invocation's authority rows
-// (`-A`, `--allow`, `--deny`), deep checks (`--deep-checks`), and explicit
-// color preference (`--color always|never|auto`).
+// (`-A`, `--allow`, `--deny`), deep checks (`--deep-checks`), explicit
+// color preference (`--color always|never|auto`), and machine output
+// (`--json`, jet_cli_repl_json_line).
 JetCLIReplOptions: struct {
     invocation: JetCLIInvocationAuthority?{None},
     deep_checks: DeepChecks{DeepChecks{}},
     color_mode: Int{0},
+    json: Bool{false},
+}
+
+// What a `--json` session's writers held back since its last status line:
+// the turn's output and the `jet.report/v4` reports of its problems.
+JetCLIReplCapture: struct {
+    stdout: String,
+    stderr: String,
+    reports: [String],
 }
 
 // `Turn`: one notebook turn of the session.
@@ -171,6 +181,9 @@ JetCLIReplSession: struct {
     last_folded_list: Int?{None},
     // Type-ahead bytes read while monitoring a running turn child in raw mode.
     pending_raw_bytes: [U8]{[U8]{}},
+    // Under `--json`, where the session's writers put their output instead
+    // of the terminal; each submission then prints one status line.
+    capture: Shared<JetCLIReplCapture>?{None},
 }
 
 // One value a turn shows: the binding (or the echo) and its checked type.
@@ -344,6 +357,11 @@ jet_cli_repl_write_out: fn(session: JetCLIReplSession, text: String) {
     if text == "" {
         return
     }
+    if session.capture == .Val(capture) {
+        ^permit: capture.guard_edit()
+        permit.value.stdout = "{permit.value.stdout}{text}"
+        return
+    }
     if session.raw_mode {
         repl_rt.terminal8_write_stdout(jet_cli_repl_crlf(text), true).drop("raw repl stdout")
         return
@@ -355,11 +373,48 @@ jet_cli_repl_write_err: fn(session: JetCLIReplSession, text: String) {
     if text == "" {
         return
     }
+    if session.capture == .Val(capture) {
+        ^permit: capture.guard_edit()
+        permit.value.stderr = "{permit.value.stderr}{text}"
+        return
+    }
     if session.raw_mode {
         repl_rt.terminal8_write_stderr(jet_cli_repl_crlf(text), true).drop("raw repl stderr")
         return
     }
     jet_cli_repl_err(text)
+}
+
+// One `--json` status line: the submitted `input` (None for what the session
+// printed before its first), the turn it recorded at `recorded` if any, and
+// what the writers held back, which it then clears. A held-back problem or a
+// failed turn fails the line.
+jet_cli_repl_json_line: fn(session: JetCLIReplSession, input: String?, recorded: Int) {
+    capture: session.capture ?? return
+    ^permit: capture.guard_edit()
+    ^failed: permit.value.reports.len() > 0
+    ^turn: JetCLIStatusValue.Null
+    ^status: JetCLIStatusValue.Null
+    if session.turns.get(recorded) == .Val(found) {
+        turn = jet_cli_status_int(found.id)
+        status = jet_cli_status_text(if found.status == {
+            .Ok -> "ok"
+            .Error -> "error"
+            .Interrupted -> "interrupted"
+        })
+        if found.status != JetCLIReplStatus.Ok { failed = true }
+    }
+    fields: [JetCLIStatusField]{
+        jet_cli_status_field("input", jet_cli_status_optional_text(input)),
+        jet_cli_status_field("turn", turn),
+        jet_cli_status_field("status", status),
+        jet_cli_status_field("stdout", jet_cli_status_text(permit.value.stdout.move())),
+        jet_cli_status_field("stderr", jet_cli_status_text(permit.value.stderr.move())),
+    }
+    jet_cli_repl_out("{jet_cli_status_render_with_reports("repl", !failed, permit.value.reports.move(), fields)}\n")
+    permit.value.stdout = ""
+    permit.value.stderr = ""
+    permit.value.reports = [String]{}
 }
 
 jet_cli_repl_banner: fn(color: Bool, raw_mode: Bool) {
@@ -982,14 +1037,22 @@ jet_cli_repl_child_plan: fn(raw: [String]) -> JetCLIPlan {
 
 // --- one turn -------------------------------------------------------------------
 
+// A turn's problems: rendered on stderr, or under `--json` held back as the
+// `jet.report/v4` reports of the submission's status line.
 jet_cli_repl_render: fn(session: JetCLIReplSession, text: String, diagnostics: [Diagnostic]) {
     count: diagnostics.len()
     // A turn stopped at run time has only its report (counted zero problems here).
     if count == 0 {
         return
     }
+    label: "<repl:{session.step}>"
+    if session.capture == .Val(capture) {
+        ^permit: capture.guard_edit()
+        loop diagnostic in diagnostics { permit.value.reports.push(jet_cli_report_json(diagnostic, None, label, text, 0)) }
+        return
+    }
     plural: if count == 1 { "" } else { "s" }
-    rendered: diagnostic_render_all("<repl:{session.step}>", text, diagnostics, session.color)
+    rendered: diagnostic_render_all(label, text, diagnostics, session.color)
     jet_cli_repl_write_err(session, "{rendered}{count} problem{plural} found\n")
 }
 
@@ -1868,16 +1931,19 @@ jet_cli_repl_meta: fn(session: ^JetCLIReplSession, command: String, argument: St
 // --- the session ----------------------------------------------------------------
 
 // The prompt's input, with continuation lines while brackets stay open; None
-// at end of input.
+// at end of input. A `--json` session prints no prompt.
 jet_cli_repl_read: fn(session: JetCLIReplSession) -> String? {
-    prompt: "{diagnostic_theme_dim(session.color, "{session.turns.len() + 1}")} {diagnostic_theme_accent(session.color, "user>")} "
-    jet_cli_repl_out(diagnostic_theme_bold(session.color, prompt))
+    prompting: session.capture == None
+    if prompting {
+        prompt: "{diagnostic_theme_dim(session.color, "{session.turns.len() + 1}")} {diagnostic_theme_accent(session.color, "user>")} "
+        jet_cli_repl_out(diagnostic_theme_bold(session.color, prompt))
+    }
     input: repl_term.stdin()
     // End of input and a read error both end the session.
     first: if input.read_line() == { .Val(first) -> first, .None -> return None, .Err(_) -> return None }
     ^line: jet_cli_repl_normalize(first)
     loop jet_cli_repl_balance(line) > 0 {
-        jet_cli_repl_out(diagnostic_theme_dim(session.color, "...  "))
+        if prompting { jet_cli_repl_out(diagnostic_theme_dim(session.color, "...  ")) }
         next_line: if input.read_line() == { .Val(next_line) -> next_line, .None -> break, .Err(_) -> break }
         line = "{line}\n{jet_cli_repl_normalize(next_line)}"
     }
@@ -1907,6 +1973,8 @@ jet_cli_repl_session: fn(project: String?, options: JetCLIReplOptions, color: Bo
     anchor: "{dir}/repl.jet"
     repl_files.write(anchor, "") !! return None
     anchor_real: repl_files.realpath(anchor) !! anchor.copy()
+    ^capture: Shared<JetCLIReplCapture>?{None}
+    if options.json { capture = Val(Shared{JetCLIReplCapture{stdout: "", stderr: "", reports: [String]{}}}) }
     Val(JetCLIReplSession{
         nonce: jet_cli_repl_nonce(),
         dir: dir,
@@ -1928,6 +1996,7 @@ jet_cli_repl_session: fn(project: String?, options: JetCLIReplOptions, color: Bo
         denied: false,
         noticed: [String]{},
         history: jet_cli_repl_history_none(),
+        capture: capture,
     })
 }
 
@@ -1937,9 +2006,11 @@ jet_cli_repl_no_session: fn(color: Bool) -> JetDriverVerbOutput {
 
 // `jet repl [file.jet] [--project <dir>]`: enters raw TTY interactive mode
 // when stdin and stdout are terminals; falls back to the cooked line loop
-// otherwise.
+// otherwise. A `--json` session always reads lines, shows no banner or
+// prompt, and answers each submission with one `repl` status line
+// (jet_cli_repl_json_line).
 jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions, color: Bool) -> JetDriverVerbOutput Err! {
-    effective_color: jet_cli_repl_resolve_color(
+    effective_color: !options.json && jet_cli_repl_resolve_color(
         options.color_mode,
         color,
         repl_rt.terminal8_env_has("NO_COLOR"),
@@ -1954,11 +2025,11 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
         }
     }
     ^session: jet_cli_repl_session(project, options, effective_color) ?? return jet_cli_repl_no_session(effective_color)
-    can_raw: repl_rt.terminal8_stdin_tty() && repl_rt.terminal8_stdout_tty()
+    can_raw: !options.json && repl_rt.terminal8_stdin_tty() && repl_rt.terminal8_stdout_tty()
     if can_raw && repl_rt.terminal8_mode_enter(true) {
         session.raw_mode = true
     }
-    jet_cli_repl_banner(effective_color, session.raw_mode)
+    if !options.json { jet_cli_repl_banner(effective_color, session.raw_mode) }
     session.history = jet_cli_repl_history_open()
     if project == .Val(dir) {
         ^loaded: jet_cli_repl_load_dir(^session, "{dir}/src")
@@ -1968,6 +2039,7 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     session.baseline_imports = session.imports.copy()
     session.baseline_items = session.items.copy()
     if preload_file == .Val(path) { jet_cli_repl_load(^session, path, false)! }
+    if options.json && jet_cli_repl_held_back(session) { jet_cli_repl_json_line(session, None, session.turns.len()) }
     if {
         session.raw_mode -> {
             jet_cli_repl_raw_loop(^session)!
@@ -1976,11 +2048,13 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
         else -> {
             loop {
                 text: jet_cli_repl_read(session) ?? {
-                    jet_cli_repl_out("\n")
+                    if !options.json { jet_cli_repl_out("\n") }
                     break
                 }
                 recorded: session.turns.len()
-                if !jet_cli_repl_line(^session, text)! { break }
+                going: jet_cli_repl_line(^session, text)!
+                if options.json { jet_cli_repl_json_line(session, Val(text.copy()), recorded) }  // copy: the history may keep the submission.
+                if !going { break }
                 // A submission that recorded a successful turn joins the history;
                 // a failed turn, a meta-command and an empty line never do.
                 if session.turns.len() > recorded && session.turns[recorded].status == JetCLIReplStatus.Ok {
@@ -1993,11 +2067,19 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: if session.denied { JET_DRIVER_EXIT_USER_ERROR } else { JET_DRIVER_EXIT_OK }}
 }
 
+// Whether a `--json` session's writers hold back anything not yet printed.
+jet_cli_repl_held_back: fn(session: JetCLIReplSession) -> Bool {
+    capture: session.capture ?? return false
+    permit: capture.guard_read()
+    permit.value.stdout != "" || permit.value.stderr != "" || permit.value.reports.len() > 0
+}
+
 // `jet repl ...`: console forms are not built; the first positional is the
 // preload file. The authority and deep-check flags hold for the session; a
 // flag the registry does not give `repl` is refused, so a misspelled `--deny`
-// never leaves the session with authority it was meant to drop.
-jet_cli_repl_plan: fn(jet_argv: [String], args: [String], color: Bool) -> JetCLIPlan {
+// never leaves the session with authority it was meant to drop. `json` is the
+// command's settled `--json`, typed or set.
+jet_cli_repl_plan: fn(jet_argv: [String], args: [String], color: Bool, json: Bool) -> JetCLIPlan {
     color_mode: if jet_cli_option_value(jet_argv, "--color") == {
         .Val(value) -> {
             if value == {
@@ -2019,7 +2101,7 @@ jet_cli_repl_plan: fn(jet_argv: [String], args: [String], color: Bool) -> JetCLI
         .Read(request) -> deep_checks = request.copy()
     }
     if jet_cli_authority_flags(jet_argv, color) == {
-        .Rows(invocation) -> JetCLIPlan.Repl{project: project, preload: preload, options: JetCLIReplOptions{invocation: invocation, deep_checks: deep_checks, color_mode: color_mode}, color: color}
+        .Rows(invocation) -> JetCLIPlan.Repl{project: project, preload: preload, options: JetCLIReplOptions{invocation: invocation, deep_checks: deep_checks, color_mode: color_mode, json: json}, color: color}
         .Refused(plan) -> plan
     }
 }

@@ -196,6 +196,10 @@ SemaCopyWalk: struct {
     path_self: [Bool],
     pending: [Int],
     scc: [SemaCopySccMember],
+    // A type parameter the walk takes as one that never copies, to find
+    // whether a copy of a type copies that parameter's values
+    // (sema_copy_generic_reach); empty for every other walk.
+    noncopy_param: String,
 }
 
 SemaCopyWalkRow: struct {
@@ -235,6 +239,7 @@ sema_copy_walk: fn() -> SemaCopyWalk {
         path_self: [Bool]{},
         pending: [Int]{-1},
         scc: [SemaCopySccMember]{},
+        noncopy_param: "",
     }
 }
 
@@ -456,6 +461,20 @@ sema_copy_owned_view_type: fn(type_table: Interner, type_delta: ^[InternerDelta]
     {materialized: false, ty: ty}
 }
 
+// A `View<T>` lends its owner's elements: its byte copy windows the same
+// buffer, uncounted, so it is the same work as its move and owes no cleanup.
+// An owning position that keeps one keeps a borrow, and how long that borrow
+// may live is the view checks' judgment (ViewOutlivesOwner), never a copy
+// duty. Its type facts stay non-copyable, since a type holding a view still
+// has a borrowed form. A string view is carried as its String, and a
+// `ViewMut` is exclusive (`#!Copy`): neither lends this way.
+sema_copy_lends_view: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Apply(name, args) {
+        return name == "View" && args.len() == 1 && !type_is_string_view_element(types_syntax(type_table, type_delta, args[0]))
+    }
+    false
+}
+
 sema_copy_generic_bindings: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, actual: TypeID) -> {bindings: [SemaInferenceBinding], complete: Bool} {
     if nominal.generic_params.len() == 0 {
         return {bindings: [SemaInferenceBinding]{}, complete: true}
@@ -602,7 +621,12 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
     generic_params: [TGenericParam],
     walk: ^SemaCopyWalk,
 ) -> SemaCopyTypeFacts {
-    if sema_copy_generic_param_facts(type_delta, ty, generic_params, graph) == .Val(facts) { return facts }
+    if sema_copy_generic_param_facts(type_delta, ty, generic_params, graph) == .Val(facts) {
+        if walk.noncopy_param != "" && type_written_head(types_syntax(graph.interner, type_delta, ty)) == walk.noncopy_param {
+            return sema_copy_type_facts_known(false, false, false, false, false, false, true)
+        }
+        return facts
+    }
     if types_view(graph.interner, type_delta, ty) == {
         .Never | .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .Measure(_) -> sema_copy_type_facts_known(sema_copy_copyable_scalar(graph.interner, type_delta, ty), true, false, false, false, false, true)
         .String -> sema_copy_type_facts_known(false, true, true, false, false, false, true)
@@ -1140,12 +1164,14 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
 }
 
 // The one move-equivalence judgment: `ty` is plain data (SemaCopyTypeFacts
-// `copyable`), so an owning position may keep a copy of it without a written
-// `.copy()`. Every other kept copy is written. The registry-free scalars and
-// tuples answer first (sema_ownership_type_is_copy); a nominal, a tagged or
-// applied type walks its facts.
+// `copyable`) or a lending view (sema_copy_lends_view), so an owning position
+// may keep a copy of it without a written `.copy()`. Every other kept copy
+// is written. The registry-free scalars and tuples answer first
+// (sema_ownership_type_is_copy); a nominal, a tagged or applied type walks
+// its facts.
 sema_copy_is_copy: fn(type_delta: ^[InternerDelta], ty: TypeID, env: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
     if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, ty) { return true }
+    if sema_copy_lends_view(program.registration_graph.interner, type_delta, ty) { return true }
     if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .Tagged(_, _) -> {
             caller: sema_type_module_row(program.registration_graph, env.module_identity)
@@ -1204,6 +1230,28 @@ sema_copy_classify: fn(type_delta: ^[InternerDelta],
         accepted: accepted,
         complete: source_facts.complete && target_facts.complete,
     }
+}
+
+// The type parameters whose values a copy of `ty` copies: each one that,
+// standing for a type that never copies, makes `ty` refuse its copy. A
+// `Shared<T>` copy shares its `T`, so it reaches none; `[T]` and a struct
+// that stores a `T` reach `T`. Each call to the generic code decides with
+// its type argument (GenericDuties.jet).
+sema_copy_generic_reach: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> [SemaCrossingGenericReach] {
+    graph: program.registration_graph
+    if generic_params.len() == 0 || !sema_ownership_type_mentions_generic(graph.interner, type_delta, ty, generic_params) {
+        return [SemaCrossingGenericReach]{}
+    }
+    caller: sema_type_module_row(graph, environment.module_identity)
+    head: if types_view(graph.interner, type_delta, ty) == .Named(_) { type_written_head(types_syntax(graph.interner, type_delta, ty)) } else { "" }
+    [loop param in generic_params {
+        if !sema_ownership_type_mentions_generic_named(graph.interner, type_delta, ty, generic_params, param.name) { skip }
+        ^walk: sema_copy_walk()
+        walk.noncopy_param = param.name.copy()
+        facts: sema_copy_type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+        if !facts.complete || facts.cloneable { skip }
+        SemaCrossingGenericReach{param: param.name.copy(), whole: head == param.name}
+    }]
 }
 
 // The fact a copy sema makes that the source never writes records: `hidden`

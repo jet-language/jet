@@ -356,7 +356,8 @@ SERVICES_ORDER_FIX_CYCLES: "remove dependency cycles and unknown dependencies."
 
 // `jet services up|down|health|logs|wait|restart|watch [<name>]` (U12).
 // With no `<name>` every declared dev service is targeted; `logs` requires
-// exactly one name.
+// exactly one name. Under `--json` each verb's outcome is one `services`
+// status line (cli_services_json); `health` keeps its own JSON array.
 cli_cmd_services: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     ^cache: WorkspaceDeclarationCache.new()
     verb_word: parsed.positional.get(0) ?? {
@@ -401,23 +402,44 @@ cli_cmd_services: fn(verification: StoreVerification, theme: Theme, parsed: CLIP
         return EXIT_USAGE
     }
     if known == {
-        .Logs -> cli_services_logs(theme, project_dir, name)
+        .Logs -> cli_services_logs(theme, parsed, project_dir, name)
         .Up -> cli_services_up(verification, ^cache, theme, parsed, plan, name)
         .Restart -> cli_services_restart(verification, ^cache, theme, parsed, plan, name)
-        .Down -> cli_services_down(theme, plan, name)
+        .Down -> cli_services_down(theme, parsed, plan, name)
         .Health -> cli_services_health(verification, theme, parsed, plan, targets)
         .Wait -> cli_services_wait(verification, theme, parsed, plan, name)
         .Watch -> cli_services_watch(verification, ^cache, theme, parsed, plan, name)
     }
 }
 
-cli_services_logs: fn(theme: Theme, project_dir: String, name: String?) -[IO, FS, Env, Time.Wait, State]> Int {
+// One `services` status line: the verb, and under `services` the names it
+// acted on, in the order it acted.
+cli_services_json: fn(verb: String, services: [Dyn]) -[IO]> Int {
+    fields: StatusFields.new().with("verb", Dyn.Text(verb)).with("services", Dyn.Array(services))
+    print(report_render_status("services", true, fields) !! return cli_status_encoding_error(err))
+    EXIT_OK
+}
+
+// The name of each service at `indexes` of `plan`'s dev services.
+cli_services_named: fn(plan: RunPlan, indexes: [Int]) -> [Dyn] {
+    ^names: [Dyn]{}
+    loop index in indexes { names.push(Dyn.Text(plan.dev_services[index].name.copy())) }  // copy: the plan keeps its services.
+    names
+}
+
+cli_services_logs: fn(theme: Theme, parsed: CLIParsed, project_dir: String, name: String?) -[IO, FS, Env, Time.Wait, State]> Int {
     service: name ?? {
         theme.error("`jet services logs` needs a service name", "logs are per service.", "try `jet services logs <name>`.")
         return EXIT_USAGE
     }
+    logs: services_logs(project_dir, service)
+    if parsed.flags.json {
+        fields: StatusFields.new().with("verb", Dyn.Text("logs")).with("service", Dyn.Text(service)).with("logs", Dyn.Text(logs))
+        print(report_render_status("services", true, fields) !! return cli_status_encoding_error(err))
+        return EXIT_OK
+    }
     ^stdout_handle: term.stdout()
-    stdout_handle.write(services_logs(project_dir, service)).drop("a closed stdout cannot take service logs")
+    stdout_handle.write(logs).drop("a closed stdout cannot take service logs")
     EXIT_OK
 }
 
@@ -433,6 +455,7 @@ cli_services_up: fn(verification: StoreVerification, cache: ^WorkspaceDeclaratio
         cli_report_service_start_error(theme, "couldn't start services", err.message)
         return EXIT_USAGE
     }
+    if parsed.flags.json { return cli_services_json("up", cli_services_named(plan, started)) }
     loop index in started { theme.ok("service `{plan.dev_services[index].name}` is up") }
     EXIT_OK
 }
@@ -448,21 +471,25 @@ cli_services_restart: fn(verification: StoreVerification, cache: ^WorkspaceDecla
         theme.error("couldn't restart services", err.message, "check the service logs, readiness declarations, and restart policy.")
         return EXIT_USAGE
     }
+    if parsed.flags.json { return cli_services_json("restart", cli_services_named(plan, restarted)) }
     loop index in restarted { theme.ok("service `{plan.dev_services[index].name}` restarted") }
     EXIT_OK
 }
 
-cli_services_down: fn(theme: Theme, plan: RunPlan, name: String?) -[IO, FS, Env, Exec, Time, Time.Wait, Rand, State]> Int {
+cli_services_down: fn(theme: Theme, parsed: CLIParsed, plan: RunPlan, name: String?) -[IO, FS, Env, Exec, Time, Time.Wait, Rand, State]> Int {
     order: cli_services_order_or_report(theme, plan.dev_services, name, SERVICES_ORDER_FIX_DECLARE) ?? return EXIT_USAGE
     services_down_ordered(ServiceHost.Platform, plan.project_root, plan.dev_services, order) !! {
         theme.error("couldn't stop services", err.message, "inspect the service logs and state.")
         return EXIT_USAGE
     }
+    ^stopped: [Int]{}
     ^index: order.len() - 1
     loop index >= 0 {
-        theme.ok("service `{plan.dev_services[order[index]].name}` is down")
+        stopped.push(order[index])
         index -= 1
     }
+    if parsed.flags.json { return cli_services_json("down", cli_services_named(plan, stopped)) }
+    loop at in stopped { theme.ok("service `{plan.dev_services[at].name}` is down") }
     EXIT_OK
 }
 
@@ -521,8 +548,9 @@ cli_services_wait: fn(verification: StoreVerification, theme: Theme, parsed: CLI
             theme.error_coded("E1261", "service `{svc.name}` is not ready", "jet waited for the service's typed readiness contract and it did not pass.", "start it with `jet services up {svc.name}` or inspect its logs.")
             return EXIT_USER_ERROR
         }
-        theme.ok("service `{svc.name}` is ready")
+        if !parsed.flags.json { theme.ok("service `{svc.name}` is ready") }
     }
+    if parsed.flags.json { return cli_services_json("wait", cli_services_named(plan, order)) }
     EXIT_OK
 }
 
@@ -536,6 +564,13 @@ cli_services_watch: fn(verification: StoreVerification, cache: ^WorkspaceDeclara
     changed: services_watch_once_ordered_with(ServiceHost.Platform, project_dir, ^env, plan.dev_services, order, cli_service_health_timeout(), before_start) !! {
         theme.error("couldn't watch services", err.message, "declare project-relative files in `watch` and inspect the service lifecycle error.")
         return EXIT_USAGE
+    }
+    if parsed.flags.json {
+        ^restarted: [Int]{}
+        loop index in order {
+            if changed.contains(index) { restarted.push(index) }
+        }
+        return cli_services_json("watch", cli_services_named(plan, restarted))
     }
     loop index in order {
         service: plan.dev_services[index]

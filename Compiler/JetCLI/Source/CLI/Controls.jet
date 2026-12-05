@@ -12,7 +12,7 @@ use {
     controls_process: core.process
     controls_sys: core.sys
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE]
-    jet_foundation.[JET_CLI_CONTROLS, JET_ENVIRONMENT_VARIABLES, JetCLIControlSpec, JetCLIFlagValue, JetEnvironmentSection, jet_cli_control_flag, jet_cli_control_flag_row, jet_cli_control_named, jet_cli_control_of_flag]
+    jet_foundation.[JET_CLI_CONTROLS, JET_ENVIRONMENT_VARIABLES, JetCLIControlSpec, JetCLIFlagValue, JetEnvironmentKind, jet_cli_control_flag, jet_cli_control_flag_row, jet_cli_control_named, jet_cli_control_of_flag]
     jet_ir.[IR_OPT_PASS_NAMES]
 }
 
@@ -381,17 +381,19 @@ jet_cli_env_vars: fn(jet_argv: [String], passthrough: [String]?, color: Bool, js
 // currently set in the process environment, with secret values redacted.
 JetCLIRegisteredEnvValue: struct {
     name: String,
-    section: String,
+    kind: String,
     value: String,
     source: String,
     redacted: Bool,
 }
 
-jet_cli_env_section_name: fn(section: JetEnvironmentSection) -> String {
-    if section == {
+jet_cli_env_kind_name: fn(kind: JetEnvironmentKind) -> String {
+    if kind == {
         .User -> "user"
+        .Automation -> "automation"
         .Maintainer -> "maintainer"
-        .Internal -> "internal"
+        .Transport -> "transport"
+        .TestHook -> "test hook"
     }
 }
 
@@ -402,12 +404,12 @@ jet_cli_env_is_control_variable: fn(name: String) -> Bool {
     false
 }
 
-jet_cli_env_registered_section: fn(name: String) -> JetEnvironmentSection? {
+jet_cli_env_registered_kind: fn(name: String) -> JetEnvironmentKind? {
     loop entry in JET_ENVIRONMENT_VARIABLES {
-        if entry.name == name { return Val(entry.section) }
+        if entry.name == name { return Val(entry.kind) }
         if entry.name.ends_with("*") {
             prefix: entry.name.slice(0..<(entry.name.len() - 1))
-            if name.starts_with(prefix) { return Val(entry.section) }
+            if name.starts_with(prefix) { return Val(entry.kind) }
         }
     }
     None
@@ -436,14 +438,14 @@ jet_cli_env_registered_set: fn() -[Env]> [JetCLIRegisteredEnvValue] {
     names: controls_sys.vars() !! return out
     loop name in names.move() {
         if jet_cli_env_is_control_variable(name) { skip }
-        section: jet_cli_env_registered_section(name) ?? skip
+        kind: jet_cli_env_registered_kind(name) ?? skip
         raw: controls_sys.get(name) ?? skip
         shown: jet_cli_env_redact_for(name, raw)
         redacted: shown != raw
         out.push(
             JetCLIRegisteredEnvValue{
                 name: name,
-                section: jet_cli_env_section_name(section),
+                kind: jet_cli_env_kind_name(kind),
                 value: shown,
                 source: "environment",
                 redacted: redacted,
@@ -567,7 +569,7 @@ jet_cli_env_vars_fields: fn(command: String?, settings_word: String?, values: [J
         var_rows: [loop entry in registered.move() { jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("name", jet_cli_status_text(entry.name)),
-                jet_cli_status_field("section", jet_cli_status_text(entry.section)),
+                jet_cli_status_field("kind", jet_cli_status_text(entry.kind)),
                 jet_cli_status_field("value", jet_cli_status_text(entry.value)),
                 jet_cli_status_field("source", jet_cli_status_text(entry.source)),
                 jet_cli_status_field("redacted", jet_cli_status_bool(entry.redacted)),

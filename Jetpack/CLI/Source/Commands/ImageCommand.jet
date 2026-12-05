@@ -1,7 +1,8 @@
 // `jetpack image <name> [--push <ref>]`: build a declared `.Oci` image into a
 // native OCI layout from the project build output or verified Hangar package
 // outputs, with a service supervisor and an explicit projection report, then
-// optionally copy or publish it.
+// optionally copy or publish it. Under `--json` the built image is one
+// `image` status line, and a failure is its failed status line.
 use files: core.files
 
 // Where `--push` sends the built layout.
@@ -41,7 +42,18 @@ cli_declared_images: fn(plan: EnvPlan) -> String {
     "declared images: {names.join(", ")}."
 }
 
-cli_render_env_diagnostic: fn(src: String, error: EnvModelEvalError) -[IO, Time.Wait, State]> {
+// An `env.jet` evaluation failure: a failed `image` status line under
+// `--json`, else the rendered diagnostic.
+cli_render_env_diagnostic: fn(parsed: CLIParsed, src: String, error: EnvModelEvalError) -[IO, FS, Env, Time.Wait, State]> {
+    if parsed.flags.json {
+        report: cli_diagnostic_to_report(error.diagnostic, ReportPath.from_process(ENV_FILE))
+        line: StatusEnvelope.new("image", false).with_reports([ReportEnvelope]{report}).json() !! {
+            eprint("Status JSON: {err.message}")
+            return
+        }
+        print(line)
+        return
+    }
     terminal_write_output(diagnostic_render_all(ENV_FILE, src, [Diagnostic]{error.diagnostic}, false))
 }
 
@@ -52,7 +64,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         return EXIT_USAGE
     }
     declared_plan: envmodel_evaluate_env(src, dir) !! {
-        cli_render_env_diagnostic(src, err)
+        cli_render_env_diagnostic(parsed, src, err)
         return EXIT_USAGE
     }
     name: parsed.positional.get(0) ?? {
@@ -72,7 +84,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
     ^plan: declared_plan
     if image.from_environment {
         plan = envmodel_evaluate_env_with_environment(src, dir, Val(image.from)) !! {
-            cli_render_env_diagnostic(src, err)
+            cli_render_env_diagnostic(parsed, src, err)
             return EXIT_USAGE
         }
     }
@@ -252,6 +264,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         theme.error("couldn't write image {name} projection", err.message(), "check that the image output directory is writable.")
         return EXIT_USAGE
     }
+    ^published: String?{None}
     if push_destination.destination == {
         .Val(destination) -> {
             if destination == {
@@ -260,17 +273,30 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
                         theme.error("couldn't copy image {name} to {path}", error.message(), "choose an empty or byte-identical local OCI layout destination.")
                         return EXIT_USAGE
                     }
+                    published = Val(path.copy())  // copy: the push destination keeps its path.
                 }
                 .Registry(reference) -> {
                     report: image_push_registry(out_dir, reference) !! {
                         theme.error("couldn't publish image {name}", err.message(), "check the registry URL and its host-configured credentials.")
                         return EXIT_USAGE
                     }
-                    theme.detail("published {report.reference} ({report.blobs_uploaded} new blobs, {report.bytes_uploaded} bytes)")
+                    if !parsed.flags.json {
+                        theme.detail("published {report.reference} ({report.blobs_uploaded} new blobs, {report.bytes_uploaded} bytes)")
+                    }
+                    published = Val(report.reference)
                 }
             }
         }
         .None -> {}
+    }
+    if parsed.flags.json {
+        fields: StatusFields.new()
+            .with("name", Dyn.Text(name))
+            .with("path", Dyn.Text(out_dir))
+            .with("digest", Dyn.Text(built.manifest_digest))
+            .with("pushed", if published == .Val(target) { Dyn.Text(target) } else { Dyn.Null })
+        print(report_render_status("image", true, fields) !! return cli_status_encoding_error(err))
+        return EXIT_OK
     }
     theme.ok("built image `{name}` -> {out_dir} ({built.manifest_digest})")
     EXIT_OK

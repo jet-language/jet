@@ -402,44 +402,57 @@ cli_hangar_referrers: fn(verification: StoreVerification, theme: Theme, parsed: 
     EXIT_OK
 }
 
-// `jetpack hangar clean` — collect stale hangar objects and optimize owned
-// bytes, after one confirmed plan.
+// `jetpack hangar clean` (`jet clean`) — collect stale hangar objects and
+// optimize owned bytes, after one confirmed plan. Under `--json` the plan, or
+// what the clean did, is one `clean` status line; without `--yes` it is the
+// plan with `applied: false`.
 cli_cmd_clean: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, Context.Read, State]> Int {
     roots: pkg_resolve_roots()
     plan: store_clean_plan(verification, roots) !! {
         theme.error("could not plan the hangar clean", err.message(), "check permissions on the hangar root.")
         return EXIT_USER_ERROR
     }
-    if plan.is_empty() {
-        theme.status("hangar clean plan: nothing to change.")
-        return EXIT_OK
+    if parsed.flags.json {
+        if plan.is_empty() || !parsed.flags.assume_yes {
+            cli_hangar_status_json("clean", cli_clean_fields(plan, false)) !! return cli_status_encoding_error(err)
+            return EXIT_OK
+        }
+    } else {
+        if plan.is_empty() {
+            theme.status("hangar clean plan: nothing to change.")
+            return EXIT_OK
+        }
+        theme.status("Plan hangar clean")
+        name_w: 16
+        if plan.removed_objects > 0 {
+            theme.plan_row(PlanMark.Remove, "stale-objects", name_w, "{plan.removed_objects} object(s)", "removed")
+            theme.detail("would free {cli_human_bytes(plan.removed_bytes)}")
+        }
+        if plan.quarantined_objects > 0 {
+            theme.plan_row(PlanMark.Change, "invalid-objects", name_w, "{plan.quarantined_objects} object(s)", "quarantined")
+            theme.detail("would move malformed objects into named Hangar quarantine entries")
+        }
+        if plan.removed_receipts > 0 {
+            theme.plan_row(PlanMark.Remove, "orphan-receipts", name_w, "{plan.removed_receipts} receipt(s)", "removed")
+            theme.detail("would free {cli_human_bytes(plan.removed_receipt_bytes)}")
+        }
+        if plan.swept_tmp > 0 {
+            theme.plan_row(PlanMark.Remove, "build-scratch", name_w, "{plan.swept_tmp} item(s)", "removed")
+            theme.detail("would free {cli_human_bytes(plan.swept_tmp_bytes)}")
+        }
+        if plan.optimized_files > 0 {
+            theme.plan_row(PlanMark.Change, "deduplicate", name_w, "{plan.optimized_files} file(s)", "hardlinked")
+            theme.detail("would save {cli_human_bytes(plan.optimized_bytes)}")
+        }
+        if !theme.confirm_apply(parsed.flags.assume_yes) { return EXIT_OK }
     }
-    theme.status("Plan hangar clean")
-    name_w: 16
-    if plan.removed_objects > 0 {
-        theme.plan_row(PlanMark.Remove, "stale-objects", name_w, "{plan.removed_objects} object(s)", "removed")
-        theme.detail("would free {cli_human_bytes(plan.removed_bytes)}")
-    }
-    if plan.quarantined_objects > 0 {
-        theme.plan_row(PlanMark.Change, "invalid-objects", name_w, "{plan.quarantined_objects} object(s)", "quarantined")
-        theme.detail("would move malformed objects into named Hangar quarantine entries")
-    }
-    if plan.removed_receipts > 0 {
-        theme.plan_row(PlanMark.Remove, "orphan-receipts", name_w, "{plan.removed_receipts} receipt(s)", "removed")
-        theme.detail("would free {cli_human_bytes(plan.removed_receipt_bytes)}")
-    }
-    if plan.swept_tmp > 0 {
-        theme.plan_row(PlanMark.Remove, "build-scratch", name_w, "{plan.swept_tmp} item(s)", "removed")
-        theme.detail("would free {cli_human_bytes(plan.swept_tmp_bytes)}")
-    }
-    if plan.optimized_files > 0 {
-        theme.plan_row(PlanMark.Change, "deduplicate", name_w, "{plan.optimized_files} file(s)", "hardlinked")
-        theme.detail("would save {cli_human_bytes(plan.optimized_bytes)}")
-    }
-    if !theme.confirm_apply(parsed.flags.assume_yes) { return EXIT_OK }
     report: store_clean(verification, roots) !! {
         theme.error("could not clean the hangar", err.message(), "check permissions on the hangar root.")
         return EXIT_USER_ERROR
+    }
+    if parsed.flags.json {
+        cli_hangar_status_json("clean", cli_clean_fields(report, true)) !! return cli_status_encoding_error(err)
+        return EXIT_OK
     }
     freed: report.removed_bytes + report.removed_receipt_bytes + report.swept_tmp_bytes
     theme.ok("cleaned hangar: removed {report.removed_objects} stale object(s) and {report.removed_receipts} orphan receipt(s), freed {cli_human_bytes(freed)}, swept {report.swept_tmp} scratch item(s), optimized {report.optimized_files} file(s), quarantined {report.quarantined_objects} invalid object(s)")
@@ -447,6 +460,22 @@ cli_cmd_clean: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         theme.detail("optimized duplicate Jet-owned files: saved {cli_human_bytes(report.optimized_bytes)}")
     }
     EXIT_OK
+}
+
+// The `clean` status fields: whether the clean ran, and the counts of the
+// plan (`applied: false`) or of what it did.
+cli_clean_fields: fn(report: CleanReport, applied: Bool) -> StatusFields {
+    StatusFields.new()
+        .with("applied", Dyn.Bool(applied))
+        .with("removed_objects", Dyn.Int(report.removed_objects))
+        .with("removed_bytes", Dyn.Int(report.removed_bytes))
+        .with("quarantined_objects", Dyn.Int(report.quarantined_objects))
+        .with("removed_receipts", Dyn.Int(report.removed_receipts))
+        .with("removed_receipt_bytes", Dyn.Int(report.removed_receipt_bytes))
+        .with("swept_scratch", Dyn.Int(report.swept_tmp))
+        .with("swept_scratch_bytes", Dyn.Int(report.swept_tmp_bytes))
+        .with("optimized_files", Dyn.Int(report.optimized_files))
+        .with("optimized_bytes", Dyn.Int(report.optimized_bytes))
 }
 
 // The quiet post-success auto-clean every realizing command runs.

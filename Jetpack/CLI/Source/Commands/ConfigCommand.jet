@@ -1,7 +1,8 @@
 // `jet config trust add|list|remove` (U19) and `jet config sandbox
 // require|allow|status` (U28), ported from
 // jetpack::CLI::services_secrets_config. Trust patterns pre-authorize
-// matching projects with no per-hash prompt.
+// matching projects with no per-hash prompt. Under `--json` each verb's
+// outcome is one `config` status line naming its group and verb.
 
 ConfigGroup: enum {
     Trust,
@@ -25,8 +26,16 @@ cli_cmd_config: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Ti
     verb: parsed.positional.get(1)
     if group == {
         .Trust -> cli_config_trust(theme, parsed, verb)
-        .Sandbox -> cli_config_sandbox(theme, verb)
+        .Sandbox -> cli_config_sandbox(theme, parsed, verb)
     }
+}
+
+// One `config` status line: the group and verb, then `fields`.
+cli_config_json: fn(group: String, verb: String, fields: StatusFields) -[IO]> Int {
+    ^all: StatusFields.new().with("group", Dyn.Text(group)).with("verb", Dyn.Text(verb))
+    all.extend(fields) !! return cli_status_encoding_error(err)
+    print(report_render_status("config", true, all) !! return cli_status_encoding_error(err))
+    EXIT_OK
 }
 
 cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, Env, Time, Time.Wait, State]> Int {
@@ -39,12 +48,20 @@ cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, E
                 return EXIT_USAGE
             }
             added: trust_add_pattern(store, cli_current_dir(), pattern) !! return trust_report_gate_failure(theme, err)
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_TRUST, word, StatusFields.new().with("pattern", Dyn.Text(pattern)).with("changed", Dyn.Bool(added)))
+            }
             status: if added { "trusted: {pattern}" } else { "already trusted: {pattern}" }
             theme.status(status)
             EXIT_OK
         }
         CONFIG_TRUST_VERB_LIST -> {
             entries: trust_list_entries(store)
+            if parsed.flags.json {
+                ^listed: [Dyn]{}
+                loop entry in entries { listed.push(Dyn.Text(entry.copy())) }  // copy: the loop borrows the listed entries.
+                return cli_config_json(CONFIG_VERB_TRUST, word, StatusFields.new().with("entries", Dyn.Array(listed)))
+            }
             if entries.len() == 0 { theme.status("no trust entries yet.") } else {
                 loop entry in entries { theme.detail(entry) }
             }
@@ -59,6 +76,9 @@ cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, E
                 theme.error("couldn't update the trust store", "{err:Debug}", "check write permissions on `{store}` and retry.")
                 return EXIT_USER_ERROR
             }
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_TRUST, word, StatusFields.new().with("pattern", Dyn.Text(pattern)).with("changed", Dyn.Bool(removed)))
+            }
             status: if removed { "removed: {pattern}" } else { "not found: {pattern}" }
             theme.status(status)
             EXIT_OK
@@ -70,16 +90,22 @@ cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, E
     }
 }
 
-cli_config_sandbox: fn(theme: Theme, verb: String?) -[IO, FS, Env, Exec, Time.Wait, State]> Int {
+cli_config_sandbox: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, Env, Exec, Time.Wait, State]> Int {
     word: verb ?? ""
     if word == {
         CONFIG_SANDBOX_VERB_REQUIRE -> {
             path: env_write_sandbox_policy(SandboxPolicy.Require) !! return cli_config_sandbox_write_failed(theme, err)
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_SANDBOX, word, StatusFields.new().with("policy", Dyn.Text("require")).with("path", Dyn.Text(path)))
+            }
             theme.status("sandbox required: {path}")
             EXIT_OK
         }
         CONFIG_SANDBOX_VERB_ALLOW -> {
             path: env_write_sandbox_policy(SandboxPolicy.AllowFallback) !! return cli_config_sandbox_write_failed(theme, err)
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_SANDBOX, word, StatusFields.new().with("policy", Dyn.Text("allow")).with("path", Dyn.Text(path)))
+            }
             theme.status("sandbox substitution allowed for non-executable actions; executable actions refuse without the native boundary: {path}")
             EXIT_OK
         }
@@ -92,6 +118,15 @@ cli_config_sandbox: fn(theme: Theme, verb: String?) -[IO, FS, Env, Exec, Time.Wa
             level: if status.level == {
                 .Strong -> "Strong"
                 .Fallback -> "Fallback"
+            }
+            if parsed.flags.json {
+                fields: StatusFields.new()
+                    .with("level", Dyn.Text(level.to_lower()))
+                    .with("mechanism", Dyn.Text(status.mechanism))
+                    .with("policy", Dyn.Text(policy_label))
+                    .with("enforced", Dyn.Text(status.policy))
+                    .with("reason", Dyn.Text(status.reason))
+                return cli_config_json(CONFIG_VERB_SANDBOX, word, fields)
             }
             theme.status("sandbox: {level} via {status.mechanism} (policy: {policy_label})")
             theme.detail("enforced policy: {status.policy}")

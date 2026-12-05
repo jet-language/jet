@@ -38,6 +38,7 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_present,
     ast_over_expr_slice,
+    ast_over_expr_span,
     ast_over_name_text,
     diagnostic_with_edit_grade,
     interner,
@@ -531,6 +532,7 @@ sema_copy_site_subject_reads_in_place: fn(subject: TExpr, scopes: SemaScopeTable
 sema_copy_site_refuse_forwarded_param: fn(type_delta: ^[InternerDelta], value: TExpr, name: String, binds_view: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     index: sema_scope_resolve_index(check.scopes, name) ?? return true
     if !sema_ownership_binding_is_borrowed_param(check.scopes.bindings[index]) { return true }
+    if sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params) { return true }
     facts: sema_copy_classify(^type_delta, value.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || facts.copyable { return true }
     site: SemaCopySite{name: name.copy(), span: value.span, ty: value.ty, borrowed: true}
@@ -603,6 +605,19 @@ sema_copy_site_refuse_in_place_copy: fn(type_delta: ^[InternerDelta], value: TEx
         check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: value.span.end, end: value.span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
     } else { check.diagnostics.push(diagnostic) }
     false
+}
+
+// Spec "Copies, moves, and owned destinations": a `View<T>` reads its owner's
+// elements in place, and a take `[T]` parameter keeps a List of its own, so
+// filling it copies them. That copy is written: E0120 with the Safe `.copy()`
+// edit at the end of the whole place.
+sema_copy_site_refuse_window_take: fn(value: TExpr, callee: String, diagnostics: ^[Diagnostic]) {
+    place: sema_copy_site_place_text(value)
+    subject: if place == "" { "this view" } else { "`{place}`" }
+    written: if place == "" { "the view's `.copy()`" } else { "`{place}.copy()`" }
+    span: Span{start: sema_copy_site_place_start(value), end: value.span.end}
+    diagnostic: sema_error("E0120", span, "{subject} is a view, so {callee} cannot take it as its own List", "a view reads its owner's elements in place, and this parameter keeps a List of its own, so it would copy them, and a copy is never made on its own: it is written", "copy it explicitly with {written}")
+    diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: value.span.end, end: value.span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
 // Where the place `value` reads starts: its root name's offset.
@@ -764,6 +779,7 @@ sema_copy_site_record_stored: fn(type_delta: ^[InternerDelta], tables: ASTTables
     payload: sema_copy_site_payload(program.registration_graph.interner.names, tables, check.tables_own, value)
     site: sema_copy_site_owned_ident(^type_delta, tables, payload, program, check) ?? return true
     if !site.borrowed { return sema_ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, payload, check.scopes, consumer, ^check.diagnostics) }
+    if sema_copy_is_copy(^type_delta, site.ty, environment, program, check.context.generic_params) { return true }
     facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     if facts.complete && facts.copyable { return true }
     if facts.complete && !facts.accepted {
@@ -833,26 +849,38 @@ sema_copy_site_check_conditional: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
     }
     ^moved: [String]{}
-    sema_copy_site_check_arms(^type_delta, tables, init, checked, program, environment, ^check, ^moved)
+    ^siblings: [Span]{}
+    sema_copy_site_check_arms(^type_delta, tables, init, checked, program, environment, ^check, ^moved, ^siblings)
 }
 
 // The arms of `value` (an `if`, parenthesized or not) against their checked
 // tails. A checked form that is no value `if` (a hoisted type table) has no
 // arm tails to match, so it is left to the moves its own check recorded.
-sema_copy_site_check_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, moved: ^[String]) {
+// `siblings` holds the source spans of the arms off the path of the arm being
+// checked: the then arm runs from the end of its condition to the end of its
+// tail, the else arm from there to the end of the `if`, so a condition (an
+// `else if` link's too) stays on the path of both its arms.
+sema_copy_site_check_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, moved: ^[String], siblings: ^[Span]) {
     if ast_over_expr_kind(tables, check.tables_own, value) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, check.tables_own, value)
             inner: paren_view.value
-            sema_copy_site_check_arms(^type_delta, tables, inner, checked, program, environment, ^check, ^moved)
+            sema_copy_site_check_arms(^type_delta, tables, inner, checked, program, environment, ^check, ^moved, ^siblings)
         }
         .If -> {
             if checked.kind == .IfExpr(_, _, typed_then, _, typed_else) {
                 if_view: ast_over_expr_if(tables, check.tables_own, value)
                 then_value: if_view.then_value
                 else_value: if_view.else_value
-                sema_copy_site_check_arm(^type_delta, tables, then_value, typed_then, program, environment, ^check, ^moved)
-                sema_copy_site_check_arm(^type_delta, tables, else_value, typed_else, program, environment, ^check, ^moved)
+                then_end: ast_over_expr_span(tables, check.tables_own, then_value).end
+                cond_end: ast_over_expr_span(tables, check.tables_own, if_view.cond).end
+                if_end: if_view.span.end
+                siblings.push(Span{start: then_end, end: if_end})
+                sema_copy_site_check_arm(^type_delta, tables, then_value, typed_then, program, environment, ^check, ^moved, ^siblings)
+                ^_: siblings.pop()
+                siblings.push(Span{start: cond_end, end: then_end})
+                sema_copy_site_check_arm(^type_delta, tables, else_value, typed_else, program, environment, ^check, ^moved, ^siblings)
+                ^_: siblings.pop()
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
@@ -866,9 +894,9 @@ sema_copy_site_check_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, v
 // every other use at that arm. A move-equivalent value keeps its name. A
 // name the arm declares itself (out of scope here, `typed` says so) is the
 // arm's own and moves nothing of this scope's.
-sema_copy_site_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, typed: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, moved: ^[String]) {
+sema_copy_site_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, typed: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, moved: ^[String], siblings: ^[Span]) {
     if ast_over_expr_kind(tables, check.tables_own, value) == {
-        .If -> { sema_copy_site_check_arms(^type_delta, tables, value, typed, program, environment, ^check, ^moved) }
+        .If -> { sema_copy_site_check_arms(^type_delta, tables, value, typed, program, environment, ^check, ^moved, ^siblings) }
         .Ident -> {
             if typed.kind == .Local(local) {
                 site: sema_copy_site_owned_ident(^type_delta, tables, value, program, check) ?? return
@@ -884,10 +912,41 @@ sema_copy_site_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, va
                 loop known in moved {
                     if known == site.name { return }
                 }
-                ^_: sema_ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, value, check.scopes, "the conditional value", ^check.diagnostics)
+                sema_copy_site_move_arm_tail(^type_delta, tables, value, siblings, program, environment, ^check)
                 moved.push(site.name.move())
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+    }
+}
+
+// The arm tail `value` moves its name into the conditional value on its own
+// path only. The check runs after the whole `if`, whose join holds every
+// arm's moves, so the moves recorded inside `siblings` (another arm's, never
+// run before this one) are set aside while this arm moves its name, then put
+// back where they were, ahead of this arm's move.
+priv sema_copy_site_move_arm_tail: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, siblings: [Span], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    // Taken from the back, so each slot is still the move's own index.
+    ^aside: [SemaOwnershipMovedPlace]{}
+    ^slots: [Int]{}
+    ^index: check.state.moved.len()
+    loop index > 0 {
+        index -= 1
+        span: check.state.moved[index].origin.span
+        ^sibling: false
+        loop arm in siblings {
+            if span.start >= arm.start && span.end <= arm.end { sibling = true }
+        }
+        if !sibling { skip }
+        aside.push(check.state.moved.remove(index, .Slot) ?? break)
+        slots.push(index)
+    }
+    ^_: sema_ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, value, check.scopes, "the conditional value", ^check.diagnostics)
+    // The arm's move is appended; the set-aside moves go back lowest slot
+    // first, each to its own index.
+    loop aside.len() > 0 {
+        sibling_move: aside.pop() ?? break
+        slot: slots.pop() ?? break
+        check.state.moved.insert(slot, ^^sibling_move)
     }
 }

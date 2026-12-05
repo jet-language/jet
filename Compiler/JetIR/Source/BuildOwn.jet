@@ -85,6 +85,20 @@ ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: 
         data: ir_load_word(p, ^m, ^b, at, 16)
         _: ir_runtime(^m, ^b, "jet_rt_block_retain", [Int]{data}, -1)
         ir_end(^b.f, b.line)
+        // A frozen List may be a read window a read `[T]` parameter was lent
+        // (a `View<T>` passes as the List header it reads), so its copy takes
+        // a buffer of its own (ir_unique_helper) and never outlives the
+        // storage the window reads. An empty one stays as it is.
+        if ir_move_list(m, p, row) {
+            helper: ir_unique_helper(^m, p, ^b, row)
+            if helper >= 0 {
+                frozen: ir_bool_op(p, ^m, ^b, IROp.Eq, capacity, zero)
+                ir_open_if(^b.f, frozen, b.line)
+                start: ir_args(^b.f, [Int]{at})
+                _: ir_emit(^b.f, IROp.Call, -1, helper, start, 1, b.line)
+                ir_end(^b.f, b.line)
+            }
+        }
         // A key order's function value gains the copy as an owner.
         if ir_ordered_header(m, p, row) {
             order: ir_load_word(p, ^m, ^b, at, 24)

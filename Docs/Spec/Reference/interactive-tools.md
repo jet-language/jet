@@ -49,6 +49,17 @@ logical buffer after insertion, deletion, history, or cursor movement and
 restores the source cursor position. Cooked and non-TTY sessions use bracket
 balance and the `...  ` prompt; they do not claim raw parser-aware editing.
 
+### Machine output
+
+`jet repl --json` (or the setting `repl.json`) reads lines without the banner,
+prompt, or raw editor. Each submission answers with one `jet.status/v1` line,
+action `repl`, whose `repl` object holds `input`, the recorded `turn` and its
+`status` (`ok`, `error`, `interrupted`, or null when the submission recorded no
+turn), and the turn's `stdout` and `stderr` text. The turn's problems are the
+line's `jet.report/v4` reports, and either a problem or a failed turn makes
+`ok` false. Output a session prints before its first submission, such as a
+preloaded file's, comes first as one line whose `input` is null.
+
 ### Interrupts
 
 Ctrl-C during raw REPL evaluation cancels the current turn and restores the

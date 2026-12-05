@@ -2092,6 +2092,11 @@ braced body whose last value is the result. A lambda passed where a function
 type is expected may leave out the parameter types and result that the
 expected type fixes. With no expected type, omitted parameter annotations
 report **E0801**.
+A passed lambda may still write its result (`xs.map(fn(x: Int) -> Int { x * 2 })`).
+Where the callee takes its result type from the callback, as `map` and
+`fold`'s step do, the written result is that type. The body must give back
+the written result (**E0113**), and the callee checks it as it checks an
+inferred one.
 A lambda stored where no type is expected writes its result as a named
 function does. With no written result it returns nothing,
 so a value its body ends in is thrown away (tidy error **L0508**).
@@ -2958,7 +2963,12 @@ it creates an independent owned value. `.clone()` is not user-typable Jet
 syntax. Copying a value that Jet cannot
 duplicate, such as a function or trait value, is E0211. A type declares that
 its values move and never copy with `#!Copy`; copying such a value, or a
-value that holds one, is E0211 too. `Copy` takes only the signed form: a type
+value that holds one, is E0211 too. Generic code that copies a value of its
+type parameter (`.copy()`, a list spread, a struct update) is checked against
+each type it is called with: a call whose type argument can't be copied is
+E0211 at that call, also when the copy sits in a generic function the callee
+passes the type on to.
+`Copy` takes only the signed form: a type
 copies when its parts do, so a bare `#Copy` adds nothing and is E0903, whose
 edit writes the `!`. A `#Linear` type goes further: each value must be
 consumed exactly once on every path. One left unused at the end of its scope
@@ -2998,8 +3008,11 @@ move it replaces: plain data, with no allocation, reference count, cleanup,
 resource or ownership restriction anywhere inside (`Bool`, `Float`, `Char`,
 the sized integers, a payload-free enum, and structs and tuples of them), at
 any size, since a kept copy and the move it replaces copy the same bytes on
-every tier. Every other retained copy is written `.copy()`: `Int` (which may
-box), `String`, collections, optionals and results, and anything holding one.
+every tier. A `View<T>` is kept the same way: its copy windows the same
+owner's buffer with no count or cleanup, so it is the work of its move, and
+how long it may live stays the view rules' (E2305). Every other retained copy
+is written `.copy()`: `Int` (which may box), `String`, collections, optionals
+and results, and anything holding one.
 An unwritten one is one E0209 at the site that labels each later use, with the
 Safe edit writing `name.copy()`; `jet fix` applies it.
 A use in `return`, or in a loop's `break` value, is the last use for the loops
@@ -3060,12 +3073,14 @@ describe: fn(source: String, kind: String) {
 ```
 
 Use `Shared<T>` or `Slots<T>`/`ID<T>` when many owners need one value. A plain
-owned `String` is not a borrowed window. A read-only value or view entering an
-owning slot is never copied on its own: its copy is written `.copy()` (E0120
-otherwise, with the Safe edit). This covers bindings, returns, fields,
-collection elements, enum payloads, fallback values, and stored read-only
-captures. Declared `View<T>` and `ViewMut<T>` boundaries retain their
-provenance; `ViewMut<T>` is never copied implicitly.
+owned `String` is not a borrowed window. A read-only value, or a value a named
+view reads in place, entering an owning slot is never copied on its own: its
+copy is written `.copy()` (E0120 otherwise, with the Safe edit). This covers
+bindings, returns, fields, collection elements, enum payloads, fallback
+values, and stored read-only captures. A `View<T>` itself is no such value: it
+fills any owning `View<T>` slot as it is, a read parameter's included, and its
+declared boundaries retain their provenance; `ViewMut<T>` is never copied
+implicitly.
 An imported function's declared `from` contract follows its module-alias call
 too: an eager comparator may read that returned window without taking it away
 from the caller.
@@ -3084,7 +3099,13 @@ copy: values[0..1].copy()
 ```
 
 The windows above are disjoint. A bare read window remains a view in a non-owning
-place, and its copy is written `.copy()` where it enters an owning slot. Constant disjoint indexes
+place, and its copy is written `.copy()` where it enters an owning slot. A
+read-only `[T]` parameter is such a non-owning place: a `View<T>` name or field,
+or a bare range of a place, reaches it as it is, with nothing copied, and a
+read-only `View<T>` parameter takes a `[T]` name or field the same way. A take
+`[T]` parameter is an owning slot, so a `View<T>` reaching it is E0120 with the
+Safe `.copy()` edit. A copy the callee writes of a window it was lent owns its
+elements, so it outlives the window's owner. Constant disjoint indexes
 and ranges lower through a safe structural split; known fields are disjoint;
 dynamic projections conservatively overlap. Jet's sema validates these facts.
 A call or temporary is not a place: bind it first (E0213).

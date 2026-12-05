@@ -142,6 +142,58 @@ sema_call_type_assignable: fn(type_delta: ^[InternerDelta], required: TypeID, of
     sema_type_assignable_in_graph_at(^type_delta, graph, req, off, sema_scope_caller_row(environment, graph), environment.generic_params)
 }
 
+// The other form of a read window that a parameter also meets, and how its
+// argument is checked. A read call borrows and copies nothing, so a
+// read-only `[T]` parameter takes a `View<T>` as it is (the window is carried
+// as the List header the parameter reads, and how long it may live stays the
+// view rules'), and a read-only `View<T>` parameter takes a `[T]` name or
+// field, a checked read window over it. A name or field is checked on its own
+// (`on_own`) so it keeps its type; a ranged place opens its window as at a
+// `View<T>` slot. A take `[T]` parameter meets a `View<T>` name or field only
+// to refuse it for the `.copy()` it needs (sema_copy_site_refuse_window_take).
+SemaCallWindowForm: struct {
+    ty: TypeID,
+    on_own: Bool,
+}
+
+sema_call_window_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, parameter: SemaCallParam, argument: CallArg, required: TypeID, program: SemaProgramTables) -> SemaCallWindowForm? {
+    if parameter.variadic || argument.spread || parameter.convention == AccessConvention.Write || argument.convention == AccessConvention.Write {
+        return None
+    }
+    kind: ast_over_expr_kind(tables, own, argument.expr)
+    named: kind == .Ident || kind == .Field
+    read: parameter.convention == AccessConvention.Read && argument.convention == AccessConvention.Read
+    if types_view(program.registration_graph.interner, type_delta, required) == .List(element) {
+        window: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "View", args: [TypeID]{element}})
+        if named { return Val(SemaCallWindowForm{ty: window, on_own: true}) }
+        if read && kind == .Slice && sema_expression_is_place(tables, own, argument.expr) {
+            return Val(SemaCallWindowForm{ty: window, on_own: false})
+        }
+        return None
+    }
+    if !read || !named || !sema_copy_lends_view(program.registration_graph.interner, type_delta, required) { return None }
+    if types_view(program.registration_graph.interner, type_delta, required) == .Apply(_, args) {
+        return Val(SemaCallWindowForm{ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: args[0]}), on_own: true})
+    }
+    None
+}
+
+// Whether `offered` is the window form `form` names.
+sema_call_window_fits: fn(type_delta: ^[InternerDelta], form: SemaCallWindowForm?, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    window: form ?? return false
+    resolved: sema_call_resolved_type(^type_delta, offered, environment, program)
+    type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, window.ty), types_syntax(program.registration_graph.interner, type_delta, resolved))
+}
+
+// An argument a window form checked on its own: kept when it is that form,
+// else it meets the parameter's type as any argument does.
+sema_call_window_argument: fn(type_delta: ^[InternerDelta], checked: ^^TExpr?, form: SemaCallWindowForm?, required: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> TExpr? {
+    value: checked ?? return None
+    on_own: if form == .Val(window) { window.on_own } else { false }
+    if !on_own || sema_call_window_fits(^type_delta, form, value.ty, environment, program) { return Val(value) }
+    sema_expr_expected_owned(^type_delta, value, required, environment, program, ^diagnostics)
+}
+
 sema_call_box_as_trait: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
     required_resolved: sema_call_resolved_type(^type_delta, required, environment, program)
     if types_view(program.registration_graph.interner, type_delta, required_resolved) == {
@@ -1032,6 +1084,12 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         if !self_typed && !borrowed_trait && !unit_parameter && !owned_bound_variadic {
             argument_expected = Val(types_syntax(program.registration_graph.interner, type_delta, required))
         }
+        // A read window's other form the parameter also meets
+        // (sema_call_window_form) changes how its argument is checked.
+        window_form: if argument_expected != None && !default_in_owner && !run_default { sema_call_window_form(^type_delta, tables, check.tables_own, parameter, args[index], required, program) } else { SemaCallWindowForm?{None} }
+        if window_form == .Val(form) {
+            argument_expected = if form.on_own { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, form.ty)) }
+        }
         // A C callback runs on a foreign thread where no Jet task runs:
         // reading `context.*` is E3218, and touching changeable module state
         // is E3219, for both raw and managed callbacks. Raw C callbacks must
@@ -1060,7 +1118,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // inside that call unless the parameter takes it.
         local_writer: local_callee && !default_in_owner && !run_default && parameter.convention != AccessConvention.Move && sema_call_writer_lambda_argument(tables, check.tables_own, args[index].expr)
         lambda_escapes: if apply_lambda_escape_override { sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else if local_writer { Val(false) } else { check.context.lambda_escapes.copy() }
-        checked_argument: if {
+        typed_argument: if {
             run_default -> {
             arg_exp_id: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
             run_checked: sema_call_run_default(^type_delta, tables, owner_scope, args[index], values, slots, binder_keys, args, binding, arg_exp_id, program, environment, ^check, span)
@@ -1082,6 +1140,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
                 sema_check_expression(^type_delta, tables, args[index].expr, arg_exp_id4, program, environment, ^check)
             }
         }
+        checked_argument: sema_call_window_argument(^type_delta, typed_argument, window_form, required, environment, program, ^check.diagnostics)
         if has_binder_refs {
             if !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
             if sema_call_binder_refs_read(binder_keys, binder_start, check.context) {
@@ -1192,7 +1251,17 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // union parameter takes exactly its type: a member or a smaller
         // union would be widened into a temporary the callee's writes miss.
         exact_write: parameter.convention == AccessConvention.Write && (trait_parameter || types_view(program.registration_graph.interner, type_delta, required) == .Union(_))
+        // A window form the parameter meets (sema_call_window_form): a read
+        // parameter takes it as it is, and a take `[T]` parameter refuses a
+        // `View<T>` for the `.copy()` it needs (E0120).
+        window_fits: sema_call_window_fits(^type_delta, window_form, value.ty, environment, program)
+        if window_fits && parameter.convention == AccessConvention.Move {
+            sema_copy_site_refuse_window_take(value, sema_ownership_callee_text(callee), ^check.diagnostics)
+            complete = false
+            skip
+        }
         ^compatible: if {
+            window_fits -> true
             exact_write -> {
                 res_val_1134: sema_call_resolved_type(^type_delta, value.ty, environment, program)
                 type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, required), types_syntax(program.registration_graph.interner, type_delta, res_val_1134))

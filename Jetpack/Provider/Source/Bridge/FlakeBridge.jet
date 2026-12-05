@@ -276,8 +276,10 @@ provider_l0204_unmappable: fn(field: String, file: String) -> Diagnostic {
 
 // `jetpack bridge flake`: read the foreign flake in `dir`, commit its typed
 // graph to `.jet/lock`, print the shim to stdout and one L0204 warning per
-// unmapped field to stderr. Returns the exit code.
-provider_cmd_flake: fn(theme: Theme, dir: String, fixtures: String?) -[IO, FS, Env, Exec, Time, Time.Wait, State]> Int {
+// unmapped field to stderr. Under `--json` (`json`) the shim, its source file
+// and the unmapped fields are one `bridge` status line on stdout instead.
+// Returns the exit code.
+provider_cmd_flake: fn(theme: Theme, dir: String, fixtures: String?, json: Bool) -[IO, FS, Env, Exec, Time, Time.Wait, State]> Int {
     ^flake_path: ""
     foreign_files: [String]{FOREIGN_FLAKE_FILE, FOREIGN_DEVENV_FILE}
     loop name in foreign_files {
@@ -312,6 +314,21 @@ provider_cmd_flake: fn(theme: Theme, dir: String, fixtures: String?) -[IO, FS, E
     unmapped: provider_sorted_unique(facts.unmapped)
     facts.packages = provider_sorted_unique(facts.packages)
     file: files.basename(flake_path)
+    if json {
+        ^fields: [Dyn]{}
+        loop field in unmapped { fields.push(Dyn.Text(field.copy())) }  // copy: the facts keep their unmapped list.
+        facts.unmapped = unmapped
+        status: StatusFields.new()
+            .with("file", Dyn.Text(file))
+            .with("shim", Dyn.Text(provider_render_shim(facts)))
+            .with("unmapped", Dyn.Array(fields))
+        line: report_render_status("bridge", true, status) !! {
+            eprint("Status JSON: {err.message}")
+            return 2
+        }
+        print(line)
+        return 0
+    }
     loop field in unmapped {
         ^stderr_handle: term.stderr()
         stderr_handle.write(diagnostic_render_all(file, "", [Diagnostic]{provider_l0204_unmappable(field, file)}, false)).drop("warnings are best-effort output")

@@ -1,7 +1,9 @@
 // `jet self doctor`: environment self-diagnosis. Offline by default; `--online`
 // adds the registry check and `--fix` applies the auto-fixable problems, then
 // reports again. `--target <machine>` adds the declared target machine. A real
-// problem ends with the L2101 advisory and exit 1.
+// problem ends with the L2101 advisory and exit 1. Under `--json` the report
+// is one `doctor` status line whose `checks` carry every row and whose L2101
+// advisory is its report.
 use {
     doctor_files: core.files
     doctor_process: core.process
@@ -15,7 +17,7 @@ use {
         jet_driver_target_machine_by_name,
     ]
     jet_environment_names.[ENV_PREFIX_JET_REGISTRY]
-    jet_foundation.[diagnostic_theme_paint]
+    jet_foundation.[diagnostic_from_registry, diagnostic_theme_paint]
     jet_pkg_model.[
         JET_VERSION,
         pkg_resolve_roots,
@@ -291,15 +293,17 @@ jet_cli_doctor_check_cross_target: fn(name: String) -> JetCLIDoctorCheck {
 
 // The report; `apply` first prints what `--fix` changed, then the report of
 // the world after the fixes.
-jet_cli_doctor: fn(online: Bool, apply: Bool, cross_target: String?, color: Bool) -[FS, Env, Exec, Time, Time.Wait, Rand]> JetDriverVerbOutput {
-    ^prefix: ""
-    if apply {
-        fixed: jet_cli_doctor_apply_fixes(jet_cli_doctor_run(online, cross_target))
-        if fixed.len() == 0 { prefix = "Doctor: nothing to auto-fix\n" }
-        loop label in fixed { prefix = "{prefix}Fixed: {label}\n" }
-    }
+jet_cli_doctor: fn(online: Bool, apply: Bool, cross_target: String?, color: Bool, json: Bool) -[FS, Env, Exec, Time, Time.Wait, Rand]> JetDriverVerbOutput {
+    ^fixed: [String]{}
+    if apply { fixed = jet_cli_doctor_apply_fixes(jet_cli_doctor_run(online, cross_target)) }
     checks: jet_cli_doctor_run(online, cross_target)
-    ^out: "{prefix}{diagnostic_theme_paint(color, "1", "{JET_CLI_BINARY} doctor")}\n"
+    problem: jet_cli_doctor_has_problem(checks)
+    exit_code: if problem { JET_DRIVER_EXIT_USER_ERROR } else { 0 }
+    if json { return JetDriverVerbOutput{stdout: jet_cli_doctor_json(checks, apply, fixed, problem), stderr: "", exit_code: exit_code} }
+    ^out: ""
+    if apply && fixed.len() == 0 { out = "Doctor: nothing to auto-fix\n" }
+    loop label in fixed { out = "{out}Fixed: {label}\n" }
+    out = "{out}{diagnostic_theme_paint(color, "1", "{JET_CLI_BINARY} doctor")}\n"
     ^last_section: ""
     loop check in checks {
         if check.section != last_section {
@@ -320,17 +324,55 @@ jet_cli_doctor: fn(online: Bool, apply: Bool, cross_target: String?, color: Bool
         }
     }
     out = "{out}\n"
-    if jet_cli_doctor_has_problem(checks) {
-        report: jet_cli_report("L2101", "Toolchain checks need attention", "One or more required tools or paths are unavailable", "Follow the fixes above, then run `jet self doctor` again", color)
-        out = "{out}{report}{jet_driver_explain_pointer_line("L2101", color)}\n"
-        return JetDriverVerbOutput{stdout: out, stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    if problem {
+        report: jet_cli_report(JET_CLI_DOCTOR_ADVISORY_CODE, JET_CLI_DOCTOR_ADVISORY_WHAT, JET_CLI_DOCTOR_ADVISORY_WHY, JET_CLI_DOCTOR_ADVISORY_FIX, color)
+        out = "{out}{report}{jet_driver_explain_pointer_line(JET_CLI_DOCTOR_ADVISORY_CODE, color)}\n"
+        return JetDriverVerbOutput{stdout: out, stderr: "", exit_code: exit_code}
     }
-    JetDriverVerbOutput{stdout: "{out}Everything looks good.\n", stderr: "", exit_code: 0}
+    JetDriverVerbOutput{stdout: "{out}Everything looks good.\n", stderr: "", exit_code: exit_code}
 }
 
-// `jet self doctor [--online] [--fix] [--target <machine>]`: a name that is not a
-// declared target machine is refused.
-jet_cli_doctor_plan: fn(raw: [String], jet_argv: [String], color: Bool) -> JetCLIPlan {
+// The advisory a doctor report with a real problem ends with.
+JET_CLI_DOCTOR_ADVISORY_CODE: "L2101"
+JET_CLI_DOCTOR_ADVISORY_WHAT: "Toolchain checks need attention"
+JET_CLI_DOCTOR_ADVISORY_WHY: "One or more required tools or paths are unavailable"
+JET_CLI_DOCTOR_ADVISORY_FIX: "Follow the fixes above, then run `jet self doctor` again"
+
+// The `--json` doctor report: `fixed` names what `--fix` changed, `checks`
+// every row in report order, and a real problem fails the line with the
+// L2101 advisory as its report.
+jet_cli_doctor_json: fn(checks: [JetCLIDoctorCheck], apply: Bool, fixed: [String], problem: Bool) -> String {
+    rows: [loop check in checks {
+        health: if check.health == {
+            .Ok -> "ok"
+            .Note -> "note"
+            .Problem -> "problem"
+        }
+        jet_cli_status_object([JetCLIStatusField]{
+            jet_cli_status_field("section", jet_cli_status_text(check.section)),
+            jet_cli_status_field("label", jet_cli_status_text(check.label)),
+            jet_cli_status_field("health", jet_cli_status_text(health)),
+            jet_cli_status_field("detail", jet_cli_status_text(check.detail)),
+            jet_cli_status_field("fix", jet_cli_status_optional_text(check.fix)),
+            jet_cli_status_field("auto_fixable", jet_cli_status_bool(check.auto_fixable)),
+        })
+    }]
+    ^reports: [String]{}
+    if problem {
+        advisory: diagnostic_from_registry(JET_CLI_DOCTOR_ADVISORY_CODE, None, JET_CLI_DOCTOR_ADVISORY_WHAT, JET_CLI_DOCTOR_ADVISORY_WHY, JET_CLI_DOCTOR_ADVISORY_FIX)
+        reports.push(jet_cli_report_json(advisory, None, "", "", 0))
+    }
+    fields: [JetCLIStatusField]{
+        jet_cli_status_field("fix", jet_cli_status_bool(apply)),
+        jet_cli_status_field("fixed", jet_cli_status_texts(fixed)),
+        jet_cli_status_field("checks", jet_cli_status_array(rows)),
+    }
+    "{jet_cli_status_render_with_reports("doctor", !problem, reports, fields)}\n"
+}
+
+// `jet self doctor [--online] [--fix] [--target <machine>] [--json]`: a name
+// that is not a declared target machine is refused.
+jet_cli_doctor_plan: fn(raw: [String], jet_argv: [String], color: Bool, json: Bool) -> JetCLIPlan {
     ^cross_target: String?{None}
     if jet_cli_target_flag(jet_argv) == {
         .Absent -> {}
@@ -342,5 +384,5 @@ jet_cli_doctor_plan: fn(raw: [String], jet_argv: [String], color: Bool) -> JetCL
             cross_target = Val(machine.name)
         }
     }
-    JetCLIPlan.Doctor{online: raw.contains("--online"), apply: raw.contains("--fix"), cross_target: cross_target, color: color}
+    JetCLIPlan.Doctor{online: raw.contains("--online"), apply: raw.contains("--fix"), cross_target: cross_target, color: color, json: json}
 }

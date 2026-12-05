@@ -1,11 +1,35 @@
 // The jetpack process entry after the binary's hidden-protocol routing: open
 // one diagnostic invocation, so repeated coded failures collapse into one card
 // per root cause, run the verb, and flush the collected cards when the
-// invocation closes.
+// invocation closes. Under `--json` the collected failures are one failed
+// status envelope on stdout instead (cli_status_flush).
 
 cli_run: fn(args: [String]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     invocation: terminal_begin_invocation()
     code: cli_main(args, invocation)
+    cli_status_flush(invocation)
     close(invocation)
     code
+}
+
+// The failures a `--json` invocation recorded (DiagnosticInvocation
+// answer_json): one failed `jet.status/v1` line on stdout under the
+// command's action, one `jet.report/v4` report per root cause, and no card on
+// stderr. A command that printed its own envelope recorded no failure, so it
+// prints nothing more here.
+cli_status_flush: fn(invocation: DiagnosticInvocation) -[IO, FS, Env]> {
+    collector: invocation.collector
+    permit: collector.guard_edit()
+    action: permit.value.json_action ?? return
+    if permit.value.groups.len() == 0 { return }
+    ^reports: [ReportEnvelope]{}
+    loop group in permit.value.groups {
+        reports.push(cli_diagnostic_report(group.code, group.what, group.why, group.fix))
+    }
+    permit.value.groups = [DiagnosticGroup]{}
+    line: StatusEnvelope.new(action, false).with_reports(reports).json() !! {
+        eprint("Status JSON: {err.message}")
+        return
+    }
+    print(line)
 }

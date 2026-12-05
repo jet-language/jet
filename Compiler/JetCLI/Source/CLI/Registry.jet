@@ -10,8 +10,13 @@ JET_CLI_BINARY: "jet"
 
 JET_CLI_LANG_NAME: "Jet"
 
-// The flags every command accepts.
+// The flags every command accepts, apart from the compiler verbs.
 CLI_GLOBAL_FLAGS: [String]{"--json", "--quiet", "--color"}
+
+// The compiler verbs: each owns every raw argument, as the C compiler it
+// stands in for does, so it takes only the flags scoped to it, never the
+// output flags every other command accepts.
+CLI_COMPILER_VERBS: [String]{"cc", "c++"}
 
 // One nested action: `JET_CLI_COMMANDS[group].actions[action]`.
 JetCLIActionRef: struct {
@@ -383,8 +388,8 @@ jet_cli_word_group: fn(word: String) -> String? {
 }
 
 // Does the registry row of `spec` let `command` take it? Unscoped flags go
-// with every command; a short form (`-u`) goes where its long form
-// (`--update-snapshots`) goes. A
+// with every command but the compiler verbs (CLI_COMPILER_VERBS); a short
+// form (`-u`) goes where its long form (`--update-snapshots`) goes. A
 // group's action (`jet inspect digest`, dispatched as `digest`) takes its
 // group's flags, and a group that keeps its own word (`jet inspect expand`,
 // dispatched as `inspect`) takes its actions' flags.
@@ -396,7 +401,7 @@ jet_cli_flag_takes: fn(spec: JetCLIFlagSpec, command: String) -> Bool {
             if other.long == long { return jet_cli_flag_takes(other, command) }
         }
     }
-    commands: jet_cli_flag_commands(spec.help) ?? return true
+    commands: jet_cli_flag_commands(spec.help) ?? return !CLI_COMPILER_VERBS.contains(command)
     if commands.contains(command) { return true }
     if jet_cli_word_group(command) == .Val(group) {
         if commands.contains(group) { return true }
@@ -410,15 +415,16 @@ jet_cli_flag_takes: fn(spec: JetCLIFlagSpec, command: String) -> Bool {
 }
 
 // Flags attached to one command: the scoped flags that name it plus the global
-// output flags. A scoped flag shows only the ported clauses that scope it to
-// this command, each without its scope prefix, so a flag with a meaning per
+// output flags, which a compiler verb does not take. A scoped flag shows only
+// the ported clauses that scope it to this command, each without its scope
+// prefix, so a flag with a meaning per
 // command shows this command's; a flag with no such clause (the command model
 // marks it unported for the command) is left out.
 jet_cli_flags_for_command: fn(name: String) -> [JetCLIFlagSpec] {
     ^flags: [JetCLIFlagSpec]{}
     loop spec in JET_CLI_FLAGS {
         commands: jet_cli_flag_commands(spec.help) ?? [String]{}
-        global: CLI_GLOBAL_FLAGS.contains(spec.long)
+        global: CLI_GLOBAL_FLAGS.contains(spec.long) && !CLI_COMPILER_VERBS.contains(name)
         if !commands.contains(name) && !global { skip }
         if !jet_cli_form_ported("{name} {spec.long}") { skip }
         shown: jet_cli_flag_ported_help(spec) ?? skip

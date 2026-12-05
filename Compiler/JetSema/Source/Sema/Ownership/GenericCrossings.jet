@@ -42,8 +42,10 @@ SemaGenericCrossing: struct {
 // One settled type argument of a generic call, with what it meets crossing:
 // given away, kept by its owner, and at a boundary that refuses every
 // function value. `reaches` are the caller's own type parameters it holds.
-// `holds_resource` answers the callee's copy and move sites
-// (GenericDuties.jet).
+// `holds_resource` answers the callee's implicit copy and move sites, and
+// `copy_why` (why the argument can't be copied, None when it can) the
+// callee's written copies, which a generic caller passes on to each of its
+// own type parameters in `copy_reaches` (GenericDuties.jet).
 SemaGenericCallArgument: struct {
     param: String,
     ty: TypeID,
@@ -53,6 +55,8 @@ SemaGenericCallArgument: struct {
     cloneable: Bool,
     holds_resource: Bool,
     reaches: [SemaCrossingGenericReach],
+    copy_why: String?,
+    copy_reaches: [SemaCrossingGenericReach],
 }
 
 SemaGenericCall: struct {
@@ -110,13 +114,38 @@ sema_generic_call_note: fn(type_delta: ^[InternerDelta], callee: String, name: S
         reaches: sema_ownership_crossing_generic_reach(type_delta, binding.ty, SemaSendCrossing.TaskCapture, environment, program, context)
         facts: sema_copy_classify(^type_delta, binding.ty, SemaCopyIntent.Clone, environment, program, context.generic_params, false)
         holds_resource: facts.complete && facts.holds_resource
-        if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource { skip }
-        SemaGenericCallArgument{param: binding.name.copy(), ty: binding.ty.copy(), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches}
+        ^copy_why: String?{None}
+        if facts.complete && !facts.accepted {
+            if sema_copy_refusal(^type_delta, facts, span, environment, program) == .Val(refusal) { copy_why = Val(refusal.why.copy()) }
+        }
+        copy_reaches: sema_copy_generic_reach(^type_delta, binding.ty, environment, program, context.generic_params)
+        if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource && copy_why == None && copy_reaches.len() == 0 { skip }
+        SemaGenericCallArgument{param: binding.name.copy(), ty: binding.ty.copy(), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copy_why, copy_reaches: copy_reaches}
     }]
     if arguments.len() == 0 {
         return
     }
     context.generic_calls.push(SemaGenericCall{callee: callee.copy(), name: name.copy(), span: span, arguments: arguments})
+}
+
+// The substitutions of a method call: the method's own type arguments, then
+// each type argument of its receiver's generic struct or enum, which the
+// type's own methods read under the type's parameter names
+// (`Box<Ticket>.dup()` settles `T` as `Ticket`).
+sema_generic_receiver_substitutions: fn(type_delta: ^[InternerDelta], receiver: TypeID, own: [SemaInferenceBinding], environment: SemaScopeEnvironment, program: SemaProgramTables) -> [SemaInferenceBinding] {
+    ^substitutions: own.copy()
+    graph: program.registration_graph
+    if !(types_view(graph.interner, type_delta, receiver) == .Apply(_, _)) { return substitutions }
+    row: sema_copy_fork_row_at(^type_delta, receiver, graph, sema_type_module_row(graph, environment.module_identity)) ?? return substitutions
+    bound: sema_copy_generic_bindings(graph.interner, type_delta, graph.modules[row.module_index].nominals[row.row], receiver)
+    loop binding in bound.bindings {
+        ^named: false
+        loop existing in substitutions {
+            if existing.name == binding.name { named = true }
+        }
+        if !named { substitutions.push(binding.copy()) }
+    }
+    substitutions
 }
 
 // What `argument` meets at `crossing` in its callee.

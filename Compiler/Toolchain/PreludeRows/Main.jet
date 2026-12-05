@@ -22,6 +22,7 @@ use {
         DIAGNOSTIC_ERROR,
         EnumDef,
         Item,
+        NAME_WELL_KNOWN_COUNT,
         NameTable,
         StructDef,
         Type,
@@ -311,6 +312,10 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
         if value == .Int(n) { return Ok("{name}{{{n}}}") }
         return Err(mismatch(at, "an integer"))
     }
+    if name == "Name" {
+        text: row_name(^out, dyn_int(dyn_field(value, "id", at)!, "{at}.id")!, at)!
+        return Ok(node(^out, ^^text, top, prefix))
+    }
     position: out.index.get(name) ?? return Err(rows_fail("{at}: no struct or enum {name} under {SHAPES_ROOT}"))
     if out.shapes[position].twice {
         return Err(rows_fail("{at}: {name} is declared more than once under {SHAPES_ROOT}"))
@@ -410,6 +415,18 @@ dyn_int: fn(value: Dyn, at: String) -> Int PreludeRowsError! {
 dyn_text: fn(value: Dyn, at: String) -> String PreludeRowsError! {
     if value == .Text(s) { return Ok(s) }
     Err(mismatch(at, "a string"))
+}
+
+// A Name a row spells. A row carries no name table of its own: a compile
+// reads its names against the compilation's well-known names, so a word
+// outside them (Names.jet name_intern_prelude_literals) would read as
+// whatever the compilation interned at that id, or past the table's end.
+row_name: fn(out: ^RowsOut, id: Int, at: String) -> String PreludeRowsError! {
+    if id >= NAME_WELL_KNOWN_COUNT {
+        return Err(rows_fail("{at}: spells Name {id}, a word outside the {NAME_WELL_KNOWN_COUNT} well-known names; add the word to name_intern_prelude_literals in Compiler/JetFoundation/Source/AST/Names.jet"))
+    }
+    add_extra_import(^out, "Name")
+    Ok("Name{{id: U32{{{id}}}}}")
 }
 
 soa_field_word_count: fn(ty: Type) -> Int {
@@ -538,10 +555,7 @@ soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: 
                 add_extra_import(^out, extra_handle_name(n))
                 return Ok("Val({n}{{id: U32{{{w0}}}}})")
             }
-            if n == "Name" {
-                add_extra_import(^out, "Name")
-                return Ok("Val(Name{{id: U32{{{w0 - 1}}}}})")
-            }
+            if n == "Name" { return Ok("Val({row_name(^out, w0 - 1, at)!})") }
             if n == "IntegerWidth" {
                 pos: out.index.get("IntegerWidth") ?? return Err(rows_fail("{at}: missing IntegerWidth"))
                 out.shapes[pos].used = true
@@ -554,7 +568,8 @@ soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: 
         return Ok("Val({soa_decode_field_lit(^out, inner, tables_dyn, w0 - 1, 0, at, prefix)!})")
     }
     if ty == .Named(name) {
-        if name == "ExprNode" || name == "StmtNode" || name == "PatternNode" || name == "Name" {
+        if name == "Name" { return row_name(^out, w0, at)! }
+        if name == "ExprNode" || name == "StmtNode" || name == "PatternNode" {
             add_extra_import(^out, extra_handle_name(name))
             return Ok("{name}{{id: U32{{{w0}}}}}")
         }

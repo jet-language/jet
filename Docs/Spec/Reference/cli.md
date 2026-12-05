@@ -98,7 +98,10 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   defined in `Compiler/JetCLI/`; breaking schema changes require an explicit
   version bump.
 - **Remembered flags:** Workspace-local remembered CLI defaults live under
-  `.jet/` and never silently override explicit command-line flags.
+  `.jet/` and never silently override explicit command-line flags. `jet cc`
+  and `jet c++` take theirs (`cc.target`, `c++.target`, ...) as words right
+  after the verb; they own every word after it, so `--json`, `--quiet` and
+  `--color` there are compiler words, not jet's.
 - **Package engine:** `jet add`, `jet remove`, `jet fetch`, `jet update` and
   the other jetpack verbs exec the `jetpack` engine shipped in the same
   directory as the running `jet` (a release carries both), or the one

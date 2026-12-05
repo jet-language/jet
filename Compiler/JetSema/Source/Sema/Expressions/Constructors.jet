@@ -1093,11 +1093,15 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[InternerDelta], ta
                 check.diagnostics.push(sema_error("E0201", span, "cannot copy non-copyable field `{sema_name_text(program, check.context, field.name)}` from `...` base", "field `{sema_name_text(program, check.context, field.name)}` of `{type_name(types_syntax(program.registration_graph.interner, type_delta, result_ty))}` has type `{type_name(types_syntax(program.registration_graph.interner, type_delta, fact.field_ty))}`, which cannot be implicitly copied by struct update", "override `{sema_name_text(program, check.context, field.name)}: …` explicitly in the struct literal"))
                 return None
             }
+            copied_ty: fact.field_ty.copy()
             ^reference: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, fact.symbol, Val(owner.id), fact.field_ty)
             reference.boxed = fact.boxed
             base_ref: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.Local{local: base_local}, span)
             field_read: sema_tree_node(program.registration_graph.interner, type_delta, fact.field_ty, TExprKind.Field{receiver: base_ref, field: reference.copy()}, span)
             values.push(TStructFieldValue{field: reference.copy(), value: field_read, boxed: reference.boxed})
+            // A type parameter's argument decides the copy at each call
+            // (GenericDuties.jet).
+            sema_generic_copy_note(^type_delta, copied_ty, sema_name_text(program, check.context, field.name), environment, program, ^check.context)
             skip
         }
         default_value: field.default ?? {
@@ -1197,6 +1201,7 @@ priv sema_expression_record_update: fn(type_delta: ^[InternerDelta], tables: AST
             check.diagnostics.push(sema_error("E0201", span, "cannot copy non-copyable member `{row.name}` from `...` base", "member `{row.name}` has type `{type_name(types_syntax(program.registration_graph.interner, type_delta, row.ty))}`, which an update literal cannot copy from its base", "write `{row.name}: …` in the update literal"))
             return None
         }
+        sema_generic_copy_note(^type_delta, row.ty, row.name, environment, program, ^check.context)
         reference: sema_expression_tuple_field_ref(row.name, row.ty)
         base_ref: sema_tree_node(program.registration_graph.interner, type_delta, record_ty, TExprKind.Local{local: base_local.copy()}, span)
         read: sema_tree_node(program.registration_graph.interner, type_delta, row.ty, TExprKind.Field{receiver: base_ref, field: reference.copy()}, span)

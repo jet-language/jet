@@ -371,16 +371,17 @@ sema_stmt_lint_same_subject_table: fn(tables: ASTTables, arms: [SwitchArm], else
             if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
         }
     }
-    edit: sema_stmt_subjectless_table_edit(tables, arms, span, subject, program, environment, check) ?? return
+    edit: sema_stmt_subjectless_table_edit(tables, arms, else_body != None, span, subject, program, environment, check) ?? return
     diagnostic: sema_lint("L0514", span, "This guard table compares only `{subject}` and can be one ordered subject table", "Every arm repeats one stable subject; a subject table names it once and keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
     check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
 }
 
 // The subject table for one subjectless arm table whose `if` is `head`: each
 // arm's condition becomes its literal heads, and everything else (arrows,
-// bodies, the `else` arm, comments) stays as written. None unless the source
-// opens the table with `if {`.
-sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], head: Span, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+// bodies, the `else` arm, comments) stays as written. A table with no `else`
+// arm gains an empty one, since a subject table over an open subject needs it.
+// None unless the source opens the table with `if {`.
+sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], has_else: Bool, head: Span, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
@@ -397,8 +398,20 @@ sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], head:
         text = "{text}{between}{heads.join(" | ")}"
         at = cond.end
     }
-    tail: String.from_bytes(raw[at..<table.end]) !! return None
-    Val(TextEdit{span: Span{start: head.start, end: table.end}, new_text: "{text}{tail}"})
+    close: table.end - 1
+    if has_else {
+        tail: String.from_bytes(raw[at..<table.end]) !! return None
+        return Val(TextEdit{span: Span{start: head.start, end: table.end}, new_text: "{text}{tail}"})
+    }
+    ^line_start: close
+    loop line_start > at && (raw[line_start - 1] == (U8{32}) || raw[line_start - 1] == (U8{9})) { line_start -= 1 }
+    if line_start > at && raw[line_start - 1] == (U8{10}) {
+        body: String.from_bytes(raw[at..<line_start]) !! return None
+        indent: String.from_bytes(raw[line_start..<close]) !! return None
+        return Val(TextEdit{span: Span{start: head.start, end: table.end}, new_text: "{text}{body}{indent}    else -> {{}}\n{indent}}}"})
+    }
+    body: String.from_bytes(raw[at..<close]) !! return None
+    Val(TextEdit{span: Span{start: head.start, end: table.end}, new_text: "{text}{body.trim_end()} else -> {{}} }}"})
 }
 
 // One group a block takes out of a Map by key and grows (L0534): the local's
@@ -790,29 +803,16 @@ sema_stmt_category_heads: fn(tables: ASTTables, own: ASTTables, condition: ExprN
 }
 
 // A guard's braced body after its condition, as an arm body: one line becomes
-// an arrow body, and a longer body stays braced one level deeper.
+// an arrow body, and a longer body stays braced one level deeper. The closing
+// brace is matched past comments and text (sema_stmt_source_close), so a
+// brace inside either never ends the body.
 sema_stmt_guard_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: String, end: Int}? {
     ^at: from
     loop at < raw.len() && (raw[at] == (U8{32}) || raw[at] == (U8{9})) { at += 1 }
     if at >= raw.len() || raw[at] != (U8{123}) { return None }
-    ^close: at + 1
-    ^depth: 1
-    ^in_string: false
-    loop close < raw.len() {
-        byte: raw[close]
-        if in_string {
-            if byte == (U8{92}) {
-                close += 2
-                skip
-            }
-            if byte == (U8{34}) { in_string = false }
-        } else if byte == (U8{34}) { in_string = true } else if byte == (U8{123}) { depth += 1 } else if byte == (U8{125}) {
-            depth -= 1
-            if depth == 0 { break }
-        }
-        close += 1
-    }
-    if depth != 0 { return None }
+    end: sema_stmt_source_close(raw, at + 1)
+    if end < 0 { return None }
+    close: end - 1
     inner: String.from_bytes(raw[at + 1..<close]) !! return None
     lines: [loop line in inner.split("\n") if line.trim().len() > 0 { line.trim_end() }]
     if lines.len() == 0 { return Val({text: "{{}}", end: close + 1}) }
@@ -820,6 +820,118 @@ sema_stmt_guard_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: St
     ^text: "{{\n"
     loop line in lines { text = "{text}    {line}\n" }
     Val({text: "{text}{indent}    }}", end: close + 1})
+}
+
+// The byte after the `}` that closes a brace opened just before `from`, or -1.
+// Comments, character literals and text are skipped whole
+// (sema_stmt_source_skip), so only code braces count.
+sema_stmt_source_close: fn(raw: [U8], from: Int) -> Int {
+    ^at: from
+    ^depth: 1
+    loop at < raw.len() {
+        skipped: sema_stmt_source_skip(raw, at)
+        if skipped > at {
+            at = skipped
+            skip
+        }
+        if raw[at] == (U8{123}) { depth += 1 }
+        if raw[at] == (U8{125}) {
+            depth -= 1
+            if depth == 0 { return at + 1 }
+        }
+        at += 1
+    }
+    -1
+}
+
+// The byte after the comment, character literal or text that starts at `at`,
+// else `at`. A text's `{…}` holes are code, matched by sema_stmt_source_close,
+// and `{{`/`}}` are its escaped braces. An unclosed form runs to the end.
+sema_stmt_source_skip: fn(raw: [U8], at: Int) -> Int {
+    byte: raw[at]
+    next: if at + 1 < raw.len() { raw[at + 1] } else { U8{0} }
+    // `//` line comment.
+    if byte == (U8{47}) && next == (U8{47}) {
+        ^end: at
+        loop end < raw.len() && raw[end] != (U8{10}) { end += 1 }
+        return end
+    }
+    // `/* … */` block comment, nested.
+    if byte == (U8{47}) && next == (U8{42}) {
+        ^end: at + 2
+        ^depth: 1
+        loop end < raw.len() && depth > 0 {
+            if {
+                raw[end] == (U8{47}) && end + 1 < raw.len() && raw[end + 1] == (U8{42}) -> {
+                    depth += 1
+                    end += 2
+                }
+                raw[end] == (U8{42}) && end + 1 < raw.len() && raw[end + 1] == (U8{47}) -> {
+                    depth -= 1
+                    end += 2
+                }
+                else -> { end += 1 }
+            }
+        }
+        return end
+    }
+    // A character literal closes on its line within a few bytes; a lone `'`
+    // is left to the code scan.
+    if byte == (U8{39}) {
+        ^end: at + 1
+        loop end < raw.len() && end <= at + 12 && raw[end] != (U8{10}) {
+            if raw[end] == (U8{92}) {
+                end += 2
+                skip
+            }
+            if raw[end] == (U8{39}) { return end + 1 }
+            end += 1
+        }
+        return at
+    }
+    // Raw text: a backtick fence closes at a run of the same length.
+    if byte == (U8{96}) {
+        ^fence: 0
+        loop at + fence < raw.len() && raw[at + fence] == (U8{96}) { fence += 1 }
+        ^end: at + fence
+        loop end < raw.len() {
+            if raw[end] != (U8{96}) {
+                end += 1
+                skip
+            }
+            run_start: end
+            loop end < raw.len() && raw[end] == (U8{96}) { end += 1 }
+            if end - run_start == fence { return end }
+        }
+        return raw.len()
+    }
+    if byte != (U8{34}) { return at }
+    triple: next == (U8{34}) && at + 2 < raw.len() && raw[at + 2] == (U8{34})
+    ^end: if triple { at + 3 } else { at + 1 }
+    loop end < raw.len() {
+        current: raw[end]
+        following: if end + 1 < raw.len() { raw[end + 1] } else { U8{0} }
+        if current == (U8{92}) {
+            end += 2
+            skip
+        }
+        if current == (U8{34}) {
+            if !triple { return end + 1 }
+            if following == (U8{34}) && end + 2 < raw.len() && raw[end + 2] == (U8{34}) { return end + 3 }
+        }
+        if (current == (U8{123}) && following == (U8{123})) || (current == (U8{125}) && following == (U8{125})) {
+            end += 2
+            skip
+        }
+        if current == (U8{123}) {
+            hole_end: sema_stmt_source_close(raw, end + 1)
+            if hole_end < 0 { return raw.len() }
+            end = hole_end
+            skip
+        }
+        end += 1
+    }
+    raw.len()
 }
 
 // The local a classic else-less one-arm `if` compares with literals, when
