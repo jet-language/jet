@@ -28,7 +28,7 @@ services_test_env: fn() -> ShellEnv {
 // A command with `;` runs through `sh -c`; anything else splits on spaces.
 services_test_plan: fn(name: String, command: String) -> DevServicePlan {
     run: if command.contains(";") { [String]{"sh", "-c", command} } else { trust_text_words(command) }
-    DevServicePlan{name: name, enable: true, run: Val(run)}
+    DevServicePlan{name: name.copy(), enable: true, run: Val(run)}
 }
 
 services_test_host: fn() -> ServiceHost { ServiceHost.InProcess }
@@ -189,10 +189,10 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     worker: services_test_plan("worker", "sleep 30")
     api.after = [String]{"database"}
     database.after = [String]{"worker"}
-    plans: [DevServicePlan]{api, database, worker}
+    plans: [DevServicePlan]{api.copy(), database.copy(), worker}
     order: services_dependency_order(plans) !! panic("dependency order")
     ^names: [String]{}
-    loop index in order { names.push(plans[index].name) }
+    loop index in order { names.push(plans[index].name.copy()) }
     assert_eq(names, [String]{"worker", "database", "api"})
 
     ^cycle: api
@@ -761,7 +761,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert(separator >= 0, "systemd-run gets `--` before the command: {args.join(" ")}")
     assert(no_expand, "systemd-run must not expand the service command: {args.join(" ")}")
     ^command: [String]{}
-    loop index in (separator + 1)..<args.len() { command.push(args[index]) }
+    loop index in (separator + 1)..<args.len() { command.push(args[index].copy()) }
     expected: services_log_redirect_argv(services_stdout_path(resolved.dir), services_stderr_path(resolved.dir), run) !! panic("redirect argv")
     assert_eq(command, expected)
 }
@@ -821,7 +821,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         assert_eq(presets[index].package, packages[index])
         assert_eq(presets[index].default_port, port)
         assert_eq(services_catalog_pkg_ref(name), Val(packages[index]))
-        plan: DevServicePlan{name: name, enable: true, ports: [Int]{port}}
+        plan: DevServicePlan{name: name.copy(), enable: true, ports: [Int]{port}}
         if name == "adminer" {
             assert_eq(services_catalog_executable(name), None)
             image_error: (if services_image_run_command(plan) == {
@@ -878,8 +878,8 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         canonical: canonicals[index]
         assert_eq(services_catalog_pkg_ref(alias), services_catalog_pkg_ref(canonical))
         assert_eq(services_catalog_executable(alias), services_catalog_executable(canonical))
-        alias_plan: DevServicePlan{name: alias, enable: true}
-        canonical_plan: DevServicePlan{name: canonical, enable: true}
+        alias_plan: DevServicePlan{name: alias.copy(), enable: true}
+        canonical_plan: DevServicePlan{name: canonical.copy(), enable: true}
         image_run: services_image_run_command(alias_plan) !! panic("alias image command")
         canonical_state: "/var/lib/jet/services/{canonical}"
         ^found: false
@@ -1009,7 +1009,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     dir: services_test_scratch("watch-bounds")
     watched: files.join(dir, "config.txt")
     files.write(watched, "v1\n") !! panic("write initial watched file")
-    paths: [String]{watched}
+    paths: [String]{watched.copy()}
     ^stamps: services_watch_stamps(dir, paths) !! panic("baseline stamps")
     ^pending: WatchPending?{None}
 
@@ -1215,7 +1215,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     ^api: services_test_plan("api", "sleep 30")
     api.after = [String]{"db"}
     api.ready = Val("false")
-    plans: [DevServicePlan]{db, api}
+    plans: [DevServicePlan]{db.copy(), api.copy()}
 
     worker: task {
         ^env: services_test_env()

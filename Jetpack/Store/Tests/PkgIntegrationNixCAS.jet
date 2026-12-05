@@ -23,7 +23,7 @@ S3CASReader: struct {
     at: Int,
 
     take_bytes: fn(^self, size: Int) -> [U8] {
-        result: self.bytes[self.at..<(self.at + size)]
+        result: self.bytes[self.at..<(self.at + size)].copy()
         self.at += size
         result
     }
@@ -84,7 +84,7 @@ s3cas_repeat: fn(value: String, count: Int) -> String {
 }
 
 s3cas_read_output: fn(bytes: [U8], expected: String) -> S3CASOutput {
-    ^reader: S3CASReader{bytes: bytes, at: s3cas_magic().len()}
+    ^reader: S3CASReader{bytes: bytes.copy(), at: s3cas_magic().len()}
     _: reader.field()
     count: reader.number(4)
     ^result: S3CASOutput?{None}
@@ -145,7 +145,7 @@ s3cas_replace_link: fn(bytes: [U8], old: [U8], replacement: [U8]) -> [U8] {
     assert_eq(old.len(), replacement.len())
     magic: s3cas_magic()
     assert_eq(bytes[0..<magic.len()], magic)
-    ^reader: S3CASReader{bytes: bytes, at: magic.len()}
+    ^reader: S3CASReader{bytes: bytes.copy(), at: magic.len()}
     _: reader.field()
     count: reader.number(4)
     assert(count == 1, "fixture must contain one output object")
@@ -180,7 +180,7 @@ s3cas_replace_link: fn(bytes: [U8], old: [U8], replacement: [U8]) -> [U8] {
     ^matches: 0
     loop i in 0..<output.nodes.len() {
         if output.nodes[i].kind == (U8{2}) && output.nodes[i].bytes == old {
-            output.nodes[i].bytes = replacement
+            output.nodes[i].bytes = replacement.copy()
             matches += 1
         }
     }
@@ -238,15 +238,15 @@ s3cas_roots: fn(name: String) -> HangarRoots {
 }
 
 s3cas_closure: fn(output: String) -> NixClosureRecord {
-    NixClosureRecord{channel: "nixpkgs-unstable", revision: s3cas_repeat("a", 40), system: pkg_host_platform(), index_authority: s3cas_repeat("b", 64), derivation: s3cas_repeat("c", 64), output: output, nar_hash: "sha256:{s3cas_repeat("d", 64)}", size: 1, compression: "none", references: [String]{}, upstream_proof: "sha256-{s3cas_repeat("e", 64)}", cache_key: s3cas_repeat("f", 64), project_cas_bundle: "sha256-{s3cas_repeat("0", 64)}"}
+    NixClosureRecord{channel: "nixpkgs-unstable", revision: s3cas_repeat("a", 40), system: pkg_host_platform(), index_authority: s3cas_repeat("b", 64), derivation: s3cas_repeat("c", 64), output: output.copy(), nar_hash: "sha256:{s3cas_repeat("d", 64)}", size: 1, compression: "none", references: [String]{}, upstream_proof: "sha256-{s3cas_repeat("e", 64)}", cache_key: s3cas_repeat("f", 64), project_cas_bundle: "sha256-{s3cas_repeat("0", 64)}"}
 }
 
 s3cas_envelope: fn(output: String, platform: String) -> LockEnvelope {
-    LockEnvelope{output_hash: output, platform: platform, provenance: "integration-test", catalog_tier: "local-unofficial", catalog_trust: "unverified"}
+    LockEnvelope{output_hash: output.copy(), platform: platform.copy(), provenance: "integration-test", catalog_tier: "local-unofficial", catalog_trust: "unverified"}
 }
 
 s3cas_ctx: fn(roots: HangarRoots, project: String) -> ProviderCtx {
-    ProviderCtx{fixtures: None, store_dir: roots.root, offline: true, project_dir: Val(project), nix_index: None, nix_roots: Val(roots), allow_local_nix_catalog: true}
+    ProviderCtx{fixtures: None, store_dir: roots.root.copy(), offline: true, project_dir: Val(project.copy()), nix_index: None, nix_roots: Val(roots.copy()), allow_local_nix_catalog: true}
 }
 
 #Test("nix_cas_build_and_import_preserve_absolute_links_but_generic_paths_reject_them") {
@@ -292,18 +292,18 @@ s3cas_ctx: fn(roots: HangarRoots, project: String) -> ProviderCtx {
     destination: s3cas_roots("nix-cas-destination")
     imported: store_import_nix_cas_bundle(verification, project, destination, bundle_digest) !! panic("import")
     assert_eq(imported.report.objects, 1)
-    assert_eq(imported.digests, [String]{new_output})
+    assert_eq(imported.digests, [String]{new_output.copy()})
     link: files.join(files.join(files.join(destination.hangar_dir(), "objects"), new_output), "link")
     assert_eq(files.read_link(link) !! panic("imported link"), absolute_target)
     ^closure: s3cas_closure(new_output)
-    closure.project_cas_bundle = bundle_digest
+    closure.project_cas_bundle = bundle_digest.copy()
     pkg_lock_record_nix_realization(project, "link-fixture", "1.0.0", "link-fixture@jetpack", new_output, closure, s3cas_envelope(new_output, platform)) !! panic("lock")
     spec: RefSpec.classify("link-fixture@jetpack") !! panic("classify")
     table: SourceTable.empty()
-    first: store_realize_verified(verification, destination, s3cas_ctx(destination, project), RealizeRequest.Package{spec: spec, table: table}) !! panic("replay")
+    first: store_realize_verified(verification, destination, s3cas_ctx(destination, project), RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! panic("replay")
     nix_entry: first.metadata()
-    warm: store_realize_verified(verification, destination, s3cas_ctx(destination, project), RealizeRequest.Package{spec: spec, table: table}) !! panic("warm replay")
-    ^expected: nix_entry
+    warm: store_realize_verified(verification, destination, s3cas_ctx(destination, project), RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! panic("warm replay")
+    ^expected: nix_entry.copy()
     expected.realized_at = 0
     expected.last_used_at = 0
     ^warm_entry: warm.metadata()

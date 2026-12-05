@@ -41,10 +41,10 @@ publication_tuf_test_project: fn(root: String, name: String, version: String) -[
 
 publication_tuf_test_registry: fn(root: String, name: String, version: String) -[FS, Exec, Time]> String {
     bare: files.join(root, "registry.git")
-    _: publication_tuf_test_git(root, [String]{"init", "--bare", bare})
-    _: publication_tuf_test_git(root, [String]{"--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main"})
+    _: publication_tuf_test_git(root, [String]{"init", "--bare", bare.copy()})
+    _: publication_tuf_test_git(root, [String]{"--git-dir", bare.copy(), "symbolic-ref", "HEAD", "refs/heads/main"})
     work: files.join(root, "review")
-    _: publication_tuf_test_git(root, [String]{"clone", "file://{bare}", work})
+    _: publication_tuf_test_git(root, [String]{"clone", "file://{bare}", work.copy()})
     review: files.join(files.join(files.join(work, "reviews"), name), "{version}.review")
     files.create_dir_all(files.dirname(review)) !! panic("review parent")
     files.write(review, "jet-registry-core-review-v1\npackage={name}\nversion={version}\nreviewer=test-maintainer\ndecision=approved\n") !! panic("review receipt")
@@ -74,12 +74,12 @@ publication_tuf_test_command: fn(root: String, project: String, bare: String, st
     files.create_dir_all(store) !! panic("store")
     output: publication_tuf_test_command(root, project, bare, store, [String]{"registry", "publish"}).run() !! panic("publish")
     assert(output.success, "publish failed: {output.errors}")
-    index: publication_tuf_test_git(root, [String]{"--git-dir", bare, "show", "HEAD:index/textkit/textkit.jsonl"}).output
+    index: publication_tuf_test_git(root, [String]{"--git-dir", bare.copy(), "show", "HEAD:index/textkit/textkit.jsonl"}).output
     assert(index.contains("\"name\":\"textkit\""))
     assert(index.contains("\"version\":\"1.2.0\""))
     assert(index.contains("\"yanked\":false"))
     entry: publication_index_parse_line(index.lines()[0]) ?? panic("published index")
-    _: publication_tuf_test_git(root, [String]{"--git-dir", bare, "cat-file", "-e", "HEAD:referrers/{entry.content_hash}/index.json"})
+    _: publication_tuf_test_git(root, [String]{"--git-dir", bare.copy(), "cat-file", "-e", "HEAD:referrers/{entry.content_hash}/index.json"})
     _: publication_tuf_test_git(project, [String]{"add", "."})
     _: publication_tuf_test_git(project, [String]{"commit", "-m", "snapshot api"})
     duplicate: publication_tuf_test_command(root, project, bare, store, [String]{"registry", "publish"}).run() !! panic("republish")
@@ -107,7 +107,7 @@ publication_tuf_test_command: fn(root: String, project: String, bare: String, st
     assert(a.success != b.success, "exactly one concurrent immutable publish must win")
     loser: if a.success { b } else { a }
     assert(loser.errors.contains("Jet.VersionAlreadyPublished"))
-    index: publication_tuf_test_git(root, [String]{"--git-dir", bare, "show", "HEAD:index/racekit/racekit.jsonl"}).output
+    index: publication_tuf_test_git(root, [String]{"--git-dir", bare.copy(), "show", "HEAD:index/racekit/racekit.jsonl"}).output
     ^count: 0
     loop line in index.lines() {
         if line.contains("\"version\":\"1.0.0\"") { count += 1 }
@@ -115,7 +115,7 @@ publication_tuf_test_command: fn(root: String, project: String, bare: String, st
     assert_eq(count, 1)
     loop path in
         ([String]{"artifacts/racekit/1.0.0/package.jet", "metadata/racekit.json", "transparency/log", "transparency/checkpoint"}) {
-        _: publication_tuf_test_git(root, [String]{"--git-dir", bare, "cat-file", "-e", "HEAD:{path}"})
+        _: publication_tuf_test_git(root, [String]{"--git-dir", bare.copy(), "cat-file", "-e", "HEAD:{path}"})
     }
     files.remove_all(root) !! panic("cleanup")
 }
@@ -131,10 +131,10 @@ publication_tuf_test_command: fn(root: String, project: String, bare: String, st
     files.create_dir_all(store) !! panic("store")
     publish: publication_tuf_test_command(root, publisher, bare, store, [String]{"registry", "publish"}).run() !! panic("publish")
     assert(publish.success, "publish failed: {publish.errors}")
-    index: publication_tuf_test_git(root, [String]{"--git-dir", bare, "show", "HEAD:index/refkit/refkit.jsonl"}).output
+    index: publication_tuf_test_git(root, [String]{"--git-dir", bare.copy(), "show", "HEAD:index/refkit/refkit.jsonl"}).output
     entry: publication_index_parse_line(index.lines()[0]) ?? panic("published index")
     tamper: files.join(root, "tamper")
-    _: publication_tuf_test_git(root, [String]{"clone", "file://{bare}", tamper})
+    _: publication_tuf_test_git(root, [String]{"clone", "file://{bare}", tamper.copy()})
     referrer_index: files.join(files.join(files.join(tamper, "referrers"), entry.content_hash), "index.json")
     ^bytes: files.read_bytes(referrer_index) !! panic("read referrer")
     bytes.push(U8{10})

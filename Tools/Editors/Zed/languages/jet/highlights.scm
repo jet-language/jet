@@ -17,6 +17,8 @@
 (string_literal) @string
 (multiline_string) @string
 (raw_string) @string
+; A typed literal body that is the type's own text (`SQL{…}`, `URL{…}`).
+(literal_text) @string
 (escape_sequence) @string.escape
 (char_literal) @string.special
 (number_literal) @number

@@ -76,8 +76,10 @@ module.exports = grammar({
 
   // src/scanner.c scans block comments, which nest as the Jet lexer reads
   // them (S5). `_string_guard` is never produced: it marks where quoted text
-  // continues, so the scanner leaves a `/*` there as text.
-  externals: ($) => [$.block_comment, $._string_guard],
+  // continues, so the scanner leaves a `/*` there as text. `literal_text` is
+  // a typed literal's body when it does not read as Jet elements
+  // (`SQL{… 'x' …}`, `URL{https://…}`, `Regex{[}]}`).
+  externals: ($) => [$.block_comment, $._string_guard, $.literal_text],
 
   extras: ($) => [/\s/, ";", $.line_comment, $.doc_comment, $.block_comment],
 
@@ -320,7 +322,9 @@ module.exports = grammar({
     arguments: ($) => seq(IMM("("), repeat($._element), ")"),
 
     // `Point(1, 2)`, `Val(x)`, `Point{x: 1}`, `[Int]{}` heads, typed literals
-    // `Regex{"\d+"}`, and grammar literals `Name: Grammar{…}`.
+    // `Regex{"\d+"}`, and grammar literals `Name: Grammar{…}`. A body that
+    // does not read as Jet elements is the typed literal's own text
+    // (`literal_text`), as the compiler reads a DSL body.
     constructor: ($) =>
       prec(
         PREC.call,
@@ -330,7 +334,7 @@ module.exports = grammar({
         ),
       ),
 
-    record_body: ($) => seq(IMM("{"), repeat($._element), "}"),
+    record_body: ($) => seq(IMM("{"), optional($.literal_text), repeat($._element), "}"),
 
     // `States{ Draft -> Confirmed; Open: Draft | Confirmed }`: a state list
     // (core.states). The head is one token with its touching `{`, so a

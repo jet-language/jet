@@ -277,7 +277,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     ^build: HermeticBuildContext.new()
     handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs(outputs)) !! panic("declare action")
     plan: build.plan() !! panic("plan")
-    plan.actions[handle.id]
+    plan.actions[handle.id].copy()
 }
 
 #Test("sandbox outputs: regular outputs move into place, a FIFO output is refused at once and nothing is published") {
@@ -324,7 +324,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     // The last build wrote "old" to `table.txt`.
     spec: ActionSpec.new([String]{"gen"}).with_outputs([String]{"a.o", "table.txt"}).with_kept("table.txt", Val(ContentDigest.from_bytes("old".bytes()).as_str()))
     handle: build.action("gen", spec) !! panic("declare action")
-    action: (build.plan() !! panic("plan")).actions[handle.id]
+    action: (build.plan() !! panic("plan")).actions[handle.id].copy()
     files.write(files.join(sandbox, "a.o"), "object") !! panic("first output")
     files.write(files.join(sandbox, "table.txt"), "new") !! panic("kept output")
     table: files.join(root, "table.txt")
@@ -504,7 +504,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         sysroot: None,
         tools: [String:String]{},
         resolution: ToolchainResolution.DeclaredOnly,
-        mounts: [BuildMount]{BuildMount{source: root, destination: "/toolchain", identity: ""}},
+        mounts: [BuildMount]{BuildMount{source: root.copy(), destination: "/toolchain", identity: ""}},
         provenance: BuildProvenance.inferred_host(),
     }
     assert_eq(build_canonical_tool_path(toolchain, "/toolchain/bin/cc") ?? panic("mounted tool"), files.join(root, "bin/cc"))
@@ -528,7 +528,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         sysroot: None,
         tools: [String:String]{},
         resolution: ToolchainResolution.DeclaredOnly,
-        mounts: [BuildMount]{BuildMount{source: root, destination: "/tc//nested/", identity: ""}},
+        mounts: [BuildMount]{BuildMount{source: root.copy(), destination: "/tc//nested/", identity: ""}},
         provenance: BuildProvenance.inferred_host(),
     }
     assert_eq(build_canonical_tool_path(nested, "/tc/nested/bin/cc") ?? panic("non-normalized destination"), files.join(root, "bin/cc"))
@@ -823,10 +823,10 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     runnable: ActionInputSnapshot{path: "input.txt", digest: ContentDigest.from_bytes("a".bytes()), byte_len: 1, executable: true}
     tool: ContentDigest.from_bytes("sh".bytes())
     programs: [ContentDigest]{ContentDigest.from_bytes("cc".bytes())}
-    base: build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{input}, [BuildEffect]{BuildEffect.Exec}, tool, programs, [BuildProbeFact]{})
+    base: build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{input.copy()}, [BuildEffect]{BuildEffect.Exec}, tool, programs, [BuildProbeFact]{})
     assert(base.starts_with("act-sha256:") && base.len() == 75)
-    assert_eq(build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{input}, [BuildEffect]{BuildEffect.Exec}, tool, programs, [BuildProbeFact]{}), base)
-    assert(build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{input}, [BuildEffect]{BuildEffect.Exec, BuildEffect.Net}, tool, programs, [BuildProbeFact]{}) != base)
+    assert_eq(build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{input.copy()}, [BuildEffect]{BuildEffect.Exec}, tool, programs, [BuildProbeFact]{}), base)
+    assert(build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{input.copy()}, [BuildEffect]{BuildEffect.Exec, BuildEffect.Net}, tool, programs, [BuildProbeFact]{}) != base)
     assert(build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{changed}, [BuildEffect]{BuildEffect.Exec}, tool, programs, [BuildProbeFact]{}) != base)
     assert(build_canonical_effective_action_key(plan, action, [ActionInputSnapshot]{runnable}, [BuildEffect]{BuildEffect.Exec}, tool, programs, [BuildProbeFact]{}) != base)
     upgraded: [ContentDigest]{ContentDigest.from_bytes("cc 2".bytes())}

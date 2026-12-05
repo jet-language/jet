@@ -128,10 +128,10 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     a: store_lifecycle_test_digest("a")
     b: store_lifecycle_test_digest("b")
     store_lifecycle_test_commit_root(verification, roots, store_lifecycle_test_identity("root", 1, "w1"), a, 1, 2)
-    assert_eq(store_lifecycle_test_protected(verification, roots), [String]{a})
+    assert_eq(store_lifecycle_test_protected(verification, roots), [String]{a.copy()})
     second: store_lifecycle_test_identity("root", 2, "w2")
     store_lifecycle_test_prepare_controlled(roots, fixture.known, second, b, 3, LifecycleWriteControl.none(), true) !! panic("prepare second")
-    assert_eq(store_lifecycle_test_protected(verification, roots), [String]{a, b})
+    assert_eq(store_lifecycle_test_protected(verification, roots), [String]{a, b.copy()})
     _: store_lifecycle_commit(verification, roots, second.id, second.incarnation, second.witness, store_lifecycle_test_at(4)) !! panic("commit second")
     assert_eq(store_lifecycle_test_protected(verification, roots), [String]{b})
     store_test_drop_roots(roots)
@@ -173,8 +173,8 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     store_lifecycle_test_commit_root(verification, roots, store_lifecycle_test_identity("root", 1, "w1"), a, 1, 2)
     second: store_lifecycle_test_identity("root", 2, "w2")
     assert(store_lifecycle_test_prepare_controlled(roots, fixture.known, second, b, 3, LifecycleWriteControl.fail_at(LifecycleWritePhase.AfterDirectorySync, 5), false) == .Err(_))
-    retried: store_lifecycle_prepare(verification, roots, second, [String]{b}, store_lifecycle_test_at(30)) !! panic("retry")
-    assert_eq(retried.protected_targets, [String]{a, b})
+    retried: store_lifecycle_prepare(verification, roots, second, [String]{b.copy()}, store_lifecycle_test_at(30)) !! panic("retry")
+    assert_eq(retried.protected_targets, [String]{a, b.copy()})
     assert_eq(retried.roots[second.id.as_str()].prepared_at.get(), 3)
     assert(store_lifecycle_prepare(verification, roots, store_lifecycle_test_identity("root", 2, "different-witness"), [String]{b}, store_lifecycle_test_at(3)) == .Err(_))
     assert_eq(store_lifecycle_test_transaction_paths(roots).len(), 3)
@@ -201,10 +201,10 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     legacy_fixture: store_lifecycle_test_fixture()
     legacy_roots: legacy_fixture.roots
     b: store_lifecycle_test_digest("b")
-    legacy: LegacyRoot{identity: store_lifecycle_test_identity("legacy", 1, "legacy-witness"), targets: [String]{b}, observed_at: store_lifecycle_test_at(4)}
+    legacy: LegacyRoot{identity: store_lifecycle_test_identity("legacy", 1, "legacy-witness"), targets: [String]{b.copy()}, observed_at: store_lifecycle_test_at(4)}
     entry: LifecycleJournalEntry.Legacy{identity: legacy.identity, targets: [String]{b}, at: legacy.observed_at}
     assert(store_lifecycle_test_persist_controlled(legacy_roots, legacy_fixture.known, entry, ambiguous) == .Err(_))
-    ^retry: legacy
+    ^retry: legacy.copy()
     retry.observed_at = store_lifecycle_test_at(40)
     imported: store_lifecycle_import_legacy_root(verification, legacy_roots, retry) !! panic("legacy retry")
     durable: imported.roots[legacy.identity.id.as_str()]
@@ -237,13 +237,13 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     id: store_lifecycle_test_identity("root", 1, "w1")
     c: store_lifecycle_test_digest("c")
     assert(store_lifecycle_prepare(verification, roots, id, [String]{}, store_lifecycle_test_at(1)) == .Err(_))
-    assert(store_lifecycle_prepare(verification, roots, id, [String]{c, c}, store_lifecycle_test_at(1)) == .Err(_))
+    assert(store_lifecycle_prepare(verification, roots, id, [String]{c.copy(), c}, store_lifecycle_test_at(1)) == .Err(_))
     assert(store_lifecycle_prepare(verification, roots, id, [String]{store_lifecycle_test_digest("d")}, store_lifecycle_test_at(1)) == .Err(_))
     _: store_lifecycle_prepare(verification, roots, id, [String]{store_lifecycle_test_digest("a")}, store_lifecycle_test_at(1)) !! panic("prepare")
     paths: store_lifecycle_test_transaction_paths(roots)
     path: paths[paths.len() - 1]
     original: files.read_bytes(path) !! panic("read transaction")
-    ^bad_checksum: original
+    ^bad_checksum: original.copy()
     bad_checksum[0] = U8{88}
     files.write_bytes(path, bad_checksum) !! panic("corrupt")
     if store_lifecycle_snapshot(verification, roots) == {
@@ -317,7 +317,7 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     store_lifecycle_test_commit_root(verification, roots, current, a, 1, 2)
     loop incarnation in 2..<67 {
         current = store_lifecycle_test_identity("root", incarnation, "w{incarnation}")
-        target: if incarnation % 2 == 0 { b } else { a }
+        target: if incarnation % 2 == 0 { b.copy() } else { a.copy() }
         store_lifecycle_test_commit_root(verification, roots, current, target, incarnation * 2 - 1, incarnation * 2)
     }
     snapshot: store_lifecycle_snapshot(verification, roots) !! panic("snapshot")
@@ -358,7 +358,7 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
         loop number.bytes().len() < 4 { number = "0{number}" }
         prefix: "root-{number}-"
         identity: RootIdentity.new(RootKind.Manual, RootID.new("{prefix}{store_test_repeat("i", 512 - prefix.bytes().len())}") !! panic("id"), ProducerID.new(producer) !! panic("producer"), Incarnation.new(1) !! panic("incarnation"), RootWitness.new(witness) !! panic("witness"))
-        state[identity.id.as_str()] = LifecycleRoot{identity: identity, targets: targets, protected_targets: targets, phase: RootPhase.Committed, prepared_at: store_lifecycle_test_at(1), committed_at: Val(store_lifecycle_test_at(2)), tombstoned_at: None, metadata: RootMetadata.empty(), revision: 1, legacy: false}
+        state[identity.id.as_str()] = LifecycleRoot{identity: identity, targets: targets.copy(), protected_targets: targets.copy(), phase: RootPhase.Committed, prepared_at: store_lifecycle_test_at(1), committed_at: Val(store_lifecycle_test_at(2)), tombstoned_at: None, metadata: RootMetadata.empty(), revision: 1, legacy: false}
     }
     store_lifecycle_validate_state_bounds(state) !! panic("bounds")
     if store_lifecycle_validate_snapshot_wire(state) == {
@@ -395,9 +395,9 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     assert_eq(removed.protected_targets.len(), 0)
     assert_eq(removed.roots[first.id.as_str()].targets, [String]{a})
     assert(removed.roots[first.id.as_str()].phase == RootPhase.Tombstoned)
-    legacy: LegacyRoot{identity: store_lifecycle_test_identity("legacy", 1, "legacy-witness"), targets: [String]{b}, observed_at: store_lifecycle_test_at(4)}
-    transient: store_lifecycle_snapshot_with_legacy(verification, roots, [LegacyRoot]{legacy}) !! panic("transient")
-    assert_eq(transient.protected_targets, [String]{b})
+    legacy: LegacyRoot{identity: store_lifecycle_test_identity("legacy", 1, "legacy-witness"), targets: [String]{b.copy()}, observed_at: store_lifecycle_test_at(4)}
+    transient: store_lifecycle_snapshot_with_legacy(verification, roots, [LegacyRoot]{legacy.copy()}) !! panic("transient")
+    assert_eq(transient.protected_targets, [String]{b.copy()})
     persisted: store_lifecycle_import_legacy_root(verification, roots, legacy) !! panic("import")
     assert_eq(persisted.protected_targets, [String]{b})
     store_test_drop_roots(roots)

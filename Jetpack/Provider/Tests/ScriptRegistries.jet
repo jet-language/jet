@@ -9,7 +9,7 @@ SCRIPT_TEST_SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 SCRIPT_TEST_SHA1: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 provider_script_test_authority: fn(kind: ScriptRegistryKind) -> RegistryAuthority {
-    RegistryAuthority{provider: kind.label(), registry: kind.repository, allow: kind.fetch_authorities, deny: [String]{}}
+    RegistryAuthority{provider: kind.label(), registry: kind.repository.copy(), allow: kind.fetch_authorities.copy(), deny: [String]{}}
 }
 
 provider_script_test_cpan_search: fn(raw: String) -> [RegistryPackage] RegistryError! {
@@ -23,7 +23,7 @@ provider_script_test_packagist: fn(name: String, raw: String) -> [RegistryPackag
 // The selected version of every package in a resolved closure.
 provider_script_test_selected: fn(closure: [RegistryPackage]) -> [String:String] {
     ^selected: [String:String]{}
-    loop package in closure { selected[package.name] = package.version }
+    loop package in closure { selected[package.name] = package.version.copy() }
     selected
 }
 
@@ -50,8 +50,8 @@ provider_script_test_artifact: fn(name: String, version: String, path: String) -
     bytes: files.read_bytes(path) !! panic("read {path}")
     RegistryArtifact{
         sha256: pkg_sha256_hex(bytes),
-        path: path,
-        package: RegistryPackage{name: name, version: version, url: "", integrity: RegistryIntegrity.SHA256(provider_script_test_repeat("0", 64)), dependencies: [RegistryDependency]{}, psr4: [String:[String]]{}},
+        path: path.copy(),
+        package: RegistryPackage{name: name.copy(), version: version.copy(), url: "", integrity: RegistryIntegrity.SHA256(provider_script_test_repeat("0", 64)), dependencies: [RegistryDependency]{}, psr4: [String:[String]]{}},
     }
 }
 
@@ -70,11 +70,11 @@ provider_script_test_gem_file: fn(base: String, repo: String, name: String, vers
     files.create_dir_all(files.dirname(file)) !! panic("gem source dir")
     files.create_dir_all(files.dirname(archive)) !! panic("gem repo dir")
     files.write(file, contents) !! panic("gem source file")
-    provider_script_test_run([String]{"tar", "-czf", payload, "-C", source, "lib"})
+    provider_script_test_run([String]{"tar", "-czf", payload.copy(), "-C", source, "lib"})
     container: files.join(base, "gem-container-{name}")
     files.create_dir_all(container) !! panic("gem container dir")
     files.copy2(payload, files.join(container, "data.tar.gz")) !! panic("gem payload copy")
-    provider_script_test_run([String]{"tar", "-cf", archive, "-C", container, "data.tar.gz"})
+    provider_script_test_run([String]{"tar", "-cf", archive.copy(), "-C", container, "data.tar.gz"})
     archive
 }
 
@@ -86,7 +86,7 @@ provider_script_test_cpan: fn(base: String, repo: String, name: String, version:
     files.write(files.join(files.join(distribution, "lib"), module_file), code) !! panic("cpan module")
     archive: files.join(files.join(repo, "authors"), "{name}-{version}.tar.gz")
     files.create_dir_all(files.dirname(archive)) !! panic("cpan repo dir")
-    provider_script_test_run([String]{"tar", "-czf", archive, "-C", source_root, "{name}-{version}"})
+    provider_script_test_run([String]{"tar", "-czf", archive.copy(), "-C", source_root, "{name}-{version}"})
     archive
 }
 
@@ -100,7 +100,7 @@ provider_script_test_zip: fn(base: String, repo: String, name: String, relative:
     files.write(file, code) !! panic("zip source file")
     archive: files.join(files.join(repo, "dist"), "{name}.zip")
     files.create_dir_all(files.dirname(archive)) !! panic("zip repo dir")
-    provider_script_test_run([String]{"php", "-r", SCRIPT_TEST_CREATE_ZIP, "--", source, archive})
+    provider_script_test_run([String]{"php", "-r", SCRIPT_TEST_CREATE_ZIP, "--", source, archive.copy()})
     archive
 }
 
@@ -226,7 +226,7 @@ provider_script_test_cpan_refusal: fn(artifact: RegistryArtifact, out: String, s
     files.create_dir_all(store) !! panic("store dir")
     manifest: pkg_manifest_path_in(project)
     files.write(manifest, provider_script_test_policy("https://mirror.example.test", "\"dist.example.test\"", "")) !! panic("policy")
-    ctx: ProviderCtx{fixtures: None, store_dir: store, offline: true, project_dir: Val(project), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
+    ctx: ProviderCtx{fixtures: None, store_dir: store, offline: true, project_dir: Val(project.copy()), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
     table: SourceTable.empty()
     spec: RefSpec.classify_in("demo@ruby#version=1.0", table) !! panic("ref classifies")
     authority: provider_script_registry_cache_authority(provider_script_registry(ProviderFamily.RubyGems), ctx) !! panic("cache authority loads")
@@ -282,7 +282,7 @@ provider_script_test_cpan_refusal: fn(artifact: RegistryArtifact, out: String, s
     files.create_dir_all(source) !! panic("source dir")
     provider_script_test_run([String]{"truncate", "-s", "{PROVIDER_MAX_ARCHIVE_ENTRY_BYTES + 1}", files.join(source, "Bad.pm")})
     archive: files.join(base, "Bad-1.0.tar.gz")
-    provider_script_test_run([String]{"tar", "--sparse", "-czf", archive, "-C", files.join(base, "source"), "Bad-1.0"})
+    provider_script_test_run([String]{"tar", "--sparse", "-czf", archive.copy(), "-C", files.join(base, "source"), "Bad-1.0"})
     ^artifact: provider_script_test_artifact("Bad", "1.0", archive)
     artifact.package.integrity = RegistryIntegrity.SHA256(artifact.sha256)
     provider_script_verify_integrity(artifact.package, files.read_bytes(artifact.path) !! panic("read")) !! panic("integrity holds")
@@ -299,7 +299,7 @@ provider_script_test_cpan_refusal: fn(artifact: RegistryArtifact, out: String, s
         provider_script_test_run([String]{"truncate", "-s", "{60 * 1024 * 1024}", files.join(total_root, "Part{index}.pm")})
     }
     total_archive: files.join(base, "Total-1.0.tar.gz")
-    provider_script_test_run([String]{"tar", "--sparse", "-czf", total_archive, "-C", files.join(base, "total"), "Total-1.0"})
+    provider_script_test_run([String]{"tar", "--sparse", "-czf", total_archive.copy(), "-C", files.join(base, "total"), "Total-1.0"})
     ^total: provider_script_test_artifact("Total", "1.0", total_archive)
     total.package.integrity = RegistryIntegrity.SHA256(total.sha256)
     provider_script_verify_integrity(total.package, files.read_bytes(total.path) !! panic("read")) !! panic("integrity holds")
@@ -312,7 +312,7 @@ provider_script_test_cpan_refusal: fn(artifact: RegistryArtifact, out: String, s
         files.write(files.join(many_root, "M{index}.pm"), "") !! panic("empty module")
     }
     many_archive: files.join(base, "Many-1.0.tar.gz")
-    provider_script_test_run([String]{"tar", "-czf", many_archive, "-C", files.join(base, "many"), "Many-1.0"})
+    provider_script_test_run([String]{"tar", "-czf", many_archive.copy(), "-C", files.join(base, "many"), "Many-1.0"})
     ^many: provider_script_test_artifact("Many", "1.0", many_archive)
     many.package.integrity = RegistryIntegrity.SHA256(many.sha256)
     provider_script_verify_integrity(many.package, files.read_bytes(many.path) !! panic("read")) !! panic("integrity holds")

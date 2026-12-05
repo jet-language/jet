@@ -14,7 +14,7 @@ store_broker_test_binding: fn() -> ProvenanceBinding {
 store_broker_test_configure: fn(roots: HangarRoots) -> SharedStoreConfig {
     base: files.join(roots.root, STORE_BROKER_SHARED_DIR)
     config: SharedStoreConfig{socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
-    directories: [String]{base, config.shared_root, files.dirname(config.trust_key), config.grants}
+    directories: [String]{base.copy(), config.shared_root, files.dirname(config.trust_key), config.grants}
     loop directory in directories {
         files.create_dir_all(directory) !! panic("broker directory")
         files.set_mode(directory, 0o700) !! panic("broker directory mode")
@@ -29,14 +29,14 @@ store_broker_test_configure: fn(roots: HangarRoots) -> SharedStoreConfig {
 
 store_broker_test_request: fn(identity_name: String, reference: String, source: String, provenance: String) -> IngestRequest {
     IngestRequest{
-        name: identity_name,
+        name: identity_name.copy(),
         version: "1",
-        reference: reference,
+        reference: reference.copy(),
         cache_identity: CacheIdentity{source_fingerprint: "sha256:{identity_name}-source", recipe_fingerprint: "sha256:{identity_name}-action", policy_fingerprint: "sha256:{identity_name}-policy", platform: pkg_host_platform()},
         references: [String]{},
         outputs: [String:String]{"out": source},
         signature: "",
-        provenance: provenance,
+        provenance: provenance.copy(),
         platform_artifact_kind: "",
     }
 }
@@ -130,7 +130,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool {
     grants: files.join(base, "users")
     files.create_dir_all(files.join(base, "root")) !! panic("shared root")
     files.create_dir_all(grants) !! panic("grants")
-    config: SharedStoreConfig{socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust.key"), grants: grants}
+    config: SharedStoreConfig{socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust.key"), grants: grants.copy()}
     uid: 4242424
     binding: store_broker_test_binding()
     assert(store_broker_authorize_peer(config, uid, false, None, None) == .Err(_))
@@ -166,7 +166,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool {
     trust: files.join(roots.root, "trust")
     grants: files.join(roots.root, "users")
     shared: files.join(roots.root, "root")
-    fixture_dirs: [String]{trust, grants, shared}
+    fixture_dirs: [String]{trust.copy(), grants.copy(), shared.copy()}
     loop directory in fixture_dirs { files.create_dir_all(directory) !! panic("unit fixture dir") }
     files.write(files.join(trust, "hangar.key"), store_test_repeat("k", 32)) !! panic("key")
     config: SharedStoreConfig{socket: files.join(roots.root, "broker.sock"), shared_root: shared, trust_key: files.join(trust, "hangar.key"), grants: grants}
@@ -205,7 +205,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool {
     entry: (store_ingest_tree(verification, local, store_broker_test_request("broker-demo", "broker-demo@local", source, "broker promotion test")) !! panic("ingest")).entry
     archive: store_export_unsigned_archive(verification, local, entry.id, true) !! panic("export")
     shared_root: files.join(roots.root, "shared")
-    config: SharedStoreConfig{socket: files.join(roots.root, "broker.sock"), shared_root: shared_root, trust_key: files.join(roots.root, "trust/hangar.key"), grants: files.join(roots.root, "users")}
+    config: SharedStoreConfig{socket: files.join(roots.root, "broker.sock"), shared_root: shared_root.copy(), trust_key: files.join(roots.root, "trust/hangar.key"), grants: files.join(roots.root, "users")}
     key_path: files.join(roots.root, "broker-key")
     files.write(key_path, store_test_repeat("k", 32)) !! panic("key")
     binding: store_broker_provenance_binding_for_entry(entry) !! panic("binding")
@@ -320,7 +320,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool {
         second: net.unix_accept(listener) !! panic("accept")
         store_broker_serve_peer(broker_verification, second, config, store_broker_current_uid() !! panic("current uid")) !! panic("serve")
     }
-    realized: store_realize_verified(verification, local, store_broker_test_ctx(local), RealizeRequest.Package{spec: spec, table: table}) !! panic("realize")
+    realized: store_realize_verified(verification, local, store_broker_test_ctx(local), RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! panic("realize")
     assert(realized.source_state() == SourceState.Built)
     broker.join() !! panic("broker task")
     files.remove(config.socket) !! panic("remove socket")
@@ -340,7 +340,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool {
         stream: net.unix_accept(reader_listener) !! panic("accept")
         store_broker_serve_peer(broker_verification, stream, reader_config, store_broker_current_uid() !! panic("current uid")) !! panic("serve")
     }
-    reused: store_realize_verified(verification, reader, store_broker_test_ctx(reader), RealizeRequest.Package{spec: spec, table: table}) !! panic("reuse")
+    reused: store_realize_verified(verification, reader, store_broker_test_ctx(reader), RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! panic("reuse")
     assert(reused.source_state() == SourceState.Cached)
     assert_eq(reused.metadata().envelope.output_hash, published.envelope.output_hash)
     reader_broker.join() !! panic("broker task")

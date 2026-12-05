@@ -46,7 +46,7 @@ store_archive_test_cleanup: fn(root: String) {
 #Test("hangar archive round trip preserves binary nodes") {
     digest: "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     node: HangarArchiveNode{path: "bin/tool", kind: HangarArchiveNodeKind.File, mode: 0o755, bytes: [U8]{U8{0}, U8{1}, U8{2}, U8{255}}}
-    object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: 0o755, nodes: [HangarArchiveNode]{node}}
+    object: HangarArchiveObject{id: digest.copy(), digest: digest.copy(), meta: "", root_mode: 0o755, nodes: [HangarArchiveNode]{node}}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
     bytes: archive.encode() !! panic("encode")
     decoded: HangarArchive.decode(bytes) !! panic("decode")
@@ -90,7 +90,7 @@ store_archive_test_cleanup: fn(root: String) {
 #Test("hangar archive signature covers the unsigned payload") {
     key: TrustKey.from_secret(store_archive_test_bytes(7, 32)) !! panic("trust key")
     digest: "sha256-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: 0o755, nodes: [HangarArchiveNode]{}}
+    object: HangarArchiveObject{id: digest.copy(), digest: digest.copy(), meta: "", root_mode: 0o755, nodes: [HangarArchiveNode]{}}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
     signed: store_archive_sign_decoded(archive, key) !! panic("sign")
     decoded: HangarArchive.decode(signed.encode() !! panic("encode")) !! panic("decode")
@@ -104,7 +104,7 @@ store_archive_test_cleanup: fn(root: String) {
     hex: signature.sig_hex.bytes()
     replacement: if pkg_bytes_text(hex, 0, 1) == "0" { "1" } else { "0" }
     tail: pkg_bytes_text(hex, 1, hex.len())
-    forged: HangarArchiveSignature{key_id: signature.key_id, algorithm: signature.algorithm, sig_hex: "{replacement}{tail}"}
+    forged: HangarArchiveSignature{key_id: signature.key_id.copy(), algorithm: signature.algorithm.copy(), sig_hex: "{replacement}{tail}"}
     tampered: HangarArchive{root_id: decoded.root_id, objects: decoded.objects, nix_manifest: decoded.nix_manifest, signature: Val(forged)}
     assert(tampered.verify_signature(roots, Val(key_path), false) == .Err(_))
     store_archive_test_cleanup(root)
@@ -118,7 +118,7 @@ store_archive_test_cleanup: fn(root: String) {
     digest: pkg_try_output_hash_of(source) !! panic("source digest")
     root_mode: (files.stat(source) !! panic("stat source")).mode
     nodes: store_archive_collect_nodes(source, false) !! panic("collect nodes")
-    object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: root_mode, nodes: nodes}
+    object: HangarArchiveObject{id: digest.copy(), digest: digest.copy(), meta: "", root_mode: root_mode, nodes: nodes}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
     bytes: archive.encode() !! panic("encode")
     key_path: files.join(files.join(root, "trust"), "broker.key")
@@ -150,8 +150,8 @@ store_archive_test_cleanup: fn(root: String) {
     assert_eq(nodes.len(), 1)
     assert_eq(nodes[0].path, ".")
     assert_eq(nodes[0].kind, HangarArchiveNodeKind.File)
-    object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: root_mode, nodes: nodes}
-    archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
+    object: HangarArchiveObject{id: digest.copy(), digest: digest.copy(), meta: "", root_mode: root_mode, nodes: nodes}
+    archive: HangarArchive{root_id: digest.copy(), objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
     encoded: archive.encode() !! panic("encode single-file archive")
     decoded: HangarArchive.decode(encoded) !! panic("decode single-file archive")
     assert_eq(decoded.objects.len(), 1)
@@ -196,8 +196,8 @@ store_archive_test_cleanup: fn(root: String) {
     // Generic non-Nix collection must still refuse dangling/absolute links.
     assert(store_archive_collect_nodes(source, false) == .Err(_))
     nodes: store_archive_collect_nodes(source, true) !! panic("collect nix symlink tree")
-    object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: root_mode, nodes: nodes}
-    archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
+    object: HangarArchiveObject{id: digest.copy(), digest: digest.copy(), meta: "", root_mode: root_mode, nodes: nodes}
+    archive: HangarArchive{root_id: digest.copy(), objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
     decoded: HangarArchive.decode(archive.encode() !! panic("encode")) !! panic("decode")
     // Generic non-Nix restore must still reject absolute and escaping links.
     assert(store_archive_write_nodes(files.join(root, "generic-restored"), decoded.objects[0].nodes, decoded.objects[0].root_mode, false) == .Err(_))
@@ -217,31 +217,31 @@ store_archive_test_cleanup: fn(root: String) {
     dep_digest: "sha256-3333333333333333333333333333333333333333333333333333333333333333"
     record: ClosureRecord{
         id: "curl@default",
-        primary: out_digest,
+        primary: out_digest.copy(),
         action_key: "action-curl",
-        outputs: [String:String]{"out": out_digest, "bin": bin_digest},
-        references: [String]{out_digest, dep_digest},
+        outputs: [String:String]{"out": out_digest.copy(), "bin": bin_digest},
+        references: [String]{out_digest.copy(), dep_digest.copy()},
         producer_record: "",
         package_meta: "",
     }
     graph: ClosureGraph{
         objects: [String:ClosureObject]{
-            out_digest: ClosureObject{digest: out_digest, path: "/hangar/objects/{out_digest}", external: false},
-            dep_digest: ClosureObject{digest: dep_digest, path: "/hangar/objects/{dep_digest}", external: false},
+            out_digest.copy(): ClosureObject{digest: out_digest.copy(), path: "/hangar/objects/{out_digest}", external: false},
+            dep_digest.copy(): ClosureObject{digest: dep_digest.copy(), path: "/hangar/objects/{dep_digest}", external: false},
         },
         records: [String:ClosureRecord]{"curl@default": record},
         deleted_records: [String]{},
     }
-    assert_eq(graph.direct_references(out_digest), [String]{dep_digest})
+    assert_eq(graph.direct_references(out_digest), [String]{dep_digest.copy()})
     out_obj: HangarArchiveObject{
-        id: out_digest,
-        digest: out_digest,
+        id: out_digest.copy(),
+        digest: out_digest.copy(),
         meta: "",
         root_mode: 0o755,
         nodes: [HangarArchiveNode]{HangarArchiveNode{path: "lib/libcurl.so", kind: HangarArchiveNodeKind.File, mode: 0o644, bytes: "curl".bytes()}},
     }
     dep_obj: HangarArchiveObject{
-        id: dep_digest,
+        id: dep_digest.copy(),
         digest: dep_digest,
         meta: "",
         root_mode: 0o755,
@@ -320,7 +320,7 @@ store_archive_test_cleanup: fn(root: String) {
             version: "1.0.0",
             reference: "tool-a@offline",
             cache_identity: store_test_identity(),
-            references: [String]{shared_digest},
+            references: [String]{shared_digest.copy()},
             outputs: [String:String]{"out": tool_a_src},
             signature: "",
             provenance: "offline-closure-test",
@@ -344,7 +344,7 @@ store_archive_test_cleanup: fn(root: String) {
             version: "1.0.0",
             reference: "tool-b@offline",
             cache_identity: store_test_identity(),
-            references: [String]{shared_digest, tool_a_digest},
+            references: [String]{shared_digest.copy(), tool_a_digest.copy()},
             outputs: [String:String]{"out": tool_b_src},
             signature: "",
             provenance: "offline-closure-test",

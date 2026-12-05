@@ -2,7 +2,7 @@
 use files: core.files
 
 store_test_path_request: fn(name: String, reference: String, outputs: [String:String], provenance: String) -> IngestRequest {
-    IngestRequest{name: name, version: "1", reference: reference, cache_identity: store_test_identity(), references: [String]{}, outputs: outputs, signature: "", provenance: provenance, platform_artifact_kind: ""}
+    IngestRequest{name: name.copy(), version: "1", reference: reference.copy(), cache_identity: store_test_identity(), references: [String]{}, outputs: outputs.copy(), signature: "", provenance: provenance.copy(), platform_artifact_kind: ""}
 }
 
 store_test_nix_producer: fn(drv: String, output_name: String, output: String, reference: String) -> String {
@@ -67,28 +67,28 @@ store_test_count_transactions: fn(journal: String) -> Int {
     roots: store_test_temp_roots()
     base: store_test_ingest_fixture(verification, roots, "base", [String:String]{"out": "base"}, [String]{})
     base_hash: base.entry.envelope.output_hash
-    middle: store_test_ingest_fixture(verification, roots, "middle", [String:String]{"out": "middle"}, [String]{base_hash})
+    middle: store_test_ingest_fixture(verification, roots, "middle", [String:String]{"out": "middle"}, [String]{base_hash.copy()})
     middle_hash: middle.entry.envelope.output_hash
-    consumer: store_test_ingest_fixture(verification, roots, "consumer", [String:String]{"out": "consumer-out", "dev": "consumer-dev"}, [String]{middle_hash})
+    consumer: store_test_ingest_fixture(verification, roots, "consumer", [String:String]{"out": "consumer-out", "dev": "consumer-dev"}, [String]{middle_hash.copy()})
     primary: consumer.entry.envelope.output_hash
     dev: consumer.entry.named_outputs.get("dev") ?? panic("dev output")
     assert(primary != dev)
-    assert_eq(store_direct_references_of(verification, roots, primary) !! panic("q"), [String]{middle_hash})
-    assert_eq(store_direct_references_of(verification, roots, dev) !! panic("q"), [String]{middle_hash})
-    assert_eq(store_transitive_references_of(verification, roots, dev) !! panic("q"), store_sorted_unique([String]{base_hash, middle_hash}))
-    assert_eq(store_closure_of(verification, roots, dev) !! panic("q"), store_sorted_unique([String]{base_hash, dev, middle_hash}))
-    assert_eq(store_referrers_of(verification, roots, middle_hash) !! panic("q"), store_sorted_unique([String]{dev, primary}))
+    assert_eq(store_direct_references_of(verification, roots, primary) !! panic("q"), [String]{middle_hash.copy()})
+    assert_eq(store_direct_references_of(verification, roots, dev) !! panic("q"), [String]{middle_hash.copy()})
+    assert_eq(store_transitive_references_of(verification, roots, dev) !! panic("q"), store_sorted_unique([String]{base_hash.copy(), middle_hash.copy()}))
+    assert_eq(store_closure_of(verification, roots, dev) !! panic("q"), store_sorted_unique([String]{base_hash.copy(), dev.copy(), middle_hash.copy()}))
+    assert_eq(store_referrers_of(verification, roots, middle_hash) !! panic("q"), store_sorted_unique([String]{dev.copy(), primary.copy()}))
     action: store_entry_action_key(consumer.entry)
     assert((store_action_outputs_of(verification, roots, action) !! panic("q")).get("dev") == Val((dev)))
     assert_eq(store_actions_for_output(verification, roots, primary) !! panic("q"), [String]{action})
 
-    _: store_test_ingest_fixture(verification, roots, "base", [String:String]{"out": "base"}, [String]{primary})
+    _: store_test_ingest_fixture(verification, roots, "base", [String:String]{"out": "base"}, [String]{primary.copy()})
     transitive: store_transitive_references_of(verification, roots, primary) !! panic("q")
     assert(transitive.contains(base_hash))
     assert(transitive.contains(middle_hash))
     assert(!transitive.contains(primary))
-    assert_eq(store_transitive_referrers_of(verification, roots, base_hash) !! panic("q"), store_sorted_unique([String]{dev, middle_hash, primary}))
-    assert_eq(store_reverse_closure_of(verification, roots, base_hash) !! panic("q"), store_sorted_unique([String]{base_hash, dev, middle_hash, primary}))
+    assert_eq(store_transitive_referrers_of(verification, roots, base_hash) !! panic("q"), store_sorted_unique([String]{dev.copy(), middle_hash.copy(), primary.copy()}))
+    assert_eq(store_reverse_closure_of(verification, roots, base_hash) !! panic("q"), store_sorted_unique([String]{base_hash.copy(), dev.copy(), middle_hash.copy(), primary.copy()}))
     store_test_drop_roots(roots)
 }
 
@@ -99,9 +99,9 @@ store_test_count_transactions: fn(journal: String) -> Int {
     right: store_test_ingest_fixture(verification, roots, "right", [String:String]{"out": "right"}, [String]{})
     left_hash: left.entry.envelope.output_hash
     right_hash: right.entry.envelope.output_hash
-    consumer: store_test_ingest_fixture(verification, roots, "refresh", [String:String]{"out": "same"}, [String]{left_hash})
+    consumer: store_test_ingest_fixture(verification, roots, "refresh", [String:String]{"out": "same"}, [String]{left_hash.copy()})
     assert_eq(store_referrers_of(verification, roots, left_hash) !! panic("q"), [String]{consumer.entry.envelope.output_hash})
-    refreshed: store_test_ingest_fixture(verification, roots, "refresh", [String:String]{"out": "same"}, [String]{right_hash})
+    refreshed: store_test_ingest_fixture(verification, roots, "refresh", [String:String]{"out": "same"}, [String]{right_hash.copy()})
     assert_eq((store_closure_graph(verification, roots) !! panic("graph")).referrers(left_hash).len(), 0)
     assert_eq((store_closure_graph(verification, roots) !! panic("graph")).referrers(right_hash), [String]{refreshed.entry.envelope.output_hash})
     assert(store_remove_closure_record(verification, roots, refreshed.entry.id) !! panic("remove"))
@@ -205,7 +205,7 @@ store_test_record_action: fn(verification: StoreVerification, roots: HangarRoots
 store_test_project_multi: fn(original: StoreEntry, id: String, output_name: String) -> StoreEntry {
     ^entry: original
     path: entry.out
-    entry.id = id
+    entry.id = id.copy()
     entry.name = "multi-projection"
     entry.reference = "alias:{output_name}"
     // The alias may be `out` itself, which a map literal holding both keys refuses.
@@ -534,20 +534,20 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
 
     // Introduce a deterministic cycle (alpha -> gamma.out) and self-reference via legacy migration.
     ^alpha_cyclic: alpha.entry
-    alpha_cyclic.references = store_sorted_unique([String]{a, g_out})
+    alpha_cyclic.references = store_sorted_unique([String]{a.copy(), g_out.copy()})
     files.write(files.join(files.join(roots.hangar_dir(), alpha_cyclic.id), "meta.json"), alpha_cyclic.meta_json()) !! panic("write cyclic alpha")
     files.remove_all(files.join(roots.hangar_dir(), "closure-db")) !! panic("drop closure-db")
     assert_eq(store_migrate_closure_graph(verification, roots) !! panic("migrate cyclic"), 3)
 
     graph: store_closure_graph(verification, roots) !! panic("graph")
     // Self-reference is excluded symmetrically from both direct_references and referrers.
-    assert_eq(graph.direct_references(a), [String]{g_out})
+    assert_eq(graph.direct_references(a), [String]{g_out.copy()})
     assert(!graph.referrers(a).contains(a))
-    assert_eq(graph.referrers(a), [String]{b})
-    assert_eq(graph.transitive_references(g_out), store_sorted_unique([String]{a, b}))
-    assert_eq(graph.closure(g_out), store_sorted_unique([String]{a, b, g_out}))
-    assert_eq(graph.transitive_referrers(a), store_sorted_unique([String]{b, g_dev, g_out}))
-    assert_eq(graph.reverse_closure(a), store_sorted_unique([String]{a, b, g_dev, g_out}))
+    assert_eq(graph.referrers(a), [String]{b.copy()})
+    assert_eq(graph.transitive_references(g_out), store_sorted_unique([String]{a.copy(), b.copy()}))
+    assert_eq(graph.closure(g_out), store_sorted_unique([String]{a.copy(), b.copy(), g_out.copy()}))
+    assert_eq(graph.transitive_referrers(a), store_sorted_unique([String]{b.copy(), g_dev.copy(), g_out.copy()}))
+    assert_eq(graph.reverse_closure(a), store_sorted_unique([String]{a.copy(), b.copy(), g_dev.copy(), g_out.copy()}))
 
     gamma_record: graph.records.get(gamma.entry.id) ?? panic("gamma record")
     assert_eq(graph.action_outputs(gamma_record.action_key).get("out"), Val(g_out))
@@ -558,8 +558,8 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     ^conflicting: gamma.entry
     conflicting.id = "q-gamma-conflict"
     conflicting.out = alpha.entry.out
-    conflicting.envelope.output_hash = a
-    conflicting.named_outputs = [String:String]{"out": a}
+    conflicting.envelope.output_hash = a.copy()
+    conflicting.named_outputs = [String:String]{"out": a.copy()}
     assert(store_test_try_register(verification, roots, conflicting) == .Err(_))
     assert_eq((store_closure_graph(verification, roots) !! panic("graph after conflict")).records.len(), 3)
 
