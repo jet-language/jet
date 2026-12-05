@@ -136,8 +136,9 @@ A violation stops the affected work until fixed at the root.
 - **Delegation:** at most 5 worktrees, master checkout and `dev` included.
   Workers on disjoint files share a worktree, make zero per-worker compiler
   builds and never run unfiltered suites; a worktree is removed once its batch
-  lands. Default cap is 4 subagents (1–2 at peak hours; more only on owner
-  authorization). Workers do not spawn workers.
+  lands. Default cap is 3 subagents running at once, every kind counted; more
+  only while the owner authorizes a higher cap for a stated window. Workers do
+  not spawn workers.
 - **Machine safety and Priority-0 landing:** build output and scratch stay
   outside the repo (`Tools/Agent/roots.env`). At most one heavy job (compiler
   build, full suite, timed benchmark, release admit) runs at a time, serialized
