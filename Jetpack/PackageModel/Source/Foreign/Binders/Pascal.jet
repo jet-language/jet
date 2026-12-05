@@ -94,7 +94,7 @@ pkg_pascal_bind: fn(path: String, source: String, lib: String, cache: String) -[
     build: pkg_worker_prepare_build(cache, "pascal", lib, "Pascal")!
     runtime: files.join(cache, "libjet_pascal_{lib}_runtime{VariantOS.current().shared_ext()}")
     pkg_binder_remove_file_quiet(runtime)
-    pkg_pascal_run([String]{compiler, "-Mobjfpc", "-Cg", "-O2", "-FU{build}", "-FE{cache}", "-o{runtime}", path}, "fpc")!
+    pkg_pascal_run([String]{compiler.copy(), "-Mobjfpc", "-Cg", "-O2", "-FU{build}", "-FE{cache}", "-o{runtime}", path}, "fpc")!
     if !files.is_file(runtime) {
         return Err(ForeignBindError.Source("FreePascal did not produce the requested shared library"))
     }
@@ -102,18 +102,18 @@ pkg_pascal_bind: fn(path: String, source: String, lib: String, cache: String) -[
     bridge: files.join(build, "{abi}.c")
     object: files.join(build, "{abi}.o")
     pkg_binder_write(bridge, pkg_pascal_render_c(lib, surface), "could not write Pascal handle bridge")!
-    pkg_pascal_run([String]{c_compiler, "-std=c11", "-fPIC", "-c", bridge, "-o", object}, "cc")!
+    pkg_pascal_run([String]{c_compiler.copy(), "-std=c11", "-fPIC", "-c", bridge, "-o", object.copy()}, "cc")!
     archive: files.join(cache, "libjet_pascal_{lib}.a")
     pkg_binder_remove_file_quiet(archive)
-    pkg_pascal_run([String]{archiver, "rcs", archive, object}, "ar")!
-    digest: pkg_binder_identity_digest([String]{"jet-pascal-bind-v1", source, compiler})
+    pkg_pascal_run([String]{archiver.copy(), "rcs", archive.copy(), object}, "ar")!
+    digest: pkg_binder_identity_digest([String]{"jet-pascal-bind-v1", source, compiler.copy()})
     ^bound: [String]{}
     loop routine in surface.plain { bound.push(routine.name) }
     bound.push(surface.handle.ctor.name)
     loop routine in surface.handle.methods { bound.push(routine.name) }
     bound.push(surface.handle.close.name)
     bound.sort()
-    source_identity: files.canonicalize(path) !! path
+    source_identity: files.canonicalize(path) !! path.copy()
     ^provenance: "schema=jet-pascal-bind-v1\nsource={source_identity}\nlibrary={lib}\nabi=cdecl\nint64=Jet.Int\ndouble=Jet.Float\nhandles=opaque-int64-generation\ncompiler={compiler}\nexports={bound.join(",")}\nsha256={digest}\n"
     pkg_binder_append_artifact_boundary(^provenance, PASCAL_MODULE_ROOT, "Pascal", lib, path, archive, "fpc={compiler};cc={c_compiler};ar={archiver}")!
     generated: pkg_pascal_render_jet(lib, surface)
@@ -129,7 +129,7 @@ pkg_pascal_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBind
         return
     }
     detail: if output.stderr.len() > 0 { output.stderr } else { output.stdout }
-    return Err(ForeignBindError.ToolFailed{tool: tool, action: PKG_PASCAL_TOOL_ACTION, detail: pkg_pascal_launder(detail)})
+    return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: PKG_PASCAL_TOOL_ACTION, detail: pkg_pascal_launder(detail)})
 }
 
 pkg_pascal_launder: fn(bytes: [U8]) -> String {
@@ -166,7 +166,7 @@ pkg_pascal_parse: fn(source: String) -> PascalSurface ForeignBindError! {
         return Err(ForeignBindError.Source("the Pascal `exports` list has no bindable names"))
     }
     class: pkg_pascal_class_name(lower) ?? return Err(ForeignBindError.Source("no Object Pascal class declaration was found"))
-    ^group: class
+    ^group: class.copy()
     loop group.starts_with("t") { group = group.removeprefix("t") }
     if group == "" {
         return Err(ForeignBindError.Source("the Pascal class name cannot form a handle name"))
@@ -334,7 +334,7 @@ pkg_pascal_parse_routine: fn(header: String, is_procedure: Bool) -> PascalRoutin
     if !tail.starts_with(":") {
         return Err(ForeignBindError.Source("function `{name}` has no result type"))
     }
-    kind: tail.removeprefix(":").split(";").to_list()[0]
+    kind: tail.removeprefix(":").split(";").to_list()[0].copy()
     result: PascalScalar.parse(kind) ?? return Err(ForeignBindError.Source("function `{name}` uses unsupported result type `{kind.trim()}`"))
     Ok(PascalRoutine{name: name, params: params, result: result})
 }
@@ -388,7 +388,7 @@ pkg_pascal_strip_comments: fn(source: String) -> String {
         out.push(raw[index])
         index += 1
     }
-    String.from_bytes(out) !! source
+    String.from_bytes(out) !! source.copy()
 }
 
 // The identifier before `= class`.
@@ -399,7 +399,7 @@ pkg_pascal_class_name: fn(lower: String) -> String? {
     if words.len() == 0 { return None }
     name: words[words.len() - 1]
     if !pkg_binder_is_ident(name) { return None }
-    Val(name)
+    Val(name.copy())
 }
 
 // The byte index of the `)` closing the `(` at `open`, or -1.
@@ -440,7 +440,7 @@ pkg_pascal_call_args: fn(params: [PascalParam], skip: Int, first: String?, separ
         .Val(value) -> { parts.push(value.copy()) }
         .None -> {}
     }
-    loop index in skip..<params.len() { parts.push(params[index].name) }
+    loop index in skip..<params.len() { parts.push(params[index].name.copy()) }
     "({parts.join(separator)})"
 }
 
@@ -518,13 +518,13 @@ pkg_pascal_render_c: fn(lib: String, surface: PascalSurface) -> String {
         [String:String]{
             "abi": abi,
             "decls": decls.join(""),
-            "close": handle.close.name,
+            "close": handle.close.name.copy(),
             "plain": plain.join(""),
-            "ctor": handle.ctor.name,
+            "ctor": handle.ctor.name.copy(),
             "ctor_params": pkg_pascal_c_params(handle.ctor.params, 0),
             "ctor_args": pkg_pascal_call_args(handle.ctor.params, 0, None, ","),
             "methods": methods.join(""),
-            "group": handle.group,
+            "group": handle.group.copy(),
         },
     )
 }

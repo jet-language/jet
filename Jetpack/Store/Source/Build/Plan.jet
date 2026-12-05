@@ -12,7 +12,7 @@ HermeticBuildPlan: struct {
     probes: [HermeticBuildProbe],
     default: TargetRef?,
 
-    default_target: fn(self) -> TargetRef? { self.default }
+    default_target: fn(self) -> TargetRef? { self.default.copy() }
 
     // The deterministic facts a provider records for this plan. Jet plans carry
     // no fact contributions, plugins or generated modules, and no legacy
@@ -31,7 +31,7 @@ HermeticBuildPlan: struct {
         loop index in 0..<self.targets.len() {
             target: self.targets[index]
             prefix: "target.{index}"
-            facts["{prefix}.name"] = target.name
+            facts["{prefix}.name"] = target.name.copy()
             facts["{prefix}.kind"] = target.kind.debug_name()
             facts["{prefix}.sources"] = target.sources.join(nul)
             facts["{prefix}.inputs"] = target.inputs.join(nul)
@@ -48,7 +48,7 @@ HermeticBuildPlan: struct {
         loop index in 0..<self.actions.len() {
             action: self.actions[index]
             prefix: "action.{index}"
-            facts["{prefix}.name"] = action.name
+            facts["{prefix}.name"] = action.name.copy()
             facts["{prefix}.kind"] = action.kind.as_str()
             facts["{prefix}.reuse"] = if action.reusable() { "Reusable" } else { "Ambient" }
             facts["{prefix}.argv"] = action.argv.join(nul)
@@ -72,7 +72,7 @@ HermeticBuildPlan: struct {
                 )
             }
             facts["{prefix}.pools"] = pools.join(nul)
-            facts["{prefix}.variant"] = action.variant_identity ?? ""
+            facts["{prefix}.variant"] = action.variant_identity.copy() ?? ""
             facts["{prefix}.legacy"] = ""
             facts["{prefix}.action_key"] = build_canonical_action_key(self, action, [ActionInputSnapshot]{})
         }
@@ -100,7 +100,7 @@ HermeticBuildPlan: struct {
         facts
     }
 
-    default_host_toolchain: fn(self) -> HermeticBuildToolchain { self.toolchains[0] }
+    default_host_toolchain: fn(self) -> HermeticBuildToolchain { self.toolchains[0].copy() }
 
     target: fn(self, target: TargetRef) -> HermeticBuildTarget? {
         if target.context != self.context { return None }
@@ -146,7 +146,7 @@ HermeticBuildPlan: struct {
             }
         }
         prereqs: self.action_prereqs()!
-        ^pending: selected
+        ^pending: selected.copy()
         loop pending.len() > 0 {
             action: pending.pop() ?? break
             dependencies: prereqs.get(action) ?? [Int]{}
@@ -211,7 +211,7 @@ HermeticBuildPlan: struct {
         ^selected_actions: [HermeticBuildAction]{}
         loop action in self.actions {
             if !selected.contains(action.id) { skip }
-            nodes.push(BuildExecutionNode{action: action.id, name: action.name, target: action_targets.get(action.id), prerequisites: prereqs.get(action.id) ?? [Int]{}, pools: build_action_pools(action)})
+            nodes.push(BuildExecutionNode{action: action.id, name: action.name.copy(), target: action_targets.get(action.id), prerequisites: prereqs.get(action.id) ?? [Int]{}, pools: build_action_pools(action)})
             console_order.push(action.id)
             selected_actions.push(action.copy())
         }
@@ -221,7 +221,7 @@ HermeticBuildPlan: struct {
                 events.push(BuildExecutionEvent.Ready{action: action, stage: stage.index})
             }
         }
-        Ok(BuildExecutionModel{pools: self.resource_pools(), nodes: nodes, stages: stages, events: events, console_order: console_order, metrics: build_execution_metrics(selected_actions, stages)})
+        Ok(BuildExecutionModel{pools: self.resource_pools(), nodes: nodes, stages: stages.copy(), events: events, console_order: console_order, metrics: build_execution_metrics(selected_actions, stages)})
     }
 
     // Replay the supplied outcomes over the canonical stages: a failed
@@ -235,7 +235,7 @@ HermeticBuildPlan: struct {
             if row.action.context != self.context || row.action.id >= self.actions.len() {
                 return Err(HermeticBuildError.UnknownAction(row.action.id))
             }
-            supplied[row.action.id] = row.outcome
+            supplied[row.action.id] = row.outcome.copy()
         }
         ^failed: [Int]{}
         ^events: [BuildExecutionEvent]{}
@@ -409,7 +409,7 @@ build_default_resource_pools: fn() -> [BuildResourcePoolSpec] {
 
 build_action_pools: fn(action: HermeticBuildAction) -> [BuildResourcePool] {
     if action.resource_pools.len() == 0 { return [BuildResourcePool]{BuildResourcePool.CPU} }
-    action.resource_pools
+    action.resource_pools.copy()
 }
 
 // The actions of `target` and its dependency closure; revisiting a target on
@@ -462,7 +462,7 @@ build_action_name: fn(plan: HermeticBuildPlan, action: Int) -> String {
 build_execution_stages: fn(plan: HermeticBuildPlan, prereqs: [Int:[Int]]) -> [BuildExecutionStage] HermeticBuildError! {
     ^keys: prereqs.keys().to_list()
     keys.sort()
-    ^remaining: keys
+    ^remaining: keys.copy()
     ^indegree: [Int:Int]{}
     ^dependents: [Int:[Int]]{}
     loop action in keys {

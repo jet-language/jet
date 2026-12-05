@@ -632,7 +632,7 @@ JetDriverCoreReadyPlace: struct {
 jet_driver_core_ready_place: fn(ready: JetDriverCoreReady?, index: Int, owner: Int) -> JetDriverCoreReadyPlace {
     if ready == .Val(table) {
         if index < table.fragments.len() && table.fragments[index].size > 0 {
-            return JetDriverCoreReadyPlace{at: table.at + table.fragments[index].at, size: table.fragments[index].size, owner: owner, slot: index, pool: table.pool}
+            return JetDriverCoreReadyPlace{at: table.at + table.fragments[index].at, size: table.fragments[index].size, owner: owner, slot: index, pool: table.pool.copy()}
         }
     }
     JetDriverCoreReadyPlace{at: 0, size: 0, owner: owner, slot: index}
@@ -1003,7 +1003,7 @@ jet_driver_core_interface_unit_bytes: fn(unit: JetDriverCoreInterfaceUnit) -> [U
     }
     jet_driver_core_interface_put_flag(^out, unit.holds)
     jet_driver_core_interface_put(^out, unit.heads.len())
-    out.extend(unit.heads)
+    out.extend(unit.heads.copy())
     jet_driver_core_interface_put_fragments(^out, unit.regions)
     jet_driver_core_interface_put_fragments(^out, unit.held_parses)
     jet_driver_core_interface_put_strings(^out, unit.used_import_names)
@@ -1081,7 +1081,7 @@ jet_driver_core_interface_bytes: fn(units: [JetDriverCoreInterfaceUnit]) -> [U8]
     }
     loop (index, block) in blocks.move() {
         out.extend(block)
-        out.extend(units[index].fragments)
+        out.extend(units[index].fragments.copy())
     }
     out
 }
@@ -1423,7 +1423,7 @@ jet_driver_core_interface_no_mentions: fn(cursor: ^JetDriverCoreInterfaceCursor)
 // (jet_driver_core_interface_block), whose ready parses start at byte
 // `fragments_at` of the interface file.
 jet_driver_core_interface_block_unit: fn(block: [U8], module_name: String, fragments_at: Int) -> JetDriverCoreInterfaceUnit? {
-    ^unit: jet_driver_core_interface_unit(block, JetDriverCoreInterfaceEntry{module_name: module_name, at: 0, size: block.len()}) ?? return None
+    ^unit: jet_driver_core_interface_unit(block, JetDriverCoreInterfaceEntry{module_name: module_name.copy(), at: 0, size: block.len()}) ?? return None
     unit.fragments_at = fragments_at
     Val(unit)
 }
@@ -1809,19 +1809,19 @@ jet_driver_core_restore_regions: fn(program: ^Program, fresh: ^^Program, row: Je
     fresh_arms: [loop arm in fresh.else_arms { jet_driver_core_region(ends, arm.table.start) }]
     ^arms: [ElseArmSpan]{}
     loop pick in jet_driver_core_side_order(own_arms, restored, fresh_arms) {
-        arms.push(if pick >= 0 { program.else_arms[pick] } else { fresh.else_arms[-pick - 1] })
+        arms.push(if pick >= 0 { program.else_arms[pick].copy() } else { fresh.else_arms[-pick - 1].copy() })
     }
-    loop index in row.else_arms..<program.else_arms.len() { arms.push(program.else_arms[index]) }
+    loop index in row.else_arms..<program.else_arms.len() { arms.push(program.else_arms[index].copy()) }
     program.else_arms = arms.move()
 
     own_sites: [loop index in 0..<row.debug_sites { jet_driver_core_region(ends, program.debug_sites[index].name_start) }]
     fresh_sites: [loop site in fresh.debug_sites { jet_driver_core_region(ends, site.name_start) }]
     ^sites: [DebugTraceSite]{}
     loop pick in jet_driver_core_side_order(own_sites, restored, fresh_sites) {
-        sites.push(if pick >= 0 { program.debug_sites[pick] } else { fresh.debug_sites[-pick - 1] })
+        sites.push(if pick >= 0 { program.debug_sites[pick].copy() } else { fresh.debug_sites[-pick - 1].copy() })
     }
     loop index in row.debug_sites..<program.debug_sites.len() {
-        sites.push(program.debug_sites[index])
+        sites.push(program.debug_sites[index].copy())
     }
     program.debug_sites = sites.move()
 
@@ -1840,7 +1840,7 @@ jet_driver_core_restore_regions: fn(program: ^Program, fresh: ^^Program, row: Je
     fresh_fenced: [loop fenced in fresh.fenced_statements { jet_driver_core_region(ends, fenced.span.start) }]
     ^fenced_rows: [FencedStatement]{}
     loop pick in jet_driver_core_side_order(own_fenced, restored, fresh_fenced) {
-        fenced_rows.push(if pick >= 0 { program.fenced_statements[pick] } else { fresh.fenced_statements[-pick - 1] })
+        fenced_rows.push(if pick >= 0 { program.fenced_statements[pick].copy() } else { fresh.fenced_statements[-pick - 1].copy() })
     }
     program.fenced_statements = fenced_rows.move()
 
@@ -1848,7 +1848,7 @@ jet_driver_core_restore_regions: fn(program: ^Program, fresh: ^^Program, row: Je
     fresh_policies: [loop policy in fresh.policy_declarations { jet_driver_core_region(ends, policy.span.start) }]
     ^policies: [PolicyDeclaration]{}
     loop pick in jet_driver_core_side_order(own_policies, restored, fresh_policies) {
-        policies.push(if pick >= 0 { program.policy_declarations[pick] } else { fresh.policy_declarations[-pick - 1] })
+        policies.push(if pick >= 0 { program.policy_declarations[pick].copy() } else { fresh.policy_declarations[-pick - 1].copy() })
     }
     program.policy_declarations = policies.move()
 
@@ -1868,7 +1868,7 @@ jet_driver_core_restore_rules: fn(fresh_tables: ASTTables, dst_tables: ^ASTTable
             fresh_rows.push(rule)
         }
     }
-    rules: [loop pick in jet_driver_core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick] } else { ast_copy_applied_rule(fresh_tables, fresh_tables, fresh_rows[-pick - 1], ^dst_tables) } }]
+    rules: [loop pick in jet_driver_core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick].copy() } else { ast_copy_applied_rule(fresh_tables, fresh_tables, fresh_rows[-pick - 1], ^dst_tables) } }]
     rules
 }
 
@@ -1945,11 +1945,11 @@ jet_driver_core_restore_index: fn(tables: ASTTables, item: ^^Item, funcs: ^[Int:
 
 jet_driver_core_restore_index_methods: fn(tables: ASTTables, methods: [Func], blocks: [TraitImplBlock], funcs: ^[Int:Func]) {
     loop method in methods {
-        if !jet_driver_core_body_blank(tables, method) { funcs[method.span.start] = method }
+        if !jet_driver_core_body_blank(tables, method) { funcs[method.span.start] = method.copy() }
     }
     loop block in blocks {
         loop method in block.methods {
-            if !jet_driver_core_body_blank(tables, method) { funcs[method.span.start] = method }
+            if !jet_driver_core_body_blank(tables, method) { funcs[method.span.start] = method.copy() }
         }
     }
 }
@@ -1967,17 +1967,17 @@ jet_driver_core_restore_items: fn(program: ^Program, fresh_tables: ASTTables, fu
             restored += 1
         } else if program.items[position] == .Struct(value) {
             if !jet_driver_core_restorable(program.tables, value.methods, value.trait_impls, funcs) { skip }
-            ^updated: value
+            ^updated: value.copy()
             restored += jet_driver_core_restore_methods(^program.tables, fresh_tables, ^updated.methods, ^updated.trait_impls, funcs)
             program.items[position] = Item.Struct{value: updated}
         } else if program.items[position] == .Enum(value) {
             if !jet_driver_core_restorable(program.tables, value.methods, value.trait_impls, funcs) { skip }
-            ^updated: value
+            ^updated: value.copy()
             restored += jet_driver_core_restore_methods(^program.tables, fresh_tables, ^updated.methods, ^updated.trait_impls, funcs)
             program.items[position] = Item.Enum{value: updated}
         } else if program.items[position] == .Impl(value) {
             if !jet_driver_core_restorable(program.tables, value.methods, [TraitImplBlock]{}, funcs) { skip }
-            ^updated: value
+            ^updated: value.copy()
             ^blocks: [TraitImplBlock]{}
             restored += jet_driver_core_restore_methods(^program.tables, fresh_tables, ^updated.methods, ^blocks, funcs)
             program.items[position] = Item.Impl{value: updated}
@@ -1989,7 +1989,7 @@ jet_driver_core_restore_items: fn(program: ^Program, fresh_tables: ASTTables, fu
                 }
             }
             if !restorable { skip }
-            ^updated: value
+            ^updated: value.copy()
             loop index in 0..<updated.methods.len() {
                 if updated.methods[index].default_body == .Val(body) && body.len() > 0 { skip }
                 found: sigs.get(updated.methods[index].span.start) ?? skip

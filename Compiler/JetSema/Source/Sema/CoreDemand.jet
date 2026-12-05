@@ -166,7 +166,7 @@ sema_core_demand_index: fn(graph: ^SemaRegistrationGraph, enabled: Bool) -> [Sem
     ^rows: sema_core_demand_rows_new()
     ^upfront: [SemaCoreBodiesAheadKey]{}
     if enabled {
-        roots: graph.core_lowering_roots ?? name_table_sized(4)
+        roots: graph.core_lowering_roots.copy() ?? name_table_sized(4)
         // Every method an impl that stays checked supplies; a nominal lists
         // its impls' methods among its own. `eager_ready` is false (by id)
         // for a method of a generated codec impl no demand has filled, which
@@ -530,92 +530,93 @@ sema_core_text_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
 // sema_core_text_counters, with `bodies` and `loaded_rows` the bodies file
 // and the rows of it the compile loaded, and `read` their records' bytes.
 sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bodies: SemaCoreBodies?, loaded_rows: [Bool], read: Int, trace_sink: CompilerTraceSink?) {
-    sink: trace_sink ?? return
-    timed: sink.functions()
-    ^loaded_count: 0
-    loop hit in loaded_rows {
-        if hit { loaded_count += 1 }
-    }
-    ^loaded_keys: name_table_sized(loaded_count + 1)
-    if loaded_count > 0 && bodies == .Val(file) {
-        loop position in 0..<loaded_rows.len() {
-            if !loaded_rows[position] || position >= file.head.count { skip }
-            ^size: 0
-            ^shift: 0
-            ^start: sema_core_bodies_key_at(file.bytes, file.head, position)
-            if start < 0 || start >= file.bytes.len() { skip }
-            loop {
-                if start >= file.bytes.len() { break }
-                byte: Int{file.bytes[start]}
-                start += 1
-                size |= (byte & 127) << shift
-                if byte < 128 { break }
-                shift += 7
-            }
-            if size > 0 && start + size <= file.bytes.len() {
-                ^_: name_intern_bytes(^loaded_keys, file.bytes, start, start + size)
-            }
+    if trace_sink == .Val(sink) {
+        timed: sink.functions()
+        ^loaded_count: 0
+        loop hit in loaded_rows {
+            if hit { loaded_count += 1 }
         }
-    }
-    ^loaded: 0
-    ^load_bodies: 0
-    ^load_ns: 0
-    ^check_bodies: 0
-    ^check_ns: 0
-    ^prelude: 0
-    ^generic: 0
-    ^trait_impl: 0
-    ^generated: 0
-    ^root: 0
-    ^demand: 0
-    ^upfront: 0
-    loop checked in modules {
-        in_prelude: sema_core_prelude_module(checked.package_identity, checked.module_identity, checked.module_name)
-        if !in_prelude && !module_is_core(checked.module_identity) { skip }
-        // Each timed body's CPU time, by its position in `functions`.
-        ^took: [Int:Int]{}
-        if timed {
-            loop (at, row) in checked.core_check_rows { took[row] = checked.core_check_ns[at] }
-        }
-        loop (index, function) in checked.functions {
-            if function.stand_in { skip }
-            spent: if timed { took.get(index) } else { Int?{None} }
-            if loaded_count > 0 && name_find(loaded_keys, function.key) != None {
-                loaded += 1
-                if spent == .Val(ns) {
-                    load_bodies += 1
-                    load_ns += ns
+        ^loaded_keys: name_table_sized(loaded_count + 1)
+        if loaded_count > 0 && bodies == .Val(file) {
+            loop position in 0..<loaded_rows.len() {
+                if !loaded_rows[position] || position >= file.head.count { skip }
+                ^size: 0
+                ^shift: 0
+                ^start: sema_core_bodies_key_at(file.bytes, file.head, position)
+                if start < 0 || start >= file.bytes.len() { skip }
+                loop {
+                    if start >= file.bytes.len() { break }
+                    byte: Int{file.bytes[start]}
+                    start += 1
+                    size |= (byte & 127) << shift
+                    if byte < 128 { break }
+                    shift += 7
                 }
-                skip
-            }
-            if spent == .Val(ns) {
-                check_bodies += 1
-                check_ns += ns
-            }
-            if in_prelude { prelude += 1 } else if function.generic_params.len() > 0 { generic += 1 } else if function.kind == .TraitMethod(_, _, _, _, _) {
-                trait_impl += 1
-            } else if function.synthetic { generated += 1 } else if (function.name == "close" && function.kind == .Method(_, _)) || (if graph.core_lowering_roots == .Val(roots) { name_find(roots, function.key) != None } else { false }) {
-                root += 1
-            } else if sema_core_demand_checked(graph.core_demand, function.key) { demand += 1 } else {
-                upfront += 1
+                if size > 0 && start + size <= file.bytes.len() {
+                    ^_: name_intern_bytes(^loaded_keys, file.bytes, start, start + size)
+                }
             }
         }
-    }
-    sink.progress("counters.core.bodies_loaded", loaded, -1)
-    sink.progress("counters.core.bodies_read_bytes", read, -1)
-    sink.progress("counters.core.bodies_from_text", prelude + generic + trait_impl + generated + root + demand + upfront, -1)
-    sink.progress("counters.core.bodies_from_text.demand", demand, -1)
-    sink.progress("counters.core.bodies_from_text.generated", generated, -1)
-    sink.progress("counters.core.bodies_from_text.generic", generic, -1)
-    sink.progress("counters.core.bodies_from_text.impl", trait_impl, -1)
-    sink.progress("counters.core.bodies_from_text.prelude", prelude, -1)
-    sink.progress("counters.core.bodies_from_text.root", root, -1)
-    sink.progress("counters.core.bodies_from_text.upfront", upfront, -1)
-    if timed {
-        sink.progress("counters.core.timed.load_bodies", load_bodies, -1)
-        sink.progress("counters.core.timed.load_ns", load_ns, -1)
-        sink.progress("counters.core.timed.check_bodies", check_bodies, -1)
-        sink.progress("counters.core.timed.check_ns", check_ns, -1)
+        ^loaded: 0
+        ^load_bodies: 0
+        ^load_ns: 0
+        ^check_bodies: 0
+        ^check_ns: 0
+        ^prelude: 0
+        ^generic: 0
+        ^trait_impl: 0
+        ^generated: 0
+        ^root: 0
+        ^demand: 0
+        ^upfront: 0
+        loop checked in modules {
+            in_prelude: sema_core_prelude_module(checked.package_identity, checked.module_identity, checked.module_name)
+            if !in_prelude && !module_is_core(checked.module_identity) { skip }
+            // Each timed body's CPU time, by its position in `functions`.
+            ^took: [Int:Int]{}
+            if timed {
+                loop (at, row) in checked.core_check_rows { took[row] = checked.core_check_ns[at] }
+            }
+            loop (index, function) in checked.functions {
+                if function.stand_in { skip }
+                spent: if timed { took.get(index) } else { Int?{None} }
+                if loaded_count > 0 && name_find(loaded_keys, function.key) != None {
+                    loaded += 1
+                    if spent == .Val(ns) {
+                        load_bodies += 1
+                        load_ns += ns
+                    }
+                    skip
+                }
+                if spent == .Val(ns) {
+                    check_bodies += 1
+                    check_ns += ns
+                }
+                if in_prelude { prelude += 1 } else if function.generic_params.len() > 0 { generic += 1 } else if function.kind == .TraitMethod(_, _, _, _, _) {
+                    trait_impl += 1
+                } else if function.synthetic { generated += 1 } else if (function.name == "close" && function.kind == .Method(_, _)) || (if graph.core_lowering_roots == .Val(roots) { name_find(roots, function.key) != None } else { false }) {
+                    root += 1
+                } else if sema_core_demand_checked(graph.core_demand, function.key) { demand += 1 } else {
+                    upfront += 1
+                }
+            }
+        }
+        sink.progress("counters.core.bodies_loaded", loaded, -1)
+        sink.progress("counters.core.bodies_read_bytes", read, -1)
+        sink.progress("counters.core.bodies_from_text", prelude + generic + trait_impl + generated + root + demand + upfront, -1)
+        sink.progress("counters.core.bodies_from_text.demand", demand, -1)
+        sink.progress("counters.core.bodies_from_text.generated", generated, -1)
+        sink.progress("counters.core.bodies_from_text.generic", generic, -1)
+        sink.progress("counters.core.bodies_from_text.impl", trait_impl, -1)
+        sink.progress("counters.core.bodies_from_text.prelude", prelude, -1)
+        sink.progress("counters.core.bodies_from_text.root", root, -1)
+        sink.progress("counters.core.bodies_from_text.upfront", upfront, -1)
+        if timed {
+            sink.progress("counters.core.timed.load_bodies", load_bodies, -1)
+            sink.progress("counters.core.timed.load_ns", load_ns, -1)
+            sink.progress("counters.core.timed.check_bodies", check_bodies, -1)
+            sink.progress("counters.core.timed.check_ns", check_ns, -1)
+        }
     }
 }
 
@@ -669,7 +670,7 @@ sema_core_demand_ahead: fn(program: SemaProgramTables, host_hooks: SemaRegistrat
     loop at in 1..<name_count(ahead_graph.core_wave_rows) {
         key: ahead_graph.core_wave_rows.texts[at]
         module_index: sema_core_demand_module(ahead_graph.core_demand, key) ?? skip
-        wanted.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
+        wanted.push(SemaCoreBodiesAheadKey{key: key.copy(), module_index: module_index})
     }
     sema_core_bodies_ahead(ahead_graph, ^^wanted, host_hooks, ^core_cache, threads)!
 }
@@ -750,7 +751,7 @@ sema_check_demand_module_lent: fn(type_delta: ^[InternerDelta], tables: ASTTable
             result.complete = false
         }
         loop index in injected_from..<result.functions.len() {
-            result.injected_function_keys.push(result.functions[index].key)
+            result.injected_function_keys.push(result.functions[index].key.copy())
         }
     }
     sema_check_registered_locate_diagnostics(environment, program, module_index, diagnostics_before, ^result.diagnostics)
@@ -901,7 +902,7 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
             kept_ns += took
             if comptime.get(id.id) != None { reason = "comptime" }
             if comptime.get(id.id) == None && bound.get(id.id) != None { reason = "value" }
-            if excluded.get(id.id) == .Val(at) { reason = excluded_reasons[at] }
+            if excluded.get(id.id) == .Val(at) { reason = excluded_reasons[at].copy() }
         }
         kept_bodies += 1
         ^place: reasons.len()
@@ -978,7 +979,7 @@ sema_core_bound_values: fn(function: FnBody, graph: SemaRegistrationGraph, value
     loop idx in 0..<function.tree.nodes.len() {
         ^named: DeclID?{None}
         if function.tree.nodes[idx].kind == .FnValue(kind) {
-            if kind == .NamedFn(value, _) { named = value }
+            if kind == .NamedFn(value, _) { named = value.copy() }
         }
         if function.tree.nodes[idx].kind == .GlobalShared(initializer, _) {
             named = Val(initializer)
@@ -1435,7 +1436,7 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
             switch_view: ast_stmt_switch(tables, statement)
             sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, switch_view.subject, ^calls)
             loop arm in switch_view.arms { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, arm.body, ^calls) }
-            if switch_view.else_body == .Val(body) { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body, ^calls) }
+            if switch_view.else_body == .Val(body) { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body.copy(), ^calls) }
         }
         .CountedLoop -> {
             counted: ast_stmt_counted_loop(tables, statement)

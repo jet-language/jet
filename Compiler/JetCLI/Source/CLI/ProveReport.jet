@@ -454,14 +454,14 @@ jet_cli_prove_floor: fn(groups: [JetCLIProveGroup]) -> ClaimsGrade? {
         if floor == .Val(current) {
             if current.meets(required) { skip }
         }
-        floor = Val(required)
+        floor = Val(required.copy())
     }
     floor
 }
 
 // The CLAIMS line's text: the grade, and the floor when one is declared.
 jet_cli_prove_claims_text: fn(grade: ClaimsGrade, floor: ClaimsGrade?) -> String {
-    required: floor ?? return grade.render()
+    required: floor.copy() ?? return grade.render()
     verdict: if grade.meets(required) { "met" } else { "below" }
     "{grade.render()}, floor: {required.render()} ({verdict})"
 }
@@ -474,7 +474,7 @@ jet_cli_prove_members: fn(target: JetCLIProveTarget) -[FS]> [JetCLIProveMember] 
         absolute: cli_files.realpath(path) !! return Err(jet_cli_prove_target_refusal("couldn't resolve proof member `{path}`: {jet_cli_io_error_text(err)}"))
         bytes: cli_files.read_bytes(path) !! return Err(jet_cli_prove_target_refusal("couldn't read `{path}`: {jet_cli_io_error_text(err)}"))
         source: String.from_bytes(bytes) !! return Err(jet_cli_prove_target_refusal("proof member `{path}` is not UTF-8"))
-        members.push(JetCLIProveMember{path: path, absolute: absolute, source: source, sha256: prove_crypto.sha256(bytes).hex()})
+        members.push(JetCLIProveMember{path: path.copy(), absolute: absolute, source: source, sha256: prove_crypto.sha256(bytes).hex()})
     }
     Ok(members)
 }
@@ -484,7 +484,7 @@ jet_cli_prove_members: fn(target: JetCLIProveTarget) -[FS]> [JetCLIProveMember] 
 // `package.jet` at or above it. Each member is requested by its path below that
 // root and its SHA-256.
 jet_cli_prove_budgets: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember]) -[FS, Time.Wait]> JetCLIBudgetProjection {
-    start: if cli_files.is_dir(identity.root) { identity.root } else { jet_cli_parent(identity.root) ?? "." }
+    start: if cli_files.is_dir(identity.root) { identity.root.copy() } else { jet_cli_parent(identity.root) ?? "." }
     folder: cli_files.realpath(start) !! return JetCLIBudgetProjection{facts: [JetCLIBudgetFact]{}, rejected: [String]{"couldn't resolve the target's folder: {jet_cli_io_error_text(err)}"}}
     root: jet_cli_manifest_root(folder) ?? folder
     prefix: jet_cli_entry_join(root, "")
@@ -566,7 +566,7 @@ jet_cli_prove_collect_tests: fn(ast_names: NameTable, member: JetCLIProveMember,
 jet_cli_prove_identity: fn(target: JetCLIProveTarget, members: [JetCLIProveMember], groups: [JetCLIProveGroup], rooted: Bool{false}) -[FS, Env, Time.Wait]> JetCLIProveIdentity JetCLIProveRefusal! {
     ^inputs: [JetDriverRunReceiptInput]{}
     loop member in members {
-        inputs.push(JetDriverRunReceiptInput{path: member.absolute, digest: member.sha256})
+        inputs.push(JetDriverRunReceiptInput{path: member.absolute.copy(), digest: member.sha256.copy()})
     }
     loop group in groups {
         loop file in group.files {
@@ -625,8 +625,8 @@ jet_cli_prove_identity: fn(target: JetCLIProveTarget, members: [JetCLIProveMembe
     mir_json: jet_cli_prove_mir_json(mir_hash, members)
     Ok(
         JetCLIProveIdentity{
-            kind: target.kind,
-            root: target.root,
+            kind: target.kind.copy(),
+            root: target.root.copy(),
             authority_root: canonical.authority_root,
             input_sha256: canonical.input_sha256,
             members: canonical.members,
@@ -642,7 +642,7 @@ jet_cli_prove_identity: fn(target: JetCLIProveTarget, members: [JetCLIProveMembe
 }
 
 jet_cli_prove_field: fn(label: String, value: String) -> JetCLIProveField {
-    JetCLIProveField{label: label, value: value}
+    JetCLIProveField{label: label.copy(), value: value.copy()}
 }
 
 // `proof_digest`: length-framed (label, value) pairs after ("schema", schema).
@@ -689,7 +689,7 @@ jet_cli_prove_mir_json: fn(digest: String, members: [JetCLIProveMember]) -> Stri
 jet_cli_prove_evidence_id: fn(identity: JetCLIProveIdentity, kind: String, origin: String, span: String, claim: String) -> String {
     ^out: [U8]{}
     loop field in
-        ([String]{identity.input_sha256, kind, origin, span, prove_crypto.sha256(claim.bytes()).hex()}) {
+        ([String]{identity.input_sha256.copy(), kind, origin, span, prove_crypto.sha256(claim.bytes()).hex()}) {
         jet_driver_run_receipt_frame(^out, field.bytes())
     }
     prove_crypto.sha256(out).hex()
@@ -713,7 +713,7 @@ jet_cli_prove_front: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
             origin_path: if diagnostic.origin == .Val(origin) { origin.path.copy() } else { "" }
             span_key: if diagnostic.span == .Val(span) { "{span.start}:{span.end}" } else { "-" }
             ^framed: [U8]{}
-            loop part in ([String]{diagnostic.code, origin_path, span_key, diagnostic.what}) {
+            loop part in ([String]{diagnostic.code.copy(), origin_path, span_key, diagnostic.what.copy()}) {
                 jet_driver_run_receipt_frame(^framed, part.bytes())
             }
             key: prove_crypto.sha256(framed).hex()
@@ -779,7 +779,7 @@ jet_cli_prove_error_item: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
             }
         }
         else -> {
-            path = members[entry].path
+            path = members[entry].path.copy()
             if diagnostic.span == .Val(span) {
                 span_text = jet_cli_prove_span_text(members[entry].source, span)
                 line = diagnostic_line_at(members[entry].source, span.start)
@@ -793,7 +793,7 @@ jet_cli_prove_error_item: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
         facet: "all",
         line: line,
         column: column,
-        diagnostic: Val(diagnostic),
+        diagnostic: Val(diagnostic.copy()),
         owner: owner,
     }
 }
@@ -883,7 +883,7 @@ jet_cli_prove_contract: fn(tables: ASTTables, identity: JetCLIProveIdentity, mem
     contracts.push(
         JetCLIProveContract{
             id: jet_cli_prove_evidence_id(identity, "contract", member.path, jet_cli_prove_span_text(member.source, span), "{function} #{marker}"),
-            marker: marker,
+            marker: marker.copy(),
             path: member.path.copy(),
             line: diagnostic_line_at(member.source, span.start),
             column: diagnostic_column_at(member.source, span.start),
@@ -899,7 +899,7 @@ jet_cli_prove_fact: fn(identity: JetCLIProveIdentity, member: JetCLIProveMember,
         JetCLIProveFrontItem{
             id: jet_cli_prove_evidence_id(identity, kind, member.path, jet_cli_prove_span_text(member.source, span), claim),
             path: member.path.copy(),
-            facet: facet,
+            facet: facet.copy(),
             line: diagnostic_line_at(member.source, span.start),
             column: diagnostic_column_at(member.source, span.start),
             diagnostic: None,
@@ -1612,9 +1612,9 @@ jet_cli_prove_method: fn(producer: String) -> DerivationMethod {
 jet_cli_prove_diagnostic_json: fn(item: JetCLIProveFrontItem, diagnostic: Diagnostic, members: [JetCLIProveMember]) -> String {
     source: jet_cli_prove_item_source(item, diagnostic, members)
     severity: if diagnostic.severity == DIAGNOSTIC_ERROR { "error" } else { "warning" }
-    ^span: "null"
-    if diagnostic.span == .Val(found) {
-        span = "{{\"endColumn\":{diagnostic_column_at(source, found.end)},\"endLine\":{diagnostic_line_at(source, found.end)},\"path\":{foundation_json_quote(item.path)},\"sourceLine\":null,\"startColumn\":{diagnostic_column_at(source, found.start)},\"startLine\":{diagnostic_line_at(source, found.start)}}}"
+    span: if {
+        diagnostic.span == .Val(found) -> "{{\"endColumn\":{diagnostic_column_at(source, found.end)},\"endLine\":{diagnostic_line_at(source, found.end)},\"path\":{foundation_json_quote(item.path)},\"sourceLine\":null,\"startColumn\":{diagnostic_column_at(source, found.start)},\"startLine\":{diagnostic_line_at(source, found.start)}}}"
+        else -> "null"
     }
     "{{\"caret\":null,\"code\":{foundation_json_quote(diagnostic.code)},\"context\":[],\"frames\":[],\"message\":{foundation_json_quote(diagnostic.what)},\"notes\":[{foundation_json_quote("Why: {diagnostic.why}")},{foundation_json_quote("Fix: {diagnostic.fix}")}],\"origin\":{{\"producer\":\"jet-sema\",\"stage\":\"front_end\"}},\"safeLocals\":[],\"severity\":\"{severity}\",\"span\":{span},\"type\":\"front_end\"}}"
 }
@@ -1640,9 +1640,9 @@ jet_cli_prove_contract_json: fn(contract: JetCLIProveContract) -[FS]> String {
     width: jet_cli_prove_width(line_text)
     shown: if line_text == .Val(text) { foundation_json_quote(text) } else { "null" }
     message_json: if contract.message == "" { foundation_json_quote("#{contract.marker} contract failed") } else { foundation_json_quote(contract.message) }
-    ^notes: "[]"
-    if diagnostic_registry_row("E3005") == .Val(row) {
-        notes = "[{foundation_json_quote("Why: {row.why}")},{foundation_json_quote("Fix: {row.fix}")}]"
+    notes: if {
+        diagnostic_registry_row("E3005") == .Val(row) -> "[{foundation_json_quote("Why: {row.why}")},{foundation_json_quote("Fix: {row.fix}")}]"
+        else -> "[]"
     }
     "{{\"caret\":{{\"startColumn\":1,\"width\":{width}}},\"code\":\"E3005\",\"context\":[],\"frames\":[],\"message\":{message_json},\"notes\":{notes},\"origin\":{{\"producer\":\"jet-runtime\",\"stage\":\"runtime\"}},\"safeLocals\":[],\"severity\":\"error\",\"span\":{{\"endColumn\":{width + 1},\"endLine\":{contract.line},\"path\":{foundation_json_quote(contract.path)},\"sourceLine\":{shown},\"startColumn\":1,\"startLine\":{contract.line}}},\"type\":\"runtime\"}}"
 }
@@ -1663,7 +1663,7 @@ jet_cli_prove_source_line: fn(path: String, line: Int) -[FS]> String? {
 }
 
 jet_cli_prove_width: fn(line: String?) -> Int {
-    text: line ?? return 1
+    text: line.copy() ?? return 1
     count: text.chars().len()
     if count < 1 { return 1 }
     count
@@ -1690,7 +1690,7 @@ jet_cli_prove_status_reports: fn(members: [JetCLIProveMember], front: JetCLIProv
     loop item in front.items {
         if item.diagnostic == .Val(diagnostic) {
             source: jet_cli_prove_item_source(item, diagnostic, members)
-            loop report in jet_cli_reports_json(jet_cli_report_base(item.path), item.path, source, [Diagnostic]{diagnostic}) {
+            loop report in jet_cli_reports_json(jet_cli_report_base(item.path), item.path, source, [Diagnostic]{diagnostic.copy()}) {
                 reports.push(report)
             }
         }
@@ -1750,7 +1750,7 @@ jet_cli_prove_human: fn(members: [JetCLIProveMember], front: JetCLIProveFront, t
         stdout = "{stdout}CHECKED  front end: {proved} proved, {failed} failed\n"
     }
     ^stderr: ""
-    loop group in ([[JetCLIProveFrontItem]]{front.items, front.warnings}) {
+    loop group in ([[JetCLIProveFrontItem]]{front.items.copy(), front.warnings.copy()}) {
         loop item in group {
             if item.diagnostic == .Val(diagnostic) {
                 rendered: diagnostic_render_all(item.path, jet_cli_prove_item_source(item, diagnostic, members), [Diagnostic]{diagnostic}, color)
@@ -1943,14 +1943,14 @@ jet_cli_prove_write: fn(identity: JetCLIProveIdentity, report: String, consumed:
         }
     }
     ^index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return Err(jet_cli_prove_artifact_refusal(err.message))
-    record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
+    record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256.copy(), tool_version: JET_VERSION, engine: "jet-prove-v1"}
     entry: jet_cli_comparison_index_entry(index, record, "proof", artifact_id, relative, bytes.len(), links, out_links, true) !! return Err(jet_cli_prove_artifact_refusal(err.message))
     jet_cli_record_index_publish_and_store(^index, root, entry) !! return Err(jet_cli_prove_artifact_refusal(err.message))
 }
 
 // The folders the artifact goes in, below the authority root.
 jet_cli_prove_artifact_parts: fn(identity: JetCLIProveIdentity) -> [String] {
-    [String]{".jet", "proofs", identity.kind, jet_cli_prove_artifact_name(identity)}
+    [String]{".jet", "proofs", identity.kind.copy(), jet_cli_prove_artifact_name(identity)}
 }
 
 // Each artifact folder that exists is a real folder, not a link or a file
@@ -1993,8 +1993,8 @@ jet_cli_prove_evidence_refusal: fn(what: String) -> JetCLIProveRefusal {
 // as registered; `TARGET` in the fix names this run's target. The detail line
 // names the file, relative to the project folder, so the fix can be followed.
 jet_cli_prove_registered: fn(code: String, target: String, detail: String) -> JetCLIProveRefusal {
-    row: diagnostic_registry_row(code) ?? return JetCLIProveRefusal{code: code, what: code, why: "", fix: "", exit_code: JET_DRIVER_EXIT_USER_ERROR, detail: Val(detail)}
-    JetCLIProveRefusal{code: code, what: row.what.move(), why: row.why.move(), fix: row.fix.replace("TARGET", target), exit_code: JET_DRIVER_EXIT_USER_ERROR, detail: Val(detail)}
+    row: diagnostic_registry_row(code) ?? return JetCLIProveRefusal{code: code.copy(), what: code.copy(), why: "", fix: "", exit_code: JET_DRIVER_EXIT_USER_ERROR, detail: Val(detail.copy())}
+    JetCLIProveRefusal{code: code.copy(), what: row.what.move(), why: row.why.move(), fix: row.fix.replace("TARGET", target), exit_code: JET_DRIVER_EXIT_USER_ERROR, detail: Val(detail.copy())}
 }
 
 jet_cli_prove_unsafe: fn(path: String) -> JetCLIProveRefusal {

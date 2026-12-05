@@ -42,10 +42,10 @@ use {
 // environment; None otherwise. `jet_argv` is the invocation as typed.
 jet_cli_env_boundary_refusal: fn(typed: String, jet_argv: [String], color: Bool) -[FS, Env, Exec]> JetCLIPlan? {
     // The typed spelling when it names a file or directory, else `<typed>.jet`.
-    start: if !cli_files.is_dir(typed) && !cli_files.is_file(typed) && cli_files.is_file("{typed}.{FILE_EXT}") { "{typed}.{FILE_EXT}" } else { typed }
+    start: if !cli_files.is_dir(typed) && !cli_files.is_file(typed) && cli_files.is_file("{typed}.{FILE_EXT}") { "{typed}.{FILE_EXT}" } else { typed.copy() }
     preset: jet_cli_option_value(jet_argv, "--preset")
     environment: jet_cli_option_value(jet_argv, "--env")
-    search: if cli_files.is_dir(start) { start } else { jet_cli_parent(start) ?? "." }
+    search: if cli_files.is_dir(start) { start.copy() } else { jet_cli_parent(start) ?? "." }
     root: env_hook_find_env_root(cli_files.realpath(search) !! search) ?? return None
     declared: jet_cli_declared_environment(root, environment) ?? return None
     import: jet_cli_project_package_import(start, root) ?? return None
@@ -111,7 +111,7 @@ jet_cli_environment_active: fn(root: String, preset: String?, environment: Strin
 // its local imports.
 jet_cli_project_package_import: fn(start: String, environment_root: String) -[FS, Env]> String? {
     directory: cli_files.is_dir(start)
-    search: if directory { start } else { jet_cli_parent(start) ?? "." }
+    search: if directory { start.copy() } else { jet_cli_parent(start) ?? "." }
     ^project_root: environment_root
     ^dependencies: [String]{}
     ^allow_inline: true
@@ -134,7 +134,7 @@ jet_cli_project_package_import: fn(start: String, environment_root: String) -[FS
     }
     // Outside a package, a directory target's programs are the sources under
     // it, never the environment root's others.
-    canonical_root: if directory && allow_inline { cli_files.realpath(start) !! start } else { cli_files.realpath(project_root) !! project_root }
+    canonical_root: if directory && allow_inline { cli_files.realpath(start) !! start.copy() } else { cli_files.realpath(project_root) !! project_root }
     ^sources: [JetDriverAuthorizedSourceFile]{}
     ^_: jet_cli_discover_sources(canonical_root, ^sources)
     ^pending: [String]{}
@@ -174,13 +174,13 @@ jet_cli_package_import_name: fn(ast_names: NameTable, import: ImportDecl, depend
             if allow_inline && import.inline_version == .Val(version) {
                 return Val("{name_text}#{ast_name_text(ast_names, version.text)}")
             }
-            head: name_text.split(".").to_list()[0]
+            head: name_text.split(".").to_list()[0].copy()
             if head == "core" || !dependencies.contains(head) { return None }
             Val(name_text)
         }
         .Unqualified(module_alias, _, items, _, _) -> {
             alias_text: ast_name_text(ast_names, module_alias)
-            head: alias_text.split(".").to_list()[0]
+            head: alias_text.split(".").to_list()[0].copy()
             if head == "core" || !dependencies.contains(head) { return None }
             if items.len() == 0 { return Val(alias_text) }
             Val("{alias_text}.{ast_name_text(ast_names, items[0].original)}")
@@ -204,7 +204,7 @@ jet_cli_local_import_target: fn(ast_names: NameTable, importing: String, import:
             suffix: ".{FILE_EXT}"
             if !target.ends_with(suffix) { target = "{jet_cli_strip_extension(target)}{suffix}" }
             resolved: cli_files.realpath(target) !! return None
-            base: if root.ends_with("/") { root } else { "{root}/" }
+            base: if root.ends_with("/") { root.copy() } else { "{root}/" }
             if resolved != root && !resolved.starts_with(base) { return None }
             Val(resolved)
         }
@@ -218,7 +218,7 @@ jet_cli_local_import_target: fn(ast_names: NameTable, importing: String, import:
                 matches: file_name == direct || (file_name == DEFAULT_ENTRY_FILE && jet_cli_file_name(jet_cli_relative_parent(file.relative_path)) == name_text)
                 if !matches { skip }
                 if found != None { return None }
-                found = Val(file.path)
+                found = Val(file.path.copy())
             }
             found
         }

@@ -70,16 +70,16 @@ BrowserWebState: struct {
             route: model.route,
             protocol: model.protocol,
             session_id: model.session_id,
-            source_id: self.source_id,
-            build_id: self.build_id,
-            revision: self.revision,
-            world_id: self.world_id,
+            source_id: self.source_id.copy(),
+            build_id: self.build_id.copy(),
+            revision: self.revision.copy(),
+            world_id: self.world_id.copy(),
             sequence: model.sequence,
             cursor: model.cursor,
             state: browser_web_session_state(self.status.state),
-            status: self.status,
-            tools: self.tools,
-            receipts: self.receipts,
+            status: self.status.copy(),
+            tools: self.tools.copy(),
+            receipts: self.receipts.copy(),
             selection: model.selection,
             panels: model.panels,
             elements: model.elements,
@@ -101,13 +101,12 @@ BrowserWebState: struct {
         self.status = browser_web_normalize_status(projection.status)
         self.tools.rebuild = projection.command_capabilities.project_rebuild
         self.tools.rebuild_reason = browser_web_bounded_optional(projection.command_capabilities.project_rebuild_reason, MAX_BROWSER_TEXT)
-        self.receipts = projection.command_receipts
+        self.receipts = projection.command_receipts.copy()
         sequence: projection.sequence
-        ^apply: true
-        if self.host.sequence == .Val(current) { apply = sequence > current }
+        apply: if self.host.sequence == .Val(current) { sequence > current } else { true }
         if apply {
             panels: [loop panel in canonical_panels { browser_web_panel_fact(panel) }]
-            ^revision: self.host.revision ?? 0
+            ^revision: self.host.revision.copy() ?? 0
             stated: Int.parse(projection.revision) !! sequence
             if stated > revision { revision = stated }
             event: BrowserHostEvent.new(self.host.session_id, revision, sequence, projection.observed_at, panels)
@@ -117,7 +116,7 @@ BrowserWebState: struct {
             if self.host.panel(selection.panel_id) != None {
                 ^node_id: String?{None}
                 if selection.item_key != "" && self.host.node_exists(selection.panel_id, Val(selection.item_key)) {
-                    node_id = Val(selection.item_key)
+                    node_id = Val(selection.item_key.copy())
                 }
                 self.host.select(selection.panel_id, node_id) !! return Err("{err}")
                 return Ok()
@@ -199,7 +198,7 @@ browser_web_panel_fact: fn(panel: JetDevtoolsPanelProjection) -> BrowserPanelFac
 }
 
 browser_web_bounded_optional: fn(value: String?, limit: Int) -> String? {
-    text: value ?? return None
+    text: value.copy() ?? return None
     bounded: browser_web_bounded_text(text, "", limit)
     if bounded == "" { return None }
     Val(bounded)
@@ -208,7 +207,7 @@ browser_web_bounded_optional: fn(value: String?, limit: Int) -> String? {
 // Control characters become spaces; the text stops at a character boundary
 // within `limit` bytes. Empty text shows `fallback`.
 browser_web_bounded_text: fn(value: String, fallback: String, limit: Int) -> String {
-    source: if value == "" { fallback } else { value }
+    source: if value == "" { fallback.copy() } else { value.copy() }
     ^pieces: [String]{}
     ^used: 0
     loop character in source.chars() {
@@ -253,9 +252,9 @@ browser_web_frame_json: fn(frame: BrowserDevtoolsFrame) -> String {
     if frame.cursor == .Val(at) { cursor = Val(at.sequence) }
     tools: "{{\"source\":{{\"available\":{browser_web_flag(frame.tools.source)},\"reason\":{browser_web_maybe(frame.tools.source_reason)}}},\"rebuild\":{{\"available\":{browser_web_flag(frame.tools.rebuild)},\"reason\":{browser_web_maybe(frame.tools.rebuild_reason)}}}}}"
     receipts: [loop receipt in frame.receipts { "{{\"sequence\":{receipt.sequence},\"request_id\":{foundation_json_quote(receipt.request_id)},\"kind\":{foundation_json_quote(receipt.kind)},\"status\":{foundation_json_quote(receipt.status)},\"error\":{browser_web_maybe(receipt.error)}}}" }]
-    ^selection: "null"
-    if frame.selection == .Val(selected) {
-        selection = "{{\"panel_id\":{foundation_json_quote(selected.panel_id)},\"node_id\":{browser_web_maybe(selected.node_id)}}}"
+    selection: if {
+        frame.selection == .Val(selected) -> "{{\"panel_id\":{foundation_json_quote(selected.panel_id)},\"node_id\":{browser_web_maybe(selected.node_id)}}}"
+        else -> "null"
     }
     panels: [loop panel in frame.panels { "{{\"panel_id\":{foundation_json_quote(panel.panel_id)},\"title\":{foundation_json_quote(panel.title)},\"freshness_ms\":{panel.freshness_ms},\"status\":{foundation_json_quote(panel.status)},\"cursor\":{browser_web_maybe_int(panel.cursor)},\"open\":{browser_web_flag(panel.open)},\"dock\":{foundation_json_quote(panel.dock.as_str())},\"nodes\":[{browser_web_nodes_json(panel.nodes)}]}}" }]
     elements: [loop element in frame.elements { "{{\"id\":{foundation_json_quote(element.id)},\"kind\":{foundation_json_quote(element.kind)},\"panel_id\":{browser_web_maybe(element.panel_id)},\"node_id\":{browser_web_maybe(element.node_id)},\"label\":{foundation_json_quote(element.label)},\"value\":{browser_web_maybe(element.value)},\"status\":{browser_web_maybe(element.status)}}}" }]
@@ -292,12 +291,12 @@ browser_web_reconnect_json: fn(state: BrowserWebState, after: Int?, reset: Bool,
 }
 
 browser_web_maybe: fn(value: String?) -> String {
-    text: value ?? return "null"
+    text: value.copy() ?? return "null"
     foundation_json_quote(text)
 }
 
 browser_web_maybe_int: fn(value: Int?) -> String {
-    number: value ?? return "null"
+    number: value.copy() ?? return "null"
     "{number}"
 }
 
@@ -469,7 +468,7 @@ browser_web_reason_text: fn(reason: String) -> String {
     if reason == {
         "unsupported-host" | "host-kind" -> "not offered by this host"
         "missing-capability" -> "needs a grant this session does not hold"
-        else -> reason
+        else -> reason.copy()
     }
 }
 
@@ -615,9 +614,9 @@ browser_web_render_attention: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
     if frame.tools.source {
         if {
             status.state == .Error -> {
-                ^file_attribute: ""
-                if failing_file == .Val(file) {
-                    file_attribute = " data-file=\"{browser_web_html_escape(file)}\""
+                file_attribute: if {
+                    failing_file == .Val(file) -> " data-file=\"{browser_web_html_escape(file)}\""
+                    else -> ""
                 }
                 html.push("<button class=\"btn primary\" type=\"button\" data-tool=\"source\" data-focus=\"tool:source\"{file_attribute}>Fix in source</button>")
             }
@@ -652,7 +651,7 @@ browser_web_render_source_tool: fn(html: ^[String], frame: BrowserDevtoolsFrame)
 browser_web_render_panel: fn(html: ^[String], panel: BrowserPanelView, selection: BrowserSelection?) {
     ^node_id: String?{None}
     if selection == .Val(selected) {
-        if selected.panel_id == panel.panel_id { node_id = selected.node_id }
+        if selected.panel_id == panel.panel_id { node_id = selected.node_id.copy() }
     }
     open: if panel.open { "true" } else { "false" }
     layout: if panel.open { "close" } else { "open" }
@@ -698,7 +697,7 @@ browser_web_render_inspector: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
 
 browser_web_find_panel: fn(panels: [BrowserPanelView], panel_id: String) -> BrowserPanelView? {
     loop panel in panels {
-        if panel.panel_id == panel_id { return Val(panel) }
+        if panel.panel_id == panel_id { return Val(panel.copy()) }
     }
     None
 }
@@ -706,7 +705,7 @@ browser_web_find_panel: fn(panels: [BrowserPanelView], panel_id: String) -> Brow
 // The crumbs to the selected node, then its detail; false when no node is
 // selected or the panel no longer holds it.
 browser_web_render_focus: fn(html: ^[String], panel: BrowserPanelView, node_id: String?) -> Bool {
-    id: node_id ?? ""
+    id: node_id.copy() ?? ""
     ^path: [BrowserWebCrumb]{}
     found: id != "" && browser_web_crumbs(panel.nodes, id, ^path)
     browser_web_render_crumbs(^html, panel, path)
@@ -746,9 +745,9 @@ browser_web_render_found: fn(html: ^[String], panel_id: String, nodes: [BrowserN
 
 // A node's leaf children render as a key/value list, the rest as a node list.
 browser_web_render_node_detail: fn(html: ^[String], panel_id: String, node: BrowserNode) {
-    ^status: ""
-    if node.status == .Val(text) {
-        status = " <small class=\"mono\">{browser_web_html_escape(text)}</small>"
+    status: if {
+        node.status == .Val(text) -> " <small class=\"mono\">{browser_web_html_escape(text)}</small>"
+        else -> ""
     }
     html.push("<h3>{browser_web_html_escape(node.label)}{status}</h3>")
     if node.value == .Val(value) {
@@ -762,7 +761,7 @@ browser_web_render_node_detail: fn(html: ^[String], panel_id: String, node: Brow
         html.push("<dl class=\"kv\">")
         loop child in node.children {
             if !browser_web_is_leaf(child) { skip }
-            value: child.value ?? ""
+            value: child.value.copy() ?? ""
             html.push("<dt>{browser_web_html_escape(child.label)}</dt><dd>{browser_web_html_escape(value)}</dd>")
         }
         html.push("</dl>")
@@ -794,7 +793,7 @@ browser_web_render_nodes: fn(html: ^[String], panel_id: String, nodes: [BrowserN
 }
 
 browser_web_contains_node: fn(nodes: [BrowserNode], node_id: String?) -> Bool {
-    id: node_id ?? return false
+    id: node_id.copy() ?? return false
     loop node in nodes {
         if node.id == id || browser_web_contains_node(node.children, node_id) { return true }
     }

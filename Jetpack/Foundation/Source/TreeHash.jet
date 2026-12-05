@@ -77,11 +77,11 @@ foundation_try_tree_hash: fn(root: String) -[FS]> String TreeHashError! {
     root_stat: if files.stat(root) == {
         .Ok(stat) -> stat
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: root, detail: "{error:Debug}"})
+            return Err(TreeHashError.IO{path: root.copy(), detail: "{error:Debug}"})
         }
     }
-    if root_stat.is_symlink { return Err(TreeHashError.Symlink(root)) }
-    if !root_stat.is_dir { return Err(TreeHashError.Special(root)) }
+    if root_stat.is_symlink { return Err(TreeHashError.Symlink(root.copy())) }
+    if !root_stat.is_dir { return Err(TreeHashError.Special(root.copy())) }
     ^entries: [TreeHashFile]{}
     ^budget: TreeHashBudget{nodes: 0}
     foundation_collect_tree_files(root, "", root, ^entries, 0, ^budget)!
@@ -111,7 +111,7 @@ foundation_collect_tree_files: fn(directory: String, relative_dir: String, root:
     entries: if files.list_dir(directory) == {
         .Ok(listed) -> listed
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: directory, detail: "{error:Debug}"})
+            return Err(TreeHashError.IO{path: directory.copy(), detail: "{error:Debug}"})
         }
     }
     loop entry in entries {
@@ -138,7 +138,7 @@ foundation_collect_tree_files: fn(directory: String, relative_dir: String, root:
             }
             else -> {
                 if out.len() >= MAX_TREE_FILES {
-                    return Err(TreeHashError.TooLarge{path: root, limit: MAX_TREE_FILES})
+                    return Err(TreeHashError.TooLarge{path: root.copy(), limit: MAX_TREE_FILES})
                 }
                 out.push(TreeHashFile{relative: relative.replace("\\", "/"), path: entry.path, stat: stat})
             }
@@ -154,22 +154,22 @@ foundation_same_file_identity: fn(left: Stat, right: Stat) -> Bool {
 // Fold one regular file into the tree hash through a no-follow handle whose
 // identity matches the walk's observation before and after reading.
 foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^StreamingSHA256, total_bytes: ^Int) -[FS]> TreeHashError! {
-    ^reader: files.open(path, links: .Refuse) !! return Err(TreeHashError.IO{path: path, detail: "{err:Debug}"})
+    ^reader: files.open(path, links: .Refuse) !! return Err(TreeHashError.IO{path: path.copy(), detail: "{err:Debug}"})
     opened: if reader.stat() == {
         .Ok(stat) -> stat
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: path, detail: "{error:Debug}"})
+            return Err(TreeHashError.IO{path: path.copy(), detail: "{error:Debug}"})
         }
     }
     if !opened.is_file || !foundation_same_file_identity(expected, opened) {
-        return Err(TreeHashError.IO{path: path, detail: "file changed before hashing"})
+        return Err(TreeHashError.IO{path: path.copy(), detail: "file changed before hashing"})
     }
     if opened.size > MAX_TREE_FILE_BYTES {
-        return Err(TreeHashError.TooLarge{path: path, limit: MAX_TREE_FILE_BYTES})
+        return Err(TreeHashError.TooLarge{path: path.copy(), limit: MAX_TREE_FILE_BYTES})
     }
     next_total: total_bytes + opened.size
     if next_total > MAX_TREE_TOTAL_BYTES {
-        return Err(TreeHashError.TooLarge{path: path, limit: MAX_TREE_TOTAL_BYTES})
+        return Err(TreeHashError.TooLarge{path: path.copy(), limit: MAX_TREE_TOTAL_BYTES})
     }
     ^length: [U8]{}
     loop shift in FOUNDATION_U64_SHIFTS { length.push(U8{((opened.size >> shift)) & 255}) }
@@ -179,24 +179,24 @@ foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^Stre
         chunk: if reader.read_bytes(FOUNDATION_READ_CHUNK) == {
             .Ok(bytes) -> bytes
             .Err(error) -> {
-                return Err(TreeHashError.IO{path: path, detail: "{error:Debug}"})
+                return Err(TreeHashError.IO{path: path.copy(), detail: "{error:Debug}"})
             }
         }
         if chunk.len() == 0 { break }
         actual_length += chunk.len()
         hasher.update(chunk)
         if actual_length > opened.size {
-            return Err(TreeHashError.IO{path: path, detail: "file grew while hashing"})
+            return Err(TreeHashError.IO{path: path.copy(), detail: "file grew while hashing"})
         }
     }
     after: if reader.stat() == {
         .Ok(stat) -> stat
         .Err(error) -> {
-            return Err(TreeHashError.IO{path: path, detail: "{error:Debug}"})
+            return Err(TreeHashError.IO{path: path.copy(), detail: "{error:Debug}"})
         }
     }
     if !foundation_same_file_identity(expected, after) || after.size != actual_length {
-        return Err(TreeHashError.IO{path: path, detail: "file changed while hashing"})
+        return Err(TreeHashError.IO{path: path.copy(), detail: "file changed while hashing"})
     }
     total_bytes = next_total
 }
@@ -212,12 +212,12 @@ FoundationNofollowFile: struct {
 foundation_open_regular_nofollow: fn(path: String) -[FS]> FoundationNofollowFile IOError! {
     expected: files.stat(path)!
     if expected.is_symlink || !expected.is_file {
-        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("file is not a regular file")}))
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file is not a regular file")}))
     }
     handle: files.open(path, links: .Refuse)!
     opened: handle.stat()!
     if !opened.is_file || !foundation_same_file_identity(expected, opened) {
-        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("file changed before reading")}))
+        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file changed before reading")}))
     }
     Ok(FoundationNofollowFile{handle: handle, expected: expected})
 }
@@ -244,7 +244,7 @@ foundation_sha256_file_hex: fn(path: String) -[FS]> String IOError! {
     after: opened.handle.stat()!
     path_after: files.stat(path)!
     if actual_length != opened.expected.size || !foundation_same_file_identity(opened.expected, after) || !foundation_same_file_identity(opened.expected, path_after) {
-        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("file changed while hashing")}))
+        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file changed while hashing")}))
     }
     Ok(hasher.finalize_hex())
 }
@@ -257,13 +257,13 @@ foundation_read_file_nofollow: fn(path: String, max_bytes: Int) -[FS]> [U8] IOEr
         return Err(foundation_io_error(false, path, "file read bound exceeds the tree hashing bound"))
     }
     ^opened: foundation_open_regular_nofollow(path)!
-    bound_error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("file exceeds its read bound")})
+    bound_error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file exceeds its read bound")})
     if opened.expected.size > max_bytes { return Err(bound_error) }
     content: foundation_read_handle_bounded(^opened.handle, max_bytes, bound_error)!
     after: opened.handle.stat()!
     path_after: files.stat(path)!
     if content.len() != opened.expected.size || !foundation_same_file_identity(opened.expected, after) || !foundation_same_file_identity(opened.expected, path_after) {
-        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("file changed while reading")}))
+        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file changed while reading")}))
     }
     Ok(content)
 }
@@ -399,7 +399,7 @@ foundation_write_file_nofollow_at_root: fn(root: String, relative: String, conte
         }
     }
     if policy.create == .CreateNew && expected_destination != None {
-        return Err(FoundationPublicationError{phase: .InspectDestination, error: IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(relative), os_code: None, cause: Val("file authority publication target already exists")})})
+        return Err(FoundationPublicationError{phase: .InspectDestination, error: IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(relative.copy()), os_code: None, cause: Val("file authority publication target already exists")})})
     }
     stamp: time.unix_ms(time.now())
     pid: sys.pid()
@@ -424,14 +424,14 @@ foundation_write_file_nofollow_at_root: fn(root: String, relative: String, conte
                 published: if foundation_inspect_destination(directories[leaf].handle, final_name) == {
                     .Val(identity) -> identity
                     .None -> {
-                        return Err(FoundationPublicationError{phase: .ValidatePublished, error: IOError.Other(IOContext{operation: .Write, resource: Val(relative), os_code: None, cause: Val("file authority publication target disappeared after rename")})})
+                        return Err(FoundationPublicationError{phase: .ValidatePublished, error: IOError.Other(IOContext{operation: .Write, resource: Val(relative.copy()), os_code: None, cause: Val("file authority publication target disappeared after rename")})})
                     }
                     .Err(error) -> {
                         return Err(FoundationPublicationError{phase: .ValidatePublished, error: error})
                     }
                 }
                 if published != staged {
-                    return Err(FoundationPublicationError{phase: .ValidatePublished, error: IOError.Other(IOContext{operation: .Write, resource: Val(relative), os_code: None, cause: Val("file authority publication target changed after rename")})})
+                    return Err(FoundationPublicationError{phase: .ValidatePublished, error: IOError.Other(IOContext{operation: .Write, resource: Val(relative.copy()), os_code: None, cause: Val("file authority publication target changed after rename")})})
                 }
                 return
             }
@@ -441,7 +441,7 @@ foundation_write_file_nofollow_at_root: fn(root: String, relative: String, conte
             }
         }
     }
-    return Err(FoundationPublicationError{phase: .CreateStage, error: IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(relative), os_code: None, cause: Val("could not reserve a temporary authority file")})})
+    return Err(FoundationPublicationError{phase: .CreateStage, error: IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(relative.copy()), os_code: None, cause: Val("could not reserve a temporary authority file")})})
 }
 
 // The rooted file authority: one regular single-link file opened without
@@ -464,18 +464,18 @@ FoundationFileAuthority: struct {
         loop directory in self.directories {
             current: files.stat(directory.path)!
             if !foundation_same_directory(current, directory.handle.stat()!) {
-                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(directory.path), os_code: None, cause: Val("file authority directory moved while it was held")}))
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(directory.path.copy()), os_code: None, cause: Val("file authority directory moved while it was held")}))
             }
         }
         bound: files.stat(self.path)!
         if bound.is_symlink || !bound.is_file {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path), os_code: None, cause: Val("file authority input is not a regular file")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path.copy()), os_code: None, cause: Val("file authority input is not a regular file")}))
         }
         if bound.links != 1 {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path), os_code: None, cause: Val("file authority input has multiple hard links")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path.copy()), os_code: None, cause: Val("file authority input has multiple hard links")}))
         }
         if !foundation_same_authority_identity(self.identity, bound) {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path), os_code: None, cause: Val("file authority input moved while it was held")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path.copy()), os_code: None, cause: Val("file authority input moved while it was held")}))
         }
     }
 
@@ -488,7 +488,7 @@ FoundationFileAuthority: struct {
         bytes: foundation_read_handle_bounded(^self.handle, max_bytes, bound_error)!
         after: self.handle.stat()!
         if self.ensure_paths_current() == .Err(_) || !after.is_file || after.links != 1 || !foundation_same_authority_identity(self.identity, after) || after.size != bytes.len() {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.relative), os_code: None, cause: Val("file changed while it was being read")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.relative.copy()), os_code: None, cause: Val("file changed while it was being read")}))
         }
         Ok(bytes)
     }
@@ -501,11 +501,11 @@ FoundationFileAuthority: struct {
     revalidate: fn(self) -[FS]> IOError! {
         held: self.handle.stat()!
         if !held.is_file || !foundation_same_file_identity(self.identity, held) {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path), os_code: None, cause: Val("file authority input changed while it was held")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path.copy()), os_code: None, cause: Val("file authority input changed while it was held")}))
         }
         self.ensure_paths_current()!
         if held.links != 1 || held.links != self.identity.links {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path), os_code: None, cause: Val("file authority input changed while it was held")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(self.path.copy()), os_code: None, cause: Val("file authority input changed while it was held")}))
         }
     }
 
@@ -587,7 +587,7 @@ FoundationDirectoryAuthority: struct {
         self.revalidate()!
     }
 
-    path: fn(self) -> String { self.directories[self.directories.len() - 1].path }
+    path: fn(self) -> String { self.directories[self.directories.len() - 1].path.copy() }
 
     fsync: fn(self) -[FS]> IOError! {
         self.revalidate()!
@@ -652,7 +652,7 @@ FoundationDirectoryAuthority: struct {
         // Indexed: each held reader advances, so the walk writes through the list.
         loop index in 0..<rows.len() {
             if rows[index].identity.size > MAX_TREE_FILE_BYTES || rows[index].identity.size > MAX_TREE_TOTAL_BYTES - total {
-                return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(rows[index].relative), os_code: None, cause: Val("package tree exceeds the hashing size bound")}))
+                return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(rows[index].relative.copy()), os_code: None, cause: Val("package tree exceeds the hashing size bound")}))
             }
             hasher.update(rows[index].relative.bytes())
             hasher.update([U8]{0})
@@ -664,13 +664,13 @@ FoundationDirectoryAuthority: struct {
                 if chunk.len() == 0 { break }
                 actual += chunk.len()
                 if actual > rows[index].identity.size {
-                    return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(rows[index].relative), os_code: None, cause: Val("package source file grew while hashing")}))
+                    return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(rows[index].relative.copy()), os_code: None, cause: Val("package source file grew while hashing")}))
                 }
                 hasher.update(chunk)
             }
             after: rows[index].reader.stat()!
             if actual != rows[index].identity.size || !foundation_same_file_identity(rows[index].identity, after) {
-                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(rows[index].relative), os_code: None, cause: Val("package source file changed while hashing")}))
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(rows[index].relative.copy()), os_code: None, cause: Val("package source file changed while hashing")}))
             }
             total += actual
         }
@@ -725,11 +725,11 @@ foundation_held_tree_names: fn(directory: Directory) -[FS]> [String] IOError! {
 
 foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^[FoundationHeldTreeFile], depth: Int, reject_hardlinks: Bool) -[FS]> IOError! {
     if depth > MAX_TREE_DEPTH {
-        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(relative), os_code: None, cause: Val("package tree exceeds the maximum directory depth")}))
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("package tree exceeds the maximum directory depth")}))
     }
     names: foundation_held_tree_names(directory)!
     loop name in names {
-        path: if relative == "" { name } else { files.join(relative, name) }
+        path: if relative == "" { name.copy() } else { files.join(relative, name) }
         info: directory.entry_stat(name)!
         if info.is_symlink {
             return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains a symlink")}))
@@ -757,14 +757,14 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
         }
     }
     if names != foundation_held_tree_names(directory)! {
-        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(relative), os_code: None, cause: Val("package source changed while inspecting directory")}))
+        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("package source changed while inspecting directory")}))
     }
 }
 
 foundation_copy_held_tree: fn(source: Directory, destination: Directory, relative: String, reject_hardlinks: Bool) -[FS]> IOError! {
     names: foundation_held_tree_names(source)!
     loop name in names {
-        path: if relative == "" { name } else { files.join(relative, name) }
+        path: if relative == "" { name.copy() } else { files.join(relative, name) }
         info: source.entry_stat(name)!
         if info.is_symlink {
             return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains a symlink")}))
@@ -795,7 +795,7 @@ foundation_copy_held_tree: fn(source: Directory, destination: Directory, relativ
         }
     }
     if names != foundation_held_tree_names(source)! {
-        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(relative), os_code: None, cause: Val("package source changed while copying directory")}))
+        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("package source changed while copying directory")}))
     }
 }
 
@@ -873,18 +873,18 @@ foundation_open_file_authority: fn(root: String, relative: String) -[FS, Env]> F
     // check below, and a link fails its no-follow open.
     entry: directories[leaf].handle.entry_stat(final_name)!
     if !entry.is_symlink && !entry.is_file {
-        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(relative), os_code: None, cause: Val("file authority input is not a regular file")}))
+        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("file authority input is not a regular file")}))
     }
     handle: directories[leaf].handle.open(final_name)!
     opened: handle.stat()!
     if !opened.is_file {
-        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(relative), os_code: None, cause: Val("file authority input is not a regular file")}))
+        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("file authority input is not a regular file")}))
     }
     if opened.links != 1 {
-        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(relative), os_code: None, cause: Val("file authority input has multiple hard links")}))
+        return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(relative.copy()), os_code: None, cause: Val("file authority input has multiple hard links")}))
     }
     path: files.join(directories[leaf].path, final_name)
-    Ok(FoundationFileAuthority{directories: directories, handle: handle, relative: relative, path: path, identity: opened})
+    Ok(FoundationFileAuthority{directories: directories, handle: handle, relative: relative.copy(), path: path, identity: opened})
 }
 
 // One regular file below `root`, read from the held no-follow handle and
@@ -917,10 +917,10 @@ foundation_stage_and_rename: fn(directories: [FoundationPublicationDirectory], p
     writer.fsync() !! return Err(FoundationPublicationError{phase: .SyncStage, error: err})
     staged: writer.stat() !! return Err(FoundationPublicationError{phase: .InspectStage, error: err})
     if staged.links != 1 {
-        return Err(FoundationPublicationError{phase: .InspectStage, error: IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(temporary), os_code: None, cause: Val("file authority temporary has multiple hard links")})})
+        return Err(FoundationPublicationError{phase: .InspectStage, error: IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(temporary.copy()), os_code: None, cause: Val("file authority temporary has multiple hard links")})})
     }
     if staged.mode & 4095 != policy.mode {
-        return Err(FoundationPublicationError{phase: .InspectStage, error: IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(temporary), os_code: None, cause: Val("file authority temporary has incorrect permissions")})})
+        return Err(FoundationPublicationError{phase: .InspectStage, error: IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(temporary.copy()), os_code: None, cause: Val("file authority temporary has incorrect permissions")})})
     }
     if before_rename == .Val(validate) {
         validate() !! return Err(FoundationPublicationError{phase: .ValidateSource, error: err})
@@ -939,9 +939,9 @@ foundation_stage_and_rename: fn(directories: [FoundationPublicationDirectory], p
         // typed collision so callers can authenticate identical/conflict bytes;
         // ordinary replacement and every authority/durability refusal stay Other.
         if policy.create == .CreateNew && expected_destination == None && destination != None {
-            return Err(FoundationPublicationError{phase: .InspectDestination, error: IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(final_name), os_code: None, cause: Val("file authority publication target already exists")})})
+            return Err(FoundationPublicationError{phase: .InspectDestination, error: IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(final_name.copy()), os_code: None, cause: Val("file authority publication target already exists")})})
         }
-        return Err(FoundationPublicationError{phase: .InspectDestination, error: IOError.Other(IOContext{operation: .Write, resource: Val(final_name), os_code: None, cause: Val("file authority publication target changed while staging")})})
+        return Err(FoundationPublicationError{phase: .InspectDestination, error: IOError.Other(IOContext{operation: .Write, resource: Val(final_name.copy()), os_code: None, cause: Val("file authority publication target changed while staging")})})
     }
     if policy.create == .CreateNew {
         // #3593: descriptor-relative atomic no-replace rename is mandatory;
@@ -960,15 +960,15 @@ foundation_inspect_destination: fn(parent: Directory, name: String, links: Found
         .Ok(stat) -> {
             if stat.is_symlink && links == .ReplaceBinding {
                 if stat.links != 1 {
-                    return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("file authority publication target has multiple hard links")}))
+                    return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("file authority publication target has multiple hard links")}))
                 }
                 return Ok(Val(stat.id))
             }
             if stat.is_symlink || !stat.is_file {
-                return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("file authority publication target is not a regular file")}))
+                return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("file authority publication target is not a regular file")}))
             }
             if stat.links != 1 {
-                return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("file authority publication target has multiple hard links")}))
+                return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("file authority publication target has multiple hard links")}))
             }
             Ok(Val(stat.id))
         }
@@ -1008,10 +1008,10 @@ foundation_reopen_held_chain: fn(held: [FoundationPublicationDirectory]) -[FS]> 
     loop index in 0..<held.len() {
         if index > 0 {
             reopened: chain[index - 1].handle.open_directory(files.basename(held[index].path))!
-            chain.push(FoundationPublicationDirectory{handle: reopened, path: held[index].path, publication_parent: held[index].publication_parent})
+            chain.push(FoundationPublicationDirectory{handle: reopened, path: held[index].path.copy(), publication_parent: held[index].publication_parent})
         }
         if !foundation_same_directory(chain[index].handle.stat()!, held[index].handle.stat()!) {
-            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(held[index].path), os_code: None, cause: Val("file authority directory moved while it was held")}))
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(held[index].path.copy()), os_code: None, cause: Val("file authority directory moved while it was held")}))
         }
     }
     Ok(chain)
@@ -1023,7 +1023,7 @@ foundation_ensure_directories_current: fn(directories: [FoundationPublicationDir
     loop directory in directories {
         if !foundation_same_directory(files.stat(directory.path)!, directory.handle.stat()!) {
             detail: if directory.publication_parent { "file authority publication parent moved while it was held" } else { "file authority root moved while it was held" }
-            return Err(IOError.Other(IOContext{operation: .Write, resource: Val(directory.path), os_code: None, cause: Val(detail)}))
+            return Err(IOError.Other(IOContext{operation: .Write, resource: Val(directory.path.copy()), os_code: None, cause: Val(detail)}))
         }
     }
 }
@@ -1047,26 +1047,26 @@ foundation_normal_components: fn(write: Bool, relative: String) -> [String] IOEr
 // Existing rooted authority InvalidInput refusals, including invalid source
 // bytes and read bounds, use Core's canonical typed input-error variant.
 foundation_io_error: fn(write: Bool, resource: String, cause: String) -> IOError {
-    IOError.InvalidInput(IOContext{operation: if write { .Write } else { .Read }, resource: Val(resource), os_code: None, cause: Val(cause)})
+    IOError.InvalidInput(IOContext{operation: if write { .Write } else { .Read }, resource: Val(resource.copy()), os_code: None, cause: Val(cause.copy())})
 }
 
 // Attach availability detail to an IOError: the kind and the operation,
 // resource and OS code stay; only the cause is replaced.
 foundation_io_error_with_cause: fn(error: IOError, cause: String) -> IOError {
     if error == {
-        .NotFound(context) -> IOError.NotFound(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .PermissionDenied(context) -> IOError.PermissionDenied(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .AlreadyExists(context) -> IOError.AlreadyExists(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .InvalidInput(context) -> IOError.InvalidInput(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .TimedOut(context) -> IOError.TimedOut(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .Canceled(context) -> IOError.Canceled(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .Closed(context) -> IOError.Closed(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .Protocol(context) -> IOError.Protocol(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .Other(context) -> IOError.Other(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
-        .Unsupported(context) -> IOError.Unsupported(IOContext{operation: context.operation, resource: context.resource, os_code: context.os_code, cause: Val(cause)})
+        .NotFound(context) -> IOError.NotFound(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .PermissionDenied(context) -> IOError.PermissionDenied(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .AlreadyExists(context) -> IOError.AlreadyExists(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .InvalidInput(context) -> IOError.InvalidInput(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .TimedOut(context) -> IOError.TimedOut(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .Canceled(context) -> IOError.Canceled(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .Closed(context) -> IOError.Closed(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .Protocol(context) -> IOError.Protocol(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .Other(context) -> IOError.Other(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
+        .Unsupported(context) -> IOError.Unsupported(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
         // Canonical Core's ResourceLimit is ProcessResourceLimit, not IOContext.
         // Preserve its typed identity; context attachment remains gated #3593.
-        .ResourceLimit(_) -> error
+        .ResourceLimit(_) -> error.copy()
     }
 }
 

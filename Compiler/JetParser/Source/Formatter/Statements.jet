@@ -308,7 +308,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
             if declarations.len() == 1 && declarations[0].source == MARKER_RUNTIME {
                 return Val(JetFmtBlockMarker{name: MARKER_RUNTIME, negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: jfmt_policy_value_display(declarations[0].value)}}})
             }
-            Val(JetFmtBlockMarker{name: "Policy", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Policy{declarations: declarations}}})
+            Val(JetFmtBlockMarker{name: "Policy", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Policy{declarations: declarations.copy()}}})
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, stmt)
@@ -652,7 +652,7 @@ jfmt_fenced_statement_for: fn(tables: ASTTables, own: ASTTables, f: JetFmt, stmt
     // should re-emit the fence; inner statements format normally.
     loop fact in f.fenced_statements {
         loop fence in fact.fences {
-            if fact.span.start <= start && start <= fence.span.end { return Val(fact) }
+            if fact.span.start <= start && start <= fence.span.end { return Val(fact.copy()) }
         }
     }
     None
@@ -1081,7 +1081,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_fmt_loop_label(^f, label)
             jfmt_write(^f, "loop ")
             jfmt_fmt_cond(tables, own, ^f, cond)
-            jfmt_fmt_control_body_after_header(tables, own, ^f, body, ast_over_expr_span(tables, own, cond).end)
+            jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), ast_over_expr_span(tables, own, cond).end)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, stmt)
@@ -1092,7 +1092,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             body: for_view.body
             span: for_view.span
             label: for_view.label
-            jfmt_fmt_for_stmt(tables, own, ^f, var, var_span, var2, kind, body, span, label)
+            jfmt_fmt_for_stmt(tables, own, ^f, var, var_span, var2, kind, body.copy(), span, label)
         }
         // Multi-arm dispatch renders as
         // `if subject OP { head -> body }` (the `Stmt.Switch` IR is shared
@@ -1111,20 +1111,20 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                 if {
                     parser_is_subjectless_guard(tables, own, subject, span) -> {
                         if {
-                            jfmt_switch_was_classic_if(tables, own, f, arms, span) -> {
+                            jfmt_switch_was_classic_if(tables, own, f, arms.copy(), span) -> {
                                 if {
                                     f.simplify && arms.len() > 1 -> {
-                                        jfmt_fmt_guard_dispatch(tables, own, ^f, arms, ast_list_owned(else_body), span)
+                                        jfmt_fmt_guard_dispatch(tables, own, ^f, arms.copy(), ast_list_owned(else_body), span)
                                     }
                                     else -> {
-                                        jfmt_fmt_classic_switch(tables, own, ^f, arms, ast_list_owned(else_body))
+                                        jfmt_fmt_classic_switch(tables, own, ^f, arms.copy(), ast_list_owned(else_body))
                                     }
                                 }
                             }
-                            else -> { jfmt_fmt_guard_dispatch(tables, own, ^f, arms, ast_list_owned(else_body), span) }
+                            else -> { jfmt_fmt_guard_dispatch(tables, own, ^f, arms.copy(), ast_list_owned(else_body), span) }
                         }
                     }
-                    else -> { jfmt_fmt_dispatch(tables, own, ^f, subject, arms, ast_list_owned(else_body), span) }
+                    else -> { jfmt_fmt_dispatch(tables, own, ^f, subject, arms.copy(), ast_list_owned(else_body), span) }
                 }
             }
         }
@@ -1188,7 +1188,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             }
             if wrap && step == None { jfmt_write(^f, ",") }
             header_end: if step == .Val(step_stmt) { jfmt_stmt_span(tables, own, step_stmt).end } else { ast_over_expr_span(tables, own, cond).end }
-            jfmt_fmt_control_body_after_header(tables, own, ^f, body, header_end)
+            jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), header_end)
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, stmt)
@@ -1197,40 +1197,40 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             label: loop_view.label
             jfmt_fmt_loop_label(^f, label)
             jfmt_write(^f, "loop")
-            jfmt_fmt_control_body_after_header(tables, own, ^f, inner, span.start)
+            jfmt_fmt_control_body_after_header(tables, own, ^f, inner.copy(), span.start)
         }
         .Unsafe -> {
             unsafe_view: ast_over_stmt_unsafe(tables, own, stmt)
             body: unsafe_view.body
             span: unsafe_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Impure("reason") { … }` round-trips verbatim.
         .Impure -> {
             impure_view: ast_over_stmt_impure(tables, own, stmt)
             body: impure_view.body
             span: impure_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         .Switched -> {
             switched_view: ast_over_stmt_switched(tables, own, stmt)
             marker: switched_view.marker
             body: switched_view.body
-            jfmt_fmt_statement_switch_attr(tables, own, ^f, marker, body)
+            jfmt_fmt_statement_switch_attr(tables, own, ^f, marker, body.copy())
         }
         // `#Reactive { … }` round-trips verbatim.
         .Reactive -> {
             reactive_view: ast_over_stmt_reactive(tables, own, stmt)
             body: reactive_view.body
             span: reactive_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Shield { … }` round-trips verbatim.
         .Shield -> {
             shield_view: ast_over_stmt_shield(tables, own, stmt)
             body: shield_view.body
             span: shield_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Defer(when, scope: s) { … }`, with only the arguments written.
         .Defer -> {
@@ -1254,20 +1254,20 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                 jfmt_write(^f, ")")
             }
             jfmt_write(^f, " {{")
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Region(r) { … }`.
         .Region -> {
             region_view: ast_over_stmt_region(tables, own, stmt)
             body: region_view.body
             span: region_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         .Policy -> {
             policy_view: ast_over_stmt_policy(tables, own, stmt)
             body: policy_view.body
             span: policy_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Task(.Group, limit: n, stack: bytes) { … }`, or bound,
         // `g: #Task(.Group) { … }`; either argument may be left out.
@@ -1289,7 +1289,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_write(^f, " {{")
             jfmt_newline(^f)
             f.indent += 1
-            jfmt_fmt_block_stmts(tables, own, ^f, body)
+            jfmt_fmt_block_stmts(tables, own, ^f, body.copy())
             f.indent -= 1
             jfmt_end_block(^f)
         }
@@ -1320,7 +1320,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, stmt)
             body: authority_scope_view.body
             span: authority_scope_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#run { … }` shared-preparation block.
         .ComptimeBlock -> {
@@ -1337,7 +1337,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                     jfmt_write(^f, "#run {{")
                     jfmt_newline(^f)
                     f.indent += 1
-                    jfmt_fmt_block_stmts(tables, own, ^f, body)
+                    jfmt_fmt_block_stmts(tables, own, ^f, body.copy())
                     f.indent -= 1
                     jfmt_end_block(^f)
                 }
@@ -1354,12 +1354,12 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_write(^f, " {{")
             jfmt_newline(^f)
             f.indent += 1
-            jfmt_fmt_block_stmts(tables, own, ^f, then_body)
+            jfmt_fmt_block_stmts(tables, own, ^f, then_body.copy())
             f.indent -= 1
             jfmt_end_block(^f)
             if else_body == .Val(eb) {
                 if {
-                    jfmt_comptime_else_chain(tables, own, f, eb) -> {
+                    jfmt_comptime_else_chain(tables, own, f, eb.copy()) -> {
                         jfmt_write(^f, " else ")
                         jfmt_fmt_stmt(tables, own, ^f, eb[0])
                     }
@@ -1367,7 +1367,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                         jfmt_write(^f, " else {{")
                         jfmt_newline(^f)
                         f.indent += 1
-                        jfmt_fmt_block_stmts(tables, own, ^f, eb)
+                        jfmt_fmt_block_stmts(tables, own, ^f, eb.copy())
                         f.indent -= 1
                         jfmt_end_block(^f)
                     }
@@ -1383,35 +1383,35 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             else_body: comptime_switch_view.else_body
             span: comptime_switch_view.span
             jfmt_write(^f, "#if ")
-            jfmt_fmt_dispatch(tables, own, ^f, subject, arms, ast_list_owned(else_body), span)
+            jfmt_fmt_dispatch(tables, own, ^f, subject, arms.copy(), ast_list_owned(else_body), span)
         }
         // `#Context(field: value, …) { … }`.
         .ContextBlock -> {
             context_block_view: ast_over_stmt_context_block(tables, own, stmt)
             body: context_block_view.body
             span: context_block_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Live { … }`.
         .Live -> {
             live_view: ast_over_stmt_live(tables, own, stmt)
             body: live_view.body
             span: live_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // `#Nondeterministic("reason") { … }`.
         .AssumeDet -> {
             assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
             body: assume_det_view.body
             span: assume_det_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // – `#Transact { … }`.
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, own, stmt)
             body: transact_view.body
             span: transact_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body, span.end)
+            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
         // A scope-member statement `.name { … }` /
         // `.name(args) { … }`, or a declared `#Name { … }` block.
@@ -1452,7 +1452,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_write(^f, " {{")
             jfmt_newline(^f)
             f.indent += 1
-            jfmt_fmt_block_stmts(tables, own, ^f, body)
+            jfmt_fmt_block_stmts(tables, own, ^f, body.copy())
             f.indent -= 1
             jfmt_end_block(^f)
         }
@@ -1479,8 +1479,8 @@ jfmt_fmt_template_loop_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s
         body: for_view.body
         span: for_view.span
         label: for_view.label
-        header_end: jfmt_fmt_for_head(tables, own, ^f, var, var_span, var2, kind, body, span, label)
-        statements: if ast_loop_destructures(f.names, tables, var, body) { body[1..<body.len()] } else { body }
+        header_end: jfmt_fmt_for_head(tables, own, ^f, var, var_span, var2, kind, body.copy(), span, label)
+        statements: if ast_loop_destructures(f.names, tables, var, body.copy()) { body[1..<body.len()].copy() } else { body.copy() }
         if jfmt_source_span_multiline(f, Span{start: header_end, end: span.end}) {
             jfmt_write(^f, " {{")
             jfmt_fmt_body_expanded(tables, own, ^f, statements)

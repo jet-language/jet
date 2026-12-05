@@ -186,9 +186,9 @@ WebErrorSourceExcerpt: struct {
         item: WebErrorSourceExcerpt{
             source_id: normalize_source_identity(source_id)!,
             label: normalize_identity(label, "source label")!,
-            span: span,
-            line: line,
-            column: column,
+            span: span.copy(),
+            line: line.copy(),
+            column: column.copy(),
             excerpt: normalize_optional_text(excerpt, "source excerpt", MAX_WEB_ERROR_SOURCE_BYTES)!,
         }
         item.validate()!
@@ -200,8 +200,8 @@ WebErrorSourceExcerpt: struct {
             return Err(WebErrorPageError.InvalidSpan)
         }
         ^located: self
-        located.line = line
-        located.column = column
+        located.line = line.copy()
+        located.column = column.copy()
         located
     }
 
@@ -237,7 +237,7 @@ WebErrorActionLink: struct {
 
     new: fn(label: String, href: String) -> WebErrorActionLink WebErrorPageError! {
         validate_href(href)!
-        link: WebErrorActionLink{label: normalize_identity(label, "action label")!, href: href}
+        link: WebErrorActionLink{label: normalize_identity(label, "action label")!, href: href.copy()}
         link.validate()!
         link
     }
@@ -309,7 +309,7 @@ WebErrorInternalFact: struct {
 
     new: fn(code: String, message: String) -> WebErrorInternalFact WebErrorPageError! {
         validate_code(code)!
-        fact: WebErrorInternalFact{code: code, message: normalize_required_text(message, "internal error message", MAX_WEB_ERROR_TEXT_BYTES)!}
+        fact: WebErrorInternalFact{code: code.copy(), message: normalize_required_text(message, "internal error message", MAX_WEB_ERROR_TEXT_BYTES)!}
         fact.validate()!
         fact
     }
@@ -350,7 +350,7 @@ WebErrorDiagnosticFact: struct {
     new: fn(code: String, what: String, why: String, fix: String) -> WebErrorDiagnosticFact WebErrorPageError! {
         validate_code(code)!
         fact: WebErrorDiagnosticFact{
-            code: Val(code),
+            code: Val(code.copy()),
             what: Val(normalize_required_text(what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!),
             why: Val(normalize_required_text(why, "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)!),
             fix: Val(normalize_required_text(fix, "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)!),
@@ -368,7 +368,7 @@ WebErrorDiagnosticFact: struct {
         ^span: WebErrorSpan?{None}
         if diagnostic.span == .Val(value) { span = Val(WebErrorSpan.from_span(value)!) }
         fact: WebErrorDiagnosticFact{
-            code: Val(diagnostic.code),
+            code: Val(diagnostic.code.copy()),
             what: Val(normalize_required_text(diagnostic.what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!),
             why: normalize_optional_text(Val(diagnostic.why), "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)!,
             fix: normalize_optional_text(Val(diagnostic.fix), "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)!,
@@ -394,7 +394,7 @@ WebErrorDiagnosticFact: struct {
         }
         if report.code == .Val(code) {
             validate_code(code)!
-            fact.code = Val(code)
+            fact.code = Val(code.copy())
         }
         if report.typed_identity == .Val(identity) {
             fact.typed_identity = Val(normalize_identity(identity, "typed error identity")!)
@@ -412,7 +412,7 @@ WebErrorDiagnosticFact: struct {
         ^fact: WebErrorDiagnosticFact{code: None, what: Val(normalize_required_text(facts.diagnostic, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!), why: None, fix: None, severity: None, moment: None, typed_identity: None, span: None}
         if facts.code != "" {
             validate_code(facts.code)!
-            fact.code = Val(facts.code)
+            fact.code = Val(facts.code.copy())
         }
         fact.validate()!
         fact
@@ -425,7 +425,7 @@ WebErrorDiagnosticFact: struct {
     with_span: fn(self, span: WebErrorSpan?) -> WebErrorDiagnosticFact WebErrorPageError! {
         if span == .Val(value) { value.validate()! }
         ^updated: self
-        updated.span = span
+        updated.span = span.copy()
         updated.validate()!
         updated
     }
@@ -511,7 +511,7 @@ WebErrorPage: struct {
         excerpts.sort_by(source_excerpt_order)
         ^links: action_links
         links.sort_by(action_link_order)
-        ^page: WebErrorPage{identity: identity, diagnostic: diagnostic, internal: None, edits: [WebErrorEdit]{}, source_excerpts: excerpts, related_cause: related_cause, action_links: links, status: status, failure_id: ""}
+        ^page: WebErrorPage{identity: identity.copy(), diagnostic: diagnostic.copy(), internal: None, edits: [WebErrorEdit]{}, source_excerpts: excerpts, related_cause: related_cause.copy(), action_links: links, status: status, failure_id: ""}
         page.validate_size()!
         page.failure_id = page.compute_failure_id()
         page
@@ -576,7 +576,7 @@ WebErrorPage: struct {
         }
         loop edit_value in edits { edit_value.validate()! }
         ^page: self
-        page.edits = edits
+        page.edits = edits.copy()
         page.edits.sort_by(web_error_edit_order)
         page.failure_id = page.compute_failure_id()
         page.validate_size()!
@@ -598,7 +598,7 @@ WebErrorPage: struct {
         }
         loop excerpt in source_excerpts { excerpt.validate()! }
         ^page: self
-        page.source_excerpts = source_excerpts
+        page.source_excerpts = source_excerpts.copy()
         page.source_excerpts.sort_by(source_excerpt_order)
         page.failure_id = page.compute_failure_id()
         page.validate_size()!
@@ -645,7 +645,7 @@ WebErrorPage: struct {
         if body.bytes().len() > MAX_WEB_ERROR_OUTPUT_BYTES {
             return Err(WebErrorPageError.OutputTooLarge)
         }
-        WebErrorProjection{status: self.status, content_type: content_type, body: body, fact_digest: fact_digest, failure_id: self.failure_id, redacted: facts.redacted}
+        WebErrorProjection{status: self.status, content_type: content_type, body: body, fact_digest: fact_digest, failure_id: self.failure_id.copy(), redacted: facts.redacted}
     }
 
     validate_size: fn(self) WebErrorPageError! {
@@ -680,27 +680,27 @@ WebErrorFacts: struct {
     redacted: Bool,
 
     from_page: fn(page: WebErrorPage, local: Bool) -> WebErrorFacts {
-        ^diagnostic: page.diagnostic
-        ^internal: page.internal
+        ^diagnostic: page.diagnostic.copy()
+        ^internal: page.internal.copy()
         if !local {
             diagnostic.why = None
             diagnostic.fix = None
             diagnostic.typed_identity = None
             diagnostic.span = None
             if page.internal == .Val(value) {
-                internal = Val(WebErrorInternalFact{code: value.code, message: WEB_ERROR_REDACTED})
+                internal = Val(WebErrorInternalFact{code: value.code.copy(), message: WEB_ERROR_REDACTED})
             }
         }
         WebErrorFacts{
             status: page.status,
-            failure_id: page.failure_id,
+            failure_id: page.failure_id.copy(),
             identity: page.identity.redacted(),
             diagnostic: diagnostic,
             internal: internal,
-            edits: if local { page.edits } else { [WebErrorEdit]{} },
-            source_excerpts: if local { page.source_excerpts } else { [WebErrorSourceExcerpt]{} },
-            related_cause: if local { page.related_cause } else { None },
-            action_links: if local { page.action_links } else { [WebErrorActionLink]{} },
+            edits: if local { page.edits.copy() } else { [WebErrorEdit]{} },
+            source_excerpts: if local { page.source_excerpts.copy() } else { [WebErrorSourceExcerpt]{} },
+            related_cause: if local { page.related_cause.copy() } else { None },
+            action_links: if local { page.action_links.copy() } else { [WebErrorActionLink]{} },
             redacted: !local,
         }
     }
@@ -796,7 +796,7 @@ report_source_excerpts: fn(report: JetErrorReport) -> [WebErrorSourceExcerpt] We
 }
 
 source_excerpt_from_journey: fn(frame: JetErrorJourneyFrame) -> WebErrorSourceExcerpt WebErrorPageError! {
-    excerpt: if frame.note == "" { String?{None} } else { Val(frame.note) }
+    excerpt: if frame.note == "" { String?{None} } else { Val(frame.note.copy()) }
     line: if frame.line > 0 { Int?{Val(frame.line)} } else { None }
     column: if frame.column > 0 { Int?{Val(frame.column)} } else { None }
     WebErrorSourceExcerpt.without_span(frame.file, frame.fn_name, excerpt)!.with_location(line, column)!
@@ -859,16 +859,16 @@ redact_identity: fn(value: String) -> String {
 }
 
 validate_identity: fn(value: String, field: String) WebErrorPageError! {
-    if value == "" { return Err(WebErrorPageError.EmptyField{field: field}) }
+    if value == "" { return Err(WebErrorPageError.EmptyField{field: field.copy()}) }
     if value.bytes().len() > MAX_WEB_ERROR_ID_BYTES {
-        return Err(WebErrorPageError.TextTooLarge{field: field})
+        return Err(WebErrorPageError.TextTooLarge{field: field.copy()})
     }
-    if jettrace_has_control(value) { return Err(WebErrorPageError.ControlCharacter{field: field}) }
+    if jettrace_has_control(value) { return Err(WebErrorPageError.ControlCharacter{field: field.copy()}) }
     loop byte in value.bytes() {
         code: Int{byte}
         // Whitespace, `<`, `>`, `"`, `'`, `` ` `` and `\` never name an identity.
         if code == 32 || code == 60 || code == 62 || code == 34 || code == 39 || code == 96 || code == 92 {
-            return Err(WebErrorPageError.InvalidIdentity{field: field})
+            return Err(WebErrorPageError.InvalidIdentity{field: field.copy()})
         }
     }
 }
@@ -884,14 +884,14 @@ validate_source_identity: fn(value: String) WebErrorPageError! {
 validate_code: fn(value: String) WebErrorPageError! { validate_identity(value, "diagnostic code")! }
 
 normalize_required_text: fn(value: String, field: String, limit: Int) -> String WebErrorPageError! {
-    if value == "" { return Err(WebErrorPageError.EmptyField{field: field}) }
+    if value == "" { return Err(WebErrorPageError.EmptyField{field: field.copy()}) }
     normalized: normalize_text(value, field, limit)!
     if contains_sensitive_marker(normalized) { return WEB_ERROR_REDACTED }
     normalized
 }
 
 normalize_optional_text: fn(value: String?, field: String, limit: Int) -> String? WebErrorPageError! {
-    text: value ?? return None
+    text: value.copy() ?? return None
     if text == "" { return None }
     normalized: normalize_text(text, field, limit)!
     if contains_sensitive_marker(normalized) { return None }
@@ -901,7 +901,7 @@ normalize_optional_text: fn(value: String?, field: String, limit: Int) -> String
 // Controls other than tab, newline and carriage return become U+FFFD.
 normalize_text: fn(value: String, field: String, limit: Int) -> String WebErrorPageError! {
     bytes: value.bytes()
-    if bytes.len() > limit { return Err(WebErrorPageError.TextTooLarge{field: field}) }
+    if bytes.len() > limit { return Err(WebErrorPageError.TextTooLarge{field: field.copy()}) }
     ^out: [U8]{}
     ^index: 0
     loop index < bytes.len() {
@@ -922,7 +922,7 @@ normalize_text: fn(value: String, field: String, limit: Int) -> String WebErrorP
         }
         index += 1
     }
-    String.from_bytes(out) !! value
+    String.from_bytes(out) !! value.copy()
 }
 
 // A control character other than tab, newline or carriage return.
@@ -940,13 +940,13 @@ web_error_has_disallowed_control: fn(value: String) -> Bool {
 }
 
 validate_optional_text: fn(value: String?, field: String, limit: Int) WebErrorPageError! {
-    text: value ?? return Ok()
-    if text == "" { return Err(WebErrorPageError.EmptyField{field: field}) }
-    if text.bytes().len() > limit { return Err(WebErrorPageError.TextTooLarge{field: field}) }
+    text: value.copy() ?? return Ok()
+    if text == "" { return Err(WebErrorPageError.EmptyField{field: field.copy()}) }
+    if text.bytes().len() > limit { return Err(WebErrorPageError.TextTooLarge{field: field.copy()}) }
     if web_error_has_disallowed_control(text) {
-        return Err(WebErrorPageError.ControlCharacter{field: field})
+        return Err(WebErrorPageError.ControlCharacter{field: field.copy()})
     }
-    if contains_sensitive_marker(text) { return Err(WebErrorPageError.UnsafeContent{field: field}) }
+    if contains_sensitive_marker(text) { return Err(WebErrorPageError.UnsafeContent{field: field.copy()}) }
 }
 
 contains_sensitive_marker: fn(value: String) -> Bool {
@@ -982,7 +982,7 @@ web_error_optional_text_order: fn(left: String?, right: String?) -> Ordering {
     }
 }
 
-web_error_optional_int: fn(value: Int?) -> Int { value ?? -1 }
+web_error_optional_int: fn(value: Int?) -> Int { value.copy() ?? -1 }
 
 web_error_span_start: fn(span: WebErrorSpan?) -> Int {
     if span == .Val(value) { value.start } else { -1 }
@@ -1043,7 +1043,7 @@ render_source_html: fn(excerpts: [WebErrorSourceExcerpt]) -> String {
 WebErrorAcceptCandidate: struct { quality: Int, specificity: Int, index: Int }
 
 accept_candidate_better: fn(candidate: WebErrorAcceptCandidate, current: WebErrorAcceptCandidate?) -> Bool {
-    existing: current ?? return true
+    existing: current.copy() ?? return true
     candidate.specificity > existing.specificity || (candidate.specificity == existing.specificity && candidate.index < existing.index)
 }
 
@@ -1062,7 +1062,7 @@ negotiate_content_type: fn(accept: String) -> WebErrorContentType {
             parts: pieces[position].trim().split("=").to_list()
             if parts.len() < 2 { skip }
             if parts[0].trim().to_ascii_lower() == "q" {
-                ^rest: parts[1]
+                ^rest: parts[1].copy()
                 loop extra in 2..<parts.len() { rest = "{rest}={parts[extra]}" }
                 if parse_quality(rest.trim()) == {
                     .Val(value) -> { quality = value }

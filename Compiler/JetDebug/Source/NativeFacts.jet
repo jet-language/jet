@@ -219,10 +219,10 @@ native_image_read: fn(elf: [U8]) -> NativeImage? { native_image_read_apart(elf, 
 // is routines, never a Jet frame, a breakpoint's place, a step's stop or
 // the program's entry.
 native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? {
-    lines: if native_elf_header(elf, ".debug_jetline") != None { elf } else { dwarf }
+    lines: if native_elf_header(elf, ".debug_jetline") != None { elf.copy() } else { dwarf.copy() }
     table: native_elf_section(lines, ".debug_jetline") ?? return None
     ^image: NativeImage{lines: x64_jetline_program(x64_jetline_parse(table)), functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: native_elf_section(dwarf, ".debug_loclists") ?? [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}, frames: native_frames_read(elf), addresses: native_elf_section(dwarf, ".debug_addr") ?? [U8]{}}
-    sources: if native_elf_header(elf, ".debug_jetsource") != None { elf } else { dwarf }
+    sources: if native_elf_header(elf, ".debug_jetsource") != None { elf.copy() } else { dwarf.copy() }
     if native_elf_section(sources, ".debug_jetsource") == .Val(record) {
         // A record that doesn't parse is none.
         listed: x64_dwarf_sources_parse(record) ?? [X64DebugSource]{}
@@ -254,7 +254,7 @@ native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? {
 native_image_of_types: fn(debug_info: X64ModuleDebug) -> NativeImage {
     ^image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     loop (row, ty) in debug_info.types {
-        ^made: NativeType{name: ty.name, size: ty.size, tag: NATIVE_TAG_STRUCT, encoding: X64DebugEncoding.Unsigned, target: -1, group: -1}
+        ^made: NativeType{name: ty.name.copy(), size: ty.size, tag: NATIVE_TAG_STRUCT, encoding: X64DebugEncoding.Unsigned, target: -1, group: -1}
         if ty.kind == {
             .Base -> {
                 made.tag = NATIVE_TAG_BASE
@@ -280,13 +280,13 @@ native_image_of_types: fn(debug_info: X64ModuleDebug) -> NativeImage {
                 made.tag = NATIVE_TAG_ENUM
                 made.encoding = X64DebugEncoding.Signed
                 made.group = image.enumerators.len()
-                image.enumerators.push([loop at in ty.first..<(ty.first + ty.count) { NativeEnumerator{name: debug_info.enumerators[at].name, value: debug_info.enumerators[at].value} }])
+                image.enumerators.push([loop at in ty.first..<(ty.first + ty.count) { NativeEnumerator{name: debug_info.enumerators[at].name.copy(), value: debug_info.enumerators[at].value} }])
             }
             .Variants -> {
                 made.group = native_image_members(^image, debug_info.members, ty.discriminant, 1)
                 made.variants = image.variants.len()
                 arms: [loop at in ty.first..<(ty.first + ty.count) { native_image_variant(debug_info.variants[at]) }]
-                image.variants.push(NativeVariants{discriminant: image.members[made.group][0], arms: arms})
+                image.variants.push(NativeVariants{discriminant: image.members[made.group][0].copy(), arms: arms})
             }
             .Opaque -> {}
         }
@@ -298,12 +298,12 @@ native_image_of_types: fn(debug_info: X64ModuleDebug) -> NativeImage {
 // `members[first..<first + count]` as a new group of image.members; its
 // index.
 native_image_members: fn(image: ^NativeImage, members: [X64DebugMember], first: Int, count: Int) -> Int {
-    image.members.push([loop at in first..<(first + count) { NativeMember{name: members[at].name, offset: members[at].offset, ty: members[at].ty, die: -1} }])
+    image.members.push([loop at in first..<(first + count) { NativeMember{name: members[at].name.copy(), offset: members[at].offset, ty: members[at].ty, die: -1} }])
     image.members.len() - 1
 }
 
 native_image_variant: fn(variant: X64DebugVariant) -> NativeVariant {
-    NativeVariant{value: variant.value, member: NativeMember{name: variant.member.name, offset: variant.member.offset, ty: variant.member.ty, die: -1}}
+    NativeVariant{value: variant.value.copy(), member: NativeMember{name: variant.member.name.copy(), offset: variant.member.offset, ty: variant.member.ty, die: -1}}
 }
 
 // The bytes of the section named `name`; None when the image has none.
@@ -856,7 +856,7 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
             return
         }
         expression: info[cursor..<cursor + length]
-        if attribute == 0x02 { die.expression = expression } else { die.call_value = expression }
+        if attribute == 0x02 { die.expression = expression.copy() } else { die.call_value = expression.copy() }
         return
     }
     value: if form == {
@@ -1063,28 +1063,28 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
     code: die.tag
     if {
         code == NATIVE_TAG_BASE -> {
-            image.types[die.offset] = NativeType{name: die.name, size: size, tag: code, encoding: native_encoding(die.encoding), target: -1, group: -1}
+            image.types[die.offset] = NativeType{name: die.name.copy(), size: size, tag: code, encoding: native_encoding(die.encoding), target: -1, group: -1}
         }
         code == NATIVE_TAG_POINTER -> {
-            image.types[die.offset] = NativeType{name: die.name, size: 8, tag: code, encoding: X64DebugEncoding.Unsigned, target: die.ty, group: -1}
+            image.types[die.offset] = NativeType{name: die.name.copy(), size: 8, tag: code, encoding: X64DebugEncoding.Unsigned, target: die.ty, group: -1}
         }
         code == NATIVE_TAG_TYPEDEF -> {
-            image.types[die.offset] = NativeType{name: die.name, size: size, tag: code, encoding: X64DebugEncoding.Unsigned, target: die.ty, group: -1}
+            image.types[die.offset] = NativeType{name: die.name.copy(), size: size, tag: code, encoding: X64DebugEncoding.Unsigned, target: die.ty, group: -1}
         }
         code == NATIVE_TAG_STRUCT || code == NATIVE_TAG_UNION -> {
             group: if die.children { image.members.len() } else { -1 }
             if die.children { image.members.push([NativeMember]{}) }
-            image.types[die.offset] = NativeType{name: die.name, size: size, tag: code, encoding: X64DebugEncoding.Unsigned, target: -1, group: group}
+            image.types[die.offset] = NativeType{name: die.name.copy(), size: size, tag: code, encoding: X64DebugEncoding.Unsigned, target: -1, group: group}
         }
         code == NATIVE_TAG_ENUM -> {
-            image.types[die.offset] = NativeType{name: die.name, size: size, tag: code, encoding: X64DebugEncoding.Signed, target: -1, group: image.enumerators.len()}
+            image.types[die.offset] = NativeType{name: die.name.copy(), size: size, tag: code, encoding: X64DebugEncoding.Signed, target: -1, group: image.enumerators.len()}
             image.enumerators.push([NativeEnumerator]{})
         }
         code == NATIVE_TAG_MEMBER -> {
             if open.len() == 0 {
                 return
             }
-            member: NativeMember{name: die.name, offset: if die.member_offset < 0 { 0 } else { die.member_offset }, ty: die.ty, die: die.offset}
+            member: NativeMember{name: die.name.copy(), offset: if die.member_offset < 0 { 0 } else { die.member_offset }, ty: die.ty, die: die.offset}
             // A variant's member: what its struct holds while it is selected.
             if open[open.len() - 1].tag == NATIVE_TAG_VARIANT {
                 if open.len() < 3 {
@@ -1115,7 +1115,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             }
             discriminant: loop member in image.members[ty.group] {
                 if member.die == die.discriminant {
-                    break member
+                    break member.copy()
                 }
             } ?? return
             ty.variants = image.variants.len()
@@ -1130,7 +1130,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             if part < 0 {
                 return
             }
-            image.variants[part].arms.push(NativeVariant{value: die.selects, member: NativeMember{name: "", offset: 0, ty: -1, die: -1}})
+            image.variants[part].arms.push(NativeVariant{value: die.selects.copy(), member: NativeMember{name: "", offset: 0, ty: -1, die: -1}})
         }
         code == NATIVE_TAG_ENUMERATOR -> {
             if open.len() == 0 {
@@ -1141,19 +1141,19 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             if group < 0 {
                 return
             }
-            image.enumerators[group].push(NativeEnumerator{name: die.name, value: die.value})
+            image.enumerators[group].push(NativeEnumerator{name: die.name.copy(), value: die.value})
         }
         code == NATIVE_TAG_SUBPROGRAM -> {
             if die.low < 0 {
                 if die.name != "" {
-                    image.abstracts[die.offset] = NativeAbstract{name: die.name, file: die.file}
+                    image.abstracts[die.offset] = NativeAbstract{name: die.name.copy(), file: die.file}
                 }
                 return
             }
             if die.length < 0 {
                 return
             }
-            image.functions.push(NativeFunction{low: die.low, high: die.low + die.length, name: die.name, file: die.file, variables: [NativeVariable]{}, inlined: [NativeInlined]{}})
+            image.functions.push(NativeFunction{low: die.low, high: die.low + die.length, name: die.name.copy(), file: die.file, variables: [NativeVariable]{}, inlined: [NativeInlined]{}})
         }
         code == NATIVE_TAG_INLINED -> {
             if image.functions.len() == 0 || !native_open_in_function(open) || die.low < 0 || die.length < 0 {
@@ -1183,7 +1183,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             if register < 0 || die.call_value.len() == 0 {
                 return
             }
-            image.arguments.push(NativeCallArgument{at: site.return_pc, register: register, value: die.call_value})
+            image.arguments.push(NativeCallArgument{at: site.return_pc, register: register, value: die.call_value.copy()})
         }
         code == NATIVE_TAG_PARAMETER || code == NATIVE_TAG_VARIABLE -> {
             if image.functions.len() == 0 || !native_open_in_function(open) {
@@ -1192,7 +1192,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             last: image.functions.len() - 1
             role: if code == NATIVE_TAG_PARAMETER { NativeVariableRole.Parameter } else { NativeVariableRole.Local }
             site: native_open_site(image.functions[last], open)
-            image.functions[last].variables.push(NativeVariable{name: die.name, line: die.line, ty: die.ty, list: die.location, base: bases.low, role: role, site: site, addr_base: bases.addr})
+            image.functions[last].variables.push(NativeVariable{name: die.name.copy(), line: die.line, ty: die.ty, list: die.location, base: bases.low, role: role, site: site, addr_base: bases.addr})
         }
         else -> {}
     }
@@ -1288,7 +1288,7 @@ native_function_at: fn(image: NativeImage, pc: Int) -> NativeFunction? {
         }
     }
     if low == 0 || pc >= image.functions[low - 1].high { return None }
-    Val(image.functions[low - 1])
+    Val(image.functions[low - 1].copy())
 }
 
 // Where each run of the function named `name` inlined into another function
@@ -1367,7 +1367,7 @@ native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> 
 #Test("main hands the run to its entry, by whatever name the image gives it") {
     helper: X64JetlineFunction{low: 0x4000, high: 0x4010, name: "helper", file: "tool.jet", dir: "", decl: 1, rows: 0, rows_end: 0}
     entry: X64JetlineFunction{low: 0x2000, high: 0x2010, name: "tool_main", file: "tool.jet", dir: "", decl: 3, rows: 0, rows_end: 0}
-    functions: [X64JetlineFunction]{helper, entry}
+    functions: [X64JetlineFunction]{helper.copy(), entry}
     // push rbx; two runtime calls; lea rdi, [rip + 0x2000]; call jet_rt_main;
     // mov rbx, rax.
     rooted: [U8]{0x53, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x8D, 0x3D, 0xEE, 0x0F, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x89, 0xC3}
@@ -1383,7 +1383,7 @@ native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> 
     // the entry is `run`. Kept only inlined there, the generated one is.
     wrapper: X64JetlineFunction{low: 0x2000, high: 0x2040, name: "entry", file: "main.jet", dir: "", decl: 7, rows: 0, rows_end: 0}
     run: X64JetlineFunction{low: 0x5000, high: 0x5010, name: "run", file: "main.jet", dir: "", decl: 7, rows: 0, rows_end: 0}
-    assert_eq(native_main_entry(rooted, 0x1000, [X64JetlineFunction]{helper, wrapper, run}), 2)
+    assert_eq(native_main_entry(rooted, 0x1000, [X64JetlineFunction]{helper.copy(), wrapper.copy(), run}), 2)
     assert_eq(native_main_entry(rooted, 0x1000, [X64JetlineFunction]{helper, wrapper}), 1)
 }
 

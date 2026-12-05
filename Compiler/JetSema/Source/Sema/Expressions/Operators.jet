@@ -102,9 +102,9 @@ sema_expr_equality_resolution: fn(type_delta: ^[InternerDelta], graph: SemaRegis
     if graph.mode == .Snapshot { return None }
     comparable: sema_expr_registration_operator_candidates(^type_delta, graph, lhs, rhs, "Comparable", "compare", false, span, environment, program, ^scopes, ^diagnostics)
     equatable: sema_expr_registration_operator_candidates(^type_delta, graph, lhs, rhs, "Equatable", "equal", false, span, environment, program, ^scopes, ^diagnostics)
-    if equatable.len() == 1 && !equatable[0].derived { return Val(equatable[0]) }
+    if equatable.len() == 1 && !equatable[0].derived { return Val(equatable[0].copy()) }
     if comparable.len() == 1 && (equatable.len() == 1 || (equatable.len() == 0 && !comparable[0].derived)) {
-        return Val(comparable[0])
+        return Val(comparable[0].copy())
     }
     sema_expr_operator_resolution(^type_delta, op, lhs, rhs, span, environment, program, ^scopes, ^diagnostics)
 }
@@ -119,10 +119,10 @@ sema_expr_operator_candidate_from_function: fn(type_delta: ^[InternerDelta], fun
     // owner is the builtin trait identity when no visible declaration names it.
     // A missing owner silently dropped every user operator hook (E0360 on
     // `impl R.Mul(Int)`, Core `impl Float.Mul(Vec3)`).
-    trait_symbol_value: trait_symbol ?? sema_type_builtin_trait_symbol(trait_name) ?? return None
-    method_ref: TMethodRef{symbol: function.symbol.id, name: method, mangled: false, trait_owner: Val(trait_symbol_value.id), operator_identity: Val("{type_name(types_syntax(graph.interner, type_delta, owner_type))}.{trait_name}.{method}<{type_name(types_syntax(graph.interner, type_delta, rhs))}>")}
+    trait_symbol_value: trait_symbol.copy() ?? sema_type_builtin_trait_symbol(trait_name) ?? return None
+    method_ref: TMethodRef{symbol: function.symbol.id, name: method.copy(), mangled: false, trait_owner: Val(trait_symbol_value.id), operator_identity: Val("{type_name(types_syntax(graph.interner, type_delta, owner_type))}.{trait_name}.{method}<{type_name(types_syntax(graph.interner, type_delta, rhs))}>")}
     ^candidate: sema_call_method_candidate_from_registration(^type_delta, signature, function.generic_params, graph, caller_module, caller_package, lexical_generic_params, receiver_type, function.parameters[0].convention, 1, method_ref, [TypeID]{}, span, ^diagnostics) ?? return None
-    candidate.receiver_footprint = function.receiver_footprint
+    candidate.receiver_footprint = function.receiver_footprint.copy()
     Val(candidate)
 }
 
@@ -133,10 +133,10 @@ sema_expr_operator_candidate_from_function: fn(type_delta: ^[InternerDelta], fun
 sema_expr_operator_reader_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, owner_module: ModuleID, owner_generics: [SemaRegistrationGenericParam], function_generics: [SemaRegistrationGenericParam]) -> TypeID {
     ^generics: [TGenericParam]{}
     loop param in owner_generics {
-        generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
+        generics.push(TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}})
     }
     loop param in function_generics {
-        generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
+        generics.push(TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}})
     }
     sema_type_resolve_declared_with_generics(^type_delta, graph, ty, owner_module, generics)
 }
@@ -150,7 +150,7 @@ sema_expr_operator_resolution: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: 
         diagnostics.push(sema_error("E0772", span, "this operator matches more than one callable body", "operator dispatch requires one exact registered trait implementation", "remove the duplicate operator implementation or make the right-hand type unambiguous"))
         return None
     }
-    if direct.len() == 1 { return Val(direct[0]) }
+    if direct.len() == 1 { return Val(direct[0].copy()) }
     if sema_expr_operator_commutative(op) {
         reverse: sema_expr_registration_operator_candidates(^type_delta, graph, rhs, lhs, trait_name, method, true, span, environment, program, ^scopes, ^diagnostics)
         if reverse.len() > 1 {
@@ -158,7 +158,7 @@ sema_expr_operator_resolution: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: 
             return None
         }
         if reverse.len() == 1 {
-            ^result: reverse[0]
+            ^result: reverse[0].copy()
             result.receiver_is_left = false
             return Val(result)
         }
@@ -179,7 +179,7 @@ sema_expr_operator_ordering_test: fn(type_table: Interner, type_delta: ^[Interne
     ordering: sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "Ordering"}), TExprKind.EnumLit{enum_type: "Ordering", variant: variant, payload: TEnumPayload.Unit}, span)
     ^test_op: BinOp.Eq
     if op == BinOp.Le || op == BinOp.Ge || op == BinOp.Ne { test_op = BinOp.Ne }
-    sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison, rhs: ordering}, span)
+    sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison.copy(), rhs: ordering}, span)
 }
 
 sema_expr_check_operator: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: TExpr, rhs: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, line: Int) -> TExpr? {
@@ -217,7 +217,7 @@ sema_expr_check_operator: fn(type_delta: ^[InternerDelta], tables: ASTTables, op
     ^argument_expr: right
     if !resolved.receiver_is_left {
         receiver_expr = right
-        receiver_value = rhs
+        receiver_value = rhs.copy()
         argument_expr = left
     }
     site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: ast_over_expr_span(tables, check.tables_own, receiver_expr), argument: ast_over_expr_span(tables, check.tables_own, argument_expr), bare: sema_expr_operand_bare(tables, check.tables_own, receiver_expr)}
@@ -283,7 +283,7 @@ sema_expr_operator_rhs_matches: fn(type_table: Interner, type_delta: [InternerDe
 
 sema_expr_operator_row_name: fn(name: String) -> String {
     parts: name.split(".").to_list()
-    parts[parts.len() - 1]
+    parts[parts.len() - 1].copy()
 }
 
 sema_expr_registration_operator_candidates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, receiver_type: TypeID, rhs_type: TypeID, trait_name: String, method: String, require_commutative: Bool, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> [SemaExprOperatorResolution] {
@@ -392,7 +392,7 @@ sema_expr_operator_nominal_impl_candidates: fn(type_delta: ^[InternerDelta], gra
     if !sema_expr_operator_rhs_matches(program.registration_graph.interner, type_delta, qualified_rhs, rhs_type) {
         return
     }
-    ^trait_symbol: implementation.trait_symbol
+    ^trait_symbol: implementation.trait_symbol.copy()
     if trait_symbol == None {
         trait_symbol = sema_type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, trait_name)
     }
@@ -477,7 +477,7 @@ sema_expr_operator_impl_row_candidates: fn(type_delta: ^[InternerDelta], graph: 
 
 sema_expr_operator_impl_row_methods: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, module_index: Int, owner_generics: [SemaRegistrationGenericParam], implementation_rhs: TypeID, trait_name: String, method: String, span: Span, caller_module: ModuleID, caller_package: String, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic], candidates: ^[SemaExprOperatorResolution]) {
     receiver_owner: sema_expr_operator_reader_type(^type_delta, graph, implementation.target_type, implementation.source_module_identity, owner_generics, [SemaRegistrationGenericParam]{})
-    ^trait_symbol: implementation.trait_symbol
+    ^trait_symbol: implementation.trait_symbol.copy()
     if trait_symbol == None {
         trait_symbol = sema_type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, trait_name)
     }

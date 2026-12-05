@@ -120,7 +120,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
                 if !group[member] { skip }
                 if entries[member].recorded_sequence < sequence || (entries[member].recorded_sequence == sequence && (id == "" || entries[member].artifact_id < id)) {
                     sequence = entries[member].recorded_sequence
-                    id = entries[member].artifact_id
+                    id = entries[member].artifact_id.copy()
                 }
                 loop outside in 0..<entries.len() {
                     if !group[outside] && jet_cli_record_links_to(entries[outside], entries[member]) {
@@ -139,7 +139,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
         }
         ^kept: [JetCLIRecordIndexEntry]{}
         loop position in 0..<entries.len() {
-            if !selected[position] { kept.push(entries[position]) }
+            if !selected[position] { kept.push(entries[position].copy()) }
         }
         entries = kept.move()
     }
@@ -157,7 +157,7 @@ jet_cli_record_index_update: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIn
         }
         return Err(jet_cli_read_error("record `{row.kind}/{row.artifact_id}` conflicts with an existing identity"))
     }
-    ^candidate: index.entries
+    ^candidate: index.entries.copy()
     candidate.push(row.copy())
     jet_cli_record_index_evict(^candidate, index.budget)!
     jet_cli_record_snapshot_validate(candidate, index.budget)!
@@ -176,7 +176,7 @@ jet_cli_record_index_replace: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordI
     if row.capture == "sensitive" && !authenticated {
         return Err(jet_cli_read_error("sensitive record `{row.kind}/{row.artifact_id}` requires authenticated admission"))
     }
-    ^candidate: index.entries
+    ^candidate: index.entries.copy()
     ^found: false
     loop position in 0..<candidate.len() {
         existing: candidate[position]
@@ -261,7 +261,7 @@ jet_cli_record_index_load: fn(project_root: String, budget: U64{268435456}) -[FS
 jet_cli_record_index_reload: fn(held: JetCLIRootedDirectory, fallback: JetCLIRecordIndex) -[FS, Time.Wait]> JetCLIRecordIndex JetCLIReadError! {
     if held.read("index.jsonl", 268435456) == {
         .Val(raw) -> jet_cli_record_index_decode(raw, fallback.budget)
-        .None -> Ok(fallback)
+        .None -> Ok(fallback.copy())
         .Err(error) -> {
             return Err(error)
         }
@@ -401,7 +401,7 @@ jet_cli_record_index_unsave_replay_and_store: fn(index: ^JetCLIRecordIndex, proj
 
 jet_cli_record_index_test_row: fn(run: Int) -> JetCLIRecordIndexEntry {
     name: "test:cccccccccccccccc:{run}:{run * 1000}"
-    JetCLIRecordIndexEntry{identity: JetCLIRecordIdentity{target_inputs_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", tool_version: "a0.0.1", engine: "jet-test"}, kind: "evidence", artifact_id: name, path: ".jet/evidence/{name}.json", recorded_sequence: checked(U64{run}) ?? panic("a test run number is non-negative"), size: U64{1103}, capture: "safe", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
+    JetCLIRecordIndexEntry{identity: JetCLIRecordIdentity{target_inputs_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", tool_version: "a0.0.1", engine: "jet-test"}, kind: "evidence", artifact_id: name.copy(), path: ".jet/evidence/{name}.json", recorded_sequence: checked(U64{run}) ?? panic("a test run number is non-negative"), size: U64{1103}, capture: "safe", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
 }
 
 // Validation sorts its own copy of the rows; the caller's rows stay intact

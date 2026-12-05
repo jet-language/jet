@@ -124,7 +124,7 @@ jet_cli_debug_eval_options: fn(entry: String, argv: [String], color: Bool{false}
 }
 
 jet_cli_debug_eval_refused: fn(message: String) -> NativeEvalRefused {
-    NativeEvalRefused{message: message}
+    NativeEvalRefused{message: message.copy()}
 }
 
 // Whether a value of the IR type kind `kind` is a word of its own: a
@@ -186,7 +186,7 @@ jet_cli_debug_eval_compile: fn(entry: String, argv: [String], color: Bool, held:
     }
     parsed: sema_eval_probe_parse(text, 0)
     if parsed.expression == None {
-        what: if parsed.diagnostics.len() > 0 { parsed.diagnostics[0].what } else { "it is not one expression" }
+        what: if parsed.diagnostics.len() > 0 { parsed.diagnostics[0].what.copy() } else { "it is not one expression" }
         return Err(jet_cli_debug_eval_refused("`{text}` is not a Jet expression: {what}"))
     }
     ^taken: [NativeEvalBinder]?{None}
@@ -263,7 +263,7 @@ jet_cli_debug_eval_compile: fn(entry: String, argv: [String], color: Bool, held:
             }
             checked: inputs.move() ?? return Err(jet_cli_debug_eval_refused("the compiler finished without its checked functions"))
             at: jet_cli_debug_eval_function(checked, path) ?? return Err(jet_cli_debug_eval_refused("the compiled program has no function for it"))
-            names: [loop capture in answer.captures { capture.source }]
+            names: [loop capture in answer.captures { capture.source.copy() }]
             ^built: jet_cli_debug_eval_build(result, checked, snapshot, options, entry, at, names, value, text, owned) !! return Err(err)
             // A lent name's result is the stopped frame's own value
             // (SemaEvalProbeAnswer.lent): the session drops nothing of it.
@@ -304,7 +304,7 @@ jet_cli_debug_eval_params: fn(text: String, binders: [NativeEvalBinder]) -> [Nat
         loop binder in binders {
             if binder.name != name { skip }
             if held != None || !binder.live { return None }
-            held = Val(binder)
+            held = Val(binder.copy())
         }
         found: held ?? skip
         ty: parse_type_text(found.type_name) ?? return None
@@ -343,7 +343,7 @@ jet_cli_debug_eval_params: fn(text: String, binders: [NativeEvalBinder]) -> [Nat
 // it, or when the entry's package carrier starts no item.
 jet_cli_debug_eval_alone: fn(text: String, params: [NativeEvalBinder], declared: JetCLIDebugEvalDeclared, functions: Bool{false}) -> [String]? {
     if declared.sources.len() == 0 || !jet_cli_debug_eval_alone_types(params) { return None }
-    locals: [loop param in params { param.name }]
+    locals: [loop param in params { param.name.copy() }]
     ^wanted: [String]{}
     loop name in native_eval_names(text) {
         if !locals.contains(name) { wanted.push(name) }
@@ -600,7 +600,7 @@ jet_cli_debug_eval_stale: fn(snapshot: JetDriverAuthorizedSourceSnapshot, runnin
             at: sources.len()
             was: running.get(digests[at].path) ?? [U8]{}
             differs: was != digests[at].digest
-            sources.push(file.source)
+            sources.push(file.source.copy())
             edited.push(differs)
             if differs { any = true }
         }
@@ -812,7 +812,7 @@ jet_cli_debug_eval_items: fn(source: String) -> [JetCLIDebugEvalItem] {
 
 // The item whose first line, line `line` at its byte `start`, is `header`.
 jet_cli_debug_eval_item: fn(header: String, start: Int, line: Int) -> JetCLIDebugEvalItem {
-    head: if header.starts_with("priv ") { header.slice(5..<header.len()) } else { header }
+    head: if header.starts_with("priv ") { header.slice(5..<header.len()) } else { header.copy() }
     if head == "use" || head.starts_with("use ") || head.starts_with("use{{") {
         return JetCLIDebugEvalItem{name: "", start: start, line: line, imports: true, function: false}
     }
@@ -867,7 +867,7 @@ jet_cli_debug_eval_direct: fn(entry: String, color: Bool, options: BuildOptions,
         .Refused(output) -> JetCLIPrepared.Refused{output: output}
         .Prepared(request, snapshot) -> {
             ^held: request
-            held.eval_ask = Val(JetDriverEvalAsk{path: path, offset: offset, text: text})
+            held.eval_ask = Val(JetDriverEvalAsk{path: path.copy(), offset: offset, text: text.copy()})
             JetCLIPrepared.Prepared{request: held, snapshot: snapshot}
         }
     }
@@ -895,7 +895,7 @@ jet_cli_debug_eval_direct: fn(entry: String, color: Bool, options: BuildOptions,
             if type_view(checked.interner, answer.value_type) == .Result(_, _) { return Ok(None) }
             at: jet_cli_debug_eval_function(checked, path) ?? return Ok(None)
             if !jet_cli_debug_eval_returns(^checked.functions[at], answer.value_type) { return Ok(None) }
-            names: [loop param in params { param.name }]
+            names: [loop param in params { param.name.copy() }]
             value: type_syntax(checked.interner, answer.value_type)
             built: jet_cli_debug_eval_build(result, ^^checked, snapshot, options, entry, at, names, value, text, owned) !! return Ok(None)
             Ok(Val(built))
@@ -951,13 +951,13 @@ jet_cli_debug_eval_build: fn(result: JetDriverCompileResult, checked: ^^JetDrive
         return Err(jet_cli_debug_eval_refused("couldn't read the Jet runtime's exports"))
     }
     ^census: [JetDriverIceRow]{}
-    ^built: jet_cli_native_program(result, ^^checked, None, options, runtime, ^census, entry, jet_driver_entry_root_path(snapshot), roots: [String]{key}, own: owned)
+    ^built: jet_cli_native_program(result, ^^checked, None, options, runtime, ^census, entry, jet_driver_entry_root_path(snapshot), roots: [String]{key.copy()}, own: owned)
     if built.failure != None || census.len() > 0 {
         return Err(jet_cli_debug_eval_refused("the compiler couldn't build it"))
     }
     program: built.program.move()
     built.program = ir_module_new()
-    threads: CompilerThreads{cap: result.compiler_threads.cap, cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
+    threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     jet_cli_debug_eval_native(^^program, key, names, value, text, threads)!
 }
 
@@ -990,7 +990,7 @@ jet_cli_debug_eval_held_ir: fn(result: JetDriverCompileResult, checked: ^^JetDri
     declarations: jet_driver_checked_declarations(^inputs)
     built: ir_program_new(inputs.functions.move(), decls, inputs.symbols.move(), inputs.interner.move(), ^^types, declarations.impls.move(), inputs.sources.move(), declarations.constants.move())
     program: ir_held_program(^^built, decls, declarations.foreign.move(), checks, bind: level <= 0)
-    JetCLIDebugEvalHeldIR{program: program.move(), level: level, opt: jet_cli_opt_options(level, options), threads: result.compiler_threads}
+    JetCLIDebugEvalHeldIR{program: program.move(), level: level, opt: jet_cli_opt_options(level, options), threads: result.compiler_threads.copy()}
 }
 
 // The held build `built` (JetIR ir_build_held_root) of the expression's
@@ -1442,9 +1442,9 @@ jet_cli_debug_eval_held_cut_wait: fn(held: JetCLIDebugEvalHeldShared) {
 jet_cli_debug_eval_held_cut_in: fn(slot: ^JetCLIDebugEvalHeldSlot, entry: String, running: [String:[U8]], path: String, text: String, params: [NativeEvalBinder]) -[FS, Env, Time, Exec.Args, State]> NativeEval? NativeEvalRefused! {
     if slot.cut_opening || slot.cut == None { return Ok(None) }
     ^taken: replace(^slot.cut, None)
-    ^gained: false
-    if taken.in_place() == .Val(current) {
-        gained = jet_cli_debug_eval_held_append(^current, running, path, text, params)
+    gained: if {
+        taken.in_place() == .Val(current) -> jet_cli_debug_eval_held_append(^current, running, path, text, params)
+        else -> false
     }
     if !gained {
         slot.cut = taken.move()
@@ -1468,7 +1468,7 @@ jet_cli_debug_eval_held_cut_in: fn(slot: ^JetCLIDebugEvalHeldSlot, entry: String
 // the image's record `running` (jet_cli_debug_eval_image_same) and an
 // image built at O0, which binds its functions.
 jet_cli_debug_eval_held_append: fn(held: ^JetCLIDebugEvalHeld, running: [String:[U8]], path: String, text: String, params: [NativeEvalBinder]) -> Bool {
-    locals: [loop param in params { param.name }]
+    locals: [loop param in params { param.name.copy() }]
     ^wanted: [String]{}
     loop name in native_eval_names(text) {
         if !locals.contains(name) { wanted.push(name) }
@@ -1491,7 +1491,7 @@ jet_cli_debug_eval_held_append: fn(held: ^JetCLIDebugEvalHeld, running: [String:
             loop slot in order {
                 item: items.declared.files[file][items.declared.rows[slot]]
                 if items.appended.has_key(item.name) { skip }
-                names.push(item.name)
+                names.push(item.name.copy())
                 codes.push(jet_cli_debug_eval_item_code(items.declared.sources[file], items.declared.files[file], items.declared.rows[slot]))
             }
         }
@@ -1587,7 +1587,7 @@ jet_cli_debug_eval_held_run: fn(held: ^^JetCLIDebugEvalHeld?, path: String, text
     }
     typed: [loop param in params { "{param.name}: {param.type_name}" }]
     source: "{JET_CLI_DEBUG_EXPRESSION}: fn({typed.join(", ")}) {{\n    ^_: {text}\n}}\n"
-    names: [loop param in params { param.name }]
+    names: [loop param in params { param.name.copy() }]
     jet_cli_debug_eval_held_build(^^current, display, source, names, None, text)
 }
 
@@ -1670,7 +1670,7 @@ jet_cli_debug_eval_held_build: fn(held: ^^JetCLIDebugEvalHeld, display: String, 
 jet_cli_debug_eval_held_returned: fn(type_table: Interner, function: ^FnBody, value: Type?) -> Type? {
     if value == .Val(given) {
         if function.failure_carrier == {
-            .Infallible -> return Val(given)
+            .Infallible -> return Val(given.copy())
             .Result(_, _) | .Optional(_) | .Diverges(_) -> return None
         }
     }
@@ -1764,14 +1764,14 @@ jet_cli_debug_eval_held_of: fn(compile: ^^JetDriverCompileResult, stamp: ^^JetCL
 // Whether the held check `held` is to be opened again: there is none, or
 // its sources changed (jet_cli_debug_eval_held_change).
 jet_cli_debug_eval_held_stale: fn(held: JetCLIDebugEvalHeld?) -[FS]> Bool {
-    open: held ?? return true
+    open: held.copy() ?? return true
     jet_cli_debug_eval_held_change(open.stamp) != None
 }
 
 // Whether the held check that last didn't open, from the sources `missed`,
 // would read the same sources now.
 jet_cli_debug_eval_held_missed: fn(missed: JetCLIDebugEvalHeldStamp?) -[FS]> Bool {
-    stamp: missed ?? return false
+    stamp: missed.copy() ?? return false
     jet_cli_debug_eval_held_change(stamp) == None
 }
 
@@ -1786,7 +1786,7 @@ jet_cli_debug_eval_held_change: fn(stamp: JetCLIDebugEvalHeldStamp) -[FS]> Strin
             }
         }
         now: debug_eval_files.read(file) !! return Val(file)
-        if now != source { return Val(file) }
+        if now != source { return Val(file.copy()) }
     }
     None
 }
@@ -1804,13 +1804,13 @@ priv jet_cli_debug_eval_stamp_pair: fn(snapshot: JetDriverAuthorizedSourceSnapsh
     ^keys_b: [String:String]{}
     loop root in snapshot.roots {
         loop file in root.files {
-            sources_a["{file.path}"] = file.source
-            sources_b["{file.path}"] = file.source
+            sources_a["{file.path}"] = file.source.copy()
+            sources_b["{file.path}"] = file.source.copy()
             found: debug_eval_files.stat(file.path) !! skip
             written: found.modified.to_unix_ns() !! skip
             if written < since - JET_CLI_DEBUG_EVAL_RACY_NS && jet_cli_identity_key("file", found) == file.identity {
-                keys_a["{file.path}"] = file.identity
-                keys_b["{file.path}"] = file.identity
+                keys_a["{file.path}"] = file.identity.copy()
+                keys_b["{file.path}"] = file.identity.copy()
             }
         }
     }
@@ -1829,11 +1829,11 @@ jet_cli_debug_eval_stamp: fn(snapshot: JetDriverAuthorizedSourceSnapshot, since:
     ^keys: [String:String]{}
     loop root in snapshot.roots {
         loop file in root.files {
-            sources["{file.path}"] = file.source
+            sources["{file.path}"] = file.source.copy()
             found: debug_eval_files.stat(file.path) !! skip
             written: found.modified.to_unix_ns() !! skip
             if written < since - JET_CLI_DEBUG_EVAL_RACY_NS && jet_cli_identity_key("file", found) == file.identity {
-                keys["{file.path}"] = file.identity
+                keys["{file.path}"] = file.identity.copy()
             }
         }
     }
@@ -1893,7 +1893,7 @@ jet_cli_debug_eval_native: fn(built: ^^IRModule, key: String, names: [String], v
     loop slot in 0..<program.functions[row].param_count {
         ty: program.functions[row].slot_type[slot]
         params.push(ty)
-        name: if slot < names.len() { names[slot] } else { "" }
+        name: if slot < names.len() { names[slot].copy() } else { "" }
         slot_kind: program.types[ty].kind
         captures.push(NativeEvalPart{name: name, size: program.types[ty].size, inline: slot_kind == IRTypeKind.Aggregate, word: jet_cli_debug_eval_word(slot_kind)})
     }
@@ -1928,7 +1928,7 @@ jet_cli_debug_eval_native: fn(built: ^^IRModule, key: String, names: [String], v
         return Err(jet_cli_debug_eval_refused("the compiler couldn't build it: {lowered.errors[0]}"))
     }
     edit: NativeFixEdit{object: lowered.program.move(), functions: lowered.functions.move(), debug: lowered.debug.move()}
-    Ok(NativeEval{text: text, edit: edit, entry: JET_CLI_DEBUG_EVAL_ENTRY, captures: captures, result: part, refusal: refusal, drop: drop})
+    Ok(NativeEval{text: text.copy(), edit: edit, entry: JET_CLI_DEBUG_EVAL_ENTRY, captures: captures, result: part, refusal: refusal, drop: drop})
 }
 
 // How the checker checks `text` at byte `offset` of `path` in the program of
@@ -1947,7 +1947,7 @@ jet_cli_debug_eval_answer: fn(entry: String, color: Bool, options: BuildOptions,
         .Refused(output) -> JetCLIPrepared.Refused{output: output}
         .Prepared(request, snapshot) -> {
             ^held: request
-            held.eval_ask = Val(JetDriverEvalAsk{path: path, offset: offset, text: text})
+            held.eval_ask = Val(JetDriverEvalAsk{path: path.copy(), offset: offset, text: text.copy()})
             JetCLIPrepared.Prepared{request: held, snapshot: snapshot}
         }
     }
@@ -1992,7 +1992,7 @@ jet_cli_debug_eval_prepare: fn(entry: String, color: Bool, path: String, source:
     row: jet_cli_debug_core_row(path)
     if row == "" {
         ^overlays: [JetDriverSourceDocument]{}
-        if source == .Val(text) { overlays.push(JetDriverSourceDocument{path: path, source: text}) }
+        if source == .Val(text) { overlays.push(JetDriverSourceDocument{path: path.copy(), source: text.copy()}) }
         overlays.extend(others)
         ^prepared: jet_cli_prepare_overlays(entry, entry, overlays, color, None, JetDriverCompileMode.Program, appended: true)
         if source != None && prepared.in_place() == .Prepared(request, _) {
@@ -2098,9 +2098,9 @@ debug_eval_path_plain: fn(path: String) -> String {
     seen: NativeEvalBinder{name: "seen", type_name: "Bool", live: true}
     point: NativeEvalBinder{name: "point", type_name: "Point", live: true}
     loose: jet_cli_debug_eval_declared([String]{"use helpers\n\nf_1: fn(n: Int) -> Int {{\n    n + 1\n}}\n"})
-    assert_eq(jet_cli_debug_eval_alone("total + 2", [NativeEvalBinder]{total}, loose), Val([String]{"run: fn() {{}}"}))
-    assert_eq(jet_cli_debug_eval_alone("seen && total > 3", [NativeEvalBinder]{seen, total}, loose), Val([String]{"run: fn() {{}}"}))
-    assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total}, loose), None)
+    assert_eq(jet_cli_debug_eval_alone("total + 2", [NativeEvalBinder]{total.copy()}, loose), Val([String]{"run: fn() {{}}"}))
+    assert_eq(jet_cli_debug_eval_alone("seen && total > 3", [NativeEvalBinder]{seen, total.copy()}, loose), Val([String]{"run: fn() {{}}"}))
+    assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total.copy()}, loose), None)
     assert_eq(jet_cli_debug_eval_alone("point", [NativeEvalBinder]{point}, loose), None)
     carried: jet_cli_debug_eval_declared([String]{"package: {{\n    name: \"demo\"\n}}\n\nrun: fn() {{\n    f_1(1)\n}}\n", "use helpers\n\nf_1: fn(n: Int) -> Int {{\n    n + 1\n}}\n"})
     assert_eq(jet_cli_debug_eval_alone("total + 2", [NativeEvalBinder]{total}, carried), Val([String]{"package: {{\n    name: \"demo\"\n}}\n\nrun: fn() {{}}", ""}))
@@ -2109,12 +2109,12 @@ debug_eval_path_plain: fn(path: String) -> String {
 #Test("an expression that calls the entry's functions compiles with the functions it reaches and the use blocks they name, at their lines") {
     total: NativeEvalBinder{name: "total", type_name: "Int", live: true}
     loose: jet_cli_debug_eval_declared([String]{"use helpers\n\nf_1: fn(n: Int) -> Int {{\n    n + 1\n}}\n"})
-    assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total}, loose, functions: true), Val([String]{"\n\nf_1: fn(n: Int) -> Int {{\n    n + 1\n}}\nrun: fn() {{}}"}))
+    assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total.copy()}, loose, functions: true), Val([String]{"\n\nf_1: fn(n: Int) -> Int {{\n    n + 1\n}}\nrun: fn() {{}}"}))
     entry: jet_cli_debug_eval_declared([String]{"use {{\n    files: core.files\n}}\n\n// Doubles `n`.\n#Inline(Never)\ntwice: fn(n: Int) -> Int {{\n    // Not `LIMIT`.\n    add(n, n)\n}}\n\npriv add: fn(a: Int, b: Int) -> Int {{ a + b }}\n\nLIMIT: 10\n\nover: fn(n: Int) -> Bool {{ n > LIMIT }}\n\nsized: fn(n: Int) -> Int {{ files.temp_dir().len() + n }}\n\n#Test(\"twice\") {{\n    assert_eq(twice(2), 4)\n}}\n\nrun: fn() {{\n    print(twice(3))\n}}\n"})
-    assert_eq(jet_cli_debug_eval_alone("twice(total) + 1", [NativeEvalBinder]{total}, entry, functions: true), Val([String]{"\n\n\n\n// Doubles `n`.\n#Inline(Never)\ntwice: fn(n: Int) -> Int {{\n    // Not `LIMIT`.\n    add(n, n)\n}}\n\npriv add: fn(a: Int, b: Int) -> Int {{ a + b }}\n\nrun: fn() {{}}"}))
-    assert_eq(jet_cli_debug_eval_alone("sized(total)", [NativeEvalBinder]{total}, entry, functions: true), Val([String]{"use {{\n    files: core.files\n}}\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nsized: fn(n: Int) -> Int {{ files.temp_dir().len() + n }}\n\nrun: fn() {{}}"}))
-    assert_eq(jet_cli_debug_eval_alone("over(total)", [NativeEvalBinder]{total}, entry, functions: true), None)
-    assert_eq(jet_cli_debug_eval_alone("run()", [NativeEvalBinder]{total}, entry, functions: true), None)
+    assert_eq(jet_cli_debug_eval_alone("twice(total) + 1", [NativeEvalBinder]{total.copy()}, entry, functions: true), Val([String]{"\n\n\n\n// Doubles `n`.\n#Inline(Never)\ntwice: fn(n: Int) -> Int {{\n    // Not `LIMIT`.\n    add(n, n)\n}}\n\npriv add: fn(a: Int, b: Int) -> Int {{ a + b }}\n\nrun: fn() {{}}"}))
+    assert_eq(jet_cli_debug_eval_alone("sized(total)", [NativeEvalBinder]{total.copy()}, entry, functions: true), Val([String]{"use {{\n    files: core.files\n}}\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nsized: fn(n: Int) -> Int {{ files.temp_dir().len() + n }}\n\nrun: fn() {{}}"}))
+    assert_eq(jet_cli_debug_eval_alone("over(total)", [NativeEvalBinder]{total.copy()}, entry, functions: true), None)
+    assert_eq(jet_cli_debug_eval_alone("run()", [NativeEvalBinder]{total.copy()}, entry, functions: true), None)
     assert_eq(jet_cli_debug_eval_alone("max(total, 1)", [NativeEvalBinder]{total}, entry, functions: true), Val([String]{"run: fn() {{}}"}))
 }
 
@@ -2122,10 +2122,10 @@ debug_eval_path_plain: fn(path: String) -> String {
     total: NativeEvalBinder{name: "total", type_name: "Int", live: true}
     entry: "run: fn() {{\n    print(step())\n}}\n"
     lib: "f_1: fn(n: Int) -> Int {{\n    n + 1\n}}\n\nf_2: fn(n: Int) -> Int {{\n    n + 2\n}}\n\nstep: fn() -> Int {{\n    f_2(1)\n}}\n"
-    both: jet_cli_debug_eval_declared([String]{entry, lib})
-    assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total}, both, functions: true), Val([String]{"run: fn() {{}}", "f_1: fn(n: Int) -> Int {{\n    n + 1\n}}\n\n"}))
-    assert_eq(jet_cli_debug_eval_alone("step() + total", [NativeEvalBinder]{total}, both, functions: true), Val([String]{"run: fn() {{}}", "\n\n\n\nf_2: fn(n: Int) -> Int {{\n    n + 2\n}}\n\nstep: fn() -> Int {{\n    f_2(1)\n}}\n"}))
-    assert_eq(jet_cli_debug_eval_alone("total + 1", [NativeEvalBinder]{total}, both), Val([String]{"run: fn() {{}}", ""}))
+    both: jet_cli_debug_eval_declared([String]{entry.copy(), lib.copy()})
+    assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total.copy()}, both, functions: true), Val([String]{"run: fn() {{}}", "f_1: fn(n: Int) -> Int {{\n    n + 1\n}}\n\n"}))
+    assert_eq(jet_cli_debug_eval_alone("step() + total", [NativeEvalBinder]{total.copy()}, both, functions: true), Val([String]{"run: fn() {{}}", "\n\n\n\nf_2: fn(n: Int) -> Int {{\n    n + 2\n}}\n\nstep: fn() -> Int {{\n    f_2(1)\n}}\n"}))
+    assert_eq(jet_cli_debug_eval_alone("total + 1", [NativeEvalBinder]{total.copy()}, both), Val([String]{"run: fn() {{}}", ""}))
     twin: jet_cli_debug_eval_declared([String]{entry, lib, "priv f_1: fn(n: Int) -> Int {{\n    n\n}}\n"})
     assert_eq(twin.index.get("f_1"), Val(-1))
     assert_eq(jet_cli_debug_eval_alone("f_1(total)", [NativeEvalBinder]{total}, twin, functions: true), None)
@@ -2137,7 +2137,7 @@ debug_eval_path_plain: fn(path: String) -> String {
     declared: jet_cli_debug_eval_declared([String]{entry})
     assert_eq(declared.valued.len(), 1)
     assert(declared.valued.has_key("grow"))
-    assert_eq(jet_cli_debug_eval_alone("grow(total)", [NativeEvalBinder]{total}, declared, functions: true), None)
+    assert_eq(jet_cli_debug_eval_alone("grow(total)", [NativeEvalBinder]{total.copy()}, declared, functions: true), None)
     assert_eq(jet_cli_debug_eval_alone("near(total)", [NativeEvalBinder]{total}, declared, functions: true), None)
     assert_eq(jet_cli_debug_eval_held_reach(declared, 0, [String]{"near"}), None)
 }

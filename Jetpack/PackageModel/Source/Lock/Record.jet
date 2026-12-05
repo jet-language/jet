@@ -167,7 +167,7 @@ pkg_lock_record_envelope: fn(project_root: String, package_name: String, envelop
 pkg_lock_upsert_package: fn(lock: ^LockFile, entry: LockedPackage, matches: fn(LockedPackage) -> Bool) {
     loop index in 0..<lock.packages.len() {
         if matches(lock.packages[index]) {
-            lock.packages[index] = entry
+            lock.packages[index] = entry.copy()
             return
         }
     }
@@ -177,7 +177,7 @@ pkg_lock_upsert_package: fn(lock: ^LockFile, entry: LockedPackage, matches: fn(L
 // The first package record satisfying `matches`.
 pkg_lock_find_package_where: fn(lock: LockFile, matches: fn(LockedPackage) -> Bool) -> LockedPackage? {
     loop package in lock.packages {
-        if matches(package) { return Val(package) }
+        if matches(package) { return Val(package.copy()) }
     }
     None
 }
@@ -208,7 +208,7 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
     if lock.find_source_channel(source_name) == None {
         // The channel label is presentation metadata; the exact input is the
         // one canonical Nix index identity the provider selector accepts.
-        lock.source_channels.push(LockedSourceChannel{name: source_name, channel: nix_closure.channel, exact: "github:NixOS/nixpkgs#{nix_closure.revision}"})
+        lock.source_channels.push(LockedSourceChannel{name: source_name, channel: nix_closure.channel.copy(), exact: "github:NixOS/nixpkgs#{nix_closure.revision}"})
     }
     existing_provenance: if pkg_lock_find_package_where(lock, fn(package) { package.name == name && package.version == version && package.is_nix() }) == {
         .Val(package) -> package.provenance
@@ -230,7 +230,7 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
             .Root | .Path(_) | .Git(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
         }
     }
-    entry: LockedPackage{name: name, version: version, source: LockSource.Nix{reference: reference, output: output}, nix_closure: Val(nix_closure), envelope: Val(envelope), receipt: existing_receipt, provenance: existing_provenance}
+    entry: LockedPackage{name: name.copy(), version: version.copy(), source: LockSource.Nix{reference: reference, output: output.copy()}, nix_closure: Val(nix_closure.copy()), envelope: Val(envelope.copy()), receipt: existing_receipt, provenance: existing_provenance}
     pkg_lock_upsert_package(^lock, entry, fn(package) { package.name == name && package.is_nix() })
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())!
@@ -252,7 +252,7 @@ pkg_lock_reference_source_name: fn(reference: String) -> String {
 pkg_lock_record_foreign_realization: fn(project_root: String, name: String, version: String, language: String, reference: String, output: String, envelope: LockEnvelope) -[FS, Env, Exec, Time, Time.Wait]> LockError! {
     ^lock: pkg_lock_load_for_update(project_root)!
     lock.version = PKG_LOCK_VERSION
-    source: LockSource.Foreign{language: language, reference: reference, output: output}
+    source: LockSource.Foreign{language: language.copy(), reference: reference.copy(), output: output.copy()}
     ^existing_receipt: String?{None}
     loop package in lock.packages {
         if package.name == name && package.version == version && package.source == source && pkg_lock_envelope_output_is(package, envelope.output_hash) {
@@ -260,7 +260,7 @@ pkg_lock_record_foreign_realization: fn(project_root: String, name: String, vers
             break
         }
     }
-    entry: LockedPackage{name: name, version: version, source: source, fingerprint: envelope.output_hash, envelope: Val(envelope), receipt: existing_receipt}
+    entry: LockedPackage{name: name.copy(), version: version.copy(), source: source, fingerprint: envelope.output_hash.copy(), envelope: Val(envelope.copy()), receipt: existing_receipt}
     pkg_lock_upsert_package(^lock, entry, fn(package) { package.name == name && package.is_foreign() })
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())!
@@ -336,14 +336,14 @@ pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: St
                 }
                 ^envelope: package.envelope ?? LockEnvelope.empty()
                 if package.envelope == None {
-                    envelope.output_hash = closure.output
-                    envelope.platform = closure.system
+                    envelope.output_hash = closure.output.copy()
+                    envelope.platform = closure.system.copy()
                 }
                 if envelope.output_hash != closure.output || envelope.platform != closure.system {
                     return Err(LockError.Invalid("Nix envelope identity disagrees with its closure record"))
                 }
                 envelope.validate_nix_catalog()!
-                return Ok(Val({closure: closure, envelope: envelope, name: package.name, version: package.version}))
+                return Ok(Val({closure: closure.copy(), envelope: envelope, name: package.name, version: package.version}))
             }
             .Root | .Path(_) | .Git(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
         }
@@ -366,7 +366,7 @@ pkg_lock_record_source_realization: fn(project_root: String, name: String, versi
         .Val(package) -> package.receipt
         .None -> None
     }
-    entry: LockedPackage{name: name, version: version, source: source, fingerprint: source_hash, dependencies: dependencies, envelope: Val(envelope), receipt: existing_receipt, provenance: existing_provenance}
+    entry: LockedPackage{name: name.copy(), version: version.copy(), source: source.copy(), fingerprint: source_hash.copy(), dependencies: dependencies.copy(), envelope: Val(envelope.copy()), receipt: existing_receipt, provenance: existing_provenance}
     pkg_lock_upsert_package(^lock, entry, fn(package) { package.name == name && same_provider(package) })
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_publish_or_report(project_root, pkg_lock_write(lock))
@@ -387,7 +387,7 @@ pkg_lock_same_realized_source: fn(locked: LockSource, recorded: LockSource) -> B
 // Record an exact CRAN source closure and realized R library for offline
 // replay.
 pkg_lock_record_cran_realization: fn(project_root: String, name: String, version: String, reference: String, output: String, source_hash: String, repository: String, authority: String, dependencies: [String], envelope: LockEnvelope) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    source: LockSource.Cran{reference: reference, output: output, source_hash: source_hash, repository: repository, authority: authority}
+    source: LockSource.Cran{reference: reference.copy(), output: output.copy(), source_hash: source_hash.copy(), repository: repository.copy(), authority: authority.copy()}
     pkg_lock_record_source_realization(project_root, name, version, source, source_hash, dependencies, envelope, fn(package) { package.is_cran() })
 }
 
@@ -399,7 +399,7 @@ pkg_lock_cran_realization: fn(project_root: String, reference: String) -[FS]> {o
             .Cran(locked_reference, output, source_hash, repository, authority) -> {
                 if locked_reference == reference {
                     envelope: package.envelope ?? return None
-                    return Val({authority: authority, envelope: envelope, output: output, repository: repository, source_hash: source_hash})
+                    return Val({authority: authority, envelope: envelope.copy(), output: output, repository: repository, source_hash: source_hash})
                 }
             }
             .Root | .Path(_) | .Git(_, _) | .Nix(_, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
@@ -410,7 +410,7 @@ pkg_lock_cran_realization: fn(project_root: String, reference: String) -[FS]> {o
 
 // Record an exact LuaRocks source closure and realized module tree.
 pkg_lock_record_luarocks_realization: fn(project_root: String, name: String, version: String, reference: String, output: String, source_hash: String, repository: String, authority: String, dependencies: [String], envelope: LockEnvelope) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    source: LockSource.LuaRocks{reference: reference, output: output, source_hash: source_hash, repository: repository, authority: authority}
+    source: LockSource.LuaRocks{reference: reference.copy(), output: output.copy(), source_hash: source_hash.copy(), repository: repository.copy(), authority: authority.copy()}
     pkg_lock_record_source_realization(project_root, name, version, source, source_hash, dependencies, envelope, fn(package) { package.is_luarocks() })
 }
 
@@ -423,7 +423,7 @@ pkg_lock_luarocks_realization: fn(project_root: String, reference: String) -[FS]
             .LuaRocks(locked_reference, output, source_hash, repository, authority) -> {
                 if locked_reference == reference {
                     envelope: package.envelope ?? return None
-                    return Val({authority: authority, envelope: envelope, output: output, repository: repository, source_hash: source_hash})
+                    return Val({authority: authority, envelope: envelope.copy(), output: output, repository: repository, source_hash: source_hash})
                 }
             }
             .Root | .Path(_) | .Git(_, _) | .Nix(_, _) | .Cran(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
@@ -435,7 +435,7 @@ pkg_lock_luarocks_realization: fn(project_root: String, reference: String) -[FS]
 // Record one exact RubyGems/CPAN/Packagist closure under the shared lock
 // law.
 pkg_lock_record_registry_realization: fn(project_root: String, registry: String, name: String, version: String, reference: String, output: String, source_hash: String, repository: String, authority: String, dependencies: [String], envelope: LockEnvelope) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    source: LockSource.Registry{registry: registry, reference: reference, output: output, source_hash: source_hash, repository: repository, authority: authority, tier: "not-applicable", gate_status: "not-applicable"}
+    source: LockSource.Registry{registry: registry.copy(), reference: reference.copy(), output: output.copy(), source_hash: source_hash.copy(), repository: repository.copy(), authority: authority.copy(), tier: "not-applicable", gate_status: "not-applicable"}
     pkg_lock_record_source_realization(project_root, name, version, source, source_hash, dependencies, envelope, fn(package) { package.is_registry(registry) })
 }
 
@@ -449,7 +449,7 @@ pkg_lock_registry_realization: fn(project_root: String, registry: String, refere
             .Registry(locked_registry, locked_reference, output, source_hash, repository, authority, _, _) -> {
                 if locked_registry == registry && locked_reference == reference {
                     envelope: package.envelope ?? return None
-                    return Val({authority: authority, envelope: envelope, output: output, repository: repository, source_hash: source_hash})
+                    return Val({authority: authority, envelope: envelope.copy(), output: output, repository: repository, source_hash: source_hash})
                 }
             }
             .Root | .Path(_) | .Git(_, _) | .Nix(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Foreign(_, _, _) -> {}
@@ -470,7 +470,7 @@ pkg_lock_record_toolchain: fn(project_root: String, toolchain: LockedToolchain) 
     ^replaced: false
     loop index in 0..<lock.toolchains.len() {
         if !replaced && lock.toolchains[index].channel == toolchain.channel {
-            lock.toolchains[index] = toolchain
+            lock.toolchains[index] = toolchain.copy()
             replaced = true
         }
     }
@@ -508,7 +508,7 @@ pkg_lock_record_browser: fn(project_root: String, browser: LockedBrowser) -[FS, 
     ^replaced: false
     loop index in 0..<lock.browsers.len() {
         if !replaced && lock.browsers[index].engine == browser.engine {
-            lock.browsers[index] = browser
+            lock.browsers[index] = browser.copy()
             replaced = true
         }
     }

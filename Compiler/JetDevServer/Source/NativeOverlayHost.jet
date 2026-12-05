@@ -56,12 +56,12 @@ NativeOverlayHostError: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message }
+        display: fn(self) -> String { self.message.copy() }
     }
 }
 
 native_overlay_error: fn(message: String) -> NativeOverlayHostError {
-    NativeOverlayHostError{message: message}
+    NativeOverlayHostError{message: message.copy()}
 }
 
 // Projects an action's required NativeOverlayGrant; never grants or executes an action.
@@ -78,7 +78,7 @@ NativeOverlayNode: struct {
     action: NativeOverlayAction?,
 
     new: fn(id: String, kind: DevtoolsNodeKind, label: String) -> NativeOverlayNode {
-        NativeOverlayNode{id: id, kind: kind, label: label, value: None, status: None, children: [NativeOverlayNode]{}, action: None}
+        NativeOverlayNode{id: id.copy(), kind: kind, label: label.copy(), value: None, status: None, children: [NativeOverlayNode]{}, action: None}
     }
 
     text: fn(id: String, label: String) -> NativeOverlayNode {
@@ -99,7 +99,7 @@ NativeOverlayNode: struct {
 
     with_children: fn(self, children: [NativeOverlayNode]) -> NativeOverlayNode {
         ^node: self
-        node.children = children
+        node.children = children.copy()
         node
     }
 
@@ -153,7 +153,7 @@ NativeOverlayPanelFact: struct {
     nodes: [NativeOverlayNode],
 
     new: fn(panel_id: String, title: String, freshness: Int, status: String, nodes: [NativeOverlayNode]) -> NativeOverlayPanelFact {
-        NativeOverlayPanelFact{panel_id: panel_id, title: title, freshness: freshness, status: status, nodes: nodes}
+        NativeOverlayPanelFact{panel_id: panel_id.copy(), title: title.copy(), freshness: freshness, status: status.copy(), nodes: nodes.copy()}
     }
 
     validate: fn(self, count: ^Int) NativeOverlayHostError! {
@@ -174,7 +174,7 @@ NativeOverlayEvent: struct {
     panels: [NativeOverlayPanelFact],
 
     new: fn(protocol: String, session_id: String, revision: String, sequence: Int, observed_at_ms: Int, panels: [NativeOverlayPanelFact]) -> NativeOverlayEvent {
-        NativeOverlayEvent{protocol: protocol, session_id: session_id, revision: revision, sequence: sequence, observed_at_ms: observed_at_ms, panels: panels}
+        NativeOverlayEvent{protocol: protocol.copy(), session_id: session_id.copy(), revision: revision.copy(), sequence: sequence, observed_at_ms: observed_at_ms, panels: panels.copy()}
     }
 
     current: fn(session_id: String, revision: String, sequence: Int, observed_at_ms: Int, panels: [NativeOverlayPanelFact]) -> NativeOverlayEvent {
@@ -454,8 +454,7 @@ NativeOverlayHost: struct {
                 return Err(native_overlay_error("native overlay event sequence is not increasing"))
             }
         }
-        ^revision_changed: false
-        if self.revision == .Val(revision) { revision_changed = revision != event.revision }
+        revision_changed: if self.revision == .Val(revision) { revision != event.revision } else { false }
         ^projected_panel_count: 0
         ^projected_node_count: 0
         if !revision_changed {
@@ -484,12 +483,12 @@ NativeOverlayHost: struct {
             return Err(native_overlay_error("native overlay frame exceeds its node budget"))
         }
         if revision_changed { self.panels = [String:NativeOverlayPanelFact]{} }
-        self.session_id = Val(event.session_id)
-        self.revision = Val(event.revision)
+        self.session_id = Val(event.session_id.copy())
+        self.revision = Val(event.revision.copy())
         self.sequence = Val(event.sequence)
         self.cursor = Val(event.sequence)
         self.observed_at_ms = event.observed_at_ms
-        loop panel in event.panels { self.panels[panel.panel_id] = panel }
+        loop panel in event.panels { self.panels[panel.panel_id] = panel.copy() }
         self.push_frame()
     }
 
@@ -501,8 +500,8 @@ NativeOverlayHost: struct {
         if update.identity.cursor == .Val(cursor) { self.cursor = Val(cursor.sequence) }
         self.selection = None
         if update.selection == .Val(selected) {
-            item: if selected.item_key != "" { String?{Val(selected.item_key)} } else { None }
-            self.selection = Val(JetDevtoolsSelection.new(selected.panel_id, item))
+            item: if selected.item_key != "" { String?{Val(selected.item_key.copy())} } else { None }
+            self.selection = Val(JetDevtoolsSelection.new(selected.panel_id.copy(), item))
         }
         if {
             update.event == .Val(event) -> { self.ingest(event)! }
@@ -512,7 +511,7 @@ NativeOverlayHost: struct {
 
     frame: fn(self) -> NativeOverlayFrame? {
         if self.frames.len() == 0 { return None }
-        Val(self.frames[self.frames.len() - 1])
+        Val(self.frames[self.frames.len() - 1].copy())
     }
 
     record_native_draw: fn(^self, command: JetDevtoolsNativeDrawCommand) {
@@ -599,12 +598,12 @@ NativeOverlayHost: struct {
         self.next_frame_id += 1
         ^keys: self.panels.keys().to_list()
         keys.sort()
-        panels: [loop key in keys { self.panels[key] }]
+        panels: [loop key in keys { self.panels[key].copy() }]
         frame: NativeOverlayFrame{
             frame_id: frame_id,
             protocol: JET_DEVTOOLS_PROTOCOL,
-            session_id: session_id,
-            revision: revision,
+            session_id: session_id.copy(),
+            revision: revision.copy(),
             sequence: sequence,
             observed_at_ms: self.observed_at_ms,
             open: self.state.open,
@@ -612,13 +611,13 @@ NativeOverlayHost: struct {
             focused: self.is_focused(),
             viewport: self.viewport,
             bounds: self.viewport.overlay_rect(self.state.dock),
-            cursor: self.cursor,
-            selection: self.selection,
+            cursor: self.cursor.copy(),
+            selection: self.selection.copy(),
             panels: panels,
         }
         if self.frames.len() >= self.max_frames {
             first: self.frames.len() - self.max_frames + 1
-            self.frames = [loop index in first..<self.frames.len() { self.frames[index] }]
+            self.frames = [loop index in first..<self.frames.len() { self.frames[index].copy() }]
         }
         self.frames.push(frame)
     }
@@ -634,7 +633,7 @@ append_native_node_commands: fn(commands: ^[JetDevtoolsNativeDrawCommand], node:
     if y >= bottom || commands.len() >= MAX_OVERLAY_NODES {
         return
     }
-    ^text: node.label
+    ^text: node.label.copy()
     if node.value == .Val(value) { text = "{text}: {value}" }
     if node.status == .Val(status) { text = "{text} [{status}]" }
     commands.push(JetDevtoolsNativeDrawCommand.Text{text: text, x: x + depth * 12, y: overlay_clamp_coordinate(y), size: 12, color: JetDevtoolsNativeColor.new(220, 230, 240, 255)})
@@ -659,7 +658,7 @@ NativeOverlayHostBridge: struct {
         adapter.set_release_build(release_build)
         ^host: NativeOverlayHost.new()
         host.set_release_build(release_build)
-        NativeOverlayHostBridge{session: session, adapter: adapter, host: host, toggle_key_state: [String:Bool]{}}
+        NativeOverlayHostBridge{session: session.copy(), adapter: adapter, host: host, toggle_key_state: [String:Bool]{}}
     }
 
     frame: fn(self) -> NativeOverlayFrame? { self.host.frame() }
@@ -698,9 +697,9 @@ NativeOverlayHostBridge: struct {
                         self.toggle_key_state[code] = pressed
                         edge_pressed = pressed && !was_pressed
                     }
-                    NativeOverlayInput.Key{code: code, pressed: edge_pressed}
+                    NativeOverlayInput.Key{code: code.copy(), pressed: edge_pressed}
                 }
-                .Gamepad(gamepad, control, pressed) -> NativeOverlayInput.Gamepad{gamepad: gamepad, control: control, pressed: pressed}
+                .Gamepad(gamepad, control, pressed) -> NativeOverlayInput.Gamepad{gamepad: gamepad, control: control.copy(), pressed: pressed}
             }
             self.host.route_input(routed) == .Overlay
         }

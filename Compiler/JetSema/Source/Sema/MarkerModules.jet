@@ -84,7 +84,7 @@ sema_marker_module_target_in_scope: fn(ast_names: NameTable, edges: [SemaRegistr
     if target == .Val(identity) {
         return SemaMarkerModuleTarget{status: "found", module_identity: identity, name: tail, require_export: true}
     }
-    SemaMarkerModuleTarget{status: "found", module_identity: module_identity, name: name, require_export: false}
+    SemaMarkerModuleTarget{status: "found", module_identity: module_identity, name: name.copy(), require_export: false}
 }
 
 // A marker name as written inside the code-module `scope`: the scope's
@@ -165,7 +165,7 @@ sema_marker_module_resolve_items: fn(ast_names: NameTable, items: [Item], target
 sema_marker_module_resolve_in: fn(ast_names: NameTable, items: [Item], listed: [Int]?, target: SemaMarkerModuleTarget) -> SemaMarkerModuleResolution {
     unknown: SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
     if target.status != "found" {
-        return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
+        return SemaMarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity, declaration: None}
     }
     ^rows: SemaMarkerModuleMatches{candidate: None, ambiguous: false}
     sema_marker_module_items(ast_names, items, listed, target.name.split(".").to_list(), 0, true, ^rows)
@@ -176,7 +176,7 @@ sema_marker_module_resolve_in: fn(ast_names: NameTable, items: [Item], listed: [
     if target.require_export && !candidate.exported {
         return SemaMarkerModuleResolution{status: "private", declaring_module_identity: target.module_identity, declaration: None}
     }
-    SemaMarkerModuleResolution{status: "found", declaring_module_identity: target.module_identity, declaration: Val(candidate.declaration), exported: candidate.exported}
+    SemaMarkerModuleResolution{status: "found", declaring_module_identity: target.module_identity, declaration: Val(candidate.declaration.copy()), exported: candidate.exported}
 }
 
 sema_marker_module_resolve: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> SemaMarkerModuleResolution {
@@ -193,7 +193,7 @@ sema_marker_module_declaration_by_span: fn(items: [Item], span: Span) -> MarkerD
         if item == {
             .MarkerDecl(declaration) -> {
                 if declaration.name_span.start == span.start && declaration.name_span.end == span.end {
-                    return Val(declaration)
+                    return Val(declaration.copy())
                 }
             }
             .Module(code_module) -> {
@@ -234,7 +234,7 @@ sema_marker_module_scope: fn(ast_names: NameTable, items: [Item], span: Span, pr
 // sema_marker_module_scope at the top of a program, over its lookup rows
 // (sema_marker_module_rows) when `listed` has them.
 sema_marker_module_scope_in: fn(ast_names: NameTable, items: [Item], listed: [Int]?, span: Span) -> String {
-    indexes: listed ?? return sema_marker_module_scope(ast_names, items, span, "")
+    indexes: listed.copy() ?? return sema_marker_module_scope(ast_names, items, span, "")
     loop index in indexes {
         if items[index] == .Module(code_module) && ast_module_is_code(code_module) && code_module.span.start <= span.start && span.end <= code_module.span.end && code_module.body == .Val(body) {
             return sema_marker_module_scope(ast_names, body, span, ast_name_text(ast_names, code_module.name))
@@ -258,7 +258,7 @@ sema_marker_module_resolve_scoped_in: fn(graph: SemaRegistrationGraph, module_id
             return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
         }
         index: sema_registration_module_index(graph, target.module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
-        listed: if target.module_identity == module_identity { Val(own ?? graph.modules[index].marker_rows) } else { Val(graph.modules[index].marker_rows) }
+        listed: if target.module_identity == module_identity { Val(own.copy() ?? graph.modules[index].marker_rows.copy()) } else { Val(graph.modules[index].marker_rows.copy()) }
         resolved: sema_marker_module_resolve_in(graph.interner.names, graph.modules[index].program.items, listed, target)
         if resolved.status != "unknown" || target.require_export || prefix == "" {
             if resolved.status == "unknown" && sema_marker_module_core_bare(graph, name) == .Val(core_resolved) {
@@ -306,7 +306,7 @@ sema_marker_module_resolve_application_in: fn(graph: SemaRegistrationGraph, modu
         return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: identity, declaration: None}
     }
     index: sema_registration_module_index(graph, module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: module_identity, declaration: None}
-    own_rows: Val(own ?? graph.modules[index].marker_rows)
+    own_rows: Val(own.copy() ?? graph.modules[index].marker_rows.copy())
     scope: sema_marker_module_scope_in(graph.interner.names, graph.modules[index].program.items, own_rows, marker.name_span)
     sema_marker_module_resolve_scoped_in(graph, module_identity, own_rows, sema_graph_name_text(graph, marker.name), scope)
 }
@@ -493,7 +493,7 @@ sema_marker_module_bindings_indexed: fn(ast_names: NameTable, inputs: [SemaRegis
             target: sema_marker_module_target_in_scope(ast_names, edges, input.module_identity, name, lexical_scope)
             if target.status != "found" { break }
             if input_by_id.get(target.module_identity.id) == .Val(source_idx) {
-                listed: if inputs[source_idx].module_identity == input.module_identity { own } else { None }
+                listed: if inputs[source_idx].module_identity == input.module_identity { own.copy() } else { None }
                 resolved = sema_marker_module_resolve_in(ast_names, inputs[source_idx].program.items, listed, target)
             }
             if resolved.status != "unknown" || target.require_export || scope == "" { break }
@@ -663,7 +663,7 @@ sema_marker_module_argument_menus: fn(graph: SemaRegistrationGraph) -> [TApplied
     ^effect_roots: [String]{}
     loop item_index in 0..<graph.modules[effect_index].program.items.len() {
         if graph.modules[effect_index].program.items[item_index] == .EffectDecl(declaration) && !declaration.name.contains(".") {
-            effect_roots.push(declaration.name)
+            effect_roots.push(declaration.name.copy())
         }
     }
     foundation_core_argument_menus(effect_roots)
@@ -679,7 +679,7 @@ sema_marker_module_applied_catalog: fn(graph: SemaRegistrationGraph) -> TApplied
 
 // The registry of the builtin applied rules alone, without source-declared markers.
 sema_marker_module_catalog_registry: fn(applied: TAppliedRuleCatalog) -> SemaScopeMembersMarkerRegistry? {
-    ^catalog: SemaScopeMembersMarkerRegistry{applied_rules: applied.rows, argument_menus: applied.argument_menus, marker_rules: [SemaScopeMembersMarkerRule]{}, known_marker_names: [String]{}, function_allowed_markers: [String]{}, block_allowed_markers: [String]{}, format_names: CORE_FORMAT_NAMES}
+    ^catalog: SemaScopeMembersMarkerRegistry{applied_rules: applied.rows.copy(), argument_menus: applied.argument_menus.copy(), marker_rules: [SemaScopeMembersMarkerRule]{}, known_marker_names: [String]{}, function_allowed_markers: [String]{}, block_allowed_markers: [String]{}, format_names: CORE_FORMAT_NAMES}
     if !sema_scope_members_registry_add_applied_catalog(^catalog, applied) { return None }
     Val(catalog)
 }
@@ -943,7 +943,7 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         }
     }
     loop index in 0..<diagnostics.len() {
-        diagnostics[index] = diagnostic_with_source_path(diagnostics[index], graph.build_facts.package_manifest, 0)
+        diagnostics[index] = diagnostic_with_source_path(diagnostics[index].copy(), graph.build_facts.package_manifest, 0)
     }
     SemaMarkerPackageSite{markers: markers, diagnostics: diagnostics}
 }

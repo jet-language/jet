@@ -84,7 +84,7 @@ NativeSandboxStatus: struct {
     reason: String,
 
     unavailable: fn(mechanism: String, reason: String) -> NativeSandboxStatus {
-        NativeSandboxStatus{available: false, mechanism: mechanism, policy: NATIVE_SANDBOX_NOT_ENFORCED, reason: reason}
+        NativeSandboxStatus{available: false, mechanism: mechanism.copy(), policy: NATIVE_SANDBOX_NOT_ENFORCED, reason: reason.copy()}
     }
 }
 
@@ -342,8 +342,8 @@ foundation_jet_release_name: fn() -[FS, Env]> String? {
     if info.size > NATIVE_SANDBOX_MAX_RELEASE_BYTES { return None }
     text: files.read(path) !! return None
     name: text.trim()
-    if name == "" || name.contains("/") || name.contains(" ") { return None }
-    Val(name)
+    if name.copy() == "" || name.contains("/") || name.contains(" ") { return None }
+    Val(name.copy())
 }
 
 foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandboxStatus {
@@ -442,7 +442,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
     ^spec: if sys.is_linux() { foundation_linux_sandbox_spec(bwrap, source, output, env, share_network, source_writable, checked_mounts, program, args)! } else { foundation_macos_sandbox_spec(source, output, env, share_network, source_writable, checked_mounts, program, passed, args)! }
     if timeout == .Val(limit) { spec = spec.timeout(limit) }
     mechanism: if sys.is_linux() { "linux-bwrap" } else { "macos-seatbelt" }
-    Ok(NativeSandboxCommand{spec: spec.stdout(.Capture).stderr(.Capture).output_limit(NATIVE_SANDBOX_MAX_OUTPUT_BYTES), timeout: timeout, mechanism: mechanism, policy: foundation_native_sandbox_policy(output_is_separate, share_network)})
+    Ok(NativeSandboxCommand{spec: spec.stdout(.Capture).stderr(.Capture).output_limit(NATIVE_SANDBOX_MAX_OUTPUT_BYTES), timeout: timeout.copy(), mechanism: mechanism, policy: foundation_native_sandbox_policy(output_is_separate, share_network)})
 }
 
 // The canonical path of an executable a sandboxed child runs.
@@ -470,7 +470,7 @@ foundation_native_sandbox_finish: fn(command: NativeSandboxCommand, receipt: Pro
     if receipt.limit_hit == .Val(_) {
         return Err(NativeSandboxError.IO("sandbox process output exceeded {NATIVE_SANDBOX_MAX_OUTPUT_BYTES} bytes"))
     }
-    Ok(NativeSandboxOutput{receipt: receipt, mechanism: command.mechanism, policy: command.policy})
+    Ok(NativeSandboxOutput{receipt: receipt.copy(), mechanism: command.mechanism.copy(), policy: command.policy.copy()})
 }
 
 // `bwrap` is the Bubblewrap foundation_linux_bwrap resolved for the action.
@@ -566,7 +566,7 @@ foundation_linux_sandbox_argv: fn(bwrap: String, source: String?, output: String
                         argv.push(source_path.copy())
                         argv.push("/work/source")
                     }
-                    output_args: [String]{"--bind", output_path, "/work/output", "--chdir", "/work/source", "--setenv", ENV_JET_BUILD_OUTPUT, "/work/output"}
+                    output_args: [String]{"--bind", output_path.copy(), "/work/output", "--chdir", "/work/source", "--setenv", ENV_JET_BUILD_OUTPUT, "/work/output"}
                     loop part in output_args { argv.push(part) }
                 }
                 .None -> {
@@ -586,7 +586,7 @@ foundation_linux_sandbox_argv: fn(bwrap: String, source: String?, output: String
         .None -> {
             if output == {
                 .Val(output_path) -> {
-                    output_args: [String]{"--bind", output_path, "/work", "--chdir", "/work"}
+                    output_args: [String]{"--bind", output_path.copy(), "/work", "--chdir", "/work"}
                     loop part in output_args { argv.push(part) }
                 }
                 .None -> {
@@ -611,14 +611,14 @@ foundation_linux_sandbox_argv: fn(bwrap: String, source: String?, output: String
             argv.push(destination.copy())
         }
         argv.push("--ro-bind")
-        argv.push(mount.source)
-        argv.push(mount.destination)
+        argv.push(mount.source.copy())
+        argv.push(mount.destination.copy())
     }
     if share_network { argv.push("--share-net") }
     loop name in foundation_sandbox_sorted_names(env) {
         argv.push("--setenv")
         argv.push(name.copy())
-        argv.push(env[name])
+        argv.push(env[name].copy())
     }
     if argv0 == {
         .Val(name) -> {
@@ -735,7 +735,7 @@ foundation_validate_read_only_mounts: fn(mounts: [NativeSandboxMount]) -[FS, Env
         if !foundation_is_normalized_mount_destination(mount.destination) {
             return Err(NativeSandboxError.Unsupported("sandbox mount destination `{mount.destination}` is not an absolute, normalized path"))
         }
-        checked.push(NativeSandboxMount{source: source, destination: mount.destination, is_file: info.is_file})
+        checked.push(NativeSandboxMount{source: source, destination: mount.destination.copy(), is_file: info.is_file})
     }
     Ok(checked)
 }
@@ -768,8 +768,8 @@ foundation_mounted_executable_path: fn(executable: String, mounts: [NativeSandbo
         }
         if depth >= best_depth {
             best_depth = depth
-            best = Val(if depth == 0 { mount.destination } else { files.join(mount.destination, relative) })
+            best = Val(if depth == 0 { mount.destination.copy() } else { files.join(mount.destination, relative) })
         }
     }
-    best ?? executable
+    best ?? executable.copy()
 }

@@ -22,7 +22,7 @@ impl ResidentDevSession {
     push_devtools_event: fn(^self, event: ^^JetDevtoolsEvent) -> Int Err! {
         sequence: self.devtools.next_sequence
         if self.recording == .Val(current) {
-            ^state: current
+            ^state: current.copy()
             recorded: SessionEvent.new(sequence, event.timestamp_ms, event.source(), event.kind(), event.entity(), event.fields_json(), event.payload_json()) !! return Err("{err}")
             _: state.recording.append_event(^^recorded) !! return Err("{err}")
             state.cursor = ReplayCursor{identity: state.recording.identity, generation: state.recording.generation, position: state.recording.events.len(), sequence: state.recording.last_retained_sequence()}
@@ -36,15 +36,15 @@ impl ResidentDevSession {
         if revision == "" {
             return
         }
-        self.last_good_revision = revision
-        self.last_good_program = program
+        self.last_good_revision = revision.copy()
+        self.last_good_program = program.copy()
     }
 
     remember_last_good_view: fn(^self, kind: String, source_id: String, revision: String, payload: String) {
         if !(kind == "graph" || kind == "debugger" || kind == "runtime") || revision == "" || payload == "" || payload.bytes().len() > SESSION_MAX_RETAINED_VIEW_BYTES {
             return
         }
-        self.last_good_views[kind] = RetainedView{revision: revision, source_id: source_id, payload: payload}
+        self.last_good_views[kind] = RetainedView{revision: revision.copy(), source_id: source_id.copy(), payload: payload.copy()}
     }
 
     last_good_view: fn(self, kind: String, source_id: String) -> {revision: String, payload: String}? {
@@ -59,20 +59,20 @@ impl ResidentDevSession {
         kind: session_request_string(request, "op")
         self.select_project_source(session_request_string(request, "source_id"))
         self.observe_source(revision)
-        if revision != "" { self.accepted_revision = revision }
-        self.push_receipt(Receipt{kind: if kind == "" { "source" } else { kind }, status: "accepted", before: session_request_string(request, "revision"), after: revision, client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
+        if revision != "" { self.accepted_revision = revision.copy() }
+        self.push_receipt(Receipt{kind: if kind == "" { "source" } else { kind }, status: "accepted", before: session_request_string(request, "revision"), after: revision.copy(), client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
     }
 
     refuse_transaction: fn(^self, request: String, current_revision: String) {
         self.observe_source(current_revision)
-        self.push_receipt(Receipt{kind: session_request_string(request, "op"), status: "refused", before: session_request_string(request, "revision"), after: current_revision, client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
+        self.push_receipt(Receipt{kind: session_request_string(request, "op"), status: "refused", before: session_request_string(request, "revision"), after: current_revision.copy(), client: session_request_string(request, "client_id"), output: session_request_string(request, "output"), live: None})
     }
 
     record_command: fn(^self, request: String) {
         action: session_request_string(request, "action_id")
         self.select_project_source(session_request_string(request, "source_id"))
         if action.contains("test") { self.test_state = "requested" }
-        self.push_receipt(Receipt{kind: if action == "" { "command" } else { action }, status: "requested", before: "", after: self.current_revision_text, client: session_request_string(request, "client_id"), output: self.selected_output_name, live: None})
+        self.push_receipt(Receipt{kind: if action == "" { "command" } else { action }, status: "requested", before: "", after: self.current_revision_text.copy(), client: session_request_string(request, "client_id"), output: self.selected_output_name.copy(), live: None})
     }
 
     record_debug: fn(^self, request: String) {
@@ -109,13 +109,13 @@ impl ResidentDevSession {
         ^revision: snapshot.revision
         if revision == "" {
             requested: session_request_string(request, "revision")
-            revision = if requested == "" { self.current_revision_text } else { requested }
+            revision = if requested == "" { self.current_revision_text.copy() } else { requested }
         }
         self.remember_last_good_view("debugger", source_id, revision, response)
     }
 
     select_project_source: fn(^self, source_id: String) {
-        if source_id != "" { self.selected_source_id = source_id }
+        if source_id != "" { self.selected_source_id = source_id.copy() }
     }
 
     select_project_source_from_payload: fn(^self, payload: String) {
@@ -130,14 +130,14 @@ impl ResidentDevSession {
 
     select_output_values: fn(^self, output: String?, target: String?) {
         if output == .Val(selected) {
-            if selected != "" { self.selected_output_name = selected }
+            if selected != "" { self.selected_output_name = selected.copy() }
         }
         if target == .Val(selected) {
-            if selected != "" { self.selected_target_name = selected }
+            if selected != "" { self.selected_target_name = selected.copy() }
         }
     }
 
-    id: fn(self) -> String { self.session_id }
+    id: fn(self) -> String { self.session_id.copy() }
 
     selected_target: fn(self) -> String? { session_optional_fact(self.selected_target_name) }
 
@@ -147,7 +147,7 @@ impl ResidentDevSession {
 
     canvas_port: fn(self) -> Int { self.canvas_port_number }
 
-    application_host: fn(self) -> String { self.application_host_name }
+    application_host: fn(self) -> String { self.application_host_name.copy() }
 
     json: fn(self) -> String {
         ^live_protocol: "null"
@@ -206,7 +206,7 @@ impl ResidentDevSession {
     }
 
     scrub: fn(^self, sequence: Int) -> ReplayProjection Err! {
-        ^state: self.recording ?? return Err(session_recording_unavailable())
+        ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         projection: state.cursor.seek(state.recording, sequence) !! return Err("{err}")
         self.recording = Val(state)
         self.devtools.set_cursor(projection.sequence)
@@ -214,7 +214,7 @@ impl ResidentDevSession {
     }
 
     scrub_time: fn(^self, timestamp_ms: Int) -> ReplayProjection Err! {
-        ^state: self.recording ?? return Err(session_recording_unavailable())
+        ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         projection: state.cursor.seek_time(state.recording, timestamp_ms) !! return Err("{err}")
         self.recording = Val(state)
         self.devtools.set_cursor(projection.sequence)
@@ -223,7 +223,7 @@ impl ResidentDevSession {
 
     // Replay steps forward only; a backward step is refused by the control.
     step: fn(^self) -> ReplayProjection Err! {
-        ^state: self.recording ?? return Err(session_recording_unavailable())
+        ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         projection: state.cursor.step(state.recording, .Forward) !! return Err("{err}")
         self.recording = Val(state)
         self.devtools.set_cursor(projection.sequence)
@@ -232,7 +232,7 @@ impl ResidentDevSession {
 
     // Up to `count` forward steps; the tail stops the walk early.
     skip: fn(^self, count: Int) -> ReplayProjection Err! {
-        ^state: self.recording ?? return Err(session_recording_unavailable())
+        ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         loop _ in 0..<count {
             if state.cursor.step(state.recording, .Forward) == .Err(_) { break }
         }
@@ -244,7 +244,7 @@ impl ResidentDevSession {
 
     checkpoint: fn(^self, name: String) -> SessionCheckpoint Err! {
         session_validate_devtools_text(name, "checkpoint name")!
-        ^state: self.recording ?? return Err(session_recording_unavailable())
+        ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         checkpoint: state.recording.checkpoint(state.cursor) !! return Err("{err}")
         state.checkpoints[name] = checkpoint
         saved: state.checkpoints.get(name) ?? return Err("{RecordingError.CheckpointUnavailable}")
@@ -254,7 +254,7 @@ impl ResidentDevSession {
 
     restore: fn(^self, name: String) -> ReplayProjection Err! {
         session_validate_devtools_text(name, "checkpoint name")!
-        ^state: self.recording ?? return Err(session_recording_unavailable())
+        ^state: self.recording.copy() ?? return Err(session_recording_unavailable())
         checkpoint: state.checkpoints.get(name) ?? return Err("{RecordingError.CheckpointUnavailable}")
         state.cursor = state.recording.restore_checkpoint(checkpoint) !! return Err("{err}")
         projection: state.recording.projection(state.cursor) !! return Err("{err}")
@@ -273,9 +273,9 @@ impl ResidentDevSession {
             }
         }
         actual_sequence: state.recording.last_retained_sequence()
-        ^same_identity: false
-        if self.devtools.source_identity == .Val(published) {
-            same_identity = published.source_id == Val(identity.source_id) && published.build_id == Val(identity.build_id)
+        same_identity: if {
+            self.devtools.source_identity == .Val(published) -> published.source_id == Val(identity.source_id) && published.build_id == Val(identity.build_id)
+            else -> false
         }
         ^reason: String?{None}
         if {
@@ -288,7 +288,7 @@ impl ResidentDevSession {
             state.recording.projection(state.cursor) == .Err(error) -> { reason = Val("{error}") }
         }
         truncation: state.recording.truncation()
-        Ok(DevtoolsRecordingDivergence{divergent: reason != None, reason: reason, identity: identity, expected_sequence: expected_sequence, actual_sequence: actual_sequence, retained_events: state.recording.events.len(), dropped_events: truncation.dropped_events, truncation: truncation})
+        Ok(DevtoolsRecordingDivergence{divergent: reason != None, reason: reason, identity: identity.copy(), expected_sequence: expected_sequence, actual_sequence: actual_sequence, retained_events: state.recording.events.len(), dropped_events: truncation.dropped_events, truncation: truncation})
     }
 
     recording_control: fn(^self, payload: String) -> String Err! {
@@ -350,7 +350,7 @@ impl ResidentDevSession {
                 recording_identity = Val(identity)
             }
         }
-        self.devtools.set_source_identity(Val(JetDevtoolsSourceIdentityFact{source_id: source_id, build_id: build_id, revision: revision, world_id: world_id}))!
+        self.devtools.set_source_identity(Val(JetDevtoolsSourceIdentityFact{source_id: source_id.copy(), build_id: build_id.copy(), revision: revision.copy(), world_id: world_id.copy()}))!
         first_sequence: self.devtools.next_sequence
         self.set_recording_identity(recording_identity, Val(first_sequence))!
         Ok()
@@ -359,7 +359,7 @@ impl ResidentDevSession {
     // A new source/build identity starts a new recording; the same identity
     // keeps the one already running.
     set_recording_identity: fn(^self, identity: SessionRecordingIdentity?, first_sequence: Int?) Err! {
-        wanted: identity ?? {
+        wanted: identity.copy() ?? {
             self.recording = None
             return Ok()
         }
@@ -406,13 +406,13 @@ impl ResidentDevSession {
             }
             else -> {
                 ^source: session_selection_field(object, nested, "source_id")
-                if source == None { source = item_key }
+                if source == None { source = item_key.copy() }
                 if source == .Val(selected) { self.select_project_source(selected) }
                 ^run_target: session_selection_field(object, nested, "target")
-                if run_target == None { run_target = panel_id }
+                if run_target == None { run_target = panel_id.copy() }
                 self.select_output_values(session_selection_field(object, nested, "output"), run_target)
                 ^selected_panel: panel_id ?? ""
-                ^selected_item: item_key
+                ^selected_item: item_key.copy()
                 if self.devtools.selection() == .Val(prior) {
                     if panel_id == None { selected_panel = prior.panel_id }
                     if item_key == None { selected_item = prior.item_key }
@@ -436,7 +436,7 @@ impl ResidentDevSession {
         if cursor_value == None { cursor_value = recording_lookup(object, "sequence") }
         ^sequence: Int?{None}
         if cursor_value == .Val(value) {
-            ^target: value
+            ^target: value.copy()
             if recording_object_fields(value) == .Val(entries) {
                 target = recording_lookup(entries, "sequence") ?? return Err("devtools cursor must be a sequence")
             }
@@ -525,7 +525,7 @@ session_live_receipt_json: fn(receipt: LiveReceipt) -> String {
 }
 
 session_retained_view_json: fn(view: RetainedView?) -> String {
-    retained: view ?? RetainedView{revision: "", source_id: "", payload: ""}
+    retained: view.copy() ?? RetainedView{revision: "", source_id: "", payload: ""}
     "{{\"revision\":{session_json_value(retained.revision)},\"source_id\":{session_json_value(retained.source_id)},\"payload\":{session_json_value(retained.payload)}}}"
 }
 

@@ -338,7 +338,7 @@ jet_eval_native_session_task: fn<R: JetEvalNativeImageReader>(file: String, read
 // Answers the session's `asks` in turn. Once every holder of the session is
 // gone, the children at home end.
 jet_eval_native_session_serve: fn(file: String, reader: ^^JetEvalNativeImageReader, asks: ^^Receiver<JetEvalNativeAsk>) {
-    ^image: JetEvalNativeImage{file: file, reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}
+    ^image: JetEvalNativeImage{file: file.copy(), reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}
     ^sealed: JetEvalNativeChildHome{child: [JetEvalNativeChild]{jet_eval_native_child_new()}}
     ^runtime: JetEvalNativeChildHome{child: [JetEvalNativeChild]{jet_eval_native_child_new()}}
     loop {
@@ -391,14 +391,14 @@ jet_eval_native_session_answer: fn(image: ^JetEvalNativeImage, sealed: ^JetEvalN
 
 // Sends `answer` to the asker `to`; an asker that stopped waiting gets none.
 jet_eval_native_answer: fn(to: Sender<JetEvalNativeAnswer>?, answer: ^^JetEvalNativeAnswer) {
-    sender: to ?? return
+    sender: to.copy() ?? return
     sender.send(answer) !! ()
 }
 
 // Lends the child of `home` to the asker `to`, or has it wait while the
 // child is lent.
 jet_eval_native_home_lend: fn(home: ^JetEvalNativeChildHome, to: Sender<JetEvalNativeAnswer>?) {
-    asker: to ?? return
+    asker: to.copy() ?? return
     held: home.child.pop() ?? {
         home.waiting.push(asker)
         return
@@ -732,7 +732,7 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     // back from `types` (jet_eval_ir_interner_back): it stays there however
     // the load ends, lent to the module only while the load compiles it.
     compiler_transfer_rows<Interner>(^program.types.interner, ^code.interner)
-    session: config.native ?? {
+    session: config.native.copy() ?? {
         program.failure = "no runtime image"
         program.missing = true
         program.entries = entries.move()
@@ -918,7 +918,7 @@ jet_eval_native_loaded: fn(session: JetEvalNativeSession, pid: Int, listing: Str
     if listing == "" {
         return
     }
-    session.asks.send(JetEvalNativeAsk{kind: .Loaded, pid: pid, listing: listing}) !! ()
+    session.asks.send(JetEvalNativeAsk{kind: .Loaded, pid: pid, listing: listing.copy()}) !! ()
 }
 
 // `__jet_comptime_item_{index}(cell, params...)`: calls item function `id`
@@ -1016,7 +1016,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
     if calls.len() == 0 {
         return
     }
-    asked_names: [loop name_row in asked { code.names.texts[name_row] }]
+    asked_names: [loop name_row in asked { code.names.texts[name_row].copy() }]
     answer: jet_eval_native_session_ask(session, JetEvalNativeAsk{kind: .Defines, names: asked_names}) ?? return
     defined: answer.defined
     ^sites: [Int]{}
@@ -1086,7 +1086,7 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
         eval_entry: config.eval_entry,
         impure: config.impure,
         host_held: config.host_held,
-        effect_call: config.effect_call,
+        effect_call: config.effect_call.copy(),
         span: span,
         failure: None,
         internal_problem: None,
@@ -1107,7 +1107,7 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
         jet_eval_ir_problem(^s, "item {item} has no native entry")
         return jet_eval_ir_result(s, None)
     }
-    session: config.native ?? {
+    session: config.native.copy() ?? {
         jet_eval_ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
         return jet_eval_ir_result(s, None)
     }
@@ -1414,7 +1414,7 @@ jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64Comptim
         offset: pc - entry.start
         pos: if id < line_rows.len() { jet_eval_native_line_lookup(line_rows[id], offset) } else { {line: 0, column: 0} }
         if pos.line <= 0 { skip }
-        frames.push(JetEvalStopFrame{function: name, file: file, line: pos.line, column: pos.column})
+        frames.push(JetEvalStopFrame{function: name.copy(), file: file.copy(), line: pos.line, column: pos.column})
     }
     frames
 }
@@ -1549,7 +1549,7 @@ jet_eval_native_refused: fn(s: ^JetEvalIRState, number: Int, first: Int) {
         jet_eval_ir_problem(^s, if report == "" { "the comptime child aborted" } else { "the comptime child aborted: {report}" })
         return
     }
-    what: s.effect_call ?? class
+    what: s.effect_call.copy() ?? class
     jet_eval_ir_effect_refused(^s, what, number == 228 || number == 318)
 }
 
@@ -1601,7 +1601,7 @@ jet_eval_ir_effect_refused: fn(s: ^JetEvalIRState, what: String, nondeterministi
 
 jet_eval_ir_result: fn(s: JetEvalIRState, value: TComptimeValue?) -> JetEvalIRResult {
     complete: value != None && !jet_eval_ir_failed(s)
-    JetEvalIRResult{value: if complete { value } else { None }, complete: complete, error: s.failure, internal_problem: s.internal_problem, stdout: s.stdout, stderr: s.stderr, debug_trace: s.debug_trace, exit_code: s.exit_code, steps: 0}
+    JetEvalIRResult{value: if complete { value.copy() } else { None }, complete: complete, error: s.failure.copy(), internal_problem: s.internal_problem.copy(), stdout: s.stdout.copy(), stderr: s.stderr.copy(), debug_trace: s.debug_trace.copy(), exit_code: s.exit_code.copy(), steps: 0}
 }
 
 // ---------------------------------------------------------------------------
@@ -1708,7 +1708,7 @@ jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layout
 // E0956 in a running program (check-time refuses that path, so this is the
 // net under a program that skipped it), E3401 in a compile that has no host.
 jet_eval_ir_comptime_input_without_host: fn(runtime_execution: Bool, span: Span, builtin: String, path: String) -> JetEvalError {
-    shown: if builtin == "fetch" { "net.fetch" } else { builtin }
+    shown: if builtin == "fetch" { "net.fetch" } else { builtin.copy() }
     if runtime_execution {
         return jet_eval_diagnostic(JetEvalErrorKind.Source, span, "a running program can't call `{shown}`", "`{shown}` reads a compile-time input, which only comptime code and `build: fn` read", "call `{shown}` in a `#run` item and use its value in the program")
     }
@@ -2063,7 +2063,7 @@ jet_eval_ir_failed: fn(s: JetEvalIRState) -> Bool {
 // carries no prefix of its own.
 jet_eval_ir_problem: fn(s: ^JetEvalIRState, message: String) {
     if s.internal_problem == None {
-        s.internal_problem = Val(JetEvalInternalProblem{span: Val(s.span), message: message})
+        s.internal_problem = Val(JetEvalInternalProblem{span: Val(s.span), message: message.copy()})
     }
 }
 

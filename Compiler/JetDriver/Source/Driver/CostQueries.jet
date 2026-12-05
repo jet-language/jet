@@ -168,7 +168,7 @@ jet_driver_cost_cover: fn(functions: [FnBody], callees: JetDriverCostCallees, in
     ^cover: JetDriverCostCover{covered: [JetDriverCostCovered]{}, gaps: [JetDriverCostGap]{}}
     loop position in 0..<functions.len() {
         if jet_driver_cost_reports(functions[position]) && functions[position].generic_params.len() == 0 {
-            cover.covered.push(JetDriverCostCovered{position: position, name: functions[position].name})
+            cover.covered.push(JetDriverCostCovered{position: position, name: functions[position].name.copy()})
         }
     }
     // Each covered specialization by its target (high half) and its name's
@@ -231,7 +231,7 @@ jet_driver_cost_report: fn(functions: [FnBody], covered: [JetDriverCostCovered],
     }
     loop (at, row) in covered {
         depths: jet_driver_cost_loop_depths(functions[row.position].tree)
-        report.functions.push(row.name)
+        report.functions.push(row.name.copy())
         jet_driver_cost_function_sites(functions[row.position], interner, row.name, nodes[at], depths, ^report.sites)
         jet_driver_cost_stop_polls(functions[row.position], row.position, row.name, nodes[at], depths, callees, callers, ^report.sites)
     }
@@ -259,7 +259,7 @@ jet_driver_cost_stop_polls: fn(function: FnBody, position: Int, name: String, no
             if depth == 0 || at < depth { depth = at }
         }
         if depth == 0 { depth = 1 }
-        sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: TCostKind.StopPoll, state: TCostState.SemanticRemainder, view: ""})
+        sites.push(TCostSite{function: name.copy(), module_identity: function.module_identity, span: span, loop_depth: depth, kind: TCostKind.StopPoll, state: TCostState.SemanticRemainder, view: ""})
     }
     // The functions that reach this one through direct calls.
     ^reaching: [Int:Bool]{}
@@ -282,7 +282,7 @@ jet_driver_cost_stop_polls: fn(function: FnBody, position: Int, name: String, no
         if node.kind == .Call(callee, _, _) {
             if callees.bodies[callee.row.index()] == .Val(target) {
                 if reaching.get(target) != None {
-                    sites.push(TCostSite{function: name, module_identity: function.module_identity, span: node.span, loop_depth: depths.get(id) ?? 0, kind: TCostKind.StopPoll, state: TCostState.SemanticRemainder, view: ""})
+                    sites.push(TCostSite{function: name.copy(), module_identity: function.module_identity, span: node.span, loop_depth: depths.get(id) ?? 0, kind: TCostKind.StopPoll, state: TCostState.SemanticRemainder, view: ""})
                 }
             }
         }
@@ -435,7 +435,7 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
         } else if node.kind == .BuiltinMethod(receiver, _, _) && fact.kind == TCostKind.ViewMaterialization {
             view = type_name(type_syntax(interner, body_type(interner, tree, receiver)))
         }
-        sites.push(TCostSite{function: function.name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: view, shared: is_shared, written: fact.written, grows: grows, text_piece: text_piece})
+        sites.push(TCostSite{function: function.name.copy(), module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: view, shared: is_shared, written: fact.written, grows: grows, text_piece: text_piece})
     }
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, span) {
@@ -461,7 +461,7 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
                     skip
                 }
             }
-            sites.push(TCostSite{function: function.name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: "", shared: edited, written: fact.written, grows: grows})
+            sites.push(TCostSite{function: function.name.copy(), module_identity: function.module_identity, span: span, loop_depth: depth, kind: fact.kind, state: fact.state, view: "", shared: edited, written: fact.written, grows: grows})
         }
     }
 }
@@ -712,14 +712,14 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
         } else if node.kind == .BuiltinMethod(receiver, _, _) && fact.kind == TCostKind.ViewMaterialization {
             view = type_name(type_syntax(interner, body_type(interner, tree, receiver)))
         }
-        sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depths.get(id) ?? 0, kind: fact.kind, state: state, view: view, shared: shared.get(id) != None, written: fact.written, grows: fact.kind == TCostKind.ExactIntSpill && grown_nodes.get(id) != None, text_piece: text_piece})
+        sites.push(TCostSite{function: name.copy(), module_identity: function.module_identity, span: span, loop_depth: depths.get(id) ?? 0, kind: fact.kind, state: state, view: view, shared: shared.get(id) != None, written: fact.written, grows: fact.kind == TCostKind.ExactIntSpill && grown_nodes.get(id) != None, text_piece: text_piece})
     }
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, span) {
             fact: jet_driver_cost_assign_fact(tree, interner, place, op, value) ?? jet_driver_cost_grown_shift(grown_updates, value) ?? skip
             ^edited: false
             if place == .Expr(expression) { edited = shared.get(expression) != None }
-            sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depths.get(value) ?? 0, kind: fact.kind, state: fact.state, view: "", shared: edited, grows: fact.kind == TCostKind.ExactIntSpill && grown_updates.get(value) != None})
+            sites.push(TCostSite{function: name.copy(), module_identity: function.module_identity, span: span, loop_depth: depths.get(value) ?? 0, kind: fact.kind, state: fact.state, view: "", shared: edited, grows: fact.kind == TCostKind.ExactIntSpill && grown_updates.get(value) != None})
         }
     }
 }
@@ -865,7 +865,7 @@ jet_driver_cost_carried: fn(tree: BodyTree, place: BodyPlace, turn: [Int:Bool], 
 // Whether the local with symbol `symbol` outlives each turn of the loop
 // whose expressions are `turn`: no `let` inside the loop binds it.
 jet_driver_cost_outlives_turn: fn(symbol: SymbolID?, turn: [Int:Bool], binds: JetDriverCostBinds) -> Bool {
-    known: symbol ?? return false
+    known: symbol.copy() ?? return false
     if binds.lets.get(Int{known.id}) == .Val(init) { return turn.get(init) == None }
     true
 }
@@ -1088,9 +1088,9 @@ jet_driver_cost_assign_fact: fn(tree: BodyTree, interner: Interner, place: BodyP
         target = body_cost_integer_bounds(interner, tree, expression)
     } else if place == .Local(local) {
         if local.ty != TYPE_ID_INT { return None }
-        target = local.integer_bounds
+        target = local.integer_bounds.copy()
     }
-    operator: op ?? return None
+    operator: op.copy() ?? return None
     if operator != BinOp.Add && operator != BinOp.Sub && operator != BinOp.Mul { return None }
     operand: body_cost_integer_bounds(interner, tree, value)
     ^result: TIntegerBounds?{None}

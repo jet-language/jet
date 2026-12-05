@@ -59,11 +59,11 @@ LockError: enum {
 }
 
 impl LockError.From(IOError) {
-    from: fn(error: IOError) -> LockError { LockError.IO(error) }
+    from: fn(error: IOError) -> LockError { LockError.IO(error.copy()) }
 }
 
 impl LockError.From(LockCompletenessError) {
-    from: fn(error: LockCompletenessError) -> LockError { LockError.Incomplete(error) }
+    from: fn(error: LockCompletenessError) -> LockError { LockError.Incomplete(error.copy()) }
 }
 
 // Tier-1: one `embed_file`/`embed_bytes` (or generated-module)
@@ -187,19 +187,19 @@ LockedPackage: struct {
     // The `provenance.build` evidence, when recorded.
     provenance_build: fn(self) -> String? {
         provenance: self.provenance ?? return None
-        provenance.build
+        provenance.build.copy()
     }
 
     // The `effects` role projection: the stored provenance when no explicit
     // required set was recorded.
     required_effect_roles: fn(self) -> [String] {
-        if self.required_effects.len() == 0 { return self.effects }
-        self.required_effects
+        if self.required_effects.len() == 0 { return self.effects.copy() }
+        self.required_effects.copy()
     }
 
     granted_effect_roles: fn(self) -> [String] {
-        if self.granted_effects.len() == 0 { return self.effect_grants }
-        self.granted_effects
+        if self.granted_effects.len() == 0 { return self.effect_grants.copy() }
+        self.granted_effects.copy()
     }
 
     // Project one lock record into the single user-facing provenance view.
@@ -207,10 +207,10 @@ LockedPackage: struct {
     // floor, registry metadata is the verified source path, and attestation
     // stays recorded until its live verifier lands.
     provenance_report: fn(self) -> DependencyProvenanceReport {
-        ^locked_hash: self.content_hash
+        ^locked_hash: self.content_hash.copy()
         if locked_hash == None {
             if self.locked == {
-                .Val(revision) -> { locked_hash = Val(revision.tree_hash) }
+                .Val(revision) -> { locked_hash = Val(revision.tree_hash.copy()) }
                 .None -> {}
             }
         }
@@ -229,7 +229,7 @@ LockedPackage: struct {
         integrity_value: pkg_lock_recorded_or(locked_hash, "not recorded")
         integrity_status: if integrity_value == "not recorded" { ProvenanceStatus.Recorded } else { ProvenanceStatus.Enforced }
 
-        provenance: self.provenance ?? DependencyProvenance.empty()
+        provenance: self.provenance.copy() ?? DependencyProvenance.empty()
         transparency: if pkg_lock_nonblank(provenance.transparency) == {
             .Val(value) -> ProvenanceField{value: value, status: ProvenanceStatus.Verified}
             .None -> ProvenanceField.not_recorded()
@@ -251,16 +251,16 @@ LockedPackage: struct {
         }
 
         DependencyProvenanceReport{
-            name: self.name,
-            version: self.version,
+            name: self.name.copy(),
+            version: self.version.copy(),
             integrity: ProvenanceField{value: integrity_value, status: integrity_status},
             transparency: transparency,
             publisher: publisher,
             build: build,
             required_effects: self.required_effect_roles(),
             granted_effects: self.granted_effect_roles(),
-            denied_effects: self.denied_effects,
-            authority: self.effect_authority ?? "not recorded",
+            denied_effects: self.denied_effects.copy(),
+            authority: self.effect_authority.copy() ?? "not recorded",
         }
     }
 
@@ -291,7 +291,7 @@ LockedPackage: struct {
     // this boundary covers the path and Git identities used directly by the
     // package loader.
     validate_completeness: fn(self) LockCompletenessError! {
-        name: if self.name.trim() == "" { "<unnamed>" } else { self.name }
+        name: if self.name.trim() == "" { "<unnamed>" } else { self.name.copy() }
         if self.version.trim() == "" {
             return Err(LockCompletenessError.dependency(name, "version"))
         }
@@ -379,17 +379,17 @@ NixClosureRecord: struct {
     // machine-local path.
     validate: fn(self) LockError! {
         fields: [{name: String, value: String}]{
-            {name: "channel", value: self.channel},
-            {name: "revision", value: self.revision},
-            {name: "system", value: self.system},
-            {name: "index-authority", value: self.index_authority},
-            {name: "derivation", value: self.derivation},
-            {name: "output", value: self.output},
-            {name: "nar-hash", value: self.nar_hash},
-            {name: "compression", value: self.compression},
-            {name: "upstream-proof", value: self.upstream_proof},
-            {name: "cache-key", value: self.cache_key},
-            {name: "project-cas-bundle", value: self.project_cas_bundle},
+            {name: "channel", value: self.channel.copy()},
+            {name: "revision", value: self.revision.copy()},
+            {name: "system", value: self.system.copy()},
+            {name: "index-authority", value: self.index_authority.copy()},
+            {name: "derivation", value: self.derivation.copy()},
+            {name: "output", value: self.output.copy()},
+            {name: "nar-hash", value: self.nar_hash.copy()},
+            {name: "compression", value: self.compression.copy()},
+            {name: "upstream-proof", value: self.upstream_proof.copy()},
+            {name: "cache-key", value: self.cache_key.copy()},
+            {name: "project-cas-bundle", value: self.project_cas_bundle.copy()},
         }
         loop field in fields {
             if field.value.trim() == "" {
@@ -499,8 +499,8 @@ LockedToolchain: struct {
     envelope: LockEnvelope,
 
     validate_completeness: fn(self) LockCompletenessError! {
-        name: if self.channel.trim() == "" { "jet" } else { self.channel }
-        fields: [{field: String, value: String}]{{field: "id", value: self.id}, {field: "channel", value: self.channel}, {field: "version", value: self.version}}
+        name: if self.channel.trim() == "" { "jet" } else { self.channel.copy() }
+        fields: [{field: String, value: String}]{{field: "id", value: self.id.copy()}, {field: "channel", value: self.channel.copy()}, {field: "version", value: self.version.copy()}}
         loop entry in fields {
             if entry.value.trim() == "" {
                 return Err(LockCompletenessError.missing(LockIncompleteKind.Toolchain, name, entry.field, LockRegeneration.toolchain()))
@@ -529,8 +529,8 @@ LockedSourceChannel: struct {
     exact: String,
 
     validate_completeness: fn(self) LockCompletenessError! {
-        name: if self.name.trim() == "" { "<unnamed>" } else { self.name }
-        fields: [{field: String, value: String}]{{field: "name", value: self.name}, {field: "channel", value: self.channel}, {field: "exact", value: self.exact}}
+        name: if self.name.trim() == "" { "<unnamed>" } else { self.name.copy() }
+        fields: [{field: String, value: String}]{{field: "name", value: self.name.copy()}, {field: "channel", value: self.channel.copy()}, {field: "exact", value: self.exact.copy()}}
         loop entry in fields {
             if entry.value.trim() == "" {
                 return Err(LockCompletenessError.missing(LockIncompleteKind.SourceChannel, name, entry.field, LockRegeneration.source_channel(self.name)))
@@ -643,14 +643,14 @@ LockFile: struct {
 
     find_package: fn(self, name: String) -> LockedPackage? {
         loop package in self.packages {
-            if package.name == name { return Val(package) }
+            if package.name == name { return Val(package.copy()) }
         }
         None
     }
 
     find_source_channel: fn(self, name: String) -> LockedSourceChannel? {
         loop channel_value in self.source_channels {
-            if channel_value.name == name { return Val(channel_value) }
+            if channel_value.name == name { return Val(channel_value.copy()) }
         }
         None
     }
@@ -691,13 +691,13 @@ pkg_lock_is_nar_hash: fn(value: String) -> Bool {
 
 // The value when it is present and not blank.
 pkg_lock_nonblank: fn(value: String?) -> String? {
-    text: value ?? return None
+    text: value.copy() ?? return None
     if text.trim() == "" { return None }
     Val(text)
 }
 
 pkg_lock_recorded_or: fn(value: String?, fallback: String) -> String {
-    pkg_lock_nonblank(value) ?? fallback
+    pkg_lock_nonblank(value) ?? fallback.copy()
 }
 
 // Attested or independently reproduced build evidence.

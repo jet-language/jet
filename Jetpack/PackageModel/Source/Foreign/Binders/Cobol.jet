@@ -120,7 +120,7 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
     probe_c: files.join(cache, "{stem}_probe.c")
     probe: files.join(cache, "{stem}_probe")
     copy_dir: files.dirname(copybook_path)
-    pkg_cobol_run([String]{"cobc", "-c", "-I", copy_dir, source_path, "-o", object}, "cobc")!
+    pkg_cobol_run([String]{"cobc", "-c", "-I", copy_dir, source_path, "-o", object.copy()}, "cobc")!
     config: pkg_cobol_checked_output([String]{"cob-config", "--cflags"}, "cob-config")!
     cflags: pkg_binder_words(String.from_bytes_lossy(config.stdout))
     libs: pkg_cobol_checked_output([String]{"cob-config", "--libs"}, "cob-config")!
@@ -134,9 +134,9 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
     compile.push(bridge_o.copy())
     pkg_cobol_run(compile, "cc")!
     pkg_binder_write(probe_c, "int main(void) {{ return 0; }}\n", "could not write the COBOL link probe")!
-    ^link: [String]{"cc", "-Wl,--no-undefined", object, bridge_o, probe_c}
+    ^link: [String]{"cc", "-Wl,--no-undefined", object.copy(), bridge_o.copy(), probe_c.copy()}
     loop flag in runtime_flags { link.push(flag) }
-    tail: [String]{"-pthread", "-ldl", "-lm", "-o", probe}
+    tail: [String]{"-pthread", "-ldl", "-lm", "-o", probe.copy()}
     loop flag in tail { link.push(flag) }
     if pkg_cobol_prove_link(link) == {
         .Ok(_) -> {}
@@ -145,7 +145,7 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
             return Err(error)
         }
     }
-    pkg_cobol_run([String]{"ar", "rcs", archive, object, bridge_o}, "ar")!
+    pkg_cobol_run([String]{"ar", "rcs", archive.copy(), object.copy(), bridge_o.copy()}, "ar")!
     pkg_cobol_remove_scratch([String]{object, bridge_o, bridge_c, probe_c, probe})
     generated_source: pkg_cobol_render_jet(lib, layout, packed[0], input)
     provenance: pkg_cobol_render_provenance(source_path, source, generated_source, copybook_path, copybook, program, layout, runtime_dir, archive, lib)!
@@ -282,7 +282,7 @@ pkg_cobol_parse_count: fn(text: String) -> Int? {
 // Fixed-format lines keep columns 8 onward when they hold a level number.
 pkg_cobol_copybook_line: fn(raw: String) -> String? {
     trimmed: raw.trim()
-    if trimmed == "" || trimmed.starts_with("*") { return None }
+    if trimmed.copy() == "" || trimmed.starts_with("*") { return None }
     bytes: raw.bytes()
     // Column 7 must start a scalar: a fixed-format sequence area is ASCII.
     if bytes.len() > 6 && ((Int{bytes[6]}) & 192) != 128 {
@@ -294,11 +294,11 @@ pkg_cobol_copybook_line: fn(raw: String) -> String? {
             return Val(pkg_cobol_code_text(fixed))
         }
     }
-    Val(pkg_cobol_code_text(trimmed))
+    Val(pkg_cobol_code_text(trimmed.copy()))
 }
 
 pkg_cobol_code_text: fn(line: String) -> String {
-    code: line.split_once("*>")?.before ?? line
+    code: line.split_once("*>")?.before ?? line.copy()
     pkg_binder_trim_end_matches(code.trim(), ".").trim()
 }
 
@@ -308,7 +308,7 @@ pkg_cobol_runtime_dir_from_flags: fn(flags: [String]) -> String? {
         flag: flags[index]
         ^found: String?{None}
         if flag.starts_with("-L") && flag != "-L" { found = Val(flag.removeprefix("-L")) }
-        if flag == "-L" && index + 1 < flags.len() { found = Val(flags[index + 1]) }
+        if flag == "-L" && index + 1 < flags.len() { found = Val(flags[index + 1].copy()) }
         if found == {
             .Val(path) -> {
                 if files.is_abs(path) { return Val(path) }
@@ -360,7 +360,7 @@ pkg_cobol_render_provenance: fn(source_path: String, foreign_source: String, gen
 pkg_cobol_parse_program_id: fn(source: String) -> String ForeignBindError! {
     loop raw in pkg_binder_lines(source) {
         trimmed: raw.trim()
-        if trimmed == "" || trimmed.starts_with("*") { skip }
+        if trimmed.copy() == "" || trimmed.starts_with("*") { skip }
         bytes: raw.bytes()
         if bytes.len() > 6 && (Int{bytes[6]} == 42 || Int{bytes[6]} == 47) { skip }
         code: (trimmed.copy().split_once("*>")?.before ?? trimmed.copy()).trim()
@@ -486,7 +486,7 @@ pkg_cobol_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindE
 pkg_cobol_checked_output: fn(argv: [String], tool: String) -[Exec, Time.Wait]> BinderToolOutput ForeignBindError! {
     output: pkg_binder_capture(argv, None, tool, COBOL_TOOL_ACTION)!
     if !output.success {
-        return Err(ForeignBindError.ToolFailed{tool: tool, action: COBOL_TOOL_ACTION, detail: pkg_cobol_launder(output.stderr)})
+        return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: COBOL_TOOL_ACTION, detail: pkg_cobol_launder(output.stderr)})
     }
     Ok(output)
 }
@@ -494,7 +494,7 @@ pkg_cobol_checked_output: fn(argv: [String], tool: String) -[Exec, Time.Wait]> B
 pkg_cobol_launder: fn(stderr: [U8]) -> String {
     loop raw in pkg_binder_lines(String.from_bytes_lossy(stderr)) {
         line: raw.trim()
-        if line == "" { skip }
+        if line.copy() == "" { skip }
         if line.copy().split_once("error:") == {
             .Val(parts) -> {
                 detail: parts.after.trim()

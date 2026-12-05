@@ -305,7 +305,7 @@ jfmt_substitute_type: fn(names: NameTable, ty: Type, params: [TypeParam], args: 
         .Named(_) | .Never -> {
             name: type_written_head(ty)
             loop index in 0..<params.len() {
-                if index < args.len() && ast_name_is(names, params[index].name, name) { return args[index] }
+                if index < args.len() && ast_name_is(names, params[index].name, name) { return args[index].copy() }
             }
             // copy: an unsubstituted named type is returned (owner: the result) while the caller
             // keeps its type (owner: the read parameter, reused for every substitution).
@@ -314,10 +314,10 @@ jfmt_substitute_type: fn(names: NameTable, ty: Type, params: [TypeParam], args: 
         .Apply(name, nested) -> {
             ^out: [Type]{}
             loop arg in nested { out.push(jfmt_substitute_type(names, arg, params, args)) }
-            Type.Apply{name: name, args: out}
+            Type.Apply{name: name.copy(), args: out}
         }
         .List(inner) -> Type.List{element: jfmt_substitute_type(names, inner, params, args)}
-        .Case(name, payload) -> Type.Case{name: name, payload: jfmt_substitute_type(names, payload, params, args)}
+        .Case(name, payload) -> Type.Case{name: name.copy(), payload: jfmt_substitute_type(names, payload, params, args)}
         // copy: `len` is a payload of read parameter `ty`, which keeps the original; field `len` of the new Type.FixedList owns this one
         .FixedList(elem, len) -> Type.FixedList{elem: jfmt_substitute_type(names, elem, params, args), len: len.copy()}
         // copy: `key_span` is a payload of read parameter `ty`, which keeps the original; field `key_span` of the new Type.Map owns this one
@@ -328,7 +328,7 @@ jfmt_substitute_type: fn(names: NameTable, ty: Type, params: [TypeParam], args: 
         .Tuple(fields) -> {
             ^out: [TypeTupleField]{}
             loop field in fields {
-                out.push(TypeTupleField{name: field.name, ty: jfmt_substitute_type(names, field.ty, params, args)})
+                out.push(TypeTupleField{name: field.name.copy(), ty: jfmt_substitute_type(names, field.ty, params, args)})
             }
             Type.Tuple{fields: out}
         }
@@ -339,7 +339,7 @@ jfmt_substitute_type: fn(names: NameTable, ty: Type, params: [TypeParam], args: 
             loop member in members { out.push(jfmt_substitute_type(names, member, params, args)) }
             Type.Union{members: out}
         }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
     }
 }
 
@@ -1884,7 +1884,7 @@ jfmt_fmt_func: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, func: Func, ent
         }
     }
     saved_return_type: f.expected_return_type
-    f.expected_return_type = func.return_type
+    f.expected_return_type = func.return_type.copy()
     // (card #501): an inline foreign fn's body is a single
     // foreign-source string. Reconstruct the triple-quoted shape exactly,
     // then close the block on its own line.
@@ -1898,7 +1898,7 @@ jfmt_fmt_func: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, func: Func, ent
         f.indent -= 1
         jfmt_newline(^f)
         jfmt_write(^f, "}}")
-        f.expected_return_type = saved_return_type
+        f.expected_return_type = saved_return_type.copy()
         return
     }
     jfmt_write(^f, " {{")
@@ -1910,12 +1910,12 @@ jfmt_fmt_func: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, func: Func, ent
         jfmt_fmt_block_lines(tables, own, ^f, func.body, inside)
         f.indent -= 1
         jfmt_end_block(^f)
-        f.expected_return_type = saved_return_type
+        f.expected_return_type = saved_return_type.copy()
         return
     }
     if func.body.len() == 0 && jfmt_empty_body_inline(f, func.span) {
         jfmt_write(^f, "}}")
-        f.expected_return_type = saved_return_type
+        f.expected_return_type = saved_return_type.copy()
         return
     }
     // A one-line `fn` body the author wrote inline survives, and so does a
@@ -1923,7 +1923,7 @@ jfmt_fmt_func: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, func: Func, ent
     if func.body.len() == 1 && ast_over_stmt_kind(tables, own, func.body[0]) == .Expr && jfmt_is_record_body(tables, own, f, ast_over_stmt_expr(tables, own, func.body[0]).expr, parser_return_type_has_value(func.return_type)) {
         jfmt_fmt_record_body(tables, own, ^f, ast_over_stmt_expr(tables, own, func.body[0]).expr)
     } else { jfmt_fmt_body(tables, own, ^f, func.body) }
-    f.expected_return_type = saved_return_type
+    f.expected_return_type = saved_return_type.copy()
 }
 
 jfmt_fmt_policy_declarations: fn(f: ^JetFmt, declarations: [PolicyDeclaration]) {
@@ -2476,7 +2476,7 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    body: JetFmtTypeBody{state: s.state, fields: s.fields, cli_bindings: s.cli_bindings, trait_impls: s.trait_impls, methods: s.methods, marker: s.marker, marker_expand_span: s.marker_expand_span, effect_impl: s.effect_impl, markers: s.type_markers}
+    body: JetFmtTypeBody{state: s.state.copy(), fields: s.fields.copy(), cli_bindings: s.cli_bindings.copy(), trait_impls: s.trait_impls.copy(), methods: s.methods.copy(), marker: s.marker.copy(), marker_expand_span: s.marker_expand_span.copy(), effect_impl: s.effect_impl.copy(), markers: s.type_markers.copy()}
     jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, false)
     f.indent -= 1
     jfmt_end_block(^f)
@@ -2617,7 +2617,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
             members.push(JetFmtMember{kind: JFMT_MEMBER_MARKER, index: index, start: e.type_markers[index].span.start})
         }
     }
-    body: JetFmtTypeBody{state: e.state, fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls, methods: e.methods, effect_impl: e.effect_impl, markers: e.type_markers}
+    body: JetFmtTypeBody{state: e.state.copy(), fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls.copy(), methods: e.methods.copy(), effect_impl: e.effect_impl.copy(), markers: e.type_markers.copy()}
     jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)
@@ -2959,7 +2959,7 @@ jfmt_import_rows: fn(f: ^JetFmt, imports: [ImportDecl]) -> [ImportDecl] {
                 local_span: if index < import.local_spans.len() { import.local_spans[index] } else { item_span }
                 if {
                     item.alias != name_empty() -> {
-                        renamed.push(ImportDecl{kind: ImportKind.Module{name: name_intern(^f.names, "{jfmt_name(f, module_alias)}.{jfmt_name(f, item.original)}"), span: item_span}, alias: item.alias, alias_span: local_span, span: import.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: import.is_pub, is_package_pub: import.is_package_pub, inline_version: None, comptime_span: import.comptime_span})
+                        renamed.push(ImportDecl{kind: ImportKind.Module{name: name_intern(^f.names, "{jfmt_name(f, module_alias)}.{jfmt_name(f, item.original)}"), span: item_span}, alias: item.alias, alias_span: local_span, span: import.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: import.is_pub, is_package_pub: import.is_package_pub, inline_version: None, comptime_span: import.comptime_span.copy()})
                     }
                     else -> {
                         plain.push(item.copy())
@@ -2973,7 +2973,7 @@ jfmt_import_rows: fn(f: ^JetFmt, imports: [ImportDecl]) -> [ImportDecl] {
                 skip
             }
             if plain.len() > 0 {
-                ^row: import
+                ^row: import.copy()
                 row.kind = ImportKind.Unqualified{module_alias: module_alias, module_alias_span: module_alias_span, items: plain, items_span: items_span, span: span}
                 row.item_spans = item_spans
                 row.local_spans = local_spans

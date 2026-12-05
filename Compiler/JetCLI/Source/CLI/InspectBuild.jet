@@ -90,7 +90,7 @@ use {
 }
 
 jet_cli_build_report: fn(query: JetDriverBuildQueryResult, subject: String?, json: Bool) -> String {
-    plan: query.plan ?? {
+    plan: query.plan.copy() ?? {
         if json {
             return "{jet_cli_status_render("inspect.build", true, [jet_cli_status_field("build", JetCLIStatusValue.Null)])}\n"
         }
@@ -180,7 +180,7 @@ jet_cli_build_query_failure: fn(request: JetDriverCompileRequest, query: JetDriv
     ^source: ""
     loop root in request.authorized_sources.roots {
         loop input in root.files {
-            if input.path == request.authorized_sources.entry_path { source = input.source }
+            if input.path == request.authorized_sources.entry_path { source = input.source.copy() }
         }
     }
     ^shown: [Diagnostic]{}
@@ -244,12 +244,12 @@ jet_cli_workspace_package_entry: fn(file: String, color: Bool) -[FS, Env]> Strin
 // files, by path and kind.
 jet_cli_build_plan_moments: fn(graph: BuildPlanExecution) -> [CompilerEventRecord] {
     ^outputs: [TComptimeValue]{}
-    loop target in graph.targets { outputs.push(TComptimeValue.String{value: target.name}) }
+    loop target in graph.targets { outputs.push(TComptimeValue.String{value: target.name.copy()}) }
     ^steps: [TComptimeValue]{}
-    loop action in graph.actions { steps.push(TComptimeValue.String{value: action.name}) }
+    loop action in graph.actions { steps.push(TComptimeValue.String{value: action.name.copy()}) }
     ^moments: [CompilerEventRecord]{compiler_event_record(COMPILER_EVENT_BUILD_PLANNED, [TComptimeValue]{TComptimeValue.List{values: outputs}, TComptimeValue.List{values: steps}})}
     loop asset in graph.files {
-        moments.push(compiler_event_record(COMPILER_EVENT_BUILD_ASSET, [TComptimeValue]{TComptimeValue.String{value: asset.path}, TComptimeValue.String{value: asset.kind}}))
+        moments.push(compiler_event_record(COMPILER_EVENT_BUILD_ASSET, [TComptimeValue]{TComptimeValue.String{value: asset.path.copy()}, TComptimeValue.String{value: asset.kind.copy()}}))
     }
     moments
 }
@@ -283,11 +283,11 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
             ^scope: JetDriverBuildQueryScope{next_session_id: 1}
             moment_hooks = jet_driver_moment_hooks(snapshot)
             ^query_request: request.move()
-            query_request.build_args = build_args
+            query_request.build_args = build_args.copy()
             query_request.trace_sink = jet_cli_trace_boxed(trace_sink)
             // The run's `--gate` flags open their audited gates for
             // `build: fn`, as they do a compile's.
-            query_request.gate_set.allowed = options.gates
+            query_request.gate_set.allowed = options.gates.copy()
             // The build query sends each comptime input it reads; this build
             // reads them back.
             { sender: log, receiver: logged }: channel<JetDriverComptimeInputRecord>()
@@ -320,8 +320,8 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                     policy = query.authority_policy
                     generated = build_plan_generated(plan)
                     ^keyed: response.request.move()
-                    if options.profile != "" { keyed.profile = options.profile }
-                    keyed.setting_overrides = options.settings
+                    if options.profile != "" { keyed.profile = options.profile.copy() }
+                    keyed.setting_overrides = options.settings.copy()
                     entry_lock: jet_cli_entry_lock(snapshot)
                     if entry_lock.move() == .Val(lock) {
                         keyed.build_contributions = lock.build_contributions
@@ -377,7 +377,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     selected_options.locked = locked
     // Resolving drops the options' other fields; the `--set` writers ride on
     // to every target compile (jet_cli_compile_executable).
-    selected_options.settings = options.settings
+    selected_options.settings = options.settings.copy()
     // A web build is one entry's `app.*` files (BuildWeb.jet), so a package's
     // build targets are built native only.
     if build_options_value(selected_options, "os") == "web" {
@@ -802,8 +802,8 @@ jet_cli_check_library: fn(file: String, source: String, sources: [String], gener
         .Refused(refusal) -> refusal
         .Prepared(request, snapshot) -> {
             ^with_sources: request
-            with_sources.generated_modules = generated
-            with_sources.target_sources = sources
+            with_sources.generated_modules = generated.copy()
+            with_sources.target_sources = sources.copy()
             compiled: jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: with_sources.move(), snapshot: snapshot}, trace_sink, load_generated: false)!
             if compiled == {
                 .Refused(refusal) -> refusal.move()
@@ -1029,8 +1029,8 @@ jet_cli_build_fact_value: fn(value: BuildSessionValue) -> FactValue? {
         .Bool -> Val(FactValue.Bool{value: value.flag})
         .Int -> Val(FactValue.Int{value: value.number})
         .Char -> Val(FactValue.Char{value: value.ch})
-        .Text -> Val(FactValue.Text{value: value.text})
-        .Enum -> Val(FactValue.Enum{variant: value.text})
+        .Text -> Val(FactValue.Text{value: value.text.copy()})
+        .Enum -> Val(FactValue.Enum{variant: value.text.copy()})
         .Unit | .List | .Handle | .Span -> None
     }
 }
@@ -1039,7 +1039,7 @@ jet_cli_build_fact_value: fn(value: BuildSessionValue) -> FactValue? {
 // carried for `--json` (E3512 for a locked build's drift).
 jet_cli_lock_refusal: fn(error: LockError, color: Bool) -> JetDriverVerbOutput {
     if error == .Reported(diagnostic) {
-        return jet_cli_lock_reports([Diagnostic]{diagnostic}, color)
+        return jet_cli_lock_reports([Diagnostic]{diagnostic.copy()}, color)
     }
     jet_cli_ice("the project lock refused the build: {error.message()}")
 }
@@ -1047,7 +1047,7 @@ jet_cli_lock_refusal: fn(error: LockError, color: Bool) -> JetDriverVerbOutput {
 // The registered diagnostics a locked build stopped on, every one in one
 // report, carried for `--json`.
 jet_cli_lock_reports: fn(reports: [Diagnostic], color: Bool) -> JetDriverVerbOutput {
-    JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all("", "", reports, color), exit_code: JET_DRIVER_EXIT_USER_ERROR, failure: Val(JetDriverFailure{reports: reports, notice: ""})}
+    JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all("", "", reports, color), exit_code: JET_DRIVER_EXIT_USER_ERROR, failure: Val(JetDriverFailure{reports: reports.copy(), notice: ""})}
 }
 
 // After a build's or a run's checks pass: record each dependency's inferred
@@ -1150,12 +1150,12 @@ jet_cli_build_code_options: fn(file: String, set: [BuildSessionOption]) -> [Buil
     if set.len() == 0 { return choices }
     directory: jet_cli_parent(file) ?? "."
     root: jet_cli_manifest_root(directory) ?? directory
-    relative: if file.starts_with("{root}/") { file.slice(root.len() + 1..<file.len()) } else { file }
+    relative: if file.starts_with("{root}/") { file.slice(root.len() + 1..<file.len()) } else { file.copy() }
     // A dependency's site (`../tool/tool.jet`) resolves against the root's
     // canonical path, which a relative root (`handed`, `.`) is not.
     physical: build_files.realpath(root) !! root
     loop option in set {
-        site: if option.file == "" { relative } else { option.file }
+        site: if option.file == "" { relative.copy() } else { option.file.copy() }
         source: build_files.read(jet_driver_physical_path(physical, site)) !! ""
         bytes: source.bytes()
         ^end: option.start

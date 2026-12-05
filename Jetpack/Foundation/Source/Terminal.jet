@@ -160,7 +160,7 @@ DiagnosticCollector: struct {
                 return
             }
         }
-        self.groups.push(DiagnosticGroup{code: code, root_cause_key: root_cause_key, what: what, why: why, fix: fix, count: 1, color: color})
+        self.groups.push(DiagnosticGroup{code: code.copy(), root_cause_key: root_cause_key.copy(), what: what.copy(), why: why.copy(), fix: fix.copy(), count: 1, color: color})
     }
 
     render: fn(self) -> String {
@@ -238,12 +238,12 @@ TerminalRegionWrite: struct {
 // it. A `text` that leaves its line open (a prompt) ends the region, so
 // what is typed next follows it.
 terminal_region_print: fn(region: TerminalRegion, text: String) -> TerminalRegionWrite {
-    if region.rows == 0 { return TerminalRegionWrite{output: text, region: region} }
+    if region.rows == 0 { return TerminalRegionWrite{output: text.copy(), region: region.copy()} }
     erase: terminal_erase_lines(region.rows)
     // A text that leaves its line open ends the region.
     ended: TerminalRegion{text: "", rows: 0}
     if !text.ends_with("\n") { return TerminalRegionWrite{output: "{erase}{text}", region: ended} }
-    TerminalRegionWrite{output: "{erase}{text}{region.text}", region: region}
+    TerminalRegionWrite{output: "{erase}{text}{region.text}", region: region.copy()}
 }
 
 // `lines` drawn as the region in place of `region`; no lines erase it.
@@ -473,7 +473,7 @@ Theme: struct {
     // The same theme, recording coded failures into `invocation`.
     with_invocation: fn(self, invocation: DiagnosticInvocation) -> Theme {
         ^theme: self
-        theme.invocation = Val(invocation.collector)
+        theme.invocation = Val(invocation.collector.copy())
         theme
     }
 
@@ -527,7 +527,7 @@ Theme: struct {
     // One aligned ledger row: `✓ <name> <version> <state>`. An unknown
     // version renders as `—` so the state column stays put.
     render_row: fn(self, name: String, name_w: Int, version: String, state: String) -> String {
-        shown: if version == "" { "—" } else { version }
+        shown: if version == "" { "—" } else { version.copy() }
         "{self.green("✓")} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(terminal_pad_end(shown, 8))}  {self.gray(state)}"
     }
 
@@ -559,7 +559,7 @@ Theme: struct {
     // One projection of the work-graph edge being realized. `source -> node`
     // is dependency direction; `completed/total` counts only finished nodes.
     render_dependency_status: fn(self, phase: String, completed: Int, total: Int, source: String, node: String, state: String) -> String {
-        edge: if source == "" { node } else { "{self.gray(source)} -> {self.bold(node)}" }
+        edge: if source == "" { node.copy() } else { "{self.gray(source)} -> {self.bold(node)}" }
         "{phase} completed {completed}/{total} {self.gray("·")} current: {edge} {self.gray("·")} {self.gray(state)}"
     }
 
@@ -590,7 +590,7 @@ Theme: struct {
 
     // `✓ <name>  <version>`, with no state column (tier 1).
     render_ready_row: fn(self, name: String, name_w: Int, version: String) -> String {
-        shown: if version == "" { "—" } else { version }
+        shown: if version == "" { "—" } else { version.copy() }
         "{self.green("✓")} {self.bold(terminal_pad_end(name, name_w))}  {self.gray(shown)}"
     }
 
@@ -625,7 +625,7 @@ Theme: struct {
     // A live region for one tier-2 phase. An interactive TTY redraws its
     // status lines in place; non-TTY, NO_COLOR and CI use the plain ledger.
     live_region: fn(self) -[IO, Env]> LiveRegion {
-        LiveRegion{theme: self, tty: self.live_enabled(), progress: ByteProgress.new()}
+        LiveRegion{theme: self.copy(), tty: self.live_enabled(), progress: ByteProgress.new()}
     }
 
     // `Download <human size>`, e.g. `Download 240 MB`.
@@ -669,7 +669,7 @@ Theme: struct {
             self.detail("found local catalog: {self.bold(path)}")
             if assume_yes {
                 self.status("using and remembering the detected local catalog (--yes)")
-                return Val(path)
+                return Val(path.copy())
             }
             if !term.stdin().is_tty() {
                 self.error_coded("E1340", "the detected local catalog needs approval and cannot prompt here", "local-unofficial catalogs require an explicit first-use choice", "rerun in a terminal, pass -y, or pass --local-nix-catalog <dir>")
@@ -681,7 +681,7 @@ Theme: struct {
                 return None
             }
             reply: answer.trim().to_lower()
-            if reply == "" || reply == "y" || reply == "yes" { return Val(path) }
+            if reply == "" || reply == "y" || reply == "yes" { return Val(path.copy()) }
             self.status("catalog setup canceled.")
             return None
         }
@@ -756,8 +756,8 @@ Theme: struct {
 
     // An operational Jet failure through the registered E1340 row.
     error: fn(self, headline: String, why: String, fix: String) -[IO, Time.Wait, State]> {
-        shown_why: if why == "" { "Jet cannot finish this command without the input or valid operation named above" } else { why }
-        shown_fix: if fix == "" { "correct the named input or operation and run the command again" } else { fix }
+        shown_why: if why == "" { "Jet cannot finish this command without the input or valid operation named above" } else { why.copy() }
+        shown_fix: if fix == "" { "correct the named input or operation and run the command again" } else { fix.copy() }
         self.error_coded("E1340", headline, shown_why, shown_fix)
     }
 
@@ -901,7 +901,7 @@ ByteProgress: struct {
     facts: fn(self) -> ByteProgressSnapshot {
         state: self.state
         permit: state.guard_read()
-        ByteProgressSnapshot{transferred: permit.value.transferred, total: permit.value.total}
+        ByteProgressSnapshot{transferred: permit.value.transferred.copy(), total: permit.value.total.copy()}
     }
 
     has_facts: fn(self) -> Bool {
@@ -965,7 +965,7 @@ ByteProgress: struct {
     record_phase: fn(self, phase: String) {
         state: self.state
         permit: state.guard_edit()
-        permit.value.phase = phase
+        permit.value.phase = phase.copy()
     }
 
     object_progress: fn(self, done: Int, total: Int) -[IO, Env, Time.Wait, State]> {
@@ -989,14 +989,14 @@ ByteProgress: struct {
         permit.value.object_base_total = permit.value.object_total
         permit.value.package_done = completed_packages
         permit.value.package_total = total_packages
-        permit.value.phase = phase
+        permit.value.phase = phase.copy()
     }
 
     activate_renderer: fn(self, theme: Theme, tty: Bool) {
         state: self.state
         permit: state.guard_edit()
         if permit.value.renderer == None {
-            permit.value.renderer = Val(AggregateProgressRenderer{theme: theme, tty: tty})
+            permit.value.renderer = Val(AggregateProgressRenderer{theme: theme.copy(), tty: tty})
         }
     }
 
@@ -1012,7 +1012,7 @@ ByteProgress: struct {
     render_if_needed: fn(self, force: Bool) -[IO, Env, Time.Wait, State]> {
         state: self.state
         permit: state.guard_edit()
-        current: permit.value
+        current: permit.value.copy()
         structural: force || current.phase != current.last_rendered_phase || current.package_done != current.last_rendered_package_done || current.package_total != current.last_rendered_package_total || current.object_done != current.last_rendered_object_done || current.object_total != current.last_rendered_object_total || current.total != current.last_rendered_total
         byte_delta: if current.transferred == {
             .Val(now) -> if current.last_rendered_transferred == {

@@ -111,7 +111,7 @@ kit_steps_resolve_step: fn(original: KitStep, context: KitStepCtx, state: KitSte
         // or captures unavailable on this host.
         step.environment = selected
     }
-    step.replacements = context.plan.replacements
+    step.replacements = context.plan.replacements.copy()
     loop rule in original.replacements { step.replacements.push(rule.copy()) }
     ^argv: [String]{}
     loop word in original.argv {
@@ -139,13 +139,13 @@ kit_steps_resolve_step: fn(original: KitStep, context: KitStepCtx, state: KitSte
             if pending.label == step.label {
                 if step.limit_time == 0 { step.limit_time = pending.step.limit_time }
                 if step.limit_memory == 0 { step.limit_memory = pending.step.limit_memory }
-                step.isolate = pending.step.isolate
-                step.isolate_network = pending.step.isolate_network
+                step.isolate = pending.step.isolate.copy()
+                step.isolate_network = pending.step.isolate_network.copy()
                 step.env_clear = pending.step.env_clear
-                step.stdout_target = pending.step.stdout_target
-                step.stderr_target = pending.step.stderr_target
-                if original.replacements.len() == 0 { step.replacements = pending.step.replacements }
-                ^rules: pending.step.json_normalize
+                step.stdout_target = pending.step.stdout_target.copy()
+                step.stderr_target = pending.step.stderr_target.copy()
+                if original.replacements.len() == 0 { step.replacements = pending.step.replacements.copy() }
+                ^rules: pending.step.json_normalize.copy()
                 loop rule in step.json_normalize { rules.push(rule) }
                 step.json_normalize = rules
             }
@@ -174,9 +174,9 @@ kit_steps_resolve_assertions: fn(original: [KitAssertion], context: KitStepCtx, 
 kit_steps_replacements: fn(original: [KitReplacement], context: KitStepCtx, state: KitStepState) -> [KitReplacement]? {
     ^rules: [KitReplacement]{}
     loop rule in original {
-        from: if rule.literal_from { rule.from } else { kit_steps_runtime_expand(rule.from, context, state) ?? return None }
+        from: if rule.literal_from { rule.from.copy() } else { kit_steps_runtime_expand(rule.from, context, state) ?? return None }
         if from == "" { return None }
-        rules.push(KitReplacement{from: from, to: rule.to, literal_from: rule.literal_from})
+        rules.push(KitReplacement{from: from, to: rule.to.copy(), literal_from: rule.literal_from})
     }
     Val(rules)
 }
@@ -184,7 +184,7 @@ kit_steps_replacements: fn(original: [KitReplacement], context: KitStepCtx, stat
 kit_steps_replace: fn(text: String, rules: [KitReplacement], context: KitStepCtx, state: KitStepState, normalized: Bool, source_name: String) -> String {
     ^result: text
     loop rule in rules {
-        ^from: rule.from
+        ^from: rule.from.copy()
         to: rule.to
         if normalized && !rule.literal_from {
             from = kit_steps_normalize(from, context.env, context.work, context.scratch, context.plan.normalize, state.built, source_name)
@@ -214,10 +214,10 @@ kit_steps_free_port_names: fn(text: String) -> [String]? {
 // Every free-port name the case uses: the ones its lines name, then the ones in the template files its
 // `write` and `send` steps expand, which the parser never reads.
 kit_steps_case_port_names: fn(context: KitStepCtx) -> [String] {
-    ^names: context.plan.free_ports
+    ^names: context.plan.free_ports.copy()
     loop step in context.plan.steps {
         if step.literal_input { skip }
-        template: if step.action == "write" && step.argv.len() == 3 { step.argv[2] } else if step.action == "send" && step.argv.len() == 1 { step.argv[0] } else { "" }
+        template: if step.action == "write" && step.argv.len() == 3 { step.argv[2].copy() } else if step.action == "send" && step.argv.len() == 1 { step.argv[0].copy() } else { "" }
         if template == "" { skip }
         text: files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, template)) !! skip
         loop name in (kit_steps_free_port_names(text) ?? []) {
@@ -245,7 +245,7 @@ kit_steps_free_ports: fn(context: KitStepCtx, count: Int, ports: ^[Int], locks: 
     loop name in ["package.jet", "free_port.jet"] {
         files.copy(files.join(source, name), files.join(directory, name)) !! return Val(kit_expect_verdict("ERROR", "free-port probe copy of {name}: {err:Debug}"))
     }
-    argv: [context.env.jet, "run", files.join(directory, "free_port.jet"), "--", "{count}"]
+    argv: [context.env.jet.copy(), "run", files.join(directory, "free_port.jet"), "--", "{count}"]
     loop _ in 0..<KIT_FREE_PORT_PROBES {
         result: kit_exec_invoke(context.env, argv, directory, context.scratch, "")
         if kit_exec_process_failure(result) == .Val(failure) {

@@ -100,7 +100,7 @@ jet_cli_transaction_record: fn(project: JetCLIRootedDirectory, change: JetCLISou
         else -> { info = Val(project.transaction_stat(name)!) }
     }
     stat: info ?? return Err(jet_cli_read_error("transaction destination has no identity"))
-    Ok(JetCLITransactionRecord{change: change, name: name, temp: "", destination_id: stat.id, temp_id: stat.id, mode: stat.mode, parent: parent})
+    Ok(JetCLITransactionRecord{change: change.copy(), name: name, temp: "", destination_id: stat.id, temp_id: stat.id, mode: stat.mode, parent: parent})
 }
 
 jet_cli_transaction_id_json: fn(id: cli_files.FileID) -> String {
@@ -175,7 +175,7 @@ jet_cli_transaction_recover: fn(project: JetCLIRootedDirectory, journal: JetCLIR
         temp_path: jet_cli_transaction_text(row, "temp")!
         before: jet_cli_transaction_bytes(row, "before")!
         after: jet_cli_transaction_bytes(row, "after")!
-        ^record: jet_cli_transaction_record(project, JetCLISourceChange{path: path, before: before, after: after})!
+        ^record: jet_cli_transaction_record(project, JetCLISourceChange{path: path.copy(), before: before.copy(), after: after.copy()})!
         record.destination_id = jet_cli_transaction_identity(row, "destination_id")!
         record.temp_id = jet_cli_transaction_identity(row, "temp_id")!
         record.temp = jet_cli_file_name(temp_path)
@@ -438,14 +438,14 @@ jet_cli_commit_fix: fn(file: String, before: [U8], staged: [U8], semantic_ops: ^
     stem: if cut.head != "" { cut.head } else { filename }
     base: "Fix-{jet_cli_fix_name(stem)}"
     ^suffix: 0
-    ^name: base
+    ^name: base.copy()
     loop journal.member_present("{name}.log.json")! {
         suffix += 1
         name = "{base}-{suffix}"
     }
     ^operations: semantic_ops.move()
     if operations.len() == 0 { operations = jet_cli_fix_rewrite(before, staged) }
-    ^changes: [JetCLISourceChange]{JetCLISourceChange{path: path, before: before, after: staged}}
+    ^changes: [JetCLISourceChange]{JetCLISourceChange{path: path, before: before.copy(), after: staged.copy()}}
     loop other in others.move() {
         other_path: cli_files.realpath(other.path) !! return Err(jet_cli_read_error("could not canonicalize fix target `{other.path}`: {jet_cli_io_error_text(err)}"))
         changes.push(JetCLISourceChange{path: other_path, before: other.before.move(), after: other.after.move()})
@@ -505,7 +505,7 @@ jet_cli_undo_source_changes: fn(root: String, log_name: String) -[FS, Env, Exec,
         if jet_cli_source_hash(before) != before_hash || jet_cli_source_hash(after) != after_hash {
             return Err(jet_cli_read_error("replay log byte hash mismatch for `{path}`"))
         }
-        change: JetCLISourceChange{path: path, before: after, after: before}
+        change: JetCLISourceChange{path: path.copy(), before: after.copy(), after: before}
         record: jet_cli_transaction_record(project, change)!
         if record.destination_id == log_id {
             return Err(jet_cli_read_error("replay log and destinations contain a file-ID alias"))

@@ -158,7 +158,7 @@ jet_driver_build_host_call: fn(session: ^BuildSession, host: JetDriverBuildHostE
             placed: build_session_place(^session, text, row, at, jet_driver_build_method_name(member).len())
             ^rest: [TComptimeValue]{}
             loop index in 0..<args.len() {
-                if index != 1 { rest.push(args[index]) }
+                if index != 1 { rest.push(args[index].copy()) }
             }
             return jet_driver_build_service_call(^session, host, member, rest, fallible, impure, placed, text)
         }
@@ -359,7 +359,7 @@ jet_driver_build_graph: fn(session: ^BuildSession, _host: JetDriverBuildHostEnv,
 // command, inputs, outputs and effects (build_session_add_action).
 jet_driver_build_action_session_args: fn(action: JetDriverBuildAction) -> [BuildSessionValue] {
     [BuildSessionValue]{
-        BuildSessionValue{kind: BuildSessionValueKind.Text, text: action.name},
+        BuildSessionValue{kind: BuildSessionValueKind.Text, text: action.name.copy()},
         jet_driver_build_action_session_strings(action.run),
         jet_driver_build_action_session_strings(action.inputs),
         jet_driver_build_action_session_strings(action.outputs),
@@ -369,7 +369,7 @@ jet_driver_build_action_session_args: fn(action: JetDriverBuildAction) -> [Build
 
 // `values` as a session's list of strings.
 jet_driver_build_action_session_strings: fn(values: [String]) -> BuildSessionValue {
-    BuildSessionValue{kind: BuildSessionValueKind.List, values: [loop value in values { BuildSessionValue{kind: BuildSessionValueKind.Text, text: value} }]}
+    BuildSessionValue{kind: BuildSessionValueKind.List, values: [loop value in values { BuildSessionValue{kind: BuildSessionValueKind.Text, text: value.copy()} }]}
 }
 
 // A `Compiler` value carries its build's checked program (the `program` of
@@ -612,7 +612,7 @@ jet_driver_compiler_add_struct: fn(session: ^BuildSession, host: JetDriverBuildH
             scope: jet_driver_build_session_input(args[3]) ?? return jet_driver_build_host_failure(session, span, "`{member}` lost its name argument")
             producer: jet_driver_build_session_input(args[4]) ?? return jet_driver_build_host_failure(session, span, "`{member}` lost its caller")
             authority: jet_driver_build_session_input(args[5]) ?? return jet_driver_build_host_failure(session, span, "`{member}` lost its Meta effects")
-            reply: build_session_call(^session, build_session_compiler_add, [BuildSessionValue]{held, scope, producer, authority, BuildSessionValue{kind: BuildSessionValueKind.Text, text: name}}, Val(source), false, span.start, span.end)
+            reply: build_session_call(^session, build_session_compiler_add, [BuildSessionValue]{held, scope, producer, authority, BuildSessionValue{kind: BuildSessionValueKind.Text, text: name.copy()}}, Val(source), false, span.start, span.end)
             if reply.kind == .Value {
                 // The new struct's `Type`, made as every Type is: declared as
                 // `name` in the generated module `module`, which shares the
@@ -655,7 +655,7 @@ jet_driver_compiler_report: fn(session: ^BuildSession, host: JetDriverBuildHostE
             ^rewrite: ""
             if target != "" {
                 if jet_driver_build_field(args[8], "callee") == .Val(.String(called)) {
-                    if called == target { rewrite = replacement }
+                    if called == target { rewrite = replacement.copy() }
                 }
             }
             values.push(BuildSessionValue{kind: BuildSessionValueKind.Text, text: called_in})
@@ -672,7 +672,7 @@ jet_driver_compiler_report: fn(session: ^BuildSession, host: JetDriverBuildHostE
 // value's formatted items, or the text `meta.add` was given, which the
 // build parses as it adds. None when `code` is neither.
 jet_driver_compiler_code: fn(code: TComptimeValue, text_allowed: Bool) -> String? {
-    if text_allowed && code == .String(written) { return Val(written) }
+    if text_allowed && code == .String(written) { return Val(written.copy()) }
     jet_driver_code_source(code)
 }
 
@@ -954,12 +954,12 @@ jet_driver_meta_type_resolve: fn(ty: Type, table: ^JetCompilerServicesTypeTable,
             ^head: ""
             if to_key {
                 resolved_head: jet_driver_meta_type_key(^table, made, name) ?? return None
-                chosen: if resolved_head == .Named(renamed) { renamed } else { name }
+                chosen: if resolved_head == .Named(renamed) { renamed } else { name.copy() }
                 head = chosen
             } else {
                 head = jet_driver_meta_scope_spelling(table, made, name) ?? {
                     if name.contains(".") { return None }
-                    name
+                    name.copy()
                 }
             }
             ^resolved_args: [Type]{}
@@ -976,7 +976,7 @@ jet_driver_meta_type_resolve: fn(ty: Type, table: ^JetCompilerServicesTypeTable,
         .Map(key, key_span, value) -> {
             resolved_key: jet_driver_meta_type_resolve(key, ^table, made, to_key) ?? return None
             resolved_value: jet_driver_meta_type_resolve(value, ^table, made, to_key) ?? return None
-            return Val(Type.Map{key: resolved_key, key_span: key_span, value: resolved_value})
+            return Val(Type.Map{key: resolved_key, key_span: key_span.copy(), value: resolved_value})
         }
         .Shared(inner) -> {
             resolved: jet_driver_meta_type_resolve(inner, ^table, made, to_key) ?? return None
@@ -995,13 +995,13 @@ jet_driver_meta_type_resolve: fn(ty: Type, table: ^JetCompilerServicesTypeTable,
             ^resolved_fields: [TypeTupleField]{}
             loop field in fields {
                 resolved_ty: jet_driver_meta_type_resolve(field.ty, ^table, made, to_key) ?? return None
-                resolved_fields.push(TypeTupleField{name: field.name, ty: resolved_ty})
+                resolved_fields.push(TypeTupleField{name: field.name.copy(), ty: resolved_ty})
             }
             return Val(Type.Tuple{fields: resolved_fields})
         }
         .FixedList(elem, len) -> {
             resolved: jet_driver_meta_type_resolve(elem, ^table, made, to_key) ?? return None
-            return Val(Type.FixedList{elem: resolved, len: len})
+            return Val(Type.FixedList{elem: resolved, len: len.copy()})
         }
         .Union(members) -> {
             ^resolved_members: [Type]{}
@@ -1013,7 +1013,7 @@ jet_driver_meta_type_resolve: fn(ty: Type, table: ^JetCompilerServicesTypeTable,
         }
         .Case(name, payload) -> {
             resolved: jet_driver_meta_type_resolve(payload, ^table, made, to_key) ?? return None
-            return Val(Type.Case{name: name, payload: resolved})
+            return Val(Type.Case{name: name.copy(), payload: resolved})
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -1043,7 +1043,7 @@ JET_DRIVER_BUILD_MAX_FETCH_BYTES: 67108864
 JET_DRIVER_BUILD_NOT_FOUND: "No such file or directory (os error 2)"
 
 jet_driver_build_input_fail: fn(code: String, what: String, why: String, fix: String, span: Span) -> BuildSessionReply {
-    BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val(BuildSessionDiagnostic{code: code, what: what, why: why, fix: fix, start: span.start, end: span.end})}
+    BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val(BuildSessionDiagnostic{code: code.copy(), what: what.copy(), why: why.copy(), fix: fix.copy(), start: span.start, end: span.end})}
 }
 
 // `split_rel`: the non-empty, non-`.` components.
@@ -1114,11 +1114,11 @@ jet_driver_build_segment_match: fn(pattern: [String], pi: Int, text: [String], t
         ^alternative: [String]{}
         loop index in pi + 1..<end + 1 {
             if index < end && pattern[index] != "," {
-                alternative.push(pattern[index])
+                alternative.push(pattern[index].copy())
                 skip
             }
             ^candidate: alternative
-            loop rest in end + 1..<pattern.len() { candidate.push(pattern[rest]) }
+            loop rest in end + 1..<pattern.len() { candidate.push(pattern[rest].copy()) }
             if jet_driver_build_segment_match(candidate, 0, text, ti) { return true }
             alternative = [String]{}
         }
@@ -1304,7 +1304,7 @@ jet_driver_build_http_length: fn(headers: [[U8]]) JetDriverBuildHTTPError! {
 jet_driver_build_http_error: fn(url: String, detail: String, span: Span) -> BuildSessionReply {
     if !url.starts_with("https://") { return jet_driver_build_fetch_error(url, detail, span) }
     lower: detail.lower()
-    host: url.slice(8..<url.len()).split("/").to_list()[0]
+    host: url.slice(8..<url.len()).split("/").to_list()[0].copy()
     if lower.contains("no valid certificates loaded") || lower.contains("no root cert") || lower.contains("no roots") || lower.contains("empty root") || lower.contains("trust store") {
         return jet_driver_build_input_fail("E3414", "HTTPS could not find system certificate roots", "Jet uses rustls with the system trust store for default HTTPS, but no usable roots were available", "install the system certificate bundle (for example `ca-certificates`) or run in an image that includes it", span)
     }
@@ -1327,61 +1327,67 @@ jet_driver_build_http_error: fn(url: String, detail: String, span: Span) -> Buil
 jet_driver_build_fetch: fn(inputs: JetDriverSharedBuildInputs?, http_inputs: JetDriverSharedBuildHTTPInputs?, base_dir: String, url: String, expected: String, span: Span) -[FS.Read, Net, Time, Rand, Env.Read, State.Replace]> BuildSessionReply {
     ^bytes: [U8]{}
     if url.starts_with("http://") || url.starts_with("https://") {
-        transport: http_inputs ?? return BuildSessionReply{kind: BuildSessionReplyKind.HostRequest, method: "fetch", args: [BuildSessionValue]{}}
-        parsed: build_input_url.parse(url) !! return jet_driver_build_fetch_error(url, "invalid URL", span)
-        host: parsed.host() ?? return jet_driver_build_fetch_error(url, "URL has no host", span)
-        port: parsed.port() ?? parsed.default_port() ?? return jet_driver_build_fetch_error(url, "URL has no port", span)
-        addresses: transport.resolve(host, port) !! return jet_driver_build_http_error(url, err.message, span)
-        if addresses.len() == 0 {
-            return jet_driver_build_http_error(url, "compile-time network destination is not public", span)
-        }
-        loop address in addresses {
-            if !jet_driver_build_public_address(address) {
+        if http_inputs == .Val(transport) {
+            parsed: build_input_url.parse(url) !! return jet_driver_build_fetch_error(url, "invalid URL", span)
+            host: parsed.host() ?? return jet_driver_build_fetch_error(url, "URL has no host", span)
+            port: parsed.port() ?? parsed.default_port() ?? return jet_driver_build_fetch_error(url, "URL has no port", span)
+            addresses: transport.resolve(host, port) !! return jet_driver_build_http_error(url, err.message, span)
+            if addresses.len() == 0 {
                 return jet_driver_build_http_error(url, "compile-time network destination is not public", span)
             }
+            loop address in addresses {
+                if !jet_driver_build_public_address(address) {
+                    return jet_driver_build_http_error(url, "compile-time network destination is not public", span)
+                }
+            }
+            // DNS is performed once. The leaf can connect ONLY to this exact
+            // checked address set; the URL's host is retained for Host/SNI.
+            response: transport.get(url, addresses, port, 30000, JET_DRIVER_BUILD_MAX_FETCH_BYTES) !! return jet_driver_build_http_error(url, err.message, span)
+            if jet_driver_build_http_length(response.headers) == .Err(detail) {
+                return jet_driver_build_http_error(url, detail.message, span)
+            }
+            if response.body.len() > JET_DRIVER_BUILD_MAX_FETCH_BYTES {
+                return jet_driver_build_http_error(url, "fetch response exceeds {JET_DRIVER_BUILD_MAX_FETCH_BYTES} bytes", span)
+            }
+            bytes = response.body.move()
+        } else {
+            return BuildSessionReply{kind: BuildSessionReplyKind.HostRequest, method: "fetch", args: [BuildSessionValue]{}}
         }
-        // DNS is performed once. The leaf can connect ONLY to this exact
-        // checked address set; the URL's host is retained for Host/SNI.
-        response: transport.get(url, addresses, port, 30000, JET_DRIVER_BUILD_MAX_FETCH_BYTES) !! return jet_driver_build_http_error(url, err.message, span)
-        if jet_driver_build_http_length(response.headers) == .Err(detail) {
-            return jet_driver_build_http_error(url, detail.message, span)
-        }
-        if response.body.len() > JET_DRIVER_BUILD_MAX_FETCH_BYTES {
-            return jet_driver_build_http_error(url, "fetch response exceeds {JET_DRIVER_BUILD_MAX_FETCH_BYTES} bytes", span)
-        }
-        bytes = response.body.move()
     } else {
         if !url.starts_with("file://") {
-            scheme: url.split("://").to_list()[0]
+            scheme: url.split("://").to_list()[0].copy()
             return jet_driver_build_fetch_error(url, "unsupported URL scheme `{scheme}`; expected `file://`, `http://`, or `https://`", span)
         }
-        host: inputs ?? return BuildSessionReply{kind: BuildSessionReplyKind.HostRequest, method: "fetch", args: [BuildSessionValue]{}}
-        raw: url.slice(7..<url.len())
-        root: host.resolve(base_dir) !! return jet_driver_build_fetch_error(url, err.message, span)
-        if !root.exists {
-            return jet_driver_build_fetch_error(url, JET_DRIVER_BUILD_NOT_FOUND, span)
-        }
-        if root.file || root.path != base_dir {
-            return jet_driver_build_fetch_error(url, "compile-time source directory must be a real directory", span)
-        }
-        // copy: `raw` is a view into `url` (a slice), and `requested` must own its path because
-        // it becomes the fetch's cache key and its result path.
-        requested: if raw.starts_with("/") {
-            raw.copy()
+        if inputs == .Val(host) {
+            raw: url.slice(7..<url.len())
+            root: host.resolve(base_dir) !! return jet_driver_build_fetch_error(url, err.message, span)
+            if !root.exists {
+                return jet_driver_build_fetch_error(url, JET_DRIVER_BUILD_NOT_FOUND, span)
+            }
+            if root.file || root.path != base_dir {
+                return jet_driver_build_fetch_error(url, "compile-time source directory must be a real directory", span)
+            }
+            // copy: `raw` is a view into `url` (a slice), and `requested` must own its path because
+            // it becomes the fetch's cache key and its result path.
+            requested: if raw.starts_with("/") {
+                raw.copy()
+            } else {
+                jet_driver_build_join(root.path, raw)
+            }
+            target: host.resolve(requested) !! return jet_driver_build_fetch_error(url, err.message, span)
+            if !target.exists {
+                return jet_driver_build_fetch_error(url, JET_DRIVER_BUILD_NOT_FOUND, span)
+            }
+            if !jet_driver_build_within(target.path, root.path) {
+                return jet_driver_build_fetch_error(url, "file URL resolves outside the compile-time source directory", span)
+            }
+            if !target.file || target.links != 1 {
+                return jet_driver_build_fetch_error(url, "file URL must name a regular, unshared file", span)
+            }
+            bytes = host.read(target.path, JET_DRIVER_BUILD_MAX_FETCH_BYTES) !! return jet_driver_build_fetch_error(url, err.message, span)
         } else {
-            jet_driver_build_join(root.path, raw)
+            return BuildSessionReply{kind: BuildSessionReplyKind.HostRequest, method: "fetch", args: [BuildSessionValue]{}}
         }
-        target: host.resolve(requested) !! return jet_driver_build_fetch_error(url, err.message, span)
-        if !target.exists {
-            return jet_driver_build_fetch_error(url, JET_DRIVER_BUILD_NOT_FOUND, span)
-        }
-        if !jet_driver_build_within(target.path, root.path) {
-            return jet_driver_build_fetch_error(url, "file URL resolves outside the compile-time source directory", span)
-        }
-        if !target.file || target.links != 1 {
-            return jet_driver_build_fetch_error(url, "file URL must name a regular, unshared file", span)
-        }
-        bytes = host.read(target.path, JET_DRIVER_BUILD_MAX_FETCH_BYTES) !! return jet_driver_build_fetch_error(url, err.message, span)
     }
     actual: build_input_crypto.sha256(bytes).hex()
     if actual != expected {

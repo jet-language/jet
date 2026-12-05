@@ -238,7 +238,7 @@ CanvasPreviewAuthority: struct {
         loop capability in capabilities {
             preview_text(capability, "authority capability", 256)!
             if !self.allows_capability(capability) {
-                return Err(CanvasPreviewError.CapabilityDenied{capability: capability})
+                return Err(CanvasPreviewError.CapabilityDenied{capability: capability.copy()})
             }
             narrowed.capabilities[capability] = true
         }
@@ -273,7 +273,7 @@ CanvasPreviewInputOverride: struct {
     value: CanvasPreviewInput,
 
     new: fn(name: String, value: CanvasPreviewInput) -> CanvasPreviewInputOverride CanvasPreviewError! {
-        input: CanvasPreviewInputOverride{name: name, value: value}
+        input: CanvasPreviewInputOverride{name: name.copy(), value: value.copy()}
         input.validate()!
         input
     }
@@ -293,20 +293,20 @@ CanvasPreviewContext: struct {
     new: fn(id: String, source: CanvasPreviewSourceIdentity, values: [CanvasPreviewInputOverride]) -> CanvasPreviewContext CanvasPreviewError! {
         preview_text(id, "preview context id", 256)!
         source.validate()!
-        ^context: CanvasPreviewContext{id: id, source: source, values: [String:CanvasPreviewInput]{}, resident_bytes: 0}
+        ^context: CanvasPreviewContext{id: id.copy(), source: source.copy(), values: [String:CanvasPreviewInput]{}, resident_bytes: 0}
         loop value in values {
             value.validate()!
             if context.values.len() >= CANVAS_PREVIEW_MAX_INPUTS {
                 return Err(CanvasPreviewError.TooManyInputs)
             }
             if context.values.has_key(value.name) {
-                return Err(CanvasPreviewError.DuplicateInput{name: value.name})
+                return Err(CanvasPreviewError.DuplicateInput{name: value.name.copy()})
             }
             context.resident_bytes += value.name.bytes().len() + value.value.encoded_len()
             if context.resident_bytes > CANVAS_PREVIEW_MAX_INPUT_BYTES {
                 return Err(CanvasPreviewError.InputBudgetExceeded)
             }
-            context.values[value.name] = value.value
+            context.values[value.name] = value.value.copy()
         }
         context
     }
@@ -317,7 +317,7 @@ CanvasPreviewCallback: struct {
 
     checked: fn(id: String) -> CanvasPreviewCallback CanvasPreviewError! {
         preview_text(id, "preview callback id", 256)!
-        CanvasPreviewCallback{id: id}
+        CanvasPreviewCallback{id: id.copy()}
     }
 
     validate: fn(self) CanvasPreviewError! { preview_text(self.id, "preview callback id", 256)! }
@@ -337,7 +337,7 @@ CanvasPreviewDescriptor: struct {
     context_id: String?,
 
     new: fn(kind: CanvasPreviewKind, name: String, callback: CanvasPreviewCallback, source: CanvasPreviewSourceIdentity) -> CanvasPreviewDescriptor {
-        CanvasPreviewDescriptor{kind: kind, name: name, callback: callback, source: source, viewport: CanvasPreviewViewport.desktop(), traits: CanvasPreviewTraits.default(), effects: [CanvasPreviewEffect]{}, authority: CanvasPreviewAuthority.development(), inputs: [String:CanvasPreviewInput]{}, context_id: None}
+        CanvasPreviewDescriptor{kind: kind, name: name.copy(), callback: callback.copy(), source: source.copy(), viewport: CanvasPreviewViewport.desktop(), traits: CanvasPreviewTraits.default(), effects: [CanvasPreviewEffect]{}, authority: CanvasPreviewAuthority.development(), inputs: [String:CanvasPreviewInput]{}, context_id: None}
     }
 
     preview: fn(name: String, callback: CanvasPreviewCallback, source: CanvasPreviewSourceIdentity) -> CanvasPreviewDescriptor {
@@ -369,7 +369,7 @@ CanvasPreviewDescriptor: struct {
         if self.inputs.len() >= CANVAS_PREVIEW_MAX_INPUTS && !self.inputs.has_key(input.name) {
             return Err(CanvasPreviewError.TooManyInputs)
         }
-        self.inputs[input.name] = input.value
+        self.inputs[input.name] = input.value.copy()
     }
 
     validate: fn(self) CanvasPreviewError! {
@@ -461,7 +461,7 @@ CanvasPreviewDiagnostic: struct {
         preview_text(code, "preview diagnostic code", 128)!
         preview_text(message, "preview diagnostic", max_bytes)!
         source.validate()!
-        CanvasPreviewDiagnostic{code: code, message: message, source: source}
+        CanvasPreviewDiagnostic{code: code.copy(), message: message.copy(), source: source.copy()}
     }
 }
 
@@ -478,7 +478,7 @@ CanvasPreviewRenderError: struct {
     new: fn(code: String, message: String) -> CanvasPreviewRenderError CanvasPreviewError! {
         preview_text(code, "preview render error code", 128)!
         preview_text(message, "preview render error", CANVAS_PREVIEW_MAX_DIAGNOSTIC_BYTES)!
-        CanvasPreviewRenderError{code: code, message: message}
+        CanvasPreviewRenderError{code: code.copy(), message: message.copy()}
     }
 }
 
@@ -502,14 +502,12 @@ CanvasPreviewSnapshot: struct<T> {
     sequence: Int,
 
     to_json: fn(self) -> String {
-        ^diagnostic: "null"
-        if self.diagnostic == .Val(value) {
-            diagnostic = "{{\"code\":\"{foundation_json_escape(value.code)}\",\"message\":\"{foundation_json_escape(value.message)}\",\"source\":{value.source.to_json()}}}"
+        diagnostic: if {
+            self.diagnostic == .Val(value) -> "{{\"code\":\"{foundation_json_escape(value.code)}\",\"message\":\"{foundation_json_escape(value.message)}\",\"source\":{value.source.to_json()}}}"
+            else -> "null"
         }
-        ^current_source: "null"
-        if self.current == .Val(frame) { current_source = frame.source.to_json() }
-        ^last_good_source: "null"
-        if self.last_good == .Val(frame) { last_good_source = frame.source.to_json() }
+        current_source: if self.current == .Val(frame) { frame.source.to_json() } else { "null" }
+        last_good_source: if self.last_good == .Val(frame) { frame.source.to_json() } else { "null" }
         "{{\"schema_version\":{CANVAS_PREVIEW_SCHEMA_VERSION},\"session_id\":\"{foundation_json_escape(self.session_id)}\",\"name\":\"{foundation_json_escape(self.name)}\",\"kind\":\"{self.kind.as_str()}\",\"status\":\"{self.status.as_str()}\",\"freshness\":\"{self.freshness.as_str()}\",\"current\":{self.current != None},\"last_good\":{self.last_good != None},\"current_source\":{current_source},\"last_good_source\":{last_good_source},\"diagnostic\":{diagnostic},\"sequence\":{self.sequence}}}"
     }
 }
@@ -559,7 +557,7 @@ CanvasPreviewSession: struct<T> {
         preview_text(id, "preview session id", 256)!
         preview_text(secret, "preview session secret", 256)!
         policy.validate()!
-        CanvasPreviewSession<T>{id: id, secret: secret, authority: authority, policy: policy, registry: CanvasPreviewRegistry.empty(), records: [String:CanvasPreviewRecord<T>]{}, clients: [String:CanvasPreviewClientLease]{}, resident_bytes: 0, sequence: 0, closed: false}
+        CanvasPreviewSession<T>{id: id.copy(), secret: secret.copy(), authority: authority.copy(), policy: policy, registry: CanvasPreviewRegistry.empty(), records: [String:CanvasPreviewRecord<T>]{}, clients: [String:CanvasPreviewClientLease]{}, resident_bytes: 0, sequence: 0, closed: false}
     }
 
     // Registers a checked declaration; it starts unrendered with no frame.
@@ -578,7 +576,7 @@ CanvasPreviewSession: struct<T> {
         }
         self.registry.insert(descriptor)!
         sequence: self.bump_sequence()
-        self.records[descriptor.name] = CanvasPreviewRecord<T>{descriptor: descriptor, status: .Unrendered, freshness: .Unknown, last_good: None, diagnostic: None, sequence: sequence}
+        self.records[descriptor.name] = CanvasPreviewRecord<T>{descriptor: descriptor.copy(), status: .Unrendered, freshness: .Unknown, last_good: None, diagnostic: None, sequence: sequence}
     }
 
     register_context: fn(^self, context: CanvasPreviewContext) CanvasPreviewError! {
@@ -606,12 +604,12 @@ CanvasPreviewSession: struct<T> {
     clear_selection: fn(^self) { self.registry.selected = [String:Bool]{} }
 
     descriptor: fn(self, name: String) -> CanvasPreviewDescriptor CanvasPreviewError! {
-        record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name})
+        record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         record.descriptor
     }
 
     snapshot: fn(self, name: String) -> CanvasPreviewSnapshot<T> CanvasPreviewError! {
-        record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name})
+        record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         self.snapshot_record(name, record)
     }
 
@@ -625,7 +623,7 @@ CanvasPreviewSession: struct<T> {
 
     mark_building: fn(^self, name: String) CanvasPreviewError! {
         self.ensure_open()!
-        ^record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name})
+        ^record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         record.status = .Building
         record.freshness = if record.last_good != None { .Stale } else { .Unknown }
         record.diagnostic = None
@@ -643,7 +641,7 @@ CanvasPreviewSession: struct<T> {
 
     mark_failed: fn(^self, name: String, code: String, message: String, status: CanvasPreviewStatus) CanvasPreviewError! {
         self.ensure_open()!
-        ^record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name})
+        ^record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         diagnostic: CanvasPreviewDiagnostic.new(code, message, record.descriptor.source, self.policy.max_diagnostic_bytes)!
         record.status = status
         record.freshness = .Stale
@@ -691,13 +689,12 @@ CanvasPreviewSession: struct<T> {
 
     publish_checked: fn(^self, name: String, source: CanvasPreviewSourceIdentity, rendered: CanvasPreviewRendered<T>) -> CanvasPreviewSnapshot<T> CanvasPreviewError! {
         source.validate()!
-        ^record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name})
+        ^record: self.records.get(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         if source != record.descriptor.source { return Err(CanvasPreviewError.SourceMismatch) }
         if rendered.bytes <= 0 || rendered.bytes > self.policy.max_frame_bytes {
             return Err(CanvasPreviewError.FrameTooLarge)
         }
-        ^old_bytes: 0
-        if record.last_good == .Val(frame) { old_bytes = frame.bytes }
+        old_bytes: if record.last_good == .Val(frame) { frame.bytes } else { 0 }
         new_resident: self.resident_bytes - old_bytes + rendered.bytes
         if new_resident > self.policy.max_resident_bytes {
             return Err(CanvasPreviewError.ResidentBudgetExceeded)
@@ -705,7 +702,7 @@ CanvasPreviewSession: struct<T> {
         sequence: self.bump_sequence()
         record.status = .Ready
         record.freshness = .Fresh
-        record.last_good = Val(CanvasPreviewFrame<T>{value: rendered.value, source: source, bytes: rendered.bytes, sequence: sequence})
+        record.last_good = Val(CanvasPreviewFrame<T>{value: rendered.value.copy(), source: source.copy(), bytes: rendered.bytes, sequence: sequence})
         record.diagnostic = None
         record.sequence = sequence
         snapshot: self.snapshot_record(name, record)
@@ -817,7 +814,7 @@ CanvasPreviewSession: struct<T> {
             }
         }
         self.clients[client_id] = CanvasPreviewClientLease{generation: generation, cursor: cursor, loopback: loopback, last_seen: time.instant()}
-        CanvasPreviewConnection{session_id: self.id, client_id: client_id, generation: generation, cursor: cursor}
+        CanvasPreviewConnection{session_id: self.id.copy(), client_id: client_id.copy(), generation: generation, cursor: cursor}
     }
 
     authorize_connection: fn(self, presented_secret: String, loopback: Bool) CanvasPreviewError! {
@@ -830,8 +827,8 @@ CanvasPreviewSession: struct<T> {
     }
 
     snapshot_record: fn(self, name: String, record: CanvasPreviewRecord<T>) -> CanvasPreviewSnapshot<T> {
-        current: if record.freshness == .Fresh { record.last_good } else { None }
-        CanvasPreviewSnapshot<T>{session_id: self.id, name: name, kind: record.descriptor.kind, source: record.descriptor.source, status: record.status, freshness: record.freshness, current: current, last_good: record.last_good, diagnostic: record.diagnostic, sequence: record.sequence}
+        current: if record.freshness == .Fresh { record.last_good.copy() } else { None }
+        CanvasPreviewSnapshot<T>{session_id: self.id.copy(), name: name.copy(), kind: record.descriptor.kind, source: record.descriptor.source.copy(), status: record.status, freshness: record.freshness, current: current, last_good: record.last_good.copy(), diagnostic: record.diagnostic.copy(), sequence: record.sequence}
     }
 
     bump_sequence: fn(^self) -> Int {
@@ -866,19 +863,19 @@ CanvasPreviewRegistry: struct {
             return Err(CanvasPreviewError.TooManyPreviews)
         }
         if self.descriptors.has_key(descriptor.name) {
-            return Err(CanvasPreviewError.DuplicatePreview{name: descriptor.name})
+            return Err(CanvasPreviewError.DuplicatePreview{name: descriptor.name.copy()})
         }
-        self.descriptors[descriptor.name] = descriptor
+        self.descriptors[descriptor.name] = descriptor.copy()
     }
 
     replace: fn(^self, descriptor: CanvasPreviewDescriptor) CanvasPreviewError! {
         descriptor.validate()!
         if !self.descriptors.has_key(descriptor.name) { return self.insert(descriptor)! }
-        self.descriptors[descriptor.name] = descriptor
+        self.descriptors[descriptor.name] = descriptor.copy()
     }
 
     remove: fn(^self, name: String) CanvasPreviewError! {
-        _: self.descriptors.remove(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name})
+        _: self.descriptors.remove(name) ?? return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         ^_: self.selected.remove(name)
     }
 
@@ -887,13 +884,13 @@ CanvasPreviewRegistry: struct {
         ^keys: self.descriptors.keys().to_list()
         keys.sort()
         ^out: [CanvasPreviewDescriptor]{}
-        loop key in keys { out.push(self.descriptors[key]) }
+        loop key in keys { out.push(self.descriptors[key].copy()) }
         out
     }
 
     select: fn(^self, name: String) CanvasPreviewError! {
         if !self.descriptors.has_key(name) {
-            return Err(CanvasPreviewError.UnknownPreview{name: name})
+            return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
         }
         if self.selected.len() >= CANVAS_PREVIEW_MAX_SELECTED && !self.selected.has_key(name) {
             return Err(CanvasPreviewError.TooManySelected)
@@ -907,7 +904,7 @@ CanvasPreviewRegistry: struct {
         }
         loop name in names {
             if !self.descriptors.has_key(name) {
-                return Err(CanvasPreviewError.UnknownPreview{name: name})
+                return Err(CanvasPreviewError.UnknownPreview{name: name.copy()})
             }
         }
         ^selected: [String:Bool]{}
@@ -920,10 +917,10 @@ CanvasPreviewRegistry: struct {
             return Err(CanvasPreviewError.TooManyContexts)
         }
         if self.contexts.has_key(context.id) {
-            return Err(CanvasPreviewError.DuplicateContext{id: context.id})
+            return Err(CanvasPreviewError.DuplicateContext{id: context.id.copy()})
         }
         context.source.validate()!
-        self.contexts[context.id] = context
+        self.contexts[context.id] = context.copy()
     }
 
     validate: fn(self) CanvasPreviewError! {
@@ -998,13 +995,13 @@ impl CanvasPreviewError {
 
 preview_text: fn(value: String, field: String, max_bytes: Int) CanvasPreviewError! {
     if value.trim() == "" {
-        return Err(CanvasPreviewError.InvalidText{field: field, reason: "must not be empty"})
+        return Err(CanvasPreviewError.InvalidText{field: field.copy(), reason: "must not be empty"})
     }
     if value.bytes().len() > max_bytes {
-        return Err(CanvasPreviewError.InvalidText{field: field, reason: "exceeds the bounded text size"})
+        return Err(CanvasPreviewError.InvalidText{field: field.copy(), reason: "exceeds the bounded text size"})
     }
     if jettrace_has_control(value) {
-        return Err(CanvasPreviewError.InvalidText{field: field, reason: "must not contain control characters"})
+        return Err(CanvasPreviewError.InvalidText{field: field.copy(), reason: "must not contain control characters"})
     }
 }
 

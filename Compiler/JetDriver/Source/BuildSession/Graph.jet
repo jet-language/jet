@@ -130,22 +130,22 @@ build_session_validate: fn(state: BuildSessionState, default: Int) -> BuildSessi
                 return Val(build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.UnknownTarget, number: id}))
             }
         }
-        target_edges.push(target.deps)
-        target_names.push(target.name)
+        target_edges.push(target.deps.copy())
+        target_names.push(target.name.copy())
     }
     loop (id, action) in state.actions {
-        action_names.push(action.name)
+        action_names.push(action.name.copy())
         // A step leaves only its declared outputs, so a step with none is
         // reported at its own `b.run` call.
         if action.outputs.len() == 0 {
-            ^diagnostic: build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.StepWithoutOutputs, first: action.name})
+            ^diagnostic: build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.StepWithoutOutputs, first: action.name.copy()})
             diagnostic.start = action.start
             diagnostic.end = action.end
             return Val(diagnostic)
         }
         loop output in action.outputs {
             if name_column_get(owner_paths, owners, output) == .Val(first) {
-                return Val(build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateBuildOutput, first: output, second: state.actions[first].name, third: action.name}))
+                return Val(build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.DuplicateBuildOutput, first: output.copy(), second: state.actions[first].name.copy(), third: action.name.copy()}))
             }
             name_column_set(^owner_paths, ^owners, output, id)
         }
@@ -197,7 +197,7 @@ build_session_validate: fn(state: BuildSessionState, default: Int) -> BuildSessi
     }
     if build_session_cycle(build_session_prerequisites(state), action_names) == .Val(nodes) {
         // Reported at the `b.run` call of the step the chain starts from.
-        ^diagnostic: build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.ActionDependencyCycle, list: nodes})
+        ^diagnostic: build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.ActionDependencyCycle, list: nodes.copy()})
         loop action in state.actions {
             if nodes.len() == 0 || action.name != nodes[0] { skip }
             diagnostic.start = action.start
@@ -240,7 +240,7 @@ build_session_file_row: fn(file_rows: ^BuildSessionFileRows, path: String) -> In
     if name_column_get(file_rows.paths, file_rows.rows, path) == .Val(row) { return row }
     row: file_rows.files.len()
     name_column_set(^file_rows.paths, ^file_rows.rows, path, row)
-    file_rows.files.push(BuildGraphFile{path: path, owner: None, consumers: [Int]{}, targets: [Int]{}})
+    file_rows.files.push(BuildGraphFile{path: path.copy(), owner: None, consumers: [Int]{}, targets: [Int]{}})
     row
 }
 
@@ -255,16 +255,16 @@ build_session_project: fn(state: BuildSessionState) -> BuildGraph {
     ^keys: [BuildGraphActionKey]{}
     ^file_rows: BuildSessionFileRows{paths: name_column_table(), rows: name_column(), files: [BuildGraphFile]{}}
     loop (id, target) in state.targets {
-        ^paths: target.sources
+        ^paths: target.sources.copy()
         loop path in target.inputs { paths.push(path.copy()) }
         loop path in target.outputs { paths.push(path.copy()) }
-        targets.push(BuildGraphTarget{id: id, name: target.name, kind: build_key_target_kind(target.kind), deps: target.deps, actions: target.actions, files: paths, plugin: target.plugin})
+        targets.push(BuildGraphTarget{id: id, name: target.name.copy(), kind: build_key_target_kind(target.kind), deps: target.deps.copy(), actions: target.actions.copy(), files: paths, plugin: target.plugin.copy()})
     }
     loop (id, action) in state.actions {
         target: build_session_action_target(state, id)
         key: build_session_action_key(state, id)
-        actions.push(BuildGraphAction{id: id, name: action.name, kind: "generic", inputs: action.inputs, outputs: action.outputs, target: target, caps: [loop flag in action.caps { build_session_cap_name(flag) }], pools: [String]{"cpu"}, plugin: None, compiler_owned: false, key: key, cache_hit: None})
-        keys.push(BuildGraphActionKey{action: action.name, key: key})
+        actions.push(BuildGraphAction{id: id, name: action.name.copy(), kind: "generic", inputs: action.inputs.copy(), outputs: action.outputs.copy(), target: target, caps: [loop flag in action.caps { build_session_cap_name(flag) }], pools: [String]{"cpu"}, plugin: None, compiler_owned: false, key: key.copy(), cache_hit: None})
+        keys.push(BuildGraphActionKey{action: action.name.copy(), key: key})
         loop output in action.outputs {
             row: build_session_file_row(^file_rows, output)
             file_rows.files[row].owner = Val(id)
@@ -289,8 +289,8 @@ build_session_project: fn(state: BuildSessionState) -> BuildGraph {
     }
     // Files go out in ascending path order.
     ^files: [BuildGraphFile]{}
-    loop entry in name_column_sorted(file_rows.paths, file_rows.rows) { files.push(file_rows.files[entry.local]) }
-    BuildGraph{targets: targets.move(), actions: actions.move(), action_keys: keys.move(), cache_hits: [BuildGraphAction]{}, files: files.move(), affected_files: [BuildGraphFile]{}, nodes: state.nodes}
+    loop entry in name_column_sorted(file_rows.paths, file_rows.rows) { files.push(file_rows.files[entry.local].copy()) }
+    BuildGraph{targets: targets.move(), actions: actions.move(), action_keys: keys.move(), cache_hits: [BuildGraphAction]{}, files: files.move(), affected_files: [BuildGraphFile]{}, nodes: state.nodes.copy()}
 }
 
 build_session_graph: fn(session: BuildSession, returned: BuildSessionValue) -> BuildSessionGraphResult {
@@ -387,7 +387,7 @@ build_plan_selection: fn(plan: BuildSessionPlan) -> BuildPlanSelection {
             libraries.push(BuildPlanExecutable{name: target.name.copy(), source: target.sources[0].copy(), sources: target.sources.copy(), target: index})
         } else if target.actions.len() == 0 { unsupported.push("{target.name} ({target.kind})") }
     }
-    {executables: executables, libraries: libraries, unsupported: unsupported, options: plan.state.options}
+    {executables: executables, libraries: libraries, unsupported: unsupported, options: plan.state.options.copy()}
 }
 
 build_plan_graph: fn(plan: BuildSessionPlan) -> BuildGraph {
@@ -409,13 +409,13 @@ BuildPlanExecution: struct {
 }
 
 build_plan_execution: fn(plan: BuildSessionPlan) -> BuildPlanExecution {
-    BuildPlanExecution{toolchains: plan.state.toolchains, signing: plan.state.signing, probes: plan.state.probes, plugins: plan.state.plugins, actions: plan.state.actions, targets: plan.state.targets, files: plan.state.files, default: plan.default}
+    BuildPlanExecution{toolchains: plan.state.toolchains.copy(), signing: plan.state.signing.copy(), probes: plan.state.probes.copy(), plugins: plan.state.plugins.copy(), actions: plan.state.actions.copy(), targets: plan.state.targets.copy(), files: plan.state.files.copy(), default: plan.default}
 }
 
 // Every module `build: fn` generated, selected or not (`write_generated: on`
 // writes them all for inspection), in path order.
 build_plan_generated: fn(plan: BuildSessionPlan) -> [BuildSessionGeneratedModule] {
-    ^generated: plan.state.generated
+    ^generated: plan.state.generated.copy()
     generated.sort_by(fn(left: BuildSessionGeneratedModule, right: BuildSessionGeneratedModule) { if left.path == right.path { left.name <=> right.name } else { left.path <=> right.path } })
     generated
 }

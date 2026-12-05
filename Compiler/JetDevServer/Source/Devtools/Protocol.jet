@@ -290,14 +290,14 @@ JetDevtoolsViewState: struct {
     cursor: Int?,
 
     new: fn(selection: ^^JetDevtoolsSelection?, cursor: Int?) -> JetDevtoolsViewState {
-        JetDevtoolsViewState{selection: selection.move(), cursor: cursor}
+        JetDevtoolsViewState{selection: selection.move(), cursor: cursor.copy()}
     }
 
     set_selection: fn(^self, selection: ^^JetDevtoolsSelection?) {
         self.selection = selection.move()
     }
 
-    set_cursor: fn(^self, cursor: Int?) { self.cursor = cursor }
+    set_cursor: fn(^self, cursor: Int?) { self.cursor = cursor.copy() }
 }
 
 // The bounded event ring and the metadata every host reconnects against. It
@@ -348,12 +348,12 @@ JetDevtoolsEnvelope: struct {
         sequence
     }
 
-    events: fn(self) -> [JetDevtoolsEvent] { self.event_list }
+    events: fn(self) -> [JetDevtoolsEvent] { self.event_list.copy() }
 
     // The retained events after `cursor`, oldest first; every event when no
     // cursor is given.
     events_since: fn(self, cursor: Int?) -> [JetDevtoolsEvent] {
-        after: cursor ?? return self.event_list
+        after: cursor.copy() ?? return self.event_list
         ^first: self.event_list.len()
         loop (index, event) in self.event_list {
             if event.assigned_sequence > after {
@@ -361,7 +361,7 @@ JetDevtoolsEnvelope: struct {
                 break
             }
         }
-        [loop index in first..<self.event_list.len() { self.event_list[index] }]
+        [loop index in first..<self.event_list.len() { self.event_list[index].copy() }]
     }
 
     oldest_sequence: fn(self) -> Int? {
@@ -376,9 +376,9 @@ JetDevtoolsEnvelope: struct {
 
     event_count: fn(self) -> Int { self.event_list.len() }
 
-    selection: fn(self) -> JetDevtoolsSelection? { self.view.selection }
+    selection: fn(self) -> JetDevtoolsSelection? { self.view.selection.copy() }
 
-    cursor: fn(self) -> Int? { self.view.cursor }
+    cursor: fn(self) -> Int? { self.view.cursor.copy() }
 
     set_selection: fn(^self, selection: ^^JetDevtoolsSelection?) {
         self.view.set_selection(selection)
@@ -409,14 +409,11 @@ JetDevtoolsEnvelope: struct {
         devtools_validate_text(self.session_id, "session_id")!
         ^events: [String]{}
         loop event in self.event_list { events.push(event.json()!) }
-        ^selection: "null"
-        if self.view.selection == .Val(chosen) { selection = chosen.json()! }
-        ^cursor: "null"
-        if self.view.cursor == .Val(at) { cursor = "{at}" }
+        selection: if self.view.selection == .Val(chosen) { chosen.json()! } else { "null" }
+        cursor: if self.view.cursor == .Val(at) { "{at}" } else { "null" }
         ^out: "{{\"protocol\":{foundation_json_quote(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{foundation_json_quote(self.session_id)},\"started_at_ms\":{self.started_at_ms},\"events\":[{events.join(",")}],\"selection\":{selection},\"cursor\":{cursor}"
         if self.has_metadata() {
-            ^identity: "null"
-            if self.source_identity == .Val(fact) { identity = fact.json()! }
+            identity: if self.source_identity == .Val(fact) { fact.json()! } else { "null" }
             freshness: "{{\"state\":\"{self.freshness.state.as_str()}\",\"observed_at_ms\":{self.freshness.observed_at_ms}}}"
             privacy: "{{\"loopback_only\":{self.privacy.loopback_only},\"payload_free_by_default\":{self.privacy.payload_free_by_default},\"published_payloads\":{self.privacy.published_payloads}}}"
             out = "{out},\"lifecycle\":\"{self.lifecycle.as_str()}\",\"freshness\":{freshness},\"privacy\":{privacy},\"reset\":{self.reset},\"truncated\":{self.truncated},\"source_identity\":{identity}"
@@ -579,12 +576,11 @@ devtools_body_fields: fn(body: JetDevtoolsEventBody) -> String Err! {
             parts.push(devtools_text_field("trace_id", trace_id)!)
             parts.push("\"start_ns\":{start_ns}")
             parts.push("\"cpu_ns\":{cpu_ns}")
-            ^gpu: "null"
-            if gpu_ns == .Val(value) { gpu = "{value}" }
+            gpu: if gpu_ns == .Val(value) { "{value}" } else { "null" }
             parts.push("\"gpu_ns\":{gpu}")
-            ^responsible: "null"
-            if responsible_function == .Val(function) {
-                responsible = devtools_function_json(function)!
+            responsible: if {
+                responsible_function == .Val(function) -> devtools_function_json(function)!
+                else -> "null"
             }
             parts.push("\"responsible_function\":{responsible}")
         }

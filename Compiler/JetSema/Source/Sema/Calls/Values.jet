@@ -76,7 +76,7 @@ sema_call_local_value_defaults: fn(tables: ASTTables, callee: ExprNode, binding:
         }
         source_file: sema_source_file_at(environment.source_segments, reference.source_file, environment.source_origin, expression_span)
         if source_file != reference.source_file { return None }
-        SemaCallDefaultValue{reference: reference, expression: expression, run: func.params[parameter_index].default_run}
+        SemaCallDefaultValue{reference: reference.copy(), expression: expression, run: func.params[parameter_index].default_run}
     }]
     Val(defaults)
 }
@@ -106,7 +106,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
     ^checked_args: args
     binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, shown_callee, params, ^checked_args, span, ^check.diagnostics) ?? return None
     ^resolved_defaults: defaults
-    ^resolved_binding: binding
+    ^resolved_binding: binding.copy()
     if binding.default_refs.len() > 0 {
         if resolved_defaults.len() == 0 {
             if {
@@ -160,9 +160,9 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         local.deref = borrowed
         ^init: callee_value
         if borrowed {
-            init = sema_tree_node(program.registration_graph.interner, type_delta, init.ty, TExprKind.Borrow{place: init, access: AccessConvention.Read}, init.span)
+            init = sema_tree_node(program.registration_graph.interner, type_delta, init.ty, TExprKind.Borrow{place: init.copy(), access: AccessConvention.Read}, init.span)
         }
-        ^ordered: [TStmt]{TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: init, span: span}}
+        ^ordered: [TStmt]{TStmt.Let{local: local.copy(), let_ty: TLetTy.Inferred, init: init, span: span}}
         loop pin in pins { ordered.push(pin) }
         pins = ordered.move()
         call_callee = sema_tree_node(program.registration_graph.interner, type_delta, callee_value.ty, TExprKind.Local{local: local}, callee_value.span)
@@ -192,7 +192,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         contract_nodes.len() > 0 || contract_bindings.len() > 0 -> {
             ^wrapped: contract_bindings
             loop contract in contract_nodes { wrapped.push(TStmt.Contract{contract: contract}) }
-            wrapped.push(TStmt.ExprStmt{value: call_value, span: span})
+            wrapped.push(TStmt.ExprStmt{value: call_value.copy(), span: span})
             sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.InlineBlock{body: wrapped}, span)
         }
         else -> call_value
@@ -278,7 +278,7 @@ sema_call_value_inline_loop: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     previous_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(false)
     checked_lambda: sema_expression_lambda(^type_delta, tables, lambda, expected_function ?? type_none(), program, environment, ^check)
-    check.context.lambda_escapes = previous_escapes
+    check.context.lambda_escapes = previous_escapes.copy()
     lambda_value: checked_lambda ?? return None
     signature: lambda_value.ty
     executable: if lambda_value.kind == .Lambda(lambda_body) { Val(lambda_body.executable) } else { None }
@@ -287,7 +287,7 @@ sema_call_value_inline_loop: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         .Val(executable_body) -> {
             if executable_body == {
                 .Block(statements) -> { body = statements }
-                .Expr(value) -> body.push(TStmt.ExprStmt{value: value, span: value.span})
+                .Expr(value) -> body.push(TStmt.ExprStmt{value: value.copy(), span: value.span})
             }
         }
         .None -> {
@@ -354,7 +354,7 @@ sema_call_check_value_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         sema_ownership_note_direct_call_lambda(^check.state, called.span)
     }
     checked_callee: sema_check_expression(^type_delta, tables, callee, type_none(), program, environment, ^check)
-    check.context.lambda_escapes = previous_escapes
+    check.context.lambda_escapes = previous_escapes.copy()
     callee_value: checked_callee ?? return None
     signature: callee_value.ty
     if !sema_call_type_is_function(program.registration_graph.interner, type_delta, signature) {

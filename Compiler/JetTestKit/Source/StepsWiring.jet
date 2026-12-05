@@ -57,7 +57,7 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
     }
     if result.steps[i].refused_capability != "" { return Ok(result) }
     if result.steps[i].action == "" {
-        ^terminal: result.steps[i].terminal ?? return Err("{key} needs a terminal step")
+        ^terminal: result.steps[i].terminal.copy() ?? return Err("{key} needs a terminal step")
         if key == "pty-resize" {
             size: kit_steps_terminal_dimensions(words[0]) ?? return Err("invalid terminal size")
             at: kit_steps_offset_ns(words[2]) ?? return Err("invalid terminal event time")
@@ -66,7 +66,7 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
             delay: kit_steps_offset_ns(words[words.len() - 1]) ?? return Err("invalid terminal event delay")
             terminal.clock += delay
             sending: key == "pty-send"
-            terminal.events.push(KitTerminalEvent{kind: if sending { "send" } else { "close" }, text: if sending { words[0] } else { "" }, at: terminal.clock})
+            terminal.events.push(KitTerminalEvent{kind: if sending { "send" } else { "close" }, text: if sending { words[0].copy() } else { "" }, at: terminal.clock})
         }
         result.steps[i].terminal = Val(terminal)
         return Ok(result)
@@ -78,11 +78,11 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
     delay_word: words[words.len() - 1]
     delay: kit_steps_offset_ns(delay_word) ?? return Err("invalid terminal event delay")
     if delay > 0 {
-        result.steps.push(KitStep{argv: ["sleep", delay_word], stdin: "", exit: "0", assertions: [], action: "sleep"})
+        result.steps.push(KitStep{argv: ["sleep", delay_word.copy()], stdin: "", exit: "0", assertions: [], action: "sleep"})
     }
     eof: String.from_bytes([U8{4}]) !! panic("EOF character")
-    text: if key == "pty-send" { words[0] } else { eof }
-    result.steps.push(KitStep{argv: [text], stdin: "", exit: "0", assertions: [], label: label, action: "send", literal_input: true, session_mode: "raw"})
+    text: if key == "pty-send" { words[0].copy() } else { eof }
+    result.steps.push(KitStep{argv: [text], stdin: "", exit: "0", assertions: [], label: label.copy(), action: "send", literal_input: true, session_mode: "raw"})
     Ok(result)
 }
 
@@ -116,7 +116,7 @@ kit_steps_wiring_valid: fn(key: String, original: String) -> Bool {
 kit_steps_wiring_finish: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> KitStepResult {
     ^result: state
     loop stream in ["stdout", "stderr"] {
-        target: if stream == "stdout" { step.stdout_target } else { step.stderr_target }
+        target: if stream == "stdout" { step.stdout_target.copy() } else { step.stderr_target.copy() }
         if target == "" || target == "null" { skip }
         path: kit_steps_work_path(target, context.env, context.work, context.scratch, state.built) ?? return kit_steps_action_error(state, "output file escapes work")
         files.create_dir_all(files.dirname(path)) !! return kit_steps_action_error(state, "output file parent: {err:Debug}")
@@ -153,9 +153,9 @@ kit_steps_wiring_error: fn(plan: KitPlan) -> String {
             }
         }
         if step.action == "capture" {
-            ^selector: step.argv[1]
+            ^selector: step.argv[1].copy()
             if selector == "=" || selector == "+=" {
-                selector = if step.argv[2] == "text" || step.argv[2] == "lines" { step.argv[3] } else { "" }
+                selector = if step.argv[2] == "text" || step.argv[2] == "lines" { step.argv[3].copy() } else { "" }
             }
             if kit_steps_stream_nulled(selector, output, errors) {
                 return "capture on a nulled stream"

@@ -64,7 +64,7 @@ sema_state_types_owner_id: fn(owners: ^SemaStateTypeOwners, name: String) -> Int
 // The list of the type named `name`, if it has one in view.
 sema_state_types_owner_named: fn(owners: SemaStateTypeOwners, name: String) -> SemaStateTypeOwner? {
     found: name_find(owners.names, name) ?? return None
-    owners.owners[name_index(found)]
+    owners.owners[name_index(found)].copy()
 }
 
 // Rewrites state types in every module input in place. The owner a name
@@ -90,7 +90,7 @@ sema_state_types_rewrite_inputs: fn(type_table: Interner, type_delta: ^[Interner
                 repeated[global_id] = true
                 skip
             }
-            global.owners[global_id] = Val(owner)
+            global.owners[global_id] = Val(owner.copy())
         }
     }
     if repeated.len() == 0 {
@@ -139,10 +139,10 @@ sema_state_types_owner: fn(ast_names: NameTable, state: StateDecl) -> SemaStateT
 sema_state_types_group_put: fn(groups: ^[SemaStateTypeGroup], name: String, members: [String]) {
     loop index in 0..<groups.len() {
         if groups[index].name != name { skip }
-        groups[index].members = members
+        groups[index].members = members.copy()
         return
     }
-    groups.push(SemaStateTypeGroup{name: name.copy(), members: members})
+    groups.push(SemaStateTypeGroup{name: name.copy(), members: members.copy()})
 }
 
 // Whether any function signature in `items` names a state type, so inputs
@@ -223,7 +223,7 @@ sema_state_types_rewrite_fn: fn(type_table: Interner, type_delta: ^[InternerDelt
     ^updated: function
     ^params: [Param]{}
     loop position in 0..<function.params.len() {
-        ^param: function.params[position]
+        ^param: function.params[position].copy()
         if sema_state_types_split_visible(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty), local, global) == .Val(found) {
             interned_name_226_0: name_intern(^ast_names, found.owner)
             updated.state_types.push(StateTypeUse{position: position, owner: interned_name_226_0, states: found.states, span: param.ty_span})
@@ -234,11 +234,11 @@ sema_state_types_rewrite_fn: fn(type_table: Interner, type_delta: ^[InternerDelt
     updated.params = params.move()
     if function.return_type == .Val(ty) {
         if sema_state_types_split_return(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), local, global) == .Val(found) {
-            span: function.return_type_span ?? function.name_span
+            span: function.return_type_span.copy() ?? function.name_span
             interned_name_235_0: name_intern(^ast_names, found.owner)
             updated.state_types.push(StateTypeUse{position: -1, owner: interned_name_235_0, states: found.states, span: span})
             plain: types_make(type_table, ^type_delta, TypeView.Named{name: found.owner})
-            updated.return_type = Val(if ty == .Result(_, err) { Type.Result{ok: types_syntax(type_table, type_delta, plain), err: err} } else { types_syntax(type_table, type_delta, plain) })
+            updated.return_type = Val(if ty == .Result(_, err) { Type.Result{ok: types_syntax(type_table, type_delta, plain), err: err.copy()} } else { types_syntax(type_table, type_delta, plain) })
         }
     }
     updated
@@ -268,7 +268,7 @@ priv sema_state_types_split_visible: fn(type_table: Interner, type_delta: [Inter
     if types_view(type_table, type_delta, ty) == .Named(name) {
         parts: name.split(".").to_list()
         if parts.len() < 2 { return None }
-        owner_name: ([loop index in 0..<(parts.len() - 1) { parts[index] }]).join(".")
+        owner_name: ([loop index in 0..<(parts.len() - 1) { parts[index].copy() }]).join(".")
         owner: sema_state_types_visible_owner(local, global, owner_name) ?? return None
         ^states: [String]{}
         sema_state_types_expand(owner, parts[parts.len() - 1], ^states)

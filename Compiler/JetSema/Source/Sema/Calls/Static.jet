@@ -121,7 +121,7 @@ sema_call_registered_method_names: fn(graph: SemaRegistrationGraph, nominal: Sem
     ^owner_package: ""
     if sema_type_graph_nominal_row(graph, nominal.symbol.id) == .Val(owner_row) {
         owner_module = graph.modules[owner_row.module_index].module_identity
-        owner_package = graph.modules[owner_row.module_index].package_identity
+        owner_package = graph.modules[owner_row.module_index].package_identity.copy()
     }
     loop function in nominal.methods {
         is_static: function.parameters.len() == 0 || function.parameters[0].name != "self"
@@ -292,15 +292,15 @@ sema_call_static_function_target: fn(type_delta: ^[InternerDelta], symbol: Symbo
             check.diagnostics.push(sema_error("E0119", span, "`{symbol.name}` is not generic", "only a generic static method accepts function-level type arguments", "remove the explicit method type arguments"))
             return None
         }
-        return Val(SemaCallDirectTarget{symbol: symbol, signature: signature, type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
+        return Val(SemaCallDirectTarget{symbol: symbol.copy(), signature: signature, type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
     }
     if type_args.len() == 0 {
-        return Val(SemaCallDirectTarget{symbol: symbol, signature: signature, type_args: [TypeID]{}, generic_params: generic_params, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
+        return Val(SemaCallDirectTarget{symbol: symbol.copy(), signature: signature, type_args: [TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
     }
     ^context: sema_inference_context(environment.module_identity, environment.package_identity, generic_params, environment.generic_params, type_none())
     result: sema_infer_validate_explicit(^type_delta, program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
     specialized: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, signature, result.substitutions)
-    Val(SemaCallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence})
+    Val(SemaCallDirectTarget{symbol: symbol.copy(), signature: specialized, type_args: result.type_args, generic_params: generic_params.copy(), generic_substitutions: result.substitutions, generic_evidence: result.evidence})
 }
 
 // The owner type parameters a static call resolves from its signature: with
@@ -398,10 +398,10 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     // substituted.
     ^generics: [TGenericParam]{}
     loop param in nominal.generic_params {
-        generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
+        generics.push(TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}})
     }
     loop param in function.generic_params {
-        generics.push(TGenericParam{name: param.name, bounds: [SymbolID]{}})
+        generics.push(TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}})
     }
     owner_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, owner_module, generics)
     ^target: sema_call_static_function_target(^type_delta, function.symbol, owner_signature, sema_inference_registration_params(function.generic_params), type_args, program, environment, ^check, span) ?? return
@@ -417,8 +417,8 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     }
     owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, nominal.ty, owner_result.substitutions)
     target.signature = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, owner_result.substitutions)
-    reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
-    output.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type, method: reference, target: target, function: Val(function.declaration)})
+    reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name.copy(), mangled: true, trait_owner: None, operator_identity: None}
+    output.push(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type, method: reference, target: target, function: Val(function.declaration.copy())})
 }
 
 sema_call_static_registered_targets: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, method: String, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> [SemaStaticMethodTarget] {
@@ -429,7 +429,7 @@ sema_call_static_registered_targets: fn(type_delta: ^[InternerDelta], tables: AS
     ^owner_package: ""
     if sema_type_graph_nominal_row(graph, nominal.symbol.id) == .Val(owner_row) {
         owner_module = graph.modules[owner_row.module_index].module_identity
-        owner_package = graph.modules[owner_row.module_index].package_identity
+        owner_package = graph.modules[owner_row.module_index].package_identity.copy()
     }
     loop function in nominal.methods {
         if function.symbol.name == method {
@@ -486,11 +486,11 @@ sema_call_static_builtin_conversion_targets: fn(type_delta: ^[InternerDelta], gr
             if !sema_registration_visible(function.symbol.visibility, environment.module_identity, environment.package_identity, module_row.module_identity, module_row.package_identity) {
                 skip
             }
-            generics: [loop param in function.generic_params { TGenericParam{name: param.name, bounds: [SymbolID]{}} }]
+            generics: [loop param in function.generic_params { TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}} }]
             signature: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, module_row.module_identity, generics)
             target: sema_call_static_function_target(^type_delta, function.symbol, signature, sema_inference_registration_params(function.generic_params), [TypeID]{}, program, environment, ^check, span) ?? skip
-            reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
-            targets.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type.copy(), method: reference, target: target, function: Val(function.declaration)})
+            reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name.copy(), mangled: true, trait_owner: None, operator_identity: None}
+            targets.push(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type.copy(), method: reference, target: target, function: Val(function.declaration.copy())})
         }
     }
     targets
@@ -523,11 +523,11 @@ sema_call_static_builtin_inherent_targets: fn(type_delta: ^[InternerDelta], grap
             if !sema_registration_visible(function.symbol.visibility, environment.module_identity, environment.package_identity, module_row.module_identity, module_row.package_identity) {
                 skip
             }
-            generics: [loop param in function.generic_params { TGenericParam{name: param.name, bounds: [SymbolID]{}} }]
+            generics: [loop param in function.generic_params { TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}} }]
             signature: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, module_row.module_identity, generics)
             target: sema_call_static_function_target(^type_delta, function.symbol, signature, sema_inference_registration_params(function.generic_params), [TypeID]{}, program, environment, ^check, span) ?? skip
-            reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
-            targets.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: types_make(graph.interner, ^type_delta, TypeView.Named{name: owner_name}), method: reference, target: target, function: Val(function.declaration)})
+            reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name.copy(), mangled: true, trait_owner: None, operator_identity: None}
+            targets.push(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: types_make(graph.interner, ^type_delta, TypeView.Named{name: owner_name.copy()}), method: reference, target: target, function: Val(function.declaration.copy())})
         }
     }
     targets
@@ -547,7 +547,7 @@ sema_call_static_local_target: fn(type_delta: ^[InternerDelta], tables: ASTTable
     owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, declared_owner, owner_result.substitutions)
     target.signature = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, owner_result.substitutions)
     reference: TMethodRef{symbol: method_symbol.id, name: sema_name_text(program, check.context, function.name), mangled: true, trait_owner: None, operator_identity: None}
-    Val(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type, method: reference, target: target, function: Val(function)})
+    Val(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type, method: reference, target: target, function: Val(function.copy())})
 }
 
 sema_call_static_local_targets: fn(type_delta: ^[InternerDelta], tables: ASTTables, symbol: Symbol, method: String, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> [SemaStaticMethodTarget] {
@@ -603,7 +603,7 @@ sema_call_static_local_defaults: fn(tables: ASTTables, target: SemaStaticMethodT
         }
         source_file: sema_source_file_at(environment.source_segments, reference.source_file, environment.source_origin, expression_span)
         if source_file != reference.source_file { return None }
-        defaults.push(SemaCallDefaultValue{reference: reference, expression: expression, run: function.params[parameter_index].default_run})
+        defaults.push(SemaCallDefaultValue{reference: reference.copy(), expression: expression, run: function.params[parameter_index].default_run})
     }
     Val(defaults)
 }
@@ -615,10 +615,10 @@ sema_call_static_rewrite_value: fn(type_table: Interner, type_delta: ^[InternerD
         // its own same-named parameter shadows.
         ^owner_type: target.owner_type
         if type_args.len() > 0 && type_args.len() == target.target.generic_params.len() {
-            bindings: [loop index in 0..<type_args.len() { SemaInferenceBinding{name: target.target.generic_params[index].name, ty: type_args[index], source: "static method"} }]
+            bindings: [loop index in 0..<type_args.len() { SemaInferenceBinding{name: target.target.generic_params[index].name.copy(), ty: type_args[index], source: "static method"} }]
             owner_type = sema_inference_substitute_type_bindings(type_table, ^type_delta, owner_type, bindings)
         }
-        value.kind = TExprKind.StaticCall{owner: TStaticOwner.User{name: target.owner_name}, owner_type: owner_type, method: target.method, type_args: type_args, args: args}
+        value.kind = TExprKind.StaticCall{owner: TStaticOwner.User{name: target.owner_name.copy()}, owner_type: owner_type, method: target.method.copy(), type_args: type_args.copy(), args: args.copy()}
         return true
     }
     if value.kind.in_place() == {
@@ -695,7 +695,7 @@ sema_call_builtin_static_closed: fn(type_table: Interner, type_delta: ^[Interner
     ^complete: bindings
     loop name in row.type_params {
         if !sema_call_builtin_static_bound(bindings, name) {
-            complete.push(SemaInferenceBinding{name: name, ty: TYPE_ID_INT, source: "builtin static default"})
+            complete.push(SemaInferenceBinding{name: name.copy(), ty: TYPE_ID_INT, source: "builtin static default"})
         }
     }
     sema_inference_substitute_type_bindings(type_table, ^type_delta, ty, complete)
@@ -891,7 +891,7 @@ sema_call_builtin_static_shape: fn(row: BuiltinStaticRow, callee: String, owner_
 
 sema_call_builtin_static_call_arg: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, argument: CallArg) -> TCallArg {
     TCallArg{
-        value: value,
+        value: value.copy(),
         template_items: [SymbolID]{},
         borrow: argument.convention == AccessConvention.Read && !sema_call_is_scalar(type_table, type_delta, value.ty),
         mut_borrow: argument.convention == AccessConvention.Write,
@@ -907,13 +907,13 @@ sema_call_builtin_static_call_arg: fn(type_table: Interner, type_delta: [Interne
 // The compiler node a builtin static row lowers to; a CoreRole row has none.
 // `line` is the call's source line, which a checked crossing stops at.
 sema_call_builtin_static_lowered: fn(type_delta: ^[InternerDelta], row: BuiltinStaticRow, values: [TExpr], args: [CallArg], bindings: [SemaInferenceBinding], span: Span, line: Int, program: SemaProgramTables, context: ^SemaCheckContext) -> TExprKind? {
-    rest: [loop index in 0..<values.len() if index > 0 { values[index] }]
+    rest: [loop index in 0..<values.len() if index > 0 { values[index].copy() }]
     if row.lowering == {
         // copy: `operation` is a payload of read parameter `row`, which keeps the original; field `operation` of the new TExprKind.BuiltinMethod owns this one
-        .ArgumentBuiltin(operation) -> Val(TExprKind.BuiltinMethod{receiver: values[0], operation: operation.copy(), args: rest})
-        .IntFromRadix -> Val(TExprKind.BuiltinMethod{receiver: values[0], operation: TBuiltinOp.IntFromRadix, args: rest})
+        .ArgumentBuiltin(operation) -> Val(TExprKind.BuiltinMethod{receiver: values[0].copy(), operation: operation.copy(), args: rest})
+        .IntFromRadix -> Val(TExprKind.BuiltinMethod{receiver: values[0].copy(), operation: TBuiltinOp.IntFromRadix, args: rest})
         // copy: `operation` is a payload of read parameter `row`, which keeps the original; field `operation` of the new TExprKind.BuiltinMethod owns this one
-        .UnitBuiltin(operation) -> Val(TExprKind.BuiltinMethod{receiver: sema_node(program.registration_graph.interner, ^context, TYPE_ID_UNIT, NodeKind.Unit, span), operation: operation.copy(), args: values})
+        .UnitBuiltin(operation) -> Val(TExprKind.BuiltinMethod{receiver: sema_node(program.registration_graph.interner, ^context, TYPE_ID_UNIT, NodeKind.Unit, span), operation: operation.copy(), args: values.copy()})
         .PreludeStatic(rooted, path, generics) -> {
             owner_args: [loop generic in generics { if generic.ty == {
                 .Val(ty) -> {
@@ -923,13 +923,13 @@ sema_call_builtin_static_lowered: fn(type_delta: ^[InternerDelta], row: BuiltinS
                 .None -> TPreludeArg.HostUsize
             } }]
             call_args: [loop index in 0..<values.len() { sema_call_builtin_static_call_arg(program.registration_graph.interner, type_delta, values[index], args[index]) }]
-            reference: TMethodRef{symbol: sema_symbol_id(program, ^context, SymbolKind.Function, row.module_name, path, row.method), name: row.method, mangled: false, trait_owner: None, operator_identity: None}
-            Val(TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: rooted, path: path, generics: owner_args}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: call_args})
+            reference: TMethodRef{symbol: sema_symbol_id(program, ^context, SymbolKind.Function, row.module_name, path, row.method), name: row.method.copy(), mangled: false, trait_owner: None, operator_identity: None}
+            Val(TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: rooted, path: path.copy(), generics: owner_args}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: call_args})
         }
-        .DurationNew(unit) -> Val(TExprKind.HandleMethod{receiver: values[0], operation: BodyHandleOp.DurationNew{unit: unit, float: values[0].ty == TYPE_ID_FLOAT || values[0].ty == TYPE_ID_FLOAT32}, args: [TExpr]{}})
+        .DurationNew(unit) -> Val(TExprKind.HandleMethod{receiver: values[0].copy(), operation: BodyHandleOp.DurationNew{unit: unit, float: values[0].ty == TYPE_ID_FLOAT || values[0].ty == TYPE_ID_FLOAT32}, args: [TExpr]{}})
         .EmptyMap -> Val(TExprKind.MapLit{entries: [TMapEntry]{}})
-        .Numeric(operation) -> Val(TExprKind.NumericMethod{receiver: values[0], operation: sema_call_numeric_at_line(operation, line)})
-        .Precise(precise_type, function) -> Val(TExprKind.PreciseBuiltin{type_name: precise_type, function: function, args: values})
+        .Numeric(operation) -> Val(TExprKind.NumericMethod{receiver: values[0].copy(), operation: sema_call_numeric_at_line(operation, line)})
+        .Precise(precise_type, function) -> Val(TExprKind.PreciseBuiltin{type_name: precise_type.copy(), function: function.copy(), args: values.copy()})
         .CoreRole(_, _) -> None
     }
 }
@@ -944,7 +944,7 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
     ^limit: Type?{None}
     if owner == "Slots" && owner_type_args.len() == 2 {
         written: sema_call_resolved_type(^type_delta, owner_type_args[1], environment, program)
-        if slots_parts(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: owner, args: [TypeID]{owner_type_args[0], written}}))) == None {
+        if slots_parts(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: owner.copy(), args: [TypeID]{owner_type_args[0], written}}))) == None {
             check.diagnostics.push(sema_error("E0119", span, "the `Slots` limit `{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}` is not a whole number", "a bounded `Slots<T, N>` holds at most `N` values at once, so `N` is a whole number known at compile time", "write the limit as a number, like `Slots<{type_name(types_syntax(program.registration_graph.interner, type_delta, owner_type_args[0]))}, 1024>`"))
             sema_call_builtin_static_discard(^type_delta, tables, args, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -958,7 +958,7 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     ^bindings: [SemaInferenceBinding]{}
     loop index in 0..<owner_args.len() {
-        bindings.push(SemaInferenceBinding{name: row.type_params[index], ty: sema_call_resolved_type(^type_delta, owner_args[index], environment, program), source: "builtin static owner"})
+        bindings.push(SemaInferenceBinding{name: row.type_params[index].copy(), ty: sema_call_resolved_type(^type_delta, owner_args[index], environment, program), source: "builtin static owner"})
     }
     // With no owner type arguments written, an expected result
     // (`line_starts: Cell.new(None)` for a `Cell<[Int]?>` field) names them,
@@ -968,7 +968,7 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
         hinted: sema_call_resolved_type(^type_delta, wanted, environment, program)
         ^seeded: [SemaInferenceBinding]{}
         if owner == "Slots" && types_view(program.registration_graph.interner, type_delta, hinted) == .Apply(_, hinted_args) && hinted_args.len() == 2 && slots_parts(types_syntax(program.registration_graph.interner, type_delta, hinted)) != None {
-            seeded.push(SemaInferenceBinding{name: row.type_params[0], ty: hinted_args[0], source: "builtin static owner"})
+            seeded.push(SemaInferenceBinding{name: row.type_params[0].copy(), ty: hinted_args[0], source: "builtin static owner"})
             limit = Val(types_syntax(program.registration_graph.interner, type_delta, hinted_args[1]))
             bindings = seeded
         } else if sema_call_builtin_static_bind(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, row.return_type), hinted, row, ^seeded) {
@@ -1065,7 +1065,7 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
     // `Slots<T, N>` itself, so no unbounded `Slots<T>` of the element is
     // interned, which would widen its IDs (the IR reads every interned store
     // type for the index width).
-    return_syntax: if limit == .Val(bound) && row.return_type == .Apply(store_name, store_args) && store_args.len() == 1 { Type.Apply{name: store_name, args: [Type]{store_args[0], bound}} } else { row.return_type }
+    return_syntax: if limit == .Val(bound) && row.return_type == .Apply(store_name, store_args) && store_args.len() == 1 { Type.Apply{name: store_name, args: [Type]{store_args[0].copy(), bound}} } else { row.return_type }
     return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, return_syntax)
     result: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, return_type_id, bindings)
     // E0506: `Set.new()` / `Set.from(list)` / `Tally.new()` need a hashable element.
@@ -1192,7 +1192,7 @@ sema_call_perf_static: fn(type_delta: ^[InternerDelta], tables: ASTTables, metho
     ^probe_args: args
     binding: sema_call_bind_direct(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "Perf.{method}", target.signature, ^probe_args, span, ^check.diagnostics) ?? return failed
     defaults: sema_call_registration_defaults(graph, binding, ^check.tables_own) ?? return failed
-    call: Call{name: sema_intern_name(program, ^check.context, "Perf.{method}"), name_span: span, type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: args}
+    call: Call{name: sema_intern_name(program, ^check.context, "Perf.{method}"), name_span: span, type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: args.copy()}
     checked: sema_call_check_direct_target_owned(^type_delta, tables, program, environment, ^check, target, call, defaults, expected) ?? return failed
     if !sema_expr_record_call_fact(type_delta, program, environment, ^check, span, checked) { return failed }
     return SemaMethodSpecialCheck{handled: true, value: Val(checked.value)}
@@ -1229,7 +1229,7 @@ sema_call_static_source_owner: fn(type_delta: ^[InternerDelta], tables: ASTTable
                         }
                     }
                 }
-                return Val(SemaStaticOwner{symbol: symbol, owner_type_args: owner_type_args})
+                return Val(SemaStaticOwner{symbol: symbol, owner_type_args: owner_type_args.copy()})
             }
             sema_name_text(program, check.context, name)
         }
@@ -1261,7 +1261,7 @@ sema_call_static_source_owner: fn(type_delta: ^[InternerDelta], tables: ASTTable
     graph: program.registration_graph
     found: sema_type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, owner_name) ?? return None
     if sema_resolved_kind(graph, found) != SymbolKind.Type { return None }
-    ^resolved: found
+    ^resolved: found.copy()
     ^args: owner_type_args
     ^row: sema_type_graph_resolved_nominal_row(graph, found) ?? return None
     if sema_call_static_alias_target(^type_delta, graph, row, owner_type_args) == .Val(target) {
@@ -1319,7 +1319,7 @@ sema_call_static_alias_target: fn(type_delta: ^[InternerDelta], graph: SemaRegis
     if sema_resolved_kind(graph, target) != SymbolKind.Type { return None }
     if definition.type_params.len() == 0 {
         if types_view(graph.interner, type_delta, written) == .Named(_) {
-            return Val(SemaStaticAliasTarget{symbol: target, owner_type_args: owner_type_args})
+            return Val(SemaStaticAliasTarget{symbol: target, owner_type_args: owner_type_args.copy()})
         }
         if owner_type_args.len() > 0 { return None }
         return Val(SemaStaticAliasTarget{symbol: target, owner_type_args: [loop each_type in target_args { types_intern_syntax(graph.interner, ^type_delta, each_type) }]})
@@ -1441,9 +1441,9 @@ sema_call_static_reflect_builtin: fn(type_delta: ^[InternerDelta], name: String,
 // site that reads it is answered per instance as well
 // (SemaCheckContext.generic_reflections).
 sema_call_static_reflect_param: fn(type_delta: ^[InternerDelta], name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    check.context.generic_reflections.push(types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name}))
+    check.context.generic_reflections.push(types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()}))
     _df_1425_2: sema_fact_named(program.registration_graph.interner, ^type_delta, "TypeInfo")
-    read: sema_node(program.registration_graph.interner, ^check.context, _df_1425_2, NodeKind.TraitConst{owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name}), trait_name: TYPE_REFLECTION_TRAIT, name: ""}, span)
+    read: sema_node(program.registration_graph.interner, ^check.context, _df_1425_2, NodeKind.TraitConst{owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()}), trait_name: TYPE_REFLECTION_TRAIT, name: ""}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, read, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -1671,7 +1671,7 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         owner: graph.modules[row.module_index].nominals[row.row]
         targets = sema_call_static_registered_targets(^type_delta, tables, graph, owner, method, static_args, type_args, args, expected, program, environment, ^check, span)
         generic_owner_method = owner.generic_params.len() > 0 && static_args.len() == 0 && sema_call_static_registered_method_exists(graph, owner, method, program, environment, check)
-        loop param in owner.generic_params { owner_param_names.push(param.name) }
+        loop param in owner.generic_params { owner_param_names.push(param.name.copy()) }
     }
     // Snapshot: a lone program's static methods are its own declarations'.
     if targets.len() == 0 && program.registration_graph.mode == .Snapshot {
@@ -1733,7 +1733,7 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                 // arguments instead.
                 ^instance: false
                 ty_id: if owner_symbol.ty == .Val(written2) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { type_none() }
-                loop name in sema_call_declared_method_names(type_delta, type_or(ty_id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: type_name_value})), environment, program) {
+                loop name in sema_call_declared_method_names(type_delta, type_or(ty_id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: type_name_value.copy()})), environment, program) {
                     if name == method {
                         instance = true
                         break
@@ -1806,7 +1806,7 @@ sema_call_static_trait_owner: fn(type_delta: ^[InternerDelta], name: String, nam
         check.diagnostics.push(reported)
         return true
     }
-    check.diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: name_span, new_text: owner}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    check.diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: name_span, new_text: owner.copy()}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
     true
 }
 
@@ -1845,13 +1845,13 @@ sema_call_static_bound_method: fn(type_delta: ^[InternerDelta], tables: ASTTable
         check.diagnostics.push(sema_error("E0119", span, "`{method}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
         return failed
     }
-    owner_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name})
+    owner_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
     own: sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, found.declared.signature, [String]{"Self"}, [TypeID]{owner_type})
     signature: sema_type_resolve_declared_with_generics(^type_delta, graph, own, environment.module_identity, environment.generic_params)
     params: sema_call_params_from_type(program.registration_graph.interner, type_delta, signature) ?? return failed
     ^checked_args: args
     binding: sema_call_bind_direct(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, callee, signature, ^checked_args, span, ^check.diagnostics) ?? return failed
-    ^resolved_binding: binding
+    ^resolved_binding: binding.copy()
     if binding.default_refs.len() > 0 {
         defaults: sema_call_registration_defaults(graph, binding, ^check.tables_own) ?? {
             check.diagnostics.push(sema_error("E0906", span, "a default argument for this call could not be resolved", "registered callable defaults retain their graph identity and source location", "make every bound default available to Registration before checking this call"))
@@ -1869,8 +1869,8 @@ sema_call_static_bound_method: fn(type_delta: ^[InternerDelta], tables: ASTTable
     signature_return: sema_call_signature_return(program.registration_graph.interner, type_delta, signature)
     if type_is_none(signature_return) { return failed }
     result_type: sema_call_resolved_type(^type_delta, signature_return, environment, program)
-    reference: TMethodRef{symbol: found.declared.symbol.id, name: method, mangled: false, trait_owner: Val(found.owner), operator_identity: None}
-    call_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.StaticCall{owner: TStaticOwner.User{name: name}, owner_type: owner_type, method: reference, type_args: [TypeID]{}, args: lowered}, span)
+    reference: TMethodRef{symbol: found.declared.symbol.id, name: method.copy(), mangled: false, trait_owner: Val(found.owner), operator_identity: None}
+    call_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.StaticCall{owner: TStaticOwner.User{name: name.copy()}, owner_type: owner_type, method: reference, type_args: [TypeID]{}, args: lowered}, span)
     value: sema_call_with_binder_pins(program.registration_graph.interner, type_delta, pins, call_value, span)
     checked_value: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return failed
     facts: sema_call_facts(program.registration_graph.interner, ^type_delta, signature, [TypeID]{}, resolved_binding) ?? return failed
@@ -1900,7 +1900,7 @@ sema_call_static_bound_declaration: fn(graph: SemaRegistrationGraph, name: Strin
                 if trait_method.declaration.params.len() > 0 && trait_method.declaration.params[0].name == NAME_SELF {
                     skip
                 }
-                return Val({owner: nominal.symbol.id, declared: trait_method})
+                return Val({owner: nominal.symbol.id, declared: trait_method.copy()})
             }
         }
         return None
@@ -1911,7 +1911,7 @@ sema_call_static_bound_declaration: fn(graph: SemaRegistrationGraph, name: Strin
 // The checked call of the one target among `targets` the arguments select,
 // rewritten to its registered method.
 sema_call_static_selected: fn(type_delta: ^[InternerDelta], tables: ASTTables, type_name_value: String, method: String, targets: [SemaStaticMethodTarget], type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^direct_targets: [loop target in targets { target.target }]
+    ^direct_targets: [loop target in targets { target.target.copy() }]
     // One owner's statics of one name that share a shape (each
     // `impl AppErr.From(Source)` declares one `AppErr.from`, one per source)
     // are told apart by the types of the arguments.
@@ -1934,10 +1934,10 @@ sema_call_static_selected: fn(type_delta: ^[InternerDelta], tables: ASTTables, t
         }
     }
     selected: sema_call_resolve_direct_candidates(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, "{type_name_value}.{method}", args, direct_targets, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^target: targets[0]
+    ^target: targets[0].copy()
     loop candidate in targets {
         if candidate.target.symbol.id == selected.symbol.id {
-            target = candidate
+            target = candidate.copy()
             break
         }
     }
@@ -1945,14 +1945,14 @@ sema_call_static_selected: fn(type_delta: ^[InternerDelta], tables: ASTTables, t
     binding: sema_call_bind_direct(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{type_name_value}.{method}", selected.signature, ^probe_args, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     // Snapshot: a lone program's defaults are its own declarations'.
     defaults: if program.registration_graph.mode == .Snapshot { sema_call_static_local_defaults(tables, target, binding, program, environment, check) ?? return SemaMethodSpecialCheck{handled: true, value: None} } else { sema_call_registration_defaults(program.registration_graph, binding, ^check.tables_own) ?? return SemaMethodSpecialCheck{handled: true, value: None} }
-    call: Call{name: sema_intern_name(program, ^check.context, "{type_name_value}.{method}"), name_span: span, type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: args}
+    call: Call{name: sema_intern_name(program, ^check.context, "{type_name_value}.{method}"), name_span: span, type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: args.copy()}
     checked: sema_call_check_direct_target_owned(^type_delta, tables, program, environment, ^check, selected, call, defaults, expected) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     method_id: sema_call_callee_decl(program, target.method.symbol, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     call_value: sema_call_static_call_value(checked.value, method_id) ?? {
         check.diagnostics.push(sema_error("E0104", span, "static method call `{type_name_value}.{method}` could not be lowered", "the checked callable did not preserve its registered SymbolId", "use the registered static method declaration"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^call_checked: checked
+    ^call_checked: checked.copy()
     call_checked.value = call_value
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: checked.return_view_facts})
     if !sema_expr_record_call_fact(type_delta, program, environment, ^check, span, call_checked) {
@@ -2145,7 +2145,7 @@ sema_call_distinct_conversion_failed: fn() -> SemaMethodSpecialCheck {
 // type's bounds here (E0135); a runtime value makes the range type's
 // conversion fallible, which a binding then reports (E0136).
 sema_call_try_distinct_conversion: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner: Symbol, display_name: String, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: display_name})
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: display_name.copy()})
     facts: sema_expr_declared_distinct_facts(^type_delta, named_id, true, program, environment, ^check) ?? return sema_call_distinct_conversion_unhandled()
     numeric_row: sema_call_distinct_numeric_row(program.registration_graph.interner, type_delta, facts.base, method)
     if numeric_row == None && (sema_expr_is_numeric(program.registration_graph.interner, type_delta, facts.base) || method != sema_call_distinct_base_method(program.registration_graph.interner, type_delta, facts.base)) {
@@ -2180,7 +2180,7 @@ sema_call_try_distinct_conversion: fn(type_delta: ^[InternerDelta], tables: ASTT
     if !ownership.accepted || !ownership.complete { return sema_call_distinct_conversion_failed() }
     // The owner as written (`model.ProjectID`) names the type in this module;
     // its value carries the declared type the backend lowers.
-    named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: display_name})
+    named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: display_name.copy()})
     success: sema_expr_expected_type(^type_delta, named_id2, environment, program)
     row: numeric_row ?? {
         constructed: sema_tree_node(program.registration_graph.interner, type_delta, success, TExprKind.DistinctCtor{argument: argument}, span)
@@ -2432,7 +2432,7 @@ sema_call_try_builtin_stream_static: fn(type_delta: ^[InternerDelta], tables: AS
     ^values: typed_args
     if owner == "Reader" && owned_reader && values.len() == 1 {
         if !(values[0].kind == .Move(_)) {
-            values[0] = sema_tree_node(program.registration_graph.interner, type_delta, values[0].ty, TExprKind.Move{value: values[0]}, values[0].span)
+            values[0] = sema_tree_node(program.registration_graph.interner, type_delta, values[0].ty, TExprKind.Move{value: values[0].copy()}, values[0].span)
         }
     }
     unit_receiver: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_UNIT, NodeKind.Unit, span)

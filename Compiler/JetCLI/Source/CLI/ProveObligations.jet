@@ -65,7 +65,7 @@ JetCLISolverCallees: struct {
 }
 
 jet_cli_solver_unsupported: fn(detail: String) -> JetCLISolverUnknown {
-    JetCLISolverUnknown{reason: "unsupported_formula", detail: detail}
+    JetCLISolverUnknown{reason: "unsupported_formula", detail: detail.copy()}
 }
 
 // Integer types the formula language covers and their value bounds: Int is
@@ -117,7 +117,7 @@ jet_cli_solver_lookup: fn(scope: JetCLISolverScope, local: TLocal) -> JetCLISolv
     }
     if pinned == .Val(pin) {
         value: pin.value ?? return Err(jet_cli_solver_unsupported("an argument that is not affine integer arithmetic"))
-        return Ok(value)
+        return Ok(value.copy())
     }
     if scope.names.contains(name) { return Ok(jet_cli_solver_variable(name)) }
     Err(jet_cli_solver_unsupported("`{name}`, which is not an affine integer the solver can follow"))
@@ -252,7 +252,7 @@ jet_cli_solver_entry: fn(interner: Interner, function: FnBody, types: [String:TT
         if scope.names.contains(parameter.name) {
             return Err(jet_cli_solver_unsupported("a shadowed name"))
         }
-        scope.names.push(parameter.name)
+        scope.names.push(parameter.name.copy())
         jet_cli_solver_bound_facts(parameter.name, bounds, ^facts)!
         if parameter.local.integer_bounds == .Val(known) {
             jet_cli_solver_bound_facts(parameter.name, JetCLISolverBounds{integer: true, lo: Val(known.lo), hi: Val(known.hi)}, ^facts)!
@@ -302,7 +302,7 @@ jet_cli_solver_field_facts: fn(interner: Interner, parameter: BodyParameter, typ
             read = true
         }
     }
-    if read { scope.owners.push(JetCLISolverPin{name: parameter.name.copy(), symbol: parameter.local.symbol_id, value: None}) }
+    if read { scope.owners.push(JetCLISolverPin{name: parameter.name.copy(), symbol: parameter.local.symbol_id.copy(), value: None}) }
     Ok(read)
 }
 
@@ -316,7 +316,7 @@ jet_cli_solver_let: fn(interner: Interner, tree: BodyTree, local: TLocal, init: 
     value: jet_cli_solver_affine_of(interner, tree, init, scope) !! return Ok(false)
     facts.push(jet_cli_solver_compare(jet_cli_solver_variable(local.name), "==", value)!)
     jet_cli_solver_bound_facts(local.name, bounds, ^facts)!
-    scope.names.push(local.name)
+    scope.names.push(local.name.copy())
     Ok(true)
 }
 
@@ -341,7 +341,7 @@ jet_cli_solver_text: fn(source: String, span: Span) -> String {
 jet_cli_solver_index_obligations: fn(function: FnBody, source: String, out: ^[JetCLISolverObligation]) {
     loop proof in function.index_proofs {
         text: jet_cli_solver_text(source, proof.span)
-        ^row: JetCLISolverObligation{kind: "fixed_index_bounds", function: function.name, callee: "", span: proof.span, claim: text, formula: None, reason: "", detail: "", pre: false}
+        ^row: JetCLISolverObligation{kind: "fixed_index_bounds", function: function.name.copy(), callee: "", span: proof.span, claim: text, formula: None, reason: "", detail: "", pre: false}
         formula: jet_cli_solver_index_formula(proof) !! {
             row.reason = err.reason
             row.detail = err.detail
@@ -378,7 +378,7 @@ jet_cli_solver_post_obligations: fn(interner: Interner, function: FnBody, types:
     if body_stmt(function.tree, function.body[0]) == .ContractScope(_, body, post, result, _) {
         loop contract in post {
             claim: jet_cli_solver_text(source, body_node(function.tree, contract.condition).span)
-            ^row: JetCLISolverObligation{kind: "function_postcondition", function: function.name, callee: "", span: contract.span, claim: claim, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
+            ^row: JetCLISolverObligation{kind: "function_postcondition", function: function.name.copy(), callee: "", span: contract.span, claim: claim, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
             formula: jet_cli_solver_post_formula(interner, function, types, body, contract, result) !! {
                 row.reason = err.reason
                 row.detail = err.detail
@@ -396,7 +396,7 @@ jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, types: [St
     ^scope: JetCLISolverScope{names: [String]{}, pins: [JetCLISolverPin]{}}
     ^facts: [JetCLISolverBool]{}
     jet_cli_solver_entry(interner, function, types, ^scope, ^facts)!
-    name: if result.mode == .Direct { result.carrier_local.name } else { result.binding_local.name }
+    name: if result.mode == .Direct { result.carrier_local.name.copy() } else { result.binding_local.name.copy() }
     bounds: jet_cli_solver_type_bounds(interner, result.binding_ty)
     if !bounds.integer { return Err(jet_cli_solver_unsupported("a result that is not an integer")) }
     if scope.names.contains(name) { return Err(jet_cli_solver_unsupported("a shadowed name")) }
@@ -545,7 +545,7 @@ jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: J
             loop item in body {
                 if body_stmt(tree, item) == .Contract(contract) && contract.kind == .Pre {
                     claim: jet_cli_solver_text(source, body_node(tree, contract.condition).span)
-                    out.push(JetCLISolverObligation{kind: "call_precondition", function: function.name, callee: callee.copy(), span: contract.span, claim: claim, formula: None, reason: "unsupported_formula", detail: "a call behind a branch, a loop or a short-circuit", pre: function.pre.len() > 0})
+                    out.push(JetCLISolverObligation{kind: "call_precondition", function: function.name.copy(), callee: callee.copy(), span: contract.span, claim: claim, formula: None, reason: "unsupported_formula", detail: "a call behind a branch, a loop or a short-circuit", pre: function.pre.len() > 0})
                 }
             }
         }
@@ -583,10 +583,10 @@ jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, call
         }
         if statement == .Contract(contract) && contract.kind == .Pre {
             claim_text: jet_cli_solver_text(source, body_node(tree, contract.condition).span)
-            ^row: JetCLISolverObligation{kind: "call_precondition", function: function.name, callee: callee.copy(), span: contract.span, claim: claim_text, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
+            ^row: JetCLISolverObligation{kind: "call_precondition", function: function.name.copy(), callee: callee.copy(), span: contract.span, claim: claim_text, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
             if blocked != "" {
                 row.reason = "unsupported_formula"
-                row.detail = blocked
+                row.detail = blocked.copy()
                 out.push(row)
                 skip
             }

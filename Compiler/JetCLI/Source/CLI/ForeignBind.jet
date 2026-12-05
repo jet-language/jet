@@ -108,7 +108,7 @@ jet_cli_foreign_binder: fn(root: String) -> JetCLIForeignBinder? {
             Val(binder)
         }
         "cpp" -> Val(JetCLIForeignBinder{
-            language: root,
+            language: root.copy(),
             usage: "cpp <header.hpp> --target <triple> --clang <absolute-path> --ar <absolute-path> [--pkg <lib>] [--namespace <name>] [--instantiate <qualified=type:jet-name>] [-I <dir>] [-L <dir>] [-l <lib>] [-o <out.jet>]",
             summary: "",
             flags: [String]{"--target", "--clang", "--ar", "-I", "-L", "-l", "--namespace", "--instantiate"},
@@ -124,14 +124,14 @@ jet_cli_foreign_binder: fn(root: String) -> JetCLIForeignBinder? {
 // The binder of a `<root> <source> [--pkg <lib>] [-o <out.jet>]` language.
 jet_cli_foreign_scalar: fn(root: String, source: String, lower: Bool, input: String, fix: String) -> JetCLIForeignBinder {
     JetCLIForeignBinder{
-        language: root,
+        language: root.copy(),
         usage: "{root} {source} [--pkg <lib>] [-o <out.jet>]",
         summary: "",
         flags: [String]{},
         lower: lower,
-        input: input,
+        input: input.copy(),
         subject: "bindings",
-        fix: fix,
+        fix: fix.copy(),
     }
 }
 
@@ -176,7 +176,7 @@ jet_cli_foreign_parse: fn(binder: JetCLIForeignBinder, args: [String], color: Bo
         return JetCLIForeignParse.Done{output: JetDriverVerbOutput{stdout: "", stderr: help, exit_code: if args.len() == 0 { JET_DRIVER_EXIT_USAGE } else { JET_DRIVER_EXIT_OK }}}
     }
     ^request: JetCLIForeignBindRequest{
-        path: args[0],
+        path: args[0].copy(),
         pkg: None,
         out: None,
         companion: None,
@@ -201,11 +201,11 @@ jet_cli_foreign_parse: fn(binder: JetCLIForeignBinder, args: [String], color: Bo
         if index + 1 >= args.len() { return jet_cli_foreign_usage_failure(binder) }
         value: args[index + 1]
         if flag == {
-            "--pkg" -> request.pkg = Val(value)
-            "-o" | "--out" -> request.out = Val(value)
-            "--target" -> request.target = Val(value)
-            "--clang" -> request.clang = Val(value)
-            "--ar" -> request.archiver = Val(value)
+            "--pkg" -> request.pkg = Val(value.copy())
+            "-o" | "--out" -> request.out = Val(value.copy())
+            "--target" -> request.target = Val(value.copy())
+            "--clang" -> request.clang = Val(value.copy())
+            "--ar" -> request.archiver = Val(value.copy())
             // copy: `value` borrows its argv word; the request list owns its own.
             "-I" -> request.include_dirs.push(value.copy())
             "-L" -> request.library_dirs.push(value.copy())  // copy: the request list owns its own word.
@@ -214,7 +214,7 @@ jet_cli_foreign_parse: fn(binder: JetCLIForeignBinder, args: [String], color: Bo
             "--instantiate" -> {
                 request.templates.push(jet_cli_foreign_instantiation(value) ?? return jet_cli_foreign_usage_failure(binder))
             }
-            else -> request.companion = Val(value)
+            else -> request.companion = Val(value.copy())
         }
         index += 2
     }
@@ -232,8 +232,8 @@ jet_cli_foreign_instantiation: fn(value: String) -> CppTemplateInstantiation? {
 // declaration drops the whole suffix), ASCII-lowercased where the language
 // lowercases it; COBOL also spells `-` as `_`.
 jet_cli_foreign_lib: fn(binder: JetCLIForeignBinder, request: JetCLIForeignBindRequest) -> String {
-    if request.pkg == .Val(lib) { return lib }
-    base: if request.path.cut_last("/") == .Val(split) { split.after } else { request.path }
+    if request.pkg == .Val(lib) { return lib.copy() }
+    base: if request.path.cut_last("/") == .Val(split) { split.after } else { request.path.copy() }
     suffix: if binder.language == "js" && base.ends_with(".d.ts") { ".d.ts" } else { "." }
     stem: if base.cut_last(suffix) == .Val(split) { split.before } else { base }
     if !binder.lower { return stem }
@@ -255,9 +255,9 @@ JetCLIForeignOutput: enum {
 // the source's directory (Rust `default_binding_output`). A root that cannot
 // be selected is its registered diagnostic, exit 1.
 jet_cli_foreign_output: fn(binder: JetCLIForeignBinder, request: JetCLIForeignBindRequest, lib: String, source: String) -[FS, Env]> JetCLIForeignOutput {
-    if request.out == .Val(out) { return JetCLIForeignOutput.Given{path: out} }
+    if request.out == .Val(out) { return JetCLIForeignOutput.Given{path: out.copy()} }
     cwd: cli_files.cwd() !! "."
-    absolute: if request.path.starts_with("/") { request.path } else { jet_cli_entry_join(cwd, request.path) }
+    absolute: if request.path.starts_with("/") { request.path.copy() } else { jet_cli_entry_join(cwd, request.path) }
     ^cache: WorkspaceDeclarationCache.new()
     root: jet_cli_selected_project_root(^cache, jet_cli_parent(absolute) ?? ".") !! return JetCLIForeignOutput.Refused{output: JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(request.path, source, [Diagnostic]{err.diagnostic}, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}}
     JetCLIForeignOutput.Given{path: pkg_cffi_binding_cache_file(root, binder.language, lib)}
@@ -306,16 +306,16 @@ jet_cli_foreign_bind_request: fn(binder: JetCLIForeignBinder, request: JetCLIFor
     }
     lib: jet_cli_foreign_lib(binder, request)
     // The C++ binder reads the header itself.
-    ^source: ""
-    if binder.language != "cpp" {
-        source = cli_files.read(request.path) !! return jet_cli_foreign_fail(binder, request.path, "{binder.input} could not be read ({jet_cli_io_error_text(err)})", color)
+    source: if {
+        binder.language != "cpp" -> cli_files.read(request.path) !! return jet_cli_foreign_fail(binder, request.path, "{binder.input} could not be read ({jet_cli_io_error_text(err)})", color)
+        else -> ""
     }
     if binder.language == "js" && request.companion == None {
         return jet_cli_foreign_fail(binder, request.path, "the Node broker is opt-in; provide the matching runtime with `--runtime <module.js>`", color)
     }
-    ^copybook: ""
-    if binder.language == "cobol" && request.companion == .Val(copybook_path) {
-        copybook = cli_files.read(copybook_path) !! return jet_cli_foreign_fail(binder, copybook_path, "the copybook could not be read ({jet_cli_io_error_text(err)})", color)
+    copybook: if {
+        binder.language == "cobol" && request.companion == .Val(copybook_path) -> cli_files.read(copybook_path) !! return jet_cli_foreign_fail(binder, copybook_path, "the copybook could not be read ({jet_cli_io_error_text(err)})", color)
+        else -> ""
     }
     if jet_cli_foreign_output(binder, request, lib, source) == {
         .Refused(output) -> output
@@ -349,19 +349,19 @@ jet_cli_foreign_generate: fn(binder: JetCLIForeignBinder, request: JetCLIForeign
     if binder.language == {
         "tcl" -> {
             result: pkg_tcl_bind(source, lib, cache)!
-            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.tcl-path", text: "{result.lib_dir}\n", what: "the Tcl runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound in-process Tcl session from `{path}` → {out}\n"}
+            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.tcl-path", text: "{result.lib_dir}\n", what: "the Tcl runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound in-process Tcl session from `{path}` → {out}\n"}
         }
         "lua" -> {
             result: pkg_lua_bind(path, source, lib, cache)!
-            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.lua-path", text: "{result.lib_dir}\n", what: "the Lua runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "in-process Lua function")} from `{path}` → {out}\n"}
+            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.lua-path", text: "{result.lib_dir}\n", what: "the Lua runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "in-process Lua function")} from `{path}` → {out}\n"}
         }
         "ada" -> {
             result: pkg_ada_bind(path, source, lib, cache)!
-            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.ada-path", text: "{result.runtime_dir}\n", what: "the GNAT runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "GNAT export")} from `{path}` → {out}\n"}
+            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.ada-path", text: "{result.runtime_dir}\n", what: "the GNAT runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "GNAT export")} from `{path}` → {out}\n"}
         }
         "java" -> {
             result: pkg_java_bind(path, source, lib, cache)!
-            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.jvm-path", text: "{result.jvm_dir}\n", what: "the JVM runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "JVM member")} from `{path}` → {out}\n"}
+            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.jvm-path", text: "{result.jvm_dir}\n", what: "the JVM runtime identity"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "JVM member")} from `{path}` → {out}\n"}
         }
         "pascal" -> {
             result: pkg_pascal_bind(path, source, lib, cache)!
@@ -378,18 +378,18 @@ jet_cli_foreign_generate: fn(binder: JetCLIForeignBinder, request: JetCLIForeign
             return jet_cli_foreign_pair(out, result.source, provenance, result.provenance, recorded, stdout)
         }
         "cobol" -> {
-            copybook_path: request.companion ?? ""
+            copybook_path: request.companion.copy() ?? ""
             result: pkg_cobol_bind(path, source, copybook_path, copybook, lib, cache)!
             ^stdout: "Bound GnuCOBOL program `{result.program}` and {result.layout.width}-byte copybook `{result.layout.name}` → {out}\n"
             loop field in result.layout.fields {
                 stdout = "{stdout}  Layout: {field.name} offset={field.offset} width={field.width} type={field.kind.jet_type()}\n"
             }
-            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: result.source, what: cache_file}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}, JetCLIForeignFile{path: "{cache}/{lib}.cobol-path", text: "{result.runtime_dir}\n", what: "the libcob runtime identity"}}, stdout: stdout}
+            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: result.source, what: cache_file}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}, JetCLIForeignFile{path: "{cache}/{lib}.cobol-path", text: "{result.runtime_dir}\n", what: "the libcob runtime identity"}}, stdout: stdout}
         }
         "js" -> {
-            runtime: request.companion ?? ""
+            runtime: request.companion.copy() ?? ""
             result: pkg_javascript_bind(path, source, runtime, lib, cache)!
-            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.d.ts", text: source, what: "the typed declaration cache"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "JavaScript export")} from `{path}` → {out}\n"}
+            return JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: result.source, what: cache_file}, JetCLIForeignFile{path: "{cache}/{lib}.d.ts", text: source.copy(), what: "the typed declaration cache"}, JetCLIForeignFile{path: provenance, text: result.provenance, what: recorded}}, stdout: "Bound {jet_cli_foreign_count(result.bound.len(), "JavaScript export")} from `{path}` → {out}\n"}
         }
         "py" -> {
             result: pkg_python_bind(path, source, lib, cache)!
@@ -431,15 +431,15 @@ jet_cli_foreign_generate: fn(binder: JetCLIForeignBinder, request: JetCLIForeign
             include_dirs: [loop directory in request.include_dirs { jet_cli_foreign_native_path(directory)! }]
             library_dirs: [loop directory in request.library_dirs { jet_cli_foreign_native_path(directory)! }]
             options: CppBindOptions{
-                lib: lib,
-                target: request.target ?? "",
+                lib: lib.copy(),
+                target: request.target.copy() ?? "",
                 clang: jet_cli_foreign_native_path(request.clang ?? "")!,
                 archiver: jet_cli_foreign_native_path(request.archiver ?? "")!,
                 include_dirs: include_dirs,
                 library_dirs: library_dirs,
-                libraries: request.libraries,
-                namespaces: request.namespaces,
-                templates: request.templates,
+                libraries: request.libraries.copy(),
+                namespaces: request.namespaces.copy(),
+                templates: request.templates.copy(),
             }
             result: pkg_cpp_bind(path, cache, options)!
             return jet_cli_foreign_pair(out, result.source, provenance, result.provenance, "the provenance", "Bound {jet_cli_foreign_count(result.bound.len(), "C++ member")} from `{path}` → {out}\n")
@@ -451,7 +451,7 @@ jet_cli_foreign_generate: fn(binder: JetCLIForeignBinder, request: JetCLIForeign
 
 // A binding that publishes only its cache and provenance.
 jet_cli_foreign_pair: fn(out: String, source: String, provenance: String, record: String, recorded: String, stdout: String) -> JetCLIForeignBound {
-    JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out, text: source, what: "the generated cache"}, JetCLIForeignFile{path: provenance, text: record, what: recorded}}, stdout: stdout}
+    JetCLIForeignBound{files: [JetCLIForeignFile]{JetCLIForeignFile{path: out.copy(), text: source.copy(), what: "the generated cache"}, JetCLIForeignFile{path: provenance.copy(), text: record.copy(), what: recorded.copy()}}, stdout: stdout.copy()}
 }
 
 // A selected native tool or search path, resolved as the C++ binder records it.
@@ -466,7 +466,7 @@ jet_cli_foreign_native_path: fn(path: String) -[FS]> String ForeignBindError! {
 // outputs are removed, as every failed Dart bind removes them.
 jet_cli_foreign_bind_dart: fn(binder: JetCLIForeignBinder, request: JetCLIForeignBindRequest, source: String, lib: String, out: String, cache: String, color: Bool) -> JetDriverVerbOutput Err! {
     host: "{cache}/{lib}_host.dart"
-    compute: request.companion ?? ""
+    compute: request.companion.copy() ?? ""
     jet_cli_foreign_dart_clear(out, cache, lib)
     result: pkg_dart_bind(request.path, source, lib, cache) !! return jet_cli_foreign_dart_fail(binder, request.path, err.message(), out, cache, lib, color)
     cli_files.write(out, result.source) !! return jet_cli_foreign_dart_fail(binder, request.path, "the generated cache could not be written ({jet_cli_io_error_text(err)})", out, cache, lib, color)

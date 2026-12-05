@@ -355,10 +355,10 @@ jet_eval_ir_struct_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word
     members: ir_struct_members(^m, p, definition, ir_type_args(m, p, checked)) ?? return jet_eval_ir_transport_fail(m, p, ^s, checked)
     slot: s.struct_members_cache.len()
     s.struct_members_cache.push(members)
-    s.struct_name_cache.push(p.types[definition].name)
+    s.struct_name_cache.push(p.types[definition].name.copy())
     s.struct_row_index[row] = slot
     output: jet_eval_ir_cached_fields(^m, p, ^s, word, slot) ?? return None
-    Val(TComptimeValue.Struct{type_name: s.struct_name_cache[slot], fields: output})
+    Val(TComptimeValue.Struct{type_name: s.struct_name_cache[slot].copy(), fields: output})
 }
 
 jet_eval_ir_transport_fail: fn(m: IRModule, p: IRProgram, s: ^JetEvalIRState, ty: TypeID) -> TComptimeValue? {
@@ -518,7 +518,7 @@ jet_eval_ir_err_word: fn(m: IRModule, p: IRProgram, s: ^JetEvalIRState, ty: Type
 
 // The native details holder of the present `__jet_ErrorDetails` `value`.
 jet_eval_ir_err_details: fn(s: ^JetEvalIRState, value: TComptimeValue) -> Int? {
-    record: if value == .Present(inner) { inner } else { value }
+    record: if value == .Present(inner) { inner } else { value.copy() }
     details: jet_eval_ir_err_record(^s, record) ?? return None
     holder: jet_eval_ir_err_zeroed(^s, Int{ERR_DETAILS_BYTES}) ?? return None
     variant: jet_eval_ir_err_member(^s, details, "variant") ?? return None
@@ -541,7 +541,7 @@ jet_eval_ir_err_details: fn(s: ^JetEvalIRState, value: TComptimeValue) -> Int? {
 
 // The fields of record `value`.
 jet_eval_ir_err_record: fn(s: ^JetEvalIRState, value: TComptimeValue) -> [TComptimeField]? {
-    if value == .Struct(_, fields) { return Val(fields) }
+    if value == .Struct(_, fields) { return Val(fields.copy()) }
     jet_eval_ir_problem(^s, "a default Err part that is not a record: {value}")
     None
 }
@@ -549,7 +549,7 @@ jet_eval_ir_err_record: fn(s: ^JetEvalIRState, value: TComptimeValue) -> [TCompt
 // Field `name` of an Err record part.
 jet_eval_ir_err_member: fn(s: ^JetEvalIRState, fields: [TComptimeField], name: String) -> TComptimeValue? {
     loop field in fields {
-        if field.name == name { return Val(field.value) }
+        if field.name == name { return Val(field.value.copy()) }
     }
     jet_eval_ir_problem(^s, "a default Err part has no field `{name}`")
     None
@@ -589,7 +589,7 @@ jet_eval_ir_err_put_text: fn(s: ^JetEvalIRState, at: Int, value: TComptimeValue)
 // `has` (1 when present) and String value at byte `offset`.
 jet_eval_ir_err_put_optional_text: fn(s: ^JetEvalIRState, base: Int, has: I64, offset: I64, value: TComptimeValue) -> Bool {
     if value == .Failed(_) { return true }
-    present: if value == .Present(inner) { inner } else { value }
+    present: if value == .Present(inner) { inner } else { value.copy() }
     jet_eval_ir_write(^s, base + Int{has}, 8, 1) && jet_eval_ir_err_put_text(^s, base + Int{offset}, present)
 }
 
@@ -628,13 +628,13 @@ jet_eval_ir_err_put_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, value: 
 jet_eval_ir_key: fn(m: ^IRModule, p: IRProgram, value: TComptimeValue, ty: TypeID) -> TComptimeKey? {
     if value == {
         .Int(number) -> Val(checked_comptime_integer_key(number))
-        .BigInt(decimal) -> Val(TComptimeKey.BigInt{decimal: decimal})
-        .String(text) -> Val(TComptimeKey.String{value: text})
+        .BigInt(decimal) -> Val(TComptimeKey.BigInt{decimal: decimal.copy()})
+        .String(text) -> Val(TComptimeKey.String{value: text.copy()})
         .Bool(flag) -> Val(TComptimeKey.Bool{value: flag})
         .Char(code) -> Val(TComptimeKey.Char{value: code})
         .Enum(name, variant, args) -> {
             if args.len() > 0 { return None }
-            Val(TComptimeKey.Enum{type_name: name, variant: variant})
+            Val(TComptimeKey.Enum{type_name: name.copy(), variant: variant.copy()})
         }
         .Struct(name, fields) -> {
             ^keys: [TComptimeKeyField]{}
@@ -642,10 +642,10 @@ jet_eval_ir_key: fn(m: ^IRModule, p: IRProgram, value: TComptimeValue, ty: TypeI
                 field_ty: ir_declared_field_type(^m, p, ty, field.name)
                 if type_is_none(field_ty) { return None }
                 key: jet_eval_ir_key(^m, p, field.value, field_ty) ?? return None
-                keys.push(TComptimeKeyField{name: field.name, key: key})
+                keys.push(TComptimeKeyField{name: field.name.copy(), key: key})
             }
             if ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(_) { return Val(TComptimeKey.Tuple{fields: keys}) }
-            Val(TComptimeKey.Struct{type_name: name, fields: keys})
+            Val(TComptimeKey.Struct{type_name: name.copy(), fields: keys})
         }
         .Float(_, _) | .Bytes(_) | .List(_) | .Map(_) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
     }

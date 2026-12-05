@@ -79,7 +79,7 @@ sema_frame_checked_call_operation: fn(ast_names: NameTable, tables: ASTTables, o
         identity: sema_frame_resource_identity(ast_names, tables, own, argument.expr) ?? skip
         ^convention: argument.convention
         if signature_accesses != None {
-            parameters: signature_accesses
+            parameters: signature_accesses.copy()
             if index < parameters.len() { convention = parameters[index] }
         }
         accesses.push(
@@ -99,7 +99,7 @@ sema_frame_checked_call_operation: fn(ast_names: NameTable, tables: ASTTables, o
         return SemaFrameOperationFact{operation: None, error: None}
     }
     SemaFrameOperationFact{
-        operation: Val(FrameOperation{name: name, source_index: source_index, accesses: accesses, completion: FrameCompletion.Synchronous, completion_provider: None, external_effect: external_effect}),
+        operation: Val(FrameOperation{name: name.copy(), source_index: source_index, accesses: accesses, completion: FrameCompletion.Synchronous, completion_provider: None, external_effect: external_effect}),
         error: None,
     }
 }
@@ -185,10 +185,10 @@ sema_frame_schedule_build: fn(operations: [FrameOperation]) -> SemaFrameSchedule
                     if left_access.resource == {
                         .Named(resource) -> {
                             if left_access.layout != None && right_access.layout != None {
-                                left_layout: left_access.layout ?? ResourceLayout{size: 0, align: 0, layout: "", device: ""}
-                                right_layout: right_access.layout ?? ResourceLayout{size: 0, align: 0, layout: "", device: ""}
+                                left_layout: left_access.layout.copy() ?? ResourceLayout{size: 0, align: 0, layout: "", device: ""}
+                                right_layout: right_access.layout.copy() ?? ResourceLayout{size: 0, align: 0, layout: "", device: ""}
                                 if left_layout.device != "" && right_layout.device != "" && left_layout.device != right_layout.device {
-                                    transfer: FrameTransfer{before: left_index, after: right_index, resource: resource, from_device: left_layout.device, to_device: right_layout.device}
+                                    transfer: FrameTransfer{before: left_index, after: right_index, resource: resource.copy(), from_device: left_layout.device, to_device: right_layout.device}
                                     if !sema_frame_has_transfer(transfers, transfer) {
                                         transfers.push(transfer)
                                     }
@@ -212,7 +212,7 @@ sema_frame_schedule_build: fn(operations: [FrameOperation]) -> SemaFrameSchedule
     sema_frame_sort_transfers(^transfers)
     conservative = sema_frame_strings_sorted_unique(conservative)
     SemaFrameScheduleBuild{
-        schedule: Val(FrameSchedule{operations: operations, dependencies: dependencies, transfers: transfers, reuse: reuse, retentions: retentions, conservative: conservative}),
+        schedule: Val(FrameSchedule{operations: operations.copy(), dependencies: dependencies, transfers: transfers, reuse: reuse, retentions: retentions, conservative: conservative}),
         error: None,
     }
 }
@@ -232,9 +232,9 @@ sema_frame_schedule_produce: fn(operations: [FrameOperation], program: SemaProgr
     premises: [loop operation in schedule.operations { "{operation.name}@{operation.source_index}" }]
     identity: derivation_identity(module_path, "", "", source_bytes)
     ^record: derivation_record("{module_path}.on_frame@{lambda_start}", "checked frame resource schedule", "jet-sema", DerivationMethod.StaticDerivation, "checked-frame-accesses", premises, identity)
-    record = derivation_record_with_payload(record, DerivationPayload.FrameSchedule{schedule: schedule})
+    record = derivation_record_with_payload(record, DerivationPayload.FrameSchedule{schedule: schedule.copy()})
     SemaFrameScheduleFacts{
-        schedule: Val(schedule),
+        schedule: Val(schedule.copy()),
         explanation: Val(sema_frame_schedule_explain(schedule)),
         derivation_record: Val(record),
         error: None,
@@ -279,7 +279,7 @@ sema_frame_schedule_validate: fn(operations: [FrameOperation]) -> String? {
                 .Whole | .Unknown -> {}
             }
             if access.layout != None {
-                layout: access.layout ?? ResourceLayout{size: 0, align: 0, layout: "", device: ""}
+                layout: access.layout.copy() ?? ResourceLayout{size: 0, align: 0, layout: "", device: ""}
                 if layout.size <= 0 || layout.size > 0xffffffffffffffff || layout.align <= 0 || layout.align > 0xffffffffffffffff || ((layout.align) & (layout.align - 1)) != 0 {
                     return Val("operation `{operation.name}` has invalid access to `{sema_frame_resource_label(access.resource)}`: layout size must be positive and alignment must be a non-zero power of two")
                 }
@@ -306,7 +306,7 @@ sema_frame_schedule_events: fn(operations: [FrameOperation]) -> FrameEventsResul
                 if previous >= 0 {
                     return FrameEventsResult{events: events, error: Val("operation {index} is invalid: completion token `{token}` has duplicate events at {previous} and {index}")}
                 }
-                events.push(FrameEventIndex{token: token, index: index})
+                events.push(FrameEventIndex{token: token.copy(), index: index})
             }
             .Synchronous | .Pending(_) -> {}
         }
@@ -385,7 +385,7 @@ sema_frame_retentions: fn(operations: [FrameOperation], events: [FrameEventIndex
             .Pending(token) -> {
                 completed: sema_frame_event_index(events, token) > index
                 loop access in operation.accesses {
-                    retentions.push(FrameRetention{resource: sema_frame_resource_label(access.resource), operation: index, owner: operation.name, completion_token: Val(token.copy()), completed: completed})
+                    retentions.push(FrameRetention{resource: sema_frame_resource_label(access.resource), operation: index, owner: operation.name.copy(), completion_token: Val(token.copy()), completed: completed})
                 }
             }
             .Synchronous | .Event(_) -> {}
@@ -403,14 +403,14 @@ sema_frame_reuse: fn(operations: [FrameOperation], events: [FrameEventIndex], co
                     use_index: sema_frame_use_index(uses, resource)
                     if {
                         use_index < 0 -> {
-                            uses.push(FrameUse{resource: resource, first: index, last: index, temporary: access.temporary, layouts: [ResourceLayout?]{access.layout}})
+                            uses.push(FrameUse{resource: resource.copy(), first: index, last: index, temporary: access.temporary, layouts: [ResourceLayout?]{access.layout.copy()}})
                         }
                         else -> {
-                            ^usage: uses[use_index]
+                            ^usage: uses[use_index].copy()
                             if index < usage.first { usage.first = index }
                             if index > usage.last { usage.last = index }
                             usage.temporary = usage.temporary && access.temporary
-                            usage.layouts.push(access.layout)
+                            usage.layouts.push(access.layout.copy())
                             uses[use_index] = usage
                         }
                     }
@@ -465,7 +465,7 @@ sema_frame_reuse: fn(operations: [FrameOperation], events: [FrameEventIndex], co
         if !legal {
             conservative.push("{left.resource} was not reused for {right.resource}: {reason_text}")
         }
-        reuse.push(FrameReuse{previous_resource: left.resource, next_resource: right.resource, previous_last_use: left.last, next_first_use: right.first, legal: legal, reason: reason_text})
+        reuse.push(FrameReuse{previous_resource: left.resource.copy(), next_resource: right.resource, previous_last_use: left.last, next_first_use: right.first, legal: legal, reason: reason_text})
     }
     sema_frame_sort_reuse(^reuse)
     reuse
@@ -512,7 +512,7 @@ sema_frame_matching_layout_reason: fn(left: FrameUse, right: FrameUse) -> String
 
 sema_frame_first_layout: fn(layouts: [ResourceLayout?]) -> ResourceLayout? {
     loop layout in layouts {
-        if layout != None { return layout }
+        if layout != None { return layout.copy() }
     }
     None
 }
@@ -528,7 +528,7 @@ sema_frame_operation_overlaps: fn(operation: FrameOperation, access: ResourceAcc
 
 sema_frame_resource_overlaps: fn(left: ResourceIdentity, right: ResourceIdentity) -> Bool {
     if left == {
-        .Named(name) -> return right == ResourceIdentity.Named{name: name}
+        .Named(name) -> return right == ResourceIdentity.Named{name: name.copy()}
         .Unknown -> return true
     }
 }
@@ -570,8 +570,8 @@ sema_frame_push_dependency: fn(dependencies: ^[FrameDependency], keys: ^[FrameDe
             return
         }
     }
-    dependencies.push(FrameDependency{before: before, after: after, resource: resource, reason: reason})
-    keys.push(FrameDependencyKey{before: before, after: after, resource: resource})
+    dependencies.push(FrameDependency{before: before, after: after, resource: resource.copy(), reason: reason.copy()})
+    keys.push(FrameDependencyKey{before: before, after: after, resource: resource.copy()})
 }
 
 sema_frame_has_transfer: fn(transfers: [FrameTransfer], wanted: FrameTransfer) -> Bool {
@@ -588,10 +588,10 @@ sema_frame_sort_dependencies: fn(rows: ^[FrameDependency]) {
         item: rows[i]
         ^j: i
         loop j > 0 && sema_frame_dependency_gt(rows[j - 1], item) {
-            rows[j] = rows[j - 1]
+            rows[j] = rows[j - 1].copy()
             j -= 1
         }
-        rows[j] = item
+        rows[j] = item.copy()
     }
 }
 
@@ -607,10 +607,10 @@ sema_frame_sort_transfers: fn(rows: ^[FrameTransfer]) {
         item: rows[i]
         ^j: i
         loop j > 0 && sema_frame_transfer_gt(rows[j - 1], item) {
-            rows[j] = rows[j - 1]
+            rows[j] = rows[j - 1].copy()
             j -= 1
         }
-        rows[j] = item
+        rows[j] = item.copy()
     }
 }
 
@@ -627,10 +627,10 @@ sema_frame_sort_reuse: fn(rows: ^[FrameReuse]) {
         item: rows[i]
         ^j: i
         loop j > 0 && sema_frame_reuse_gt(rows[j - 1], item) {
-            rows[j] = rows[j - 1]
+            rows[j] = rows[j - 1].copy()
             j -= 1
         }
-        rows[j] = item
+        rows[j] = item.copy()
     }
 }
 
@@ -652,10 +652,10 @@ sema_frame_sort_uses: fn(rows: ^[FrameUse]) {
         item: rows[i]
         ^j: i
         loop j > 0 && rows[j - 1].resource > item.resource {
-            rows[j] = rows[j - 1]
+            rows[j] = rows[j - 1].copy()
             j -= 1
         }
-        rows[j] = item
+        rows[j] = item.copy()
     }
 }
 
@@ -665,10 +665,10 @@ sema_frame_strings_sorted_unique: fn(values: [String]) -> [String] {
         item: sorted[i]
         ^j: i
         loop j > 0 && sorted[j - 1] > item {
-            sorted[j] = sorted[j - 1]
+            sorted[j] = sorted[j - 1].copy()
             j -= 1
         }
-        sorted[j] = item
+        sorted[j] = item.copy()
     }
     ^output: [String]{}
     loop value in sorted {
@@ -700,7 +700,7 @@ sema_frame_schedule_explain: fn(schedule: FrameSchedule) -> String {
     }
     loop retention in schedule.retentions {
         state: if retention.completed { "completed" } else { "still retained" }
-        token: retention.completion_token ?? "return"
+        token: retention.completion_token.copy() ?? "return"
         lines.push("  retention: {retention.resource} owner {retention.owner} until {token} ({state})")
     }
     loop reason in schedule.conservative { lines.push("  conservative: {reason}") }

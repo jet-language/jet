@@ -39,7 +39,7 @@ sema_comptime_body_destination_key: fn(function_key: String, source_span: Span, 
 
 // The place of body source `source` (SemaComptimeBodyValue.place).
 sema_comptime_body_source_place: fn(source: SemaComptimeBodySource) -> SemaComptimeBodyPlace {
-    SemaComptimeBodyPlace{owner: source.site_owner ?? source.function_key, source: source.span, site: source.site_span}
+    SemaComptimeBodyPlace{owner: source.site_owner.copy() ?? source.function_key.copy(), source: source.span, site: source.site_span}
 }
 
 // The slot of `module_identity` in a place index, as
@@ -276,11 +276,11 @@ sema_comptime_body_values_freeze: fn(values: ^^[SemaComptimeBodyValue], work: Se
     if work.tx == .Val(tx) {
         if tx.try_send(SemaComptimeBodyWorkEvent{operation: SemaComptimeBodyWorkOperation.Query, publication: true, rows: length, index_builds: if length > 0 { 1 } else { 0 }, indexed_rows: indexed_rows, key_utf8_bytes: index_key_utf8_bytes}) == .Err(_) {}
     }
-    if length == 0 { return SemaComptimeBodyValues{work: work} }
+    if length == 0 { return SemaComptimeBodyValues{work: work.copy()} }
     SemaComptimeBodyValues{
         facts: [SemaComptimeBodyFacts]{SemaComptimeBodyFacts{values: values.move(), modules: modules.move(), first_rows: first_rows.move(), second_rows: second_rows.move(), indexed_rows: indexed_rows}},
         length: length,
-        work: work,
+        work: work.copy(),
     }
 }
 
@@ -338,7 +338,7 @@ sema_comptime_body_values_view: fn(values: SemaComptimeBodyValues) -> SemaCompti
         length: values.length,
         item_frontier: values.item_frontier,
         dsl_only: values.dsl_only,
-        work: values.work,
+        work: values.work.copy(),
     }
 }
 
@@ -350,7 +350,7 @@ sema_comptime_body_values_dsl_view: fn(values: SemaComptimeBodyValues) -> SemaCo
         length: values.length,
         item_frontier: values.item_frontier,
         dsl_only: true,
-        work: values.work,
+        work: values.work.copy(),
     }
 }
 
@@ -501,7 +501,7 @@ sema_comptime_bound_param: fn(name: String, local: String, check: ^SemaBodyCheck
     index: sema_scope_resolve_index(check.scopes, local) ?? return None
     if check.scopes.bindings[index].prepared == .Val(value) {
         check.state.used_ids[check.scopes.bindings[index].symbol.id.id] = true
-        return Val(value)
+        return Val(value.copy())
     }
     None
 }
@@ -525,7 +525,7 @@ sema_comptime_bound_type_id: fn(name: String, check: ^SemaBodyCheck) -> TComptim
 sema_comptime_unreflected: fn(name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
     id: sema_comptime_bound_type_id(name, ^check) ?? return false
     if sema_comptime_bound_reflection(name, ^check) != None { return false }
-    shown: if sema_fact_struct_field(id, "name") == .Val(.String(text)) { text } else { name }
+    shown: if sema_fact_struct_field(id, "name") == .Val(.String(text)) { text } else { name.copy() }
     check.diagnostics.push(sema_fact_no_type_info_error(span, name, shown))
     true
 }
@@ -557,7 +557,7 @@ sema_comptime_generic_site_params: fn(type_delta: [InternerDelta], type_table: I
 // (comptime_site_constant_key), which the instance reads.
 sema_comptime_generic_site_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, name: String, expression: ExprNode, ty: TypeID, params: [TypeID], source_span: Span, site_span: Span) -> TExpr {
     source: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
-    owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: COMPTIME_SITE_TRAIT, args: params})
+    owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: COMPTIME_SITE_TRAIT, args: params.copy()})
     sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.TraitConst{owner: owner, trait_name: COMPTIME_SITE_TRAIT, name: source.key}, source_span)
 }
 
@@ -570,12 +570,12 @@ sema_comptime_generic_site_read: fn(type_delta: ^[InternerDelta], tables: ASTTab
 sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[InternerDelta], site: SemaComptimeBodySource, params: [String], ids: [TComptimeValue], infos: [TComptimeValue?], identity: String) -> SemaComptimeBodySource {
     ^prepared: [SemaComptimePreparedLocal]{}
     loop index in 0..<params.len() {
-        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_type_id_local(params[index]), ty: types_make(type_table, ^type_delta, TypeView.Named{name: "Type"}), value: ids[index], span: site.span})
+        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_type_id_local(params[index]), ty: types_make(type_table, ^type_delta, TypeView.Named{name: "Type"}), value: ids[index].copy(), span: site.span})
         info: infos[index] ?? skip
-        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_reflect_local(params[index]), ty: sema_fact_named(type_table, ^type_delta, "TypeInfo"), value: info, span: site.span})
+        prepared.push(SemaComptimePreparedLocal{name: sema_comptime_reflect_local(params[index]), ty: sema_fact_named(type_table, ^type_delta, "TypeInfo"), value: info.copy(), span: site.span})
     }
-    loop index in 1..<site.prepared.len() { prepared.push(site.prepared[index]) }
-    owner: site.site_owner ?? site.function_key
+    loop index in 1..<site.prepared.len() { prepared.push(site.prepared[index].copy()) }
+    owner: site.site_owner.copy() ?? site.function_key.copy()
     SemaComptimeBodySource{
         module_identity: site.module_identity,
         eval_module: if site.eval_module == .Val(m) { Val(ModuleID{id: m.id}) } else { None },
@@ -586,13 +586,13 @@ sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[Inte
         destination_key: "{site.destination_key}#{identity}",
         name: "{site.name}",
         expression: site.expression,
-        tables: site.tables,
+        tables: site.tables.copy(),
         expected_type: site.expected_type,
         span: site.span,
         site_span: site.site_span,
         prepared: prepared,
         impure: site.impure,
-        runtime_locals: site.runtime_locals,
+        runtime_locals: site.runtime_locals.copy(),
         local_value: false,
         local_binding: false,
     }
@@ -665,7 +665,7 @@ sema_comptime_body_capture_site: fn(type_delta: ^[InternerDelta], type_table: In
 ) -> SemaComptimeBodySource {
     function_key: sema_scope_function_owner_key(scopes)
     if sema_comptime_body_source_row(context, environment.module_identity, function_key, source_span, site_span) == .Val(row) {
-        return context.comptime_body_sources[row]
+        return context.comptime_body_sources[row].copy()
     }
     destination_key: sema_comptime_body_destination_key(function_key, source_span, site_span)
     key: "{environment.module_identity.id}.{destination_key}"
@@ -706,7 +706,7 @@ sema_comptime_body_prepared_locals: fn(type_table: Interner, type_delta: ^[Inter
         if sema_scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
         value: binding.prepared ?? skip
         ty: binding.symbol.ty ?? skip
-        SemaComptimePreparedLocal{name: binding.symbol.name, ty: types_intern_syntax(type_table, ^type_delta, ty), value: value, span: binding.symbol.span, function_source: binding.function_source.move()}
+        SemaComptimePreparedLocal{name: binding.symbol.name, ty: types_intern_syntax(type_table, ^type_delta, ty), value: value.copy(), span: binding.symbol.span, function_source: binding.function_source.move()}
     }]
     prepared
 }
@@ -809,20 +809,20 @@ sema_comptime_body_value_find: fn(
 sema_comptime_body_item_source: fn(source: SemaComptimeBodySource) -> SemaComptimeItemSource {
     SemaComptimeItemSource{
         module_identity: source.module_identity,
-        key: source.key,
-        destination_key: source.destination_key,
-        name: source.name,
-        source_file: source.source_file,
+        key: source.key.copy(),
+        destination_key: source.destination_key.copy(),
+        name: source.name.copy(),
+        source_file: source.source_file.copy(),
         kind: SemaComptimeItemKind.BodyExpression,
         expression: source.expression,
-        tables: if source.tables.expr_tag.len() > 0 { [ASTTables]{source.tables} } else { [ASTTables]{} },
+        tables: if source.tables.expr_tag.len() > 0 { [ASTTables]{source.tables.copy()} } else { [ASTTables]{} },
         expected_type: source.expected_type,
         span: source.span,
         dependencies: [String]{},
         dsl: [SemaDSLEvaluation]{},
-        prepared: source.prepared,
+        prepared: source.prepared.copy(),
         impure: source.impure,
-        runtime_locals: source.runtime_locals,
+        runtime_locals: source.runtime_locals.copy(),
         place: Val(sema_comptime_body_source_place(source)),
         local_value: source.local_value,
         local_binding: source.local_binding,
@@ -831,7 +831,7 @@ sema_comptime_body_item_source: fn(source: SemaComptimeBodySource) -> SemaCompti
 
 // The landed value of a local left to run time: a failure holding why.
 sema_comptime_local_value_failure: fn(reason: String) -> TComptimeValue {
-    TComptimeValue.Failed{report: TComptimeReport.Told{value: TComptimeValue.String{value: reason}}}
+    TComptimeValue.Failed{report: TComptimeReport.Told{value: TComptimeValue.String{value: reason.copy()}}}
 }
 
 // Why a local whose landed value is `value` stays run-time code, or None

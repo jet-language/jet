@@ -165,7 +165,7 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
     if target_text == "" {
         return Err(edit_error("ambiguous", "Canvas needs one or more complete ordinary source statements to converge"))
     }
-    ^scan: InsertionScan{node_span: from_span, pin_name: from_pin_name, found: None, problem: None}
+    ^scan: InsertionScan{node_span: from_span, pin_name: from_pin_name.copy(), found: None, problem: None}
     find_exec_insertion(func.tables, src, func.body, ^scan)
     if scan.problem == .Val(problem) { return Err(edit_error("ambiguous", problem)) }
     insertion: scan.found ?? return Err(edit_error("not_found", "Canvas convergence source path no longer exists"))
@@ -179,7 +179,7 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
     ^call_name: function
     ^edits: [TextEdit]{}
     if strategy == "helper" {
-        name: helper_name ?? ""
+        name: helper_name.copy() ?? ""
         if name == "" {
             return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
         }
@@ -238,7 +238,7 @@ convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [N
             }
             if {
                 def.kind == .Local(_, local_ty) -> {
-                    found: local_ty ?? return Err(edit_error("ambiguous", "Canvas could not preserve a convergence capture type"))
+                    found: local_ty.copy() ?? return Err(edit_error("ambiguous", "Canvas could not preserve a convergence capture type"))
                     shown = Val(type_name(found))
                 }
                 def.kind == .Param(param_ty) -> { shown = Val(type_name(param_ty)) }
@@ -248,7 +248,7 @@ convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [N
         ty: shown ?? skip
         if seen.has_key(reference.name) { skip }
         seen[reference.name] = true
-        params.push(NamedType{name: reference.name, ty: ty})
+        params.push(NamedType{name: reference.name.copy(), ty: ty})
     }
     Ok(params)
 }
@@ -593,7 +593,7 @@ apply_add_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_
     ^scan: ArmInsertScan{node_span: node_span, head: head, fresh: fresh_arm_body(func.return_type), found: None}
     find_arm_insert(func.tables, src, func.body, ^scan)
     found: scan.found ?? return Err(edit_error("not_found", "Canvas pattern node no longer exists"))
-    changed: jet_driver_apply_edits(src, [TextEdit]{found}) !! return Err(edit_error("overlap", "Canvas pattern arm insert overlapped"))
+    changed: jet_driver_apply_edits(src, [TextEdit]{found.copy()}) !! return Err(edit_error("overlap", "Canvas pattern arm insert overlapped"))
     write_checked_formatted(checker, path, src, changed)!
 }
 
@@ -699,9 +699,9 @@ classic_switch_source: fn(tables: ASTTables, src: String, arm: SwitchArm, else_b
     head_span: pattern_arm_edit_span(tables, src, arm.cond)
     head: if head_span.start >= 0 && head_span.end <= src.count_bytes() && head_span.start <= head_span.end { foundation_byte_text(src.bytes(), head_span.start, head_span.end) } else { snippet(src, ast_expr_span(tables, arm.cond)) }
     then_body: block_body_source(tables, src, arm.body, "        ")
-    ^else_text: ""
-    if else_body == .Val(body) {
-        else_text = "    else -> {{\n{block_body_source(tables, src, body, "        ")}    }}\n"
+    else_text: if {
+        else_body == .Val(body) -> "    else -> {{\n{block_body_source(tables, src, body, "        ")}    }}\n"
+        else -> ""
     }
     "if {subject_src} == {{\n    {head} -> {{\n{then_body}    }}\n    {new_head} -> {{\n        {fresh}\n    }}\n{else_text}}}\n"
 }
@@ -724,9 +724,9 @@ block_body_source: fn(tables: ASTTables, src: String, stmts: [StmtNode], indent:
             line: foundation_byte_text(bytes, at, stop)
             at = stop + 1
             trimmed: line.trim()
-            if trimmed == "" && parts.len() == first { skip }
+            if trimmed.copy() == "" && parts.len() == first { skip }
             parts.push("{indent}{trimmed}\n")
-            if trimmed != "" { kept = parts.len() }
+            if trimmed.copy() != "" { kept = parts.len() }
         }
         loop parts.len() > kept { _: parts.pop() }
     }
@@ -990,7 +990,7 @@ CheckedSource: struct {
 
 // Check `src` as `path`; an error diagnostic refuses the edit.
 checked_source: fn(checker: LSPChecker, path: String, src: String) -> CheckedSource Err! {
-    checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path, source: src}})
+    checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path.copy(), source: src.copy()}})
     if jet_driver_has_errors(checked.diagnostics) {
         return Err(diagnostics_error(path, src, error_diagnostics(checked.diagnostics)))
     }
@@ -1001,7 +1001,7 @@ checked_source: fn(checker: LSPChecker, path: String, src: String) -> CheckedSou
 error_diagnostics: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
     ^errors: [Diagnostic]{}
     loop at in 0..<diagnostics.len() {
-        if diagnostics[at].severity == DIAGNOSTIC_ERROR { errors.push(diagnostics[at]) }
+        if diagnostics[at].severity == DIAGNOSTIC_ERROR { errors.push(diagnostics[at].copy()) }
     }
     errors
 }
@@ -1016,7 +1016,7 @@ checked_func_for_graph: fn(checker: LSPChecker, path: String, src: String, graph
 canvas_func: fn(ast_names: NameTable, tables: ASTTables, function: Func) -> CanvasFunc {
     ^return_type: String?{None}
     if function.return_type == .Val(ty) { return_type = Val(type_name(ty)) }
-    CanvasFunc{name: ast_name_text(ast_names, function.name), name_span: function.name_span, span: canvas_func_span(function), body: function.body, tables: tables, return_type: return_type}
+    CanvasFunc{name: ast_name_text(ast_names, function.name), name_span: function.name_span, span: canvas_func_span(function), body: function.body.copy(), tables: tables.copy(), return_type: return_type}
 }
 
 canvas_func_span: fn(function: Func) -> Span {
@@ -1228,128 +1228,128 @@ stmt_each_body: fn(tables: ASTTables, stmt: StmtNode, visit: fn([StmtNode]) -[Me
         .While -> {
             while_view: ast_stmt_while(tables, stmt)
             body: while_view.body
-            visit(body)
+            visit(body.copy())
         }
         .For -> {
             for_view: ast_stmt_for(tables, stmt)
             body: for_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, stmt)
             body: loop_view.body
-            visit(body)
+            visit(body.copy())
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, stmt)
             body: counted_loop_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, stmt)
             body: unsafe_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Impure -> {
             impure_view: ast_stmt_impure(tables, stmt)
             body: impure_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, stmt)
             body: reactive_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Shield -> {
             shield_view: ast_stmt_shield(tables, stmt)
             body: shield_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, stmt)
             body: switched_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Region -> {
             region_view: ast_stmt_region(tables, stmt)
             body: region_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, stmt)
             body: policy_view.body
-            visit(body)
+            visit(body.copy())
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, stmt)
             body: task_group_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, stmt)
             body: layout_view.body
-            visit(body)
+            visit(body.copy())
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, stmt)
             body: authority_scope_view.body
-            visit(body)
+            visit(body.copy())
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, stmt)
             body: comptime_block_view.body
-            visit(body)
+            visit(body.copy())
         }
         .ContextBlock -> {
             context_block_view: ast_stmt_context_block(tables, stmt)
             body: context_block_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Live -> {
             live_view: ast_stmt_live(tables, stmt)
             body: live_view.body
-            visit(body)
+            visit(body.copy())
         }
         .AssumeDet -> {
             assume_det_view: ast_stmt_assume_det(tables, stmt)
             body: assume_det_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Transact -> {
             transact_view: ast_stmt_transact(tables, stmt)
             body: transact_view.body
-            visit(body)
+            visit(body.copy())
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, stmt)
             body: scope_member_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, stmt)
             body: defer_view.body
-            visit(body)
+            visit(body.copy())
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, stmt)
             arms: switch_view.arms
             else_body: switch_view.else_body
             loop arm in arms { visit(arm.body) }
-            if else_body == .Val(body) { visit(body) }
+            if else_body == .Val(body) { visit(body.copy()) }
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             loop arm in arms { visit(arm.body) }
-            if else_body == .Val(body) { visit(body) }
+            if else_body == .Val(body) { visit(body.copy()) }
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, stmt)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            visit(then_body)
-            if else_body == .Val(body) { visit(body) }
+            visit(then_body.copy())
+            if else_body == .Val(body) { visit(body.copy()) }
         }
         .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }
@@ -1363,128 +1363,128 @@ stmt_each_branch: fn(tables: ASTTables, stmt: StmtNode, visit: fn(Int, [StmtNode
         .While -> {
             while_view: ast_stmt_while(tables, stmt)
             body: while_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .For -> {
             for_view: ast_stmt_for(tables, stmt)
             body: for_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, stmt)
             body: loop_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, stmt)
             body: counted_loop_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, stmt)
             body: unsafe_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Impure -> {
             impure_view: ast_stmt_impure(tables, stmt)
             body: impure_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, stmt)
             body: reactive_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Shield -> {
             shield_view: ast_stmt_shield(tables, stmt)
             body: shield_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, stmt)
             body: switched_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Region -> {
             region_view: ast_stmt_region(tables, stmt)
             body: region_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, stmt)
             body: policy_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, stmt)
             body: task_group_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, stmt)
             body: layout_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, stmt)
             body: authority_scope_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, stmt)
             body: comptime_block_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .ContextBlock -> {
             context_block_view: ast_stmt_context_block(tables, stmt)
             body: context_block_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Live -> {
             live_view: ast_stmt_live(tables, stmt)
             body: live_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .AssumeDet -> {
             assume_det_view: ast_stmt_assume_det(tables, stmt)
             body: assume_det_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Transact -> {
             transact_view: ast_stmt_transact(tables, stmt)
             body: transact_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, stmt)
             body: scope_member_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, stmt)
             body: defer_view.body
-            visit(0, body)
+            visit(0, body.copy())
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, stmt)
             arms: switch_view.arms
             else_body: switch_view.else_body
             loop (at, arm) in arms { visit(at, arm.body) }
-            if else_body == .Val(body) { visit(arms.len(), body) }
+            if else_body == .Val(body) { visit(arms.len(), body.copy()) }
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             loop (at, arm) in arms { visit(at, arm.body) }
-            if else_body == .Val(body) { visit(arms.len(), body) }
+            if else_body == .Val(body) { visit(arms.len(), body.copy()) }
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, stmt)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            visit(0, then_body)
-            if else_body == .Val(body) { visit(1, body) }
+            visit(0, then_body.copy())
+            if else_body == .Val(body) { visit(1, body.copy()) }
         }
         .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }

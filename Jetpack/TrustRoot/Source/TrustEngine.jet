@@ -31,12 +31,12 @@ TrustEngine: struct {
         if expected_pin == {
             .Val(pin) -> {
                 if pin != digest {
-                    return Err(TrustRootError.BootstrapPinMismatch{expected: pin, actual: digest})
+                    return Err(TrustRootError.BootstrapPinMismatch{expected: pin.copy(), actual: digest})
                 }
             }
             .None -> {}
         }
-        bootstrap: RootBootstrap{pin_digest: digest, root_version: signed_root.signed.version, consistent_snapshot: signed_root.signed.consistent_snapshot}
+        bootstrap: RootBootstrap{pin_digest: digest.copy(), root_version: signed_root.signed.version, consistent_snapshot: signed_root.signed.consistent_snapshot}
         if roots_dir == {
             .Val(dir) -> {
                 if RootBootstrap.load(dir) == {
@@ -61,17 +61,17 @@ TrustEngine: struct {
         ^versions: [String:Int]{}
         versions[(MetadataRole.Root).label()] = signed_root.signed.version
         ^metadata_digests: [String:String]{}
-        metadata_digests[(MetadataRole.Root).label()] = digest
+        metadata_digests[(MetadataRole.Root).label()] = digest.copy()
         Ok(
             TrustEngine{
-                root: signed_root.signed,
+                root: signed_root.signed.copy(),
                 root_digest: digest,
-                policy: policy,
+                policy: policy.copy(),
                 versions: versions,
                 metadata_digests: metadata_digests,
-                keyring: keyring,
+                keyring: keyring.copy(),
                 identities: [String:BoundIdentity]{},
-                roots_dir: roots_dir,
+                roots_dir: roots_dir.copy(),
             },
         )
     }
@@ -99,7 +99,7 @@ TrustEngine: struct {
             }
             .None -> {}
         }
-        self.identities[kind] = identity
+        self.identities[kind] = identity.copy()
     }
 
     // A new root must satisfy both the current and its own root threshold,
@@ -123,17 +123,17 @@ TrustEngine: struct {
             .Val(dir) -> {
                 existing: RootBootstrap.load(dir)!
                 if existing.pin_digest != self.root_digest {
-                    return Err(TrustRootError.BootstrapPinMismatch{expected: self.root_digest, actual: existing.pin_digest})
+                    return Err(TrustRootError.BootstrapPinMismatch{expected: self.root_digest.copy(), actual: existing.pin_digest})
                 }
                 if existing.root_version != current_version {
                     return Err(TrustRootError.Rollback{role: MetadataRole.Root, current: existing.root_version, incoming: current_version})
                 }
-                RootBootstrap{pin_digest: digest, root_version: signed_root.signed.version, consistent_snapshot: signed_root.signed.consistent_snapshot}.write(dir)!
+                RootBootstrap{pin_digest: digest.copy(), root_version: signed_root.signed.version, consistent_snapshot: signed_root.signed.consistent_snapshot}.write(dir)!
             }
             .None -> {}
         }
-        self.root = signed_root.signed
-        self.root_digest = digest
+        self.root = signed_root.signed.copy()
+        self.root_digest = digest.copy()
         self.versions = [String:Int]{}
         self.versions[(MetadataRole.Root).label()] = signed_root.signed.version
         self.metadata_digests = [String:String]{}
@@ -238,7 +238,7 @@ TrustEngine: struct {
         if path == {
             .Val(requested) -> {
                 loop delegation in self.root.delegations {
-                    if delegation.allows_path(requested) { return Ok(delegation.role) }
+                    if delegation.allows_path(requested) { return Ok(delegation.role.copy()) }
                 }
             }
             .None -> {}
@@ -256,7 +256,7 @@ TrustEngine: struct {
                 return
             }
         }
-        return Err(TrustRootError.DelegationDenied{path: path, detail: "no delegation path prefix matches"})
+        return Err(TrustRootError.DelegationDenied{path: path.copy(), detail: "no delegation path prefix matches"})
     }
 }
 
@@ -269,7 +269,7 @@ trust_verify_role_signatures: fn(role: MetadataRole, canonical: String, signatur
         if !role_keys.key_ids.contains(signature.key_id) { skip }
         if keyring.verify(signature.key_id, canonical.bytes(), signature) == {
             .Ok(_) -> {
-                if !valid.contains(signature.key_id) { valid.push(signature.key_id) }
+                if !valid.contains(signature.key_id) { valid.push(signature.key_id.copy()) }
             }
             .Err(error) -> {
                 if error == {
@@ -362,11 +362,11 @@ trust_fixture_threshold_root: fn(version: Int, expires_unix: Int) -> TrustFixtur
         public_key_ids[key.key_id] = TRUST_ALG_HMAC_SHA256
     }
     ^roles: [String:RoleKeys]{}
-    roles[(MetadataRole.Root).label()] = RoleKeys.new([String]{keys[0].key_id, keys[1].key_id, keys[2].key_id}, 2)!
-    roles[(MetadataRole.Targets).label()] = RoleKeys.new([String]{keys[3].key_id}, 1)!
-    roles[(MetadataRole.Snapshot).label()] = RoleKeys.new([String]{keys[4].key_id}, 1)!
-    roles[(MetadataRole.Timestamp).label()] = RoleKeys.new([String]{keys[5].key_id}, 1)!
-    delegation: Delegation{name: "jetsrc", role: RoleKeys.new([String]{keys[3].key_id}, 1)!, path_prefixes: [String]{"jetsrc/"}, terminating: true}
+    roles[(MetadataRole.Root).label()] = RoleKeys.new([String]{keys[0].key_id.copy(), keys[1].key_id.copy(), keys[2].key_id.copy()}, 2)!
+    roles[(MetadataRole.Targets).label()] = RoleKeys.new([String]{keys[3].key_id.copy()}, 1)!
+    roles[(MetadataRole.Snapshot).label()] = RoleKeys.new([String]{keys[4].key_id.copy()}, 1)!
+    roles[(MetadataRole.Timestamp).label()] = RoleKeys.new([String]{keys[5].key_id.copy()}, 1)!
+    delegation: Delegation{name: "jetsrc", role: RoleKeys.new([String]{keys[3].key_id.copy()}, 1)!, path_prefixes: [String]{"jetsrc/"}, terminating: true}
     root: TUFRootMetadata{version: version, expires_unix: expires_unix, consistent_snapshot: true, roles: roles, delegations: [Delegation]{delegation}, public_key_ids: public_key_ids}
     Ok(TrustFixtureRoot{root: root, keyring: keyring, keys: keys})
 }

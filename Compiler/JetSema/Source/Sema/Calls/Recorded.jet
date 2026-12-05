@@ -157,7 +157,7 @@ sema_recorded_call_value: fn(type_table: Interner, type_delta: ^[InternerDelta],
     source: if source_word == 0 { sema_comptime_reflection_none(TYPE_ID_STRING) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[source_word - 1])} }
     keys: SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * count
     types: keys + 1 + heard.words[keys]
-    type_args: [loop at in types + 1..<types + 1 + heard.words[types] { heard.types[heard.words[at]] }]
+    type_args: [loop at in types + 1..<types + 1 + heard.words[types] { heard.types[heard.words[at]].copy() }]
     name: TComptimeValue.Struct{
         type_name: "CompilerName",
         fields: [TComptimeField]{
@@ -196,12 +196,12 @@ sema_recorded_arg_value: fn(type_table: Interner, type_delta: ^[InternerDelta], 
         type_name: "CompilerArg",
         fields: [TComptimeField]{
             TComptimeField{name: "label", value: if label == 0 { sema_comptime_reflection_none(TYPE_ID_STRING) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[label - 1])} }},
-            TComptimeField{name: "type", value: heard.types[heard.words[at + 1]]},
-            TComptimeField{name: "value", value: if value == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DYN})) } else { TComptimeValue.Present{value: heard.values[value - 1]} }},
-            TComptimeField{name: "function", value: if function == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})) } else { TComptimeValue.Present{value: heard.functions[function - 1]} }},
+            TComptimeField{name: "type", value: heard.types[heard.words[at + 1]].copy()},
+            TComptimeField{name: "value", value: if value == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DYN})) } else { TComptimeValue.Present{value: heard.values[value - 1].copy()} }},
+            TComptimeField{name: "function", value: if function == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})) } else { TComptimeValue.Present{value: heard.functions[function - 1].copy()} }},
             TComptimeField{name: "span", value: sema_compiler_index_span(Span{start: heard.words[at + 4], end: heard.words[at + 5]}, file)},
-            TComptimeField{name: "written", value: if written == 0 { sema_comptime_reflection_none(written_list_ty) } else { TComptimeValue.Present{value: heard.written[written - 1]} }},
-            TComptimeField{name: "expr", value: if expr == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EXPR_INFO})) } else { TComptimeValue.Present{value: heard.exprs[expr - 1]} }},
+            TComptimeField{name: "written", value: if written == 0 { sema_comptime_reflection_none(written_list_ty) } else { TComptimeValue.Present{value: heard.written[written - 1].copy()} }},
+            TComptimeField{name: "expr", value: if expr == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EXPR_INFO})) } else { TComptimeValue.Present{value: heard.exprs[expr - 1].copy()} }},
         },
     }
 }
@@ -218,8 +218,8 @@ sema_recorded_lists: fn(calls: [SemaRecordedCall], source: SemaRuleFunctionSourc
             if call.at < span.start || call.at >= span.end { skip }
             returned = source.returned.contains(call.at)
         }
-        lists.recorded.push(call.call)
-        if returned { lists.returns.push(call.call) }
+        lists.recorded.push(call.call.copy())
+        if returned { lists.returns.push(call.call.copy()) }
     }
     lists
 }
@@ -299,7 +299,7 @@ sema_recorded_field_put: fn(fields: ^[TComptimeField], name: String, values: ^^[
             return
         }
     }
-    fields.push(TComptimeField{name: name, value: TComptimeValue.List{values: values.move()}})
+    fields.push(TComptimeField{name: name.copy(), value: TComptimeValue.List{values: values.move()}})
 }
 
 // Marks each call in `calls` whose value a return path of the function body
@@ -354,7 +354,7 @@ sema_recorded_returned_statements: fn(ast_names: NameTable, tables: ASTTables, o
                 arms: ast_view_owned(switch_view.arms)
                 else_body: switch_view.else_body
                 loop arm in arms { sema_recorded_returned_statements(ast_names, tables, own, arm.body, aliases, ^returned, tail: last) }
-                if else_body == .Val(body) { sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last) }
+                if else_body == .Val(body) { sema_recorded_returned_statements(ast_names, tables, own, body.copy(), aliases, ^returned, tail: last) }
             }
             // A block whose last line is its value.
             .Unsafe -> {
@@ -491,7 +491,7 @@ sema_recorded_alias_bind: fn(aliases: ^[SemaRecordedAlias], name: String, values
             else -> index += 1
         }
     }
-    if values.len() > 0 { aliases.push(SemaRecordedAlias{name: name, at: values.move()}) }
+    if values.len() > 0 { aliases.push(SemaRecordedAlias{name: name.copy(), at: values.move()}) }
 }
 
 // Where each call starts whose value `expression` is, through parentheses,
@@ -520,8 +520,8 @@ sema_recorded_returned_expr: fn(ast_names: NameTable, tables: ASTTables, own: AS
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            sema_recorded_returned_statements(ast_names, tables, own, then_body, aliases, ^returned)
-            sema_recorded_returned_statements(ast_names, tables, own, else_body, aliases, ^returned)
+            sema_recorded_returned_statements(ast_names, tables, own, then_body.copy(), aliases, ^returned)
+            sema_recorded_returned_statements(ast_names, tables, own, else_body.copy(), aliases, ^returned)
             ^values: sema_recorded_returned_expr(ast_names, tables, own, then_value, aliases, ^returned)
             values.extend(sema_recorded_returned_expr(ast_names, tables, own, else_value, aliases, ^returned))
             return values
@@ -530,7 +530,7 @@ sema_recorded_returned_expr: fn(ast_names: NameTable, tables: ASTTables, own: AS
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
             loop alias in aliases {
-                if alias.name == ast_over_name_text(ast_names, own, name) { return alias.at }
+                if alias.name == ast_over_name_text(ast_names, own, name) { return alias.at.copy() }
             }
         }
         .Call -> {

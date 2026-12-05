@@ -125,7 +125,7 @@ sema_call_compute_window_copy: fn(type_delta: ^[InternerDelta], value: TExpr, sp
             if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
                 window_copy: sema_call_compute_role_name("TensorWindowCopy", span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
                 named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR})
-                copied: sema_call_core_source(^type_delta, "core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, named_id, true, span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+                copied: sema_call_core_source(^type_delta, "core.compute", window_copy, [TExpr]{tensor.copy(), window_args[1].value.copy(), value}, named_id, true, span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
                 return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
             }
         }
@@ -247,7 +247,7 @@ sema_call_try_compute_alias: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     if module_name != "core.compute" || (member != "vec" && member != "matrix") {
         return SemaComputeModelsSpecialCheck{handled: false, value: None}
     }
-    check.context.compute_calls.push(SemaComputeCallFact{method: member, span: span})
+    check.context.compute_calls.push(SemaComputeCallFact{method: member.copy(), span: span})
     if !sema_call_compute_explicit_type_args(member, type_args, 0, span, ^check.diagnostics) {
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
@@ -548,7 +548,7 @@ sema_call_compute_transform: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         loop index in 0..<params.len() { selected.push(index) }
     }
     if !valid { return SemaComputeModelsSpecialCheck{handled: true, value: None} }
-    gradient_names: ([loop index in selected { names[index] }])
+    gradient_names: ([loop index in selected { names[index].copy() }])
     gradient_value: type_or(gradient_value_type, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TENSOR}))
     gradient_fields: [loop name in gradient_names { TypeIDTupleField{name: name, ty: gradient_value} }]
     // The members are in the order the expanded transforms' tuple literals
@@ -568,15 +568,15 @@ sema_call_compute_transform: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     ^result_type: direct_return
     if !direct {
-        ^transform_params: params
-        ^transform_contract: param_contract
-        ^transform_metadata: call_metadata
+        ^transform_params: params.copy()
+        ^transform_contract: param_contract.copy()
+        ^transform_metadata: call_metadata.copy()
         if member == "jvp" {
             transform_params = [Type]{}
             loop parameter in params { transform_params.push(parameter) }
             loop parameter in params { transform_params.push(parameter) }
             if param_contract == .Val(contract) {
-                ^doubled: contract
+                ^doubled: contract.copy()
                 loop row in contract { doubled.push(row) }
                 transform_contract = Val(doubled)
             }
@@ -608,7 +608,7 @@ sema_call_compute_transform: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     if gradient_output && types_view(program.registration_graph.interner, type_delta, output) == .Tuple(fields) {
         loop field in fields { output_fields.push(field.name) }
     }
-    values: [loop index in value_indexes { args[index] }]
+    values: [loop index in value_indexes { args[index].copy() }]
     helpers: sema_call_compute_tape_roles(span, program, environment, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
     params_id: [loop each_type in params { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     tape: sema_call_compute_tape(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, member, alias, helpers, args[0].expr, params_id, names, selected, output_fields, gradient_type, fallible, values, span, ^check)
@@ -631,7 +631,7 @@ sema_call_try_compute_transform: fn(type_delta: ^[InternerDelta], tables: ASTTab
     if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
-    check.context.compute_calls.push(SemaComputeCallFact{method: member, span: span})
+    check.context.compute_calls.push(SemaComputeCallFact{method: member.copy(), span: span})
     if !sema_call_core_check_type_args("core.compute", member, 0, false, type_args, span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }

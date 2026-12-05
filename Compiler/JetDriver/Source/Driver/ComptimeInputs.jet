@@ -129,7 +129,7 @@ jet_driver_comptime_input_fail: fn(what: String, why: String, fix: String, span:
 jet_driver_comptime_fetch_value: fn(url: String, reply: BuildSessionReply, span: Span) -> TComptimeValue JetEvalComptimeInputError! {
     if reply.kind == {
         .Value -> {
-            if reply.value.kind == .Text { return Ok(TComptimeValue.String{value: reply.value.text}) }
+            if reply.value.kind == .Text { return Ok(TComptimeValue.String{value: reply.value.text.copy()}) }
         }
         .Failure -> {
             if reply.error == .Val(error) {
@@ -144,8 +144,8 @@ jet_driver_comptime_fetch_value: fn(url: String, reply: BuildSessionReply, span:
 // One read's record: its name (`prefix`, `toolchain:` for a toolchain read,
 // then `path`), the file beneath `base_dir` and its SHA-256.
 jet_driver_comptime_input_record: fn(recorder: Sender<JetDriverComptimeInputRecord>?, base_dir: String, prefix: String, path: String, bytes: [U8]) {
-    log: recorder ?? return
-    file: if base_dir == "" { path } else { "{base_dir}/{path}" }
+    log: recorder.copy() ?? return
+    file: if base_dir == "" { path.copy() } else { "{base_dir}/{path}" }
     // The compile's host holds the receiver while the compile runs.
     log.send(JetDriverComptimeInputRecord{path: "{prefix}{path}", file: file, sha256: comptime_inputs_crypto.sha256(bytes).hex()}) !! ()
 }
@@ -243,7 +243,7 @@ jet_driver_mark_toolchain_packages: fn(request: JetDriverCompileRequest, package
 // The value `builtin` makes of an input's bytes: the bytes for `embed_bytes`,
 // their UTF-8 text for `embed_file`.
 jet_driver_comptime_input_value: fn(builtin: String, path: String, bytes: [U8], span: Span) -> TComptimeValue JetEvalComptimeInputError! {
-    if builtin == "embed_bytes" { return Ok(TComptimeValue.Bytes{value: bytes}) }
+    if builtin == "embed_bytes" { return Ok(TComptimeValue.Bytes{value: bytes.copy()}) }
     text: String.from_bytes(bytes) !! return Err(jet_driver_comptime_input_fail("`{builtin}` can't read `{path}` as text", "the file isn't valid UTF-8; `{builtin}` returns a String", "embed it with `embed_bytes(\"path\")` instead — it returns raw `[U8]`", span))
     Ok(TComptimeValue.String{value: text})
 }
@@ -288,7 +288,7 @@ jet_driver_comptime_find: fn(adapter: JetDriverComptimeInputs, base_dir: String,
         strings.push(TComptimeValue.String{value: relative})
     }
     if adapter.log == .Val(log) {
-        log.send(JetDriverComptimeInputRecord{path: "{prefix}{glob}", file: "{base_dir}/{glob}", sha256: digest, glob: glob}) !! ()
+        log.send(JetDriverComptimeInputRecord{path: "{prefix}{glob}", file: "{base_dir}/{glob}", sha256: digest, glob: glob.copy()}) !! ()
     }
     Ok(TComptimeValue.List{values: strings})
 }
@@ -304,7 +304,7 @@ jet_driver_comptime_inputs_for: fn(request: JetDriverCompileRequest, source_file
     }
     inputs: jet_driver_shared_build_inputs_opt_clone(request.build_inputs) ?? return None
     physical: jet_driver_physical_path(jet_driver_entry_root_path(request.authorized_sources), source_file)
-    Val(JetDriverComptimeInputs{inputs: inputs, http_inputs: jet_driver_shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: jet_driver_parent_path(physical), log: request.comptime_input_log, file: physical, toolchain: jet_driver_toolchain_tree_opt_clone(request.toolchain_tree)})
+    Val(JetDriverComptimeInputs{inputs: inputs, http_inputs: jet_driver_shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: jet_driver_parent_path(physical), log: request.comptime_input_log.copy(), file: physical, toolchain: jet_driver_toolchain_tree_opt_clone(request.toolchain_tree)})
 }
 
 // The comptime input host of the Core file `source_file` names: the directory
@@ -339,7 +339,7 @@ jet_driver_comptime_literal_input: fn(expression: BodyExpr) -> JetDriverComptime
         if call == .ComptimeInput(builtin, path, None) {
             if body_node(expression.tree, path).kind == .StrLit(parts) {
                 if parts.len() == 1 && parts[0] == .Literal(text) {
-                    return Val(JetDriverComptimeLiteralInput{builtin: builtin, path: text, span: node.span})
+                    return Val(JetDriverComptimeLiteralInput{builtin: builtin, path: text.copy(), span: node.span})
                 }
             }
         }

@@ -101,7 +101,7 @@ jet_cli_try_fail: fn(message: String) -> JetDriverVerbOutput {
 
 jet_cli_try_object: fn(value: JetCLIStatusValue, message: String) -> JetCLITryObject JetCLIReadError! {
     if value == .Object(fields) {
-        return Ok(JetCLITryObject{fields: fields, consumed: [loop _ in fields { false }]})
+        return Ok(JetCLITryObject{fields: fields.copy(), consumed: [loop _ in fields { false }]})
     }
     Err(jet_cli_read_error(message))
 }
@@ -110,7 +110,7 @@ jet_cli_try_take: fn(object: ^JetCLITryObject, name: String) -> JetCLIStatusValu
     loop (index, field) in object.fields {
         if !object.consumed[index] && field.name == name {
             object.consumed[index] = true
-            return Val(field.value)
+            return Val(field.value.copy())
         }
     }
     None
@@ -136,7 +136,7 @@ jet_cli_try_number: fn(object: ^JetCLITryObject, name: String) -> Int JetCLIRead
 jet_cli_try_unknown: fn(object: JetCLITryObject, context: String) JetCLIReadError! {
     ^names: [String]{}
     loop (index, field) in object.fields {
-        if !object.consumed[index] { names.push(field.name) }
+        if !object.consumed[index] { names.push(field.name.copy()) }
     }
     if names.len() == 0 {
         return
@@ -238,12 +238,12 @@ jet_cli_try_read_plan: fn(path: String) -> JetCLITryPlan JetCLIReadError! {
     Ok(JetCLITryPlan{name: name, entry: entry, action: action})
 }
 
-jet_cli_try_canonical: fn(path: String) -> String { cli_files.realpath(path) !! path }
+jet_cli_try_canonical: fn(path: String) -> String { cli_files.realpath(path) !! path.copy() }
 
 jet_cli_try_group_edit: fn(groups: ^[JetCLITryFileEdits], positions: ^[String:Int], path: String, edit: TextEdit) {
     if positions.get(path) == .Val(index) { groups[index].edits.push(edit.copy()) } else {
         positions[path] = groups.len()
-        groups.push(JetCLITryFileEdits{path: path, edits: [TextEdit]{edit}})
+        groups.push(JetCLITryFileEdits{path: path.copy(), edits: [TextEdit]{edit}})
     }
 }
 
@@ -268,13 +268,13 @@ jet_cli_try_stage_files: fn(groups: [JetCLITryFileEdits], sources: ^[String:Stri
         if source == after {
             return Err(JetCLITryError.Read{error: jet_cli_read_error("try edit leaves `{group.path}` unchanged")})
         }
-        changes.push(JetCLISourceChange{path: group.path, before: before, after: after.bytes()})
+        changes.push(JetCLISourceChange{path: group.path.copy(), before: before, after: after.bytes()})
     }
     Ok(changes)
 }
 
 jet_cli_try_index: fn(entry: String, baseline: ^JetCLITryChecked) -> SemIndex JetCLITryError! {
-    if baseline.index == .Val(index) { return Ok(index) }
+    if baseline.index == .Val(index) { return Ok(index.copy()) }
     if jet_cli_errors(baseline.checked.diagnostics).len() > 0 {
         return Err(JetCLITryError.Output{output: JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(entry, baseline.entry_source, baseline.checked.diagnostics, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}})
     }
@@ -304,7 +304,7 @@ jet_cli_try_stage: fn(plan: JetCLITryPlan, baseline: ^JetCLITryChecked) -> [JetC
             index: jet_cli_try_index(plan.entry, ^baseline)!
             loop definition in index.definitions {
                 if definition.def.name == from {
-                    jet_cli_try_group_edit(^groups, ^positions, jet_cli_try_module_file(baseline, definition.def.module_path), TextEdit{span: definition.def.def_span, new_text: to})
+                    jet_cli_try_group_edit(^groups, ^positions, jet_cli_try_module_file(baseline, definition.def.module_path), TextEdit{span: definition.def.def_span, new_text: to.copy()})
                 }
             }
             loop reference in index.references {
@@ -343,7 +343,7 @@ jet_cli_try_semantic_ops: fn(plan: JetCLITryPlan, baseline: ^JetCLITryChecked) -
                 targets.push(JetCLISemOpTarget{stable_id: fact.stable_id, before: fact.human_identity, after: semindex_renamed_identity(fact, to), kind: fact.kind, module_path: jet_cli_try_module_file(baseline, fact.module_path)})
             }
         }
-        return Ok([JetCLISemOp]{JetCLISemOp{kind: "rename", rule_id: Val(plan.name), from: Val(from), to: Val(to), node: None, match_template: None, replace_template: None, targets: targets, files: [JetCLISemOpFile]{}}})
+        return Ok([JetCLISemOp]{JetCLISemOp{kind: "rename", rule_id: Val(plan.name.copy()), from: Val(from.copy()), to: Val(to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [JetCLISemOpFile]{}}})
     }
     Ok([JetCLISemOp]{})
 }
@@ -352,7 +352,7 @@ jet_cli_try_parse: fn(source: String) -> JetCompilerServicesParseFacts JetCLIRea
     carrier: jet_driver_inline_package(source)
     masked: jet_driver_mask_inline_package(source, carrier)
     preparation: if carrier.error == .Val(error) { JetCompilerServicesSourcePreparation.Rejected{diagnostic: error} } else { JetCompilerServicesSourcePreparation.Masked{source: masked} }
-    Ok(jet_eval_compiler_services_parse(JetCompilerServicesSourceInput{source: source, preparation: Val(preparation)}) ?? return Err(jet_cli_read_error("the compiler source query could not parse its source input")))
+    Ok(jet_eval_compiler_services_parse(JetCompilerServicesSourceInput{source: source.copy(), preparation: Val(preparation)}) ?? return Err(jet_cli_read_error("the compiler source query could not parse its source input")))
 }
 
 jet_cli_try_check: fn(queries: ^JetDriverCompilerQueries, entry: String, disk: Bool) -> JetCLITryChecked JetCLITryError! {
@@ -424,8 +424,8 @@ jet_cli_try_receipt: fn(name: String, changes: [JetCLISourceChange]) -> String {
     ^bytes: name.bytes()
     loop change in changes {
         bytes.extend(change.path.bytes())
-        bytes.extend(change.before)
-        bytes.extend(change.after)
+        bytes.extend(change.before.copy())
+        bytes.extend(change.after.copy())
     }
     "try-{sha256_hex_bytes(sha256_bytes(bytes)).slice(0..<12)}"
 }

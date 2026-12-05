@@ -49,7 +49,7 @@ sema_inference_binding_index: fn(bindings: [SemaInferenceBinding], name: String)
 
 sema_inference_conflict: fn(conflict: ^SemaInferenceConflict?, name: String, first: TypeID, first_source: String, second: TypeID, second_source: String) {
     if conflict == None {
-        conflict = Val(SemaInferenceConflict{param: name, first: first, first_source: first_source, second: second, second_source: second_source})
+        conflict = Val(SemaInferenceConflict{param: name.copy(), first: first, first_source: first_source.copy(), second: second, second_source: second_source.copy()})
     }
 }
 
@@ -75,17 +75,17 @@ sema_inference_declared_name: fn(name: String) -> String {
 // Declared spelling -> solver spelling, for each callee parameter a caller's
 // in-scope parameter shadows.
 sema_inference_callee_renames: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext) -> [SemaInferenceBinding] {
-    renames: [loop parameter in context.type_params if sema_inference_is_lexical_param(context, parameter.name) { SemaInferenceBinding{name: parameter.name, ty: types_make(type_table, ^type_delta, TypeView.Named{name: "{parameter.name}{SEMA_INFERENCE_CALLEE_SUFFIX}"}), source: "the callee's own parameter"} }]
+    renames: [loop parameter in context.type_params if sema_inference_is_lexical_param(context, parameter.name) { SemaInferenceBinding{name: parameter.name.copy(), ty: types_make(type_table, ^type_delta, TypeView.Named{name: "{parameter.name}{SEMA_INFERENCE_CALLEE_SUFFIX}"}), source: "the callee's own parameter"} }]
     renames
 }
 
 sema_inference_solver_context: fn(type_table: Interner, type_delta: [InternerDelta], context: SemaInferenceContext, renames: [SemaInferenceBinding]) -> SemaInferenceContext {
     params: [loop parameter in context.type_params {
-        ^name: parameter.name
+        ^name: parameter.name.copy()
         if sema_inference_binding_at(renames, parameter.name) == .Val(rename) {
             if types_view(type_table, type_delta, rename.ty) == .Named(solver_name) { name = solver_name }
         }
-        SemaInferenceTypeParam{name: name, bounds: parameter.bounds, span: parameter.span, identity_key: parameter.identity_key, bound_module: parameter.bound_module}
+        SemaInferenceTypeParam{name: name, bounds: parameter.bounds.copy(), span: parameter.span, identity_key: parameter.identity_key.copy(), bound_module: parameter.bound_module}
     }]
     sema_inference_context(context.caller_module_identity, context.caller_package_identity, params, context.lexical_generic_params, context.expected)
 }
@@ -93,20 +93,20 @@ sema_inference_solver_context: fn(type_table: Interner, type_delta: [InternerDel
 sema_inference_declared_bindings: fn(type_table: Interner, type_delta: ^[InternerDelta], bindings: [SemaInferenceBinding]) -> [SemaInferenceBinding] {
     // Each value is resolved against the solver's bindings, so it names only
     // the caller's types and instantiation reads it as written.
-    declared: [loop binding in bindings { SemaInferenceBinding{name: sema_inference_declared_name(binding.name), ty: sema_inference_resolve_type_bindings(type_table, ^type_delta, binding.ty, bindings), source: binding.source} }]
+    declared: [loop binding in bindings { SemaInferenceBinding{name: sema_inference_declared_name(binding.name), ty: sema_inference_resolve_type_bindings(type_table, ^type_delta, binding.ty, bindings), source: binding.source.copy()} }]
     declared
 }
 
 sema_inference_declared_evidence: fn(evidence: [SemaInferenceBoundEvidence]) -> [SemaInferenceBoundEvidence] {
-    declared: [loop row in evidence { SemaInferenceBoundEvidence{param: sema_inference_declared_name(row.param), actual: row.actual, bound: row.bound, satisfied: row.satisfied, source: row.source} }]
+    declared: [loop row in evidence { SemaInferenceBoundEvidence{param: sema_inference_declared_name(row.param), actual: row.actual, bound: row.bound.copy(), satisfied: row.satisfied, source: row.source} }]
     declared
 }
 
 sema_inference_bind: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, bindings: ^[SemaInferenceBinding], name: String, found: TypeID, source: String, conflict: ^SemaInferenceConflict?) -> Bool {
     normalized: sema_inference_resolve_type_bindings(type_table, ^type_delta, found, bindings)
-    if types_view(type_table, type_delta, normalized) == TypeView.Named{name: name} { return true }
+    if types_view(type_table, type_delta, normalized) == TypeView.Named{name: name.copy()} { return true }
     if sema_inference_type_contains_param(type_table, ^type_delta, normalized, name, bindings) {
-        sema_inference_conflict(^conflict, name, types_make(type_table, ^type_delta, TypeView.Named{name: name}), "the generic declaration", normalized, source)
+        sema_inference_conflict(^conflict, name, types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()}), "the generic declaration", normalized, source)
         return false
     }
     existing_index: sema_inference_binding_index(bindings, name)
@@ -118,7 +118,7 @@ sema_inference_bind: fn(type_table: Interner, type_delta: ^[InternerDelta], cont
         return false
     }
     if sema_inference_parameter_index(context, name) == None { return false }
-    bindings.push(SemaInferenceBinding{name: name, ty: normalized, source: source})
+    bindings.push(SemaInferenceBinding{name: name.copy(), ty: normalized, source: source.copy()})
     true
 }
 
@@ -323,14 +323,14 @@ sema_inference_validate_bounds: fn(type_delta: ^[InternerDelta], graph: SemaRegi
                 has_graph: graph.mode == .Program
                 if has_graph {
                     reported: diagnostics.len()
-                    generic_names: [loop param in context.lexical_generic_params { param.name }]
+                    generic_names: [loop param in context.lexical_generic_params { param.name.copy() }]
                     sema_type_unknown_written_names(^type_delta, graph, sema_type_module_row(graph, context.caller_module_identity), concrete, span, generic_names, ^diagnostics)
                     if diagnostics.len() > reported { return None }
                 }
                 diagnostics.push(sema_inference_unresolved_bound_diagnostic(graph.interner, ^type_delta, has_graph, bound, parameter.bounds, sema_inference_declared_name(parameter.name), span))
                 return None
             }
-            evidence.push(SemaInferenceBoundEvidence{param: parameter.name, actual: concrete, bound: bound, satisfied: satisfied, source: span})
+            evidence.push(SemaInferenceBoundEvidence{param: parameter.name.copy(), actual: concrete, bound: bound.copy(), satisfied: satisfied, source: span})
             if !satisfied {
                 // A type with an `impl` block that names no trait already
                 // failed with that block's E0923; it is not judged against a
@@ -472,9 +472,9 @@ sema_infer_callable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
     // Apply heads and their nested arguments must use the same declaration
     // identity before structural unification. Source signatures retain leaves
     // while values crossing a file boundary already carry canonical names.
-    ^generic_scope: context.lexical_generic_params
+    ^generic_scope: context.lexical_generic_params.copy()
     loop parameter in context.type_params {
-        generic_scope.push(TGenericParam{name: parameter.name, bounds: []})
+        generic_scope.push(TGenericParam{name: parameter.name.copy(), bounds: []})
     }
     resolved_parameters: [loop parameter in parameters { sema_type_resolve_declared_with_generics(^type_delta, graph, parameter, context.caller_module_identity, generic_scope) }]
     resolved_args: [loop arg in args { sema_type_resolve_declared_with_generics(^type_delta, graph, arg, context.caller_module_identity, generic_scope) }]

@@ -772,7 +772,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     ^modules: held.modules.move()
     checked_types: held.checked_types.move()
     ^complete: held.complete
-    ^diagnostics: stage.diagnostics
+    ^diagnostics: stage.diagnostics.copy()
     if !sema_comptime_function_diagnostics(comptime_functions, ^diagnostics) { complete = false }
     // Every body the program reaches is checked (a Core body no check
     // demanded stays unchecked and has no caller), so the failure solve finds
@@ -814,7 +814,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
             // the contract its function had before the solve: one whose
             // contract a union projection changed is checked again with its
             // callers, which read the projected one.
-            recheck_functions: if unions.keys.len() == 0 { comptime_functions } else { sema_comptime_functions_without(comptime_functions, unions.keys) }
+            recheck_functions: if unions.keys.len() == 0 { comptime_functions.copy() } else { sema_comptime_functions_without(comptime_functions, unions.keys) }
             after_recheck_graph: sema_finalize_check_modules(^type_delta, after_body_graph, values, recheck_functions, checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
             // One rechecked result per `recheck` row, in order: each moves
             // into its module's slot, last row first.
@@ -832,8 +832,8 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // The export and import rows read the projected declarations.
     if final_graph.retain_programs {
         loop module_index in 0..<modules.len() {
-            modules[module_index].exports = final_graph.modules[module_index].exports
-            modules[module_index].imports = final_graph.modules[module_index].imports
+            modules[module_index].exports = final_graph.modules[module_index].exports.copy()
+            modules[module_index].imports = final_graph.modules[module_index].imports.copy()
         }
     }
     // A case creation the mint reported (E0105) reports nothing more.
@@ -958,7 +958,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     ^taint_reports: [Diagnostic]{}
     taint_catalog: compiler_threads_taken(^taint_prepared)
     walk_inputs: sema_finalize_walk_inputs(taint_catalog, diagnostics, threads, ^taint_reports)
-    effect_threads: if walk_inputs.beside { compiler_threads_beside(threads, walk_inputs.workers) } else { threads }
+    effect_threads: if walk_inputs.beside { compiler_threads_beside(threads, walk_inputs.workers) } else { threads.copy() }
     ^walked: SemaFinalizeWalked{found: [[Diagnostic]]{}, masked: [[Span]]{}, fixed: [[String]]{}}
     // On a machine with no heap, nothing the entries of a program whose
     // bodies check reach may allocate (sema_effect_check_heap_free); their
@@ -1048,7 +1048,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
                                 registration: final_graph.modules[found_index]
                                 ^located: [Diagnostic]{diagnostic}
                                 sema_attach_diagnostic_source_locations(^located, 0, registration.source_segments)
-                                diagnostics.push(located[0])
+                                diagnostics.push(located[0].copy())
                             }
                             .None -> { diagnostics.push(diagnostic) }
                         }
@@ -1079,7 +1079,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         if sema_registration_module_index(final_graph, modules[report.module_index].module_identity) == .Val(found_index) {
             sema_attach_diagnostic_source_locations(^located, 0, final_graph.modules[found_index].source_segments)
         }
-        diagnostics.push(located[0])
+        diagnostics.push(located[0].copy())
         complete = false
     }
     if trace_sink == .Val(sink) { sink.end("sema.late", modules.len()) }
@@ -1274,8 +1274,8 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         package_identity: final_graph.package_identity,
         entry_module_identity: final_graph.entry_module_identity,
         modules: modules.move(),
-        imports: stage.imports,
-        package_policies: stage.package_policies,
+        imports: stage.imports.copy(),
+        package_policies: stage.package_policies.copy(),
         core_usage: core_usage,
         call_facts: call_facts,
         comptime_requests: comptime_requests,
@@ -1306,8 +1306,8 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
 // they are its own.
 sema_core_lint_dropped: fn(diagnostic: Diagnostic, own_check: Bool{false}) -> Bool {
     if own_check || diagnostic.severity != DIAGNOSTIC_LINT { return false }
-    ^path: diagnostic.source_path ?? ""
-    if path == "" && diagnostic.origin == .Val(origin) { path = origin.path }
+    ^path: diagnostic.source_path.copy() ?? ""
+    if path == "" && diagnostic.origin == .Val(origin) { path = origin.path.copy() }
     path == "<corelib>" || path.starts_with("<corelib>/")
 }
 
@@ -1590,7 +1590,7 @@ sema_finalize_walk_claimed: fn(graph: SemaRegistrationGraph, inputs: SemaFinaliz
         module_index_value: inputs.taint_order[rank]
         ^found: [Diagnostic]{}
         sema_taint_check_module(^type_delta, graph, ^state, module_index_value, ^found)
-        claimed.push(SemaTaintWalked{module_index: module_index_value, found: found.move(), masked: state.frames[state.top].masked, fixed_tags: state.frames[state.top].fixed_tags})
+        claimed.push(SemaTaintWalked{module_index: module_index_value, found: found.move(), masked: state.frames[state.top].masked.copy(), fixed_tags: state.frames[state.top].fixed_tags.copy()})
         rank = sema_finalize_core_claim(queue)
     }
     claimed
@@ -1791,7 +1791,7 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
     effect_weights: [loop module_row in modules { module_row.functions.len() + 1 }]
     parts: sema_finalize_side_effect_parts(workers, modules.len())
     effect_bounds: compiler_threads_partition(effect_weights, parts)
-    inputs: SemaFinalizeSideInputs{table: table.move(), type_caps: type_caps.move(), library: library.move(), typestate_order: compiler_threads_heaviest_first(function_counts), jobs: sema_finalize_core_jobs(compiler_threads_partition(weights, count), owners), threads: threads, effect_bounds: effect_bounds.move()}
+    inputs: SemaFinalizeSideInputs{table: table.move(), type_caps: type_caps.move(), library: library.move(), typestate_order: compiler_threads_heaviest_first(function_counts), jobs: sema_finalize_core_jobs(compiler_threads_partition(weights, count), owners), threads: threads.copy(), effect_bounds: effect_bounds.move()}
     ^sides: [loop job in 0..<sema_finalize_side_jobs(parts) { sema_finalize_side_new(job) }]
     ^found: [loop _ in modules { [Diagnostic]{} }]
     ^core_rows: [loop job in 0..<inputs.jobs.len() { SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: None, context: None} }]

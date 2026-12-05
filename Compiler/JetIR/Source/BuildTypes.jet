@@ -100,8 +100,8 @@ ir_type_path_type: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
 
 ir_type_path_name: fn(p: IRProgram, name: String) -> String {
     row: ir_type_def(p, name) ?? return name
-    if p.types[row].path == "" { return p.types[row].name }
-    p.types[row].path
+    if p.types[row].path == "" { return p.types[row].name.copy() }
+    p.types[row].path.copy()
 }
 
 // A `Never`-tagged or pattern-tagged type without its tags.
@@ -745,7 +745,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
             // row.
             // copy: the row owns its spelling; the program keeps the declaration's key.
             key: definition.key
-            keyed: if args.len() == 0 { ir_type_make(^m, p, TypeView.Named{name: key}) } else { ir_type_make(^m, p, TypeView.Apply{name: key, args: ir_type_args(m, p, ty)}) }
+            keyed: if args.len() == 0 { ir_type_make(^m, p, TypeView.Named{name: key.copy()}) } else { ir_type_make(^m, p, TypeView.Apply{name: key.copy(), args: ir_type_args(m, p, ty)}) }
             keyed_tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, keyed))
             if definition.enum_fields.len() > 0 {
                 boxed: ir_intern_type(^m, "enum:{identity}", ir_layout(IRTypeKind.Pointer, keyed_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
@@ -869,7 +869,7 @@ ir_struct_row_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, row: Int, args: [
     size: ir_struct_size(m, members) ?? return None
     // copy: the row owns its spelling; the program keeps the declaration's key.
     key: p.types[row].key
-    keyed: if args.len() == 0 { ir_type_make(^m, p, TypeView.Named{name: key}) } else { ir_type_make(^m, p, TypeView.Apply{name: key, args: ir_type_args(m, p, ty)}) }
+    keyed: if args.len() == 0 { ir_type_make(^m, p, TypeView.Named{name: key.copy()}) } else { ir_type_make(^m, p, TypeView.Apply{name: key.copy(), args: ir_type_args(m, p, ty)}) }
     keyed_tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, keyed))
     interned: ir_intern_type(^m, "struct:{identity}", ir_layout(IRTypeKind.Aggregate, keyed_tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
     marked: ir_mark_members(^m, interned, members)
@@ -1777,7 +1777,7 @@ ir_record_out: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: 
     ^args: [Int]{}
     loop entry in schema.fields.split(",").to_list() {
         if entry == "" { skip }
-        field: entry.split("=").to_list()[0]
+        field: entry.split("=").to_list()[0].copy()
         loop member in members {
             if ir_name(m, member.name) != field { skip }
             arg: ir_record_member_arg(^m, p, ^b, value, member, span)
@@ -1974,7 +1974,7 @@ ir_record_load_value: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: Int,
         text: ir_text_row(m, inner_row)
         slot: ir_out_slot(p, ^m, ^a, if text { 3 } else { 1 })
         word_row: ir_word_row(^m)
-        callee: if text { "{getter}_into" } else { getter }
+        callee: if text { "{getter}_into" } else { getter.copy() }
         presence: ir_runtime(^m, ^a, callee, if text { [Int]{slot, handle} } else { [Int]{handle, slot} }, word_row)
         zero: ir_word_const(^m, ^a, 0)
         present: ir_bool_op(p, ^m, ^a, IROp.Ne, presence, zero)
@@ -2271,7 +2271,7 @@ ir_group_leaves: fn(p: IRProgram, row: Int, group: String) -> [String] {
     if p.types[row].kind == .Enum(variants, _) {
         prefix: "{group}."
         loop variant in variants {
-            if variant.name.starts_with(prefix) { leaves.push(variant.name) }
+            if variant.name.starts_with(prefix) { leaves.push(variant.name.copy()) }
         }
     }
     leaves
@@ -2596,7 +2596,7 @@ ir_render_impl_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, ro
     if moved && !b.fresh[slot] { receiver = ir_copy_value(^m, p, ^b, slot, Span{start: 0, end: 0}) }
     start: ir_args(^b.f, [Int]{receiver})
     at: ir_emit(^b.f, IROp.Call, dst, -1, start, 1, b.line)
-    b.deferred.push(IRDeferredCall{at: at, key: function.key, args: owner_args})
+    b.deferred.push(IRDeferredCall{at: at, key: function.key.copy(), args: owner_args})
     if moved { b.fresh[receiver] = false }
     ir_stop_check(^m, ^b)
     string_row: ir_string_row(^m)
@@ -2884,7 +2884,7 @@ ir_render_nominal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, s
     members: ir_struct_members(^m, p, row, ir_type_args(m, p, ty)) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}")
     // A type lifted from an inline module prints by its source name
     // (TTypeDef.shown).
-    shown: if p.types[row].shown == "" { p.types[row].name } else { p.types[row].shown }
+    shown: if p.types[row].shown == "" { p.types[row].name.copy() } else { p.types[row].shown.copy() }
     ir_render_record(^m, p, ^b, builder, slot, shown, members, mode, span)
 }
 
@@ -3266,7 +3266,7 @@ ir_operator_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, left_
     dst: ir_temp(m, ^b, result_row)
     start: ir_args(^b.f, [Int]{left, right})
     at: ir_emit(^b.f, IROp.Call, dst, -1, start, 2, b.line)
-    b.deferred.push(IRDeferredCall{at: at, key: function.key})
+    b.deferred.push(IRDeferredCall{at: at, key: function.key.copy()})
     ir_stop_check(^m, ^b)
     dst
 }
@@ -3290,7 +3290,7 @@ ir_unary_neg_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operand_ty: Typ
     dst: ir_temp(m, ^b, result_row)
     start: ir_args(^b.f, [Int]{value})
     at: ir_emit(^b.f, IROp.Call, dst, -1, start, 1, b.line)
-    b.deferred.push(IRDeferredCall{at: at, key: function.key})
+    b.deferred.push(IRDeferredCall{at: at, key: function.key.copy()})
     ir_stop_check(^m, ^b)
     dst
 }
@@ -3568,7 +3568,7 @@ ir_compare_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: I
     dst: ir_temp(m, ^b, result_row)
     start: ir_args(^b.f, [Int]{left, right})
     at: ir_emit(^b.f, IROp.Call, dst, -1, start, 2, b.line)
-    b.deferred.push(IRDeferredCall{at: at, key: function.key})
+    b.deferred.push(IRDeferredCall{at: at, key: function.key.copy()})
     ir_stop_check(^m, ^b)
     dst
 }
@@ -3588,7 +3588,7 @@ ir_key_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: Int,
     dst: ir_fresh_temp(m, ^b, result_row)
     start: ir_args(^b.f, [Int]{value})
     at: ir_emit(^b.f, IROp.Call, dst, -1, start, 1, b.line)
-    b.deferred.push(IRDeferredCall{at: at, key: function.key})
+    b.deferred.push(IRDeferredCall{at: at, key: function.key.copy()})
     ir_stop_check(^m, ^b)
     dst
 }
@@ -4495,7 +4495,7 @@ ir_error_spelling: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
 
 // The declared name of the nominal type `name` (ir_error_spelling).
 ir_error_spelling_name: fn(p: IRProgram, name: String) -> String {
-    if ir_type_def(p, name) == .Val(row) { return p.types[row].name }
+    if ir_type_def(p, name) == .Val(row) { return p.types[row].name.copy() }
     // The last dotted segment.
     name.rpartition(".").tail
 }
@@ -4792,7 +4792,7 @@ ir_compiler_owned_boxed_edges: fn(names: [String], fields: [[TypeTupleField]]) -
         loop field in record {
             target: ir_compiler_owned_syntax_nominal(field.ty) ?? skip
             row: names.index_of(target) ?? skip
-            if ir_compiler_owned_reaches(targets, row, index) { edges.push(field.name) }
+            if ir_compiler_owned_reaches(targets, row, index) { edges.push(field.name.copy()) }
         }
         out.push(edges)
     }
@@ -4854,7 +4854,7 @@ ir_compiler_owned_variant: fn(table: ^Interner, name: String, payload: IRCompile
         .Single -> TVariantPayload.Single{value: type_intern_syntax(^table, payload.ty)}
         .Named -> TVariantPayload.Named{fields: ir_compiler_owned_fields(^table, payload.fields)}
     }
-    TVariant{name: name, wire_name: name, span: Span{start: 0, end: 0}, payload: checked, discriminant: None}
+    TVariant{name: name.copy(), wire_name: name.copy(), span: Span{start: 0, end: 0}, payload: checked, discriminant: None}
 }
 
 // The public stored fields of a compiler-owned row.
@@ -4879,8 +4879,8 @@ ir_compiler_owned_def: fn(module_identity: ModuleID, name: String, kind: ^^TType
     generic_params: [loop param in ir_compiler_owned_generic_params(name) { TGenericParam{name: param, bounds: [SymbolID]{}} }]
     TTypeDef{
         module_identity: module_identity,
-        key: name,
-        name: name,
+        key: name.copy(),
+        name: name.copy(),
         span: Span{start: 0, end: 0},
         public: true,
         package_public: false,
@@ -4949,23 +4949,23 @@ ir_variant_members_laid: fn(m: ^IRModule, p: IRProgram, row: Int, args: [TypeID]
         // `e.field` lowers to one branchless load.
         loop shared in definition.enum_fields {
             if shared.computed { skip }
-            names.push(shared.name)
+            names.push(shared.name.copy())
             types.push(ir_tid_syntax(m, p, shared.ty))
-            edges.push(shared.name)
+            edges.push(shared.name.copy())
             redacts.push(shared.redact)
         }
         if variant.payload == {
             .Unit -> {}
             .Single(inner) -> {
-                names.push(variant.name)
+                names.push(variant.name.copy())
                 types.push(ir_tid_syntax(m, p, inner))
-                edges.push(variant.name)
+                edges.push(variant.name.copy())
                 redacts.push(false)
             }
             .Named(fields) -> {
                 loop field in fields {
                     if field.computed { skip }
-                    names.push(field.name)
+                    names.push(field.name.copy())
                     types.push(ir_tid_syntax(m, p, field.ty))
                     edges.push("{variant.name}.{field.name}")
                     redacts.push(field.redact)
@@ -5807,7 +5807,7 @@ ir_text_pattern_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [TTex
                     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
                     destination = ir_out_slot(p, ^m, ^b, if storage == 7 { 3 } else { 1 })
                     slot: ir_new_slot(^b, row, IRSlotKind.Local, ir_intern_name(^m, name))
-                    pending.push(IRPending{name: name, slot: slot, subject: destination, offset: 0})
+                    pending.push(IRPending{name: name.copy(), slot: slot, subject: destination, offset: 0})
                 }
             }
         }
@@ -6641,7 +6641,7 @@ ir_numeric_op_name: fn(operation: TNumericOp) -> String {
     separators: [String]{"(", "{{", " "}
     loop separator in separators {
         parts: text.split(separator).to_list()
-        text = parts[0]
+        text = parts[0].copy()
     }
     text
 }

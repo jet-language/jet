@@ -57,7 +57,7 @@ foundation_named_type: fn(name: String) -> Type {
         "String" -> Type.String
         "Char" -> Type.Char
         "Never" -> Type.Never
-        else -> foundation_size_alias(name) ?? Type.Named{name: name}
+        else -> foundation_size_alias(name) ?? Type.Named{name: name.copy()}
     }
 }
 
@@ -345,11 +345,11 @@ SlotsParts: struct {
 // argument that is not a whole number (`Slots.new` reports that one).
 slots_parts: fn(ty: Type) -> SlotsParts? {
     if ty == .Apply(name, args) && name == "Slots" {
-        if args.len() == 1 { return Val(SlotsParts{element: args[0], limit: None}) }
+        if args.len() == 1 { return Val(SlotsParts{element: args[0].copy(), limit: None}) }
         if args.len() == 2 && args[1] == .Measure(measure) {
             limit: measure_literal_value(measure) ?? return None
             if limit < 0 { return None }
-            return Val(SlotsParts{element: args[0], limit: Val(limit)})
+            return Val(SlotsParts{element: args[0].copy(), limit: Val(limit)})
         }
     }
     None
@@ -376,7 +376,7 @@ Dimension: struct {
 // Axes stay sorted by base identity with zero exponents removed, so equality is
 // stable; an exponent outside i32 makes the combination unrepresentable.
 dimension_base: fn(identity: String) -> Dimension {
-    Dimension{axes: [DimensionAxis]{DimensionAxis{name: identity, exponent: Measure.SignedLiteral{kind: "dimension", value: 1}}}}
+    Dimension{axes: [DimensionAxis]{DimensionAxis{name: identity.copy(), exponent: Measure.SignedLiteral{kind: "dimension", value: 1}}}}
 }
 
 dimension_multiply: fn(left: Dimension, right: Dimension) -> Dimension? {
@@ -388,7 +388,7 @@ dimension_divide: fn(left: Dimension, right: Dimension) -> Dimension? {
 }
 
 dimension_combine: fn(left: Dimension, right: Dimension, subtract: Bool) -> Dimension? {
-    ^axes: left.axes
+    ^axes: left.axes.copy()
     loop axis in right.axes {
         exponent: measure_signed_value(axis.exponent) ?? return None
         delta: if subtract { -exponent } else { exponent }
@@ -413,7 +413,7 @@ dimension_combine: fn(left: Dimension, right: Dimension, subtract: Bool) -> Dime
             }
             else -> {
                 if next != 0 {
-                    axes.push(DimensionAxis{name: axis.name, exponent: Measure.SignedLiteral{kind: "dimension", value: next}})
+                    axes.push(DimensionAxis{name: axis.name.copy(), exponent: Measure.SignedLiteral{kind: "dimension", value: next}})
                 }
             }
         }
@@ -436,7 +436,7 @@ dimension_display_name: fn(dimension: Dimension) -> String {
     ^parts: [String]{}
     loop axis in dimension.axes {
         leaf: axis.name.split(".").to_list()
-        name: if leaf.len() == 0 { axis.name } else { leaf[leaf.len() - 1] }
+        name: if leaf.len() == 0 { axis.name.copy() } else { leaf[leaf.len() - 1].copy() }
         exponent: measure_signed_value(axis.exponent)
         rendered: if {
             exponent == (Val(1)) -> name
@@ -764,8 +764,8 @@ symbol_key_parts: fn(key: String, is_module: fn(String) -[Mem.Alloc, Mem.Rc, Tim
             module_identity: foundation_byte_text(bytes, 0, at)
             if is_module(module_identity) {
                 owner: if at == head_end { "" } else { foundation_byte_text(bytes, at + 1, head_end) }
-                owner_name: if owner.contains(":") { symbol_key_leaf(owner) } else { owner }
-                return Val(SymbolKeyParts{kind: split.before, module_identity: module_identity, owner: owner, owner_name: owner_name, name: name})
+                owner_name: if owner.contains(":") { symbol_key_leaf(owner) } else { owner.copy() }
+                return Val(SymbolKeyParts{kind: split.before, module_identity: module_identity, owner: owner, owner_name: owner_name, name: name.copy()})
             }
         }
         at -= 1
@@ -1135,7 +1135,7 @@ symbol_keys_intern: fn(keys: ^SymbolKeys, key: String) -> SymbolID {
 
 // The key of `id`, which `keys` holds.
 symbol_keys_text: fn(keys: SymbolKeys, id: SymbolID) -> String {
-    keys.keys.texts[Int{id.id} - keys.base]
+    keys.keys.texts[Int{id.id} - keys.base].copy()
 }
 
 // A table of the builtin range (symbol_builtin_keys) and one open range
@@ -1607,7 +1607,7 @@ type_name: fn(ty: Type) -> String {
         .Fn(params, ret, effect_bound, param_contract, call_metadata, _) -> {
             prefix: if function_metadata_is_once(call_metadata) { "#Once fn(" } else { "fn(" }
             ^out: "{prefix}{function_parameter_names(params, param_contract, call_metadata)})"
-            ^shown_ret: ret
+            ^shown_ret: ret.copy()
             if ret == .Val(value) && type_is_unit_callable_return(value) { shown_ret = None }
             ^unit_fallible: false
             if shown_ret == .Val(value) {
@@ -1615,7 +1615,7 @@ type_name: fn(ty: Type) -> String {
             }
             if {
                 effect_bound == .Val(rows) -> {
-                    effect_names: [loop row in rows { row.name }]
+                    effect_names: [loop row in rows { row.name.copy() }]
                     out = "{out} -[{effect_names.join(", ")}]>"
                 }
                 shown_ret != None && !unit_fallible -> { out = "{out} ->" }
@@ -1645,19 +1645,19 @@ type_structural_family: fn(ty: Type) -> String? {
 // None when `head` is not one of those shapes over plain names.
 type_structural_head_names: fn(head: Type) -> [String]? {
     if head == .List(element) {
-        if element == .Named(name) { return Val([String]{name}) }
+        if element == .Named(name) { return Val([String]{name.copy()}) }
     }
     if head == .FixedList(element, length) {
         if element == .Named(name) {
-            if length == .Symbol(_, extent) { return Val([String]{name, extent}) }
+            if length == .Symbol(_, extent) { return Val([String]{name.copy(), extent.copy()}) }
         }
     }
     if head == .Option(inner) {
-        if inner == .Named(name) { return Val([String]{name}) }
+        if inner == .Named(name) { return Val([String]{name.copy()}) }
     }
     if head == .Map(key, _, value) {
         if key == .Named(key_name) {
-            if value == .Named(value_name) { return Val([String]{key_name, value_name}) }
+            if value == .Named(value_name) { return Val([String]{key_name.copy(), value_name.copy()}) }
         }
     }
     None
@@ -1668,12 +1668,12 @@ type_structural_head_names: fn(head: Type) -> [String]? {
 // same order; a fixed array's length is a number argument. None for any other
 // type.
 type_structural_args: fn(ty: Type) -> [Type]? {
-    if ty == .List(element) { return Val([Type]{element}) }
+    if ty == .List(element) { return Val([Type]{element.copy()}) }
     if ty == .FixedList(element, length) {
-        return Val([Type]{element, Type.Measure{measure: length}})
+        return Val([Type]{element.copy(), Type.Measure{measure: length.copy()}})
     }
-    if ty == .Option(inner) { return Val([Type]{inner}) }
-    if ty == .Map(key, _, value) { return Val([Type]{key, value}) }
+    if ty == .Option(inner) { return Val([Type]{inner.copy()}) }
+    if ty == .Map(key, _, value) { return Val([Type]{key.copy(), value.copy()}) }
     None
 }
 
@@ -1753,12 +1753,12 @@ type_union_sort: fn(members: ^[Type]) -[]> {
         current_key: keys[index]
         ^insertion: index - 1
         loop insertion >= 0 && type_union_member_after(keys[insertion], members[insertion], current_key, current) {
-            members[insertion + 1] = members[insertion]
-            keys[insertion + 1] = keys[insertion]
+            members[insertion + 1] = members[insertion].copy()
+            keys[insertion + 1] = keys[insertion].copy()
             insertion -= 1
         }
-        members[insertion + 1] = current
-        keys[insertion + 1] = current_key
+        members[insertion + 1] = current.copy()
+        keys[insertion + 1] = current_key.copy()
         index += 1
     }
 }
@@ -1789,7 +1789,7 @@ type_union_order_key: fn(ty: Type) -[]> String {
 type_union_unqualified: fn(name: String) -[]> String {
     ^leaf: name
     loop part in name.split(".") { leaf = part }
-    ^unaliased: leaf
+    ^unaliased: leaf.copy()
     loop part in leaf.split(".") { unaliased = part }
     unaliased
 }
@@ -1840,14 +1840,14 @@ type_nominals_unqualified: fn(ty: Type, identities_only: Bool) -> Type {
         .List(inner) -> Type.List{element: type_nominals_unqualified(inner, identities_only)}
         .Shared(inner) -> Type.Shared{inner: type_nominals_unqualified(inner, identities_only)}
         .Option(inner) -> Type.Option{inner: type_nominals_unqualified(inner, identities_only)}
-        .Map(key, key_span, value) -> Type.Map{key: type_nominals_unqualified(key, identities_only), key_span: key_span, value: type_nominals_unqualified(value, identities_only)}
+        .Map(key, key_span, value) -> Type.Map{key: type_nominals_unqualified(key, identities_only), key_span: key_span.copy(), value: type_nominals_unqualified(value, identities_only)}
         .Result(ok, err) -> Type.Result{ok: type_nominals_unqualified(ok, identities_only), err: type_nominals_unqualified(err, identities_only)}
-        .FixedList(elem, len) -> Type.FixedList{elem: type_nominals_unqualified(elem, identities_only), len: len}
-        .Tagged(marker, inner) -> Type.Tagged{marker: marker, inner: type_nominals_unqualified(inner, identities_only)}
+        .FixedList(elem, len) -> Type.FixedList{elem: type_nominals_unqualified(elem, identities_only), len: len.copy()}
+        .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: type_nominals_unqualified(inner, identities_only)}
         .Union(members) -> Type.Union{members: [loop member in members { type_nominals_unqualified(member, identities_only) }]}
-        .Case(name, payload) -> Type.Case{name: name, payload: type_nominals_unqualified(payload, identities_only)}
-        .Tuple(fields) -> Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: type_nominals_unqualified(field.ty, identities_only)} }]}
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty
+        .Case(name, payload) -> Type.Case{name: name.copy(), payload: type_nominals_unqualified(payload, identities_only)}
+        .Tuple(fields) -> Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name.copy(), ty: type_nominals_unqualified(field.ty, identities_only)} }]}
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
     }
 }
 
@@ -1876,7 +1876,7 @@ type_unqualified_text: fn(name: String, identities_only: Bool) -> String {
 // access mark (`fn(^[Int])`, `fn(^^Map)`), its label and its zone markers.
 function_parameter_names: fn(params: [Type], param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?) -> String {
     ^names: [String]{}
-    contracts: param_contract ?? [CallContractRow]{}
+    contracts: param_contract.copy() ?? [CallContractRow]{}
     ^star_done: false
     loop (i, param) in params {
         zone: if i < contracts.len() { contracts[i].zone } else { ParamZone.Either }
@@ -1884,7 +1884,7 @@ function_parameter_names: fn(params: [Type], param_contract: [CallContractRow]?,
             names.push("*")
             star_done = true
         }
-        label: if i < contracts.len() { contracts[i].label } else { "" }
+        label: if i < contracts.len() { contracts[i].label.copy() } else { "" }
         mark: if call_metadata == .Val(metadata) && i < metadata.conventions.len() { access_sigil(metadata.conventions[i]) } else { "" }
         if label == "" { names.push("{mark}{type_name(param)}") } else {
             names.push("{label}: {mark}{type_name(param)}")
@@ -2219,7 +2219,7 @@ type_is_once_fn: fn(ty: Type) -> Bool {
 // Whether a function type's call metadata marks parameter `index` written
 // (`fn(^[Int])`); a type with no metadata reads every parameter.
 function_param_writes: fn(metadata: FunctionCallMetadata?, index: Int) -> Bool {
-    row: metadata ?? return false
+    row: metadata.copy() ?? return false
     index >= 0 && index < row.conventions.len() && row.conventions[index] == AccessConvention.Write
 }
 
@@ -2254,33 +2254,33 @@ dimension_identity_equal: fn(left: Dimension, right: Dimension) -> Bool {
 type_with_effective_fn_returns: fn(ty: Type) -> Type {
     if ty == {
         .List(inner) -> Type.List{element: type_with_effective_fn_returns(inner)}
-        .Map(key, key_span, value) -> Type.Map{key: type_with_effective_fn_returns(key), key_span: key_span, value: type_with_effective_fn_returns(value)}
+        .Map(key, key_span, value) -> Type.Map{key: type_with_effective_fn_returns(key), key_span: key_span.copy(), value: type_with_effective_fn_returns(value)}
         .Shared(inner) -> Type.Shared{inner: type_with_effective_fn_returns(inner)}
         .Option(inner) -> Type.Option{inner: type_with_effective_fn_returns(inner)}
         .Result(ok, err) -> Type.Result{ok: type_with_effective_fn_returns(ok), err: type_with_effective_fn_returns(err)}
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
             normalized_params: [loop param in params { type_with_effective_fn_returns(param) }]
             normalized_ret: ret.map(fn(value) { effective_callable_return(type_with_effective_fn_returns(value)) })
-            Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
+            Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
         }
         .Apply(name, args) -> {
             normalized_args: [loop arg in args { type_with_effective_fn_returns(arg) }]
-            Type.Apply{name: name, args: normalized_args}
+            Type.Apply{name: name.copy(), args: normalized_args}
         }
         .Tuple(fields) -> {
-            normalized_fields: [loop field in fields { TypeTupleField{name: field.name, ty: type_with_effective_fn_returns(field.ty)} }]
+            normalized_fields: [loop field in fields { TypeTupleField{name: field.name.copy(), ty: type_with_effective_fn_returns(field.ty)} }]
             Type.Tuple{fields: normalized_fields}
         }
-        .FixedList(element, length) -> Type.FixedList{elem: type_with_effective_fn_returns(element), len: length}
+        .FixedList(element, length) -> Type.FixedList{elem: type_with_effective_fn_returns(element), len: length.copy()}
         .InlineRange(base, lo, hi) -> Type.InlineRange{base: type_with_effective_fn_returns(base), lo: lo, hi: hi}
-        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) { ty } else { Type.Tagged{marker: marker, inner: type_with_effective_fn_returns(inner)} }
+        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) { ty.copy() } else { Type.Tagged{marker: marker.copy(), inner: type_with_effective_fn_returns(inner)} }
         .Union(members) -> {
             normalized_members: [loop member in members { type_with_effective_fn_returns(member) }]
             Type.Union{members: normalized_members}
         }
-        .Case(name, payload) -> Type.Case{name: name, payload: type_with_effective_fn_returns(payload)}
-        .Quantity(base, dimension) -> Type.Quantity{base: type_with_effective_fn_returns(base), dimension: dimension}
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty
+        .Case(name, payload) -> Type.Case{name: name.copy(), payload: type_with_effective_fn_returns(payload)}
+        .Quantity(base, dimension) -> Type.Quantity{base: type_with_effective_fn_returns(base), dimension: dimension.copy()}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty.copy()
     }
 }
 
@@ -2299,10 +2299,10 @@ type_with_effective_parameter_fn_return: fn(ty: Type) -> Type {
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
             normalized_params: [loop param in params { type_with_effective_parameter_fn_return(param) }]
             normalized_ret: ret.map(fn(value) { effective_callable_return(value) })
-            Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
+            Type.Fn{params: normalized_params, ret: normalized_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
         }
-        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) { ty } else { Type.Tagged{marker: marker, inner: type_with_effective_parameter_fn_return(inner)} }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
+        .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}) { ty.copy() } else { Type.Tagged{marker: marker.copy(), inner: type_with_effective_parameter_fn_return(inner)} }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty.copy()
     }
 }
 
@@ -2310,10 +2310,10 @@ type_with_effective_parameter_fn_return: fn(ty: Type) -> Type {
 // contract permits no errors: `fn(Int) -> Int` is `fn(Int) -> Int Never!`.
 effective_callable_return: fn(ty: Type) -> Type {
     if ty == {
-        .Never -> ty
-        .Option(_) -> ty
-        .Result(_, _) -> ty
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Result{ok: ty, err: Type.Never}
+        .Never -> ty.copy()
+        .Option(_) -> ty.copy()
+        .Result(_, _) -> ty.copy()
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Result{ok: ty.copy(), err: Type.Never}
     }
 }
 
@@ -2337,7 +2337,7 @@ number_argument_value: fn(ty: Type) -> Int? {
 
 compute_shape_type: fn(name: String, dimensions: [Int]) -> Type {
     args: [loop dimension in dimensions { compute_dimension_type(dimension) }]
-    Type.Apply{name: name, args: args}
+    Type.Apply{name: name.copy(), args: args}
 }
 
 compute_shape_measures: fn(ty: Type) -> [Measure]? {
@@ -2402,7 +2402,7 @@ is_compute_tensor_application: fn(name: String, args: [Type]) -> Bool {
         else -> 0
     }
     if expected == 0 || args.len() != expected { return false }
-    if compute_shape_dimensions(Type.Apply{name: name, args: args}) != None { return true }
+    if compute_shape_dimensions(Type.Apply{name: name.copy(), args: args.copy()}) != None { return true }
     loop arg in args {
         if arg != Type.Int { return false }
     }
@@ -2451,7 +2451,7 @@ identity_key: fn(identity: TypeIdentity) -> String {
         path: if entry.path.len() == 0 { "self" } else { entry.path.join(".") }
         facts.push("{path}:{entry.plane}={knowledge_fact_key(entry.fact)}")
     }
-    if facts.len() == 0 { return identity.carrier }
+    if facts.len() == 0 { return identity.carrier.copy() }
     "{identity.carrier}|{facts.join("|")}"
 }
 
@@ -2474,10 +2474,10 @@ knowledge_fact_key: fn(fact: KnowledgeFact) -> String {
 
 function_obligations_key: fn(value: FunctionObligations) -> String {
     ^contract: [String]{}
-    contract_rows: value.param_contract ?? [CallContractRow]{}
+    contract_rows: value.param_contract.copy() ?? [CallContractRow]{}
     loop row in contract_rows { contract.push("{row.label}:{param_zone_name(row.zone)}") }
     ^variadic: [String]{}
-    variadic_values: value.variadic ?? [Bool]{}
+    variadic_values: value.variadic.copy() ?? [Bool]{}
     loop is_variadic in variadic_values { variadic.push("{is_variadic}") }
     "contract=[{contract.join(",")}];variadic=[{variadic.join(",")}]"
 }
@@ -2519,7 +2519,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
         }
         .FixedList(elem, len) -> {
             entries = merge_type_knowledge(entries, type_identity_knowledge(elem), [String]{"element"})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: len}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Measure", fact: KnowledgeFact.Measure{value: len.copy()}})
         }
         // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new KnowledgeFact.Measure owns this one
         .Measure(value) -> {
@@ -2527,7 +2527,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
         }
         .Quantity(base, dimension) -> {
             entries = merge_type_knowledge(entries, type_identity_knowledge(base), [String]{"base"})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Dimension", fact: KnowledgeFact.Dimension{value: dimension}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Dimension", fact: KnowledgeFact.Dimension{value: dimension.copy()}})
         }
         .Fn(params, ret, _, param_contract, call_metadata, _) -> {
             loop (i, param) in params {
@@ -2538,7 +2538,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
             }
             variadic: function_variadic_obligation(call_metadata)
             if param_contract != None || variadic != None {
-                obligations: FunctionObligations{effect_bound: None, param_contract: param_contract, variadic: variadic, return_view_provenance: None}
+                obligations: FunctionObligations{effect_bound: None, param_contract: param_contract.copy(), variadic: variadic, return_view_provenance: None}
                 entries.push(KnowledgeEntry{path: [String]{}, plane: "Obligation", fact: KnowledgeFact.Obligation{value: obligations}})
             }
         }
@@ -2561,7 +2561,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
         }
         .Tuple(fields) -> {
             loop field in fields {
-                entries = merge_type_knowledge(entries, type_identity_knowledge(field.ty), [String]{"field", field.name})
+                entries = merge_type_knowledge(entries, type_identity_knowledge(field.ty), [String]{"field", field.name.copy()})
             }
         }
         .Union(members) -> {
@@ -2570,7 +2570,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
             }
         }
         .Case(name, payload) -> {
-            entries = merge_type_knowledge(entries, type_identity_knowledge(payload), [String]{"case", name})
+            entries = merge_type_knowledge(entries, type_identity_knowledge(payload), [String]{"case", name.copy()})
         }
         .Tagged(marker, inner) -> {
             if {
@@ -2606,7 +2606,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
                         loop (i, arg) in args {
                             if arg == {
                                 .Measure(value) -> {
-                                    entries.push(KnowledgeEntry{path: [String]{"shape", "{i}"}, plane: "Measure", fact: KnowledgeFact.Measure{value: value}})
+                                    entries.push(KnowledgeEntry{path: [String]{"shape", "{i}"}, plane: "Measure", fact: KnowledgeFact.Measure{value: value.copy()}})
                                 }
                                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> {}
                             }
@@ -2631,7 +2631,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
 }
 
 function_variadic_obligation: fn(metadata: FunctionCallMetadata?) -> [Bool]? {
-    value: metadata ?? return None
+    value: metadata.copy() ?? return None
     ^has_variadic: false
     loop is_variadic in value.variadic {
         if is_variadic {
@@ -2649,7 +2649,7 @@ merge_type_knowledge: fn(target: [KnowledgeEntry], nested: KnowledgeVector, pref
         ^path: [String]{}
         loop part in prefix { path.push(part.copy()) }
         loop part in entry.path { path.push(part.copy()) }
-        out.push(KnowledgeEntry{path: path, plane: entry.plane, fact: entry.fact})
+        out.push(KnowledgeEntry{path: path, plane: entry.plane.copy(), fact: entry.fact.copy()})
     }
     out
 }

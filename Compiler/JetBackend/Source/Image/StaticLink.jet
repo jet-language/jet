@@ -1019,7 +1019,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
             }
             !weak && !c.g_weak_def[g] && kind == LINK_G_FILE -> {
                 earlier: c.g_obj[g]
-                seen_in: if earlier >= 0 { c.obj_name[earlier] } else { "the linker" }
+                seen_in: if earlier >= 0 { c.obj_name[earlier].copy() } else { "the linker" }
                 message: "duplicate symbol `{symbol_name}`: defined in {seen_in} and {name}"
                 link_error(^c, message)
             }
@@ -1246,7 +1246,7 @@ link_lfs64_base: fn(name: String) -> String? {
     loop candidate in names {
         if candidate == name {
             bytes: name.bytes()
-            return Val(String.from_bytes(bytes[0..<bytes.len() - 2]) !! name)
+            return Val(String.from_bytes(bytes[0..<bytes.len() - 2]) !! name.copy())
         }
     }
     None
@@ -1402,7 +1402,7 @@ link_synth_object: fn(s: LinkSynth) -> [U8] {
     elf64_u16(^bytes, 64)
     elf64_u16(^bytes, 8)
     elf64_u16(^bytes, 7)
-    contents: [[U8]]{s.text, s.data, rela, symtab, strtab, shstrtab}
+    contents: [[U8]]{s.text.copy(), s.data.copy(), rela.copy(), symtab.copy(), strtab.copy(), shstrtab.copy()}
     ^offsets: [Int]{}
     loop content in contents {
         elf64_pad(^bytes, 16)
@@ -2064,7 +2064,7 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
     link_collect(^c, [Int]{sections[0]}, [String]{}, [Int]{})
     assert_eq(c.errors, [String]{})
     ^laid: [Int]{}
-    rows: link_order(c)[LINK_TEXT]
+    rows: link_order(c)[LINK_TEXT].copy()
     loop row in rows { laid.push(c.live_secs[row]) }
     assert_eq(laid, [Int]{sections[0], sections[1], sections[3], sections[2]})
     // Packed, `cold` starts a segment of its own a page past the rest.
@@ -3238,11 +3238,11 @@ link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) {
             pieces.chunks[row] = [[U8]]{}
         }
         else -> {
-            out.extend(pieces.bytes[row])
+            out.extend(pieces.bytes[row].copy())
             pieces.bytes[row] = [U8]{}
         }
     }
-    c.errors.extend(pieces.errors[row])
+    c.errors.extend(pieces.errors[row].copy())
 }
 
 // The live rows the image writer emits from file bytes, in emit order: the
@@ -3251,9 +3251,9 @@ link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) {
 link_emitted_rows: fn(l: LinkLayout, debug_value: LinkDebug) -> [Int] {
     ^rows: [Int]{}
     loop class in link_file_classes() {
-        if class != LINK_EH { rows.extend(l.order[class]) }
+        if class != LINK_EH { rows.extend(l.order[class].copy()) }
     }
-    loop group in 0..<debug_value.rows.len() { rows.extend(debug_value.rows[group]) }
+    loop group in 0..<debug_value.rows.len() { rows.extend(debug_value.rows[group].copy()) }
     rows
 }
 
@@ -3705,7 +3705,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
         }
         if extent[1] > extent[0] {
             class_headers[class] = headers.len() + 1
-            headers.push(LinkSectionHeader{name: names[class], kind: if side { LINK_SHT_NOBITS } else { kinds[class] }, flags: flags[class], addr: extent[0], offset: link_file_offset(c, l, class, extent[0]), size: extent[1] - extent[0], link: 0, info: 0, align: if class == LINK_TEXT { 16 } else { 8 }, entry_size: 0})
+            headers.push(LinkSectionHeader{name: names[class].copy(), kind: if side { LINK_SHT_NOBITS } else { kinds[class] }, flags: flags[class], addr: extent[0], offset: link_file_offset(c, l, class, extent[0]), size: extent[1] - extent[0], link: 0, info: 0, align: if class == LINK_TEXT { 16 } else { 8 }, entry_size: 0})
         }
         // The GOT follows the read-only-after-relocation data.
         if class == LINK_RELRO && c.got_keys.len() > 0 {
@@ -3715,8 +3715,8 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
     sections: link_debug_bytes(^c, debug_value, ^pieces, l.text_start, l.text_end)
     loop (group, name) in debug_value.names {
         start: out.len()
-        out.extend(sections[group])
-        headers.push(LinkSectionHeader{name: name, kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
+        out.extend(sections[group].copy())
+        headers.push(LinkSectionHeader{name: name.copy(), kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
     }
     if c.eh_debug {
         frame: link_debug_frame(^c)
@@ -4546,7 +4546,7 @@ link_resolve_program: fn(c: ^LinkContext) -> Int {
             link_load_synth(^c, startup, "<linker startup>")
         }
         else -> {
-            entry = LINK_OWNED_START
+            entry = LINK_OWNED_START.copy()
             if !link_defined_name(c, LINK_OWNED_START) {
                 link_load_synth(^c, link_owned_startup(), "<linker owned startup>")
             }
@@ -4872,7 +4872,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
                 return link_resident_failure([String]{"resident export `{symbol}` has an invalid linked code address"})
             }
             section_end: section_address + section_size
-            symbols.push(X64ResidentSymbol{symbol: symbol, defining_symbol: c.g_name[final], input: c.obj_buffer[object], object_offset: c.obj_base[object], address: address, size: c.g_size[final], section_end: section_end})
+            symbols.push(X64ResidentSymbol{symbol: symbol, defining_symbol: c.g_name[final].copy(), input: c.obj_buffer[object], object_offset: c.obj_base[object], address: address, size: c.g_size[final], section_end: section_end})
         }
         ^segments: [X64ResidentSegment]{
             {address: c.base, file_size: layout.r_end - c.base, memory_size: layout.r_end - c.base, align: LINK_PAGE, flags: 4},

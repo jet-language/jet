@@ -659,7 +659,7 @@ ir_x64_call_out: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Alloc
         x64_call_reg(^e.code, X64_R10)
     } else {
         at: x64_call_rel32(^e.code)
-        e.relocs.push(X64Reloc{at: at, kind: target.kind, target: target.target, symbol: target.symbol})
+        e.relocs.push(X64Reloc{at: at, kind: target.kind, target: target.target, symbol: target.symbol.copy()})
         if e.alloc_row >= 0 {
             e.alloc_relocs.push(e.relocs.len() - 1)
             e.alloc_rows.push(e.alloc_row)
@@ -926,7 +926,7 @@ ir_x64_asm_inline: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
     ir_x64_keep_xmms(^e, f, al, true)
     if e.streams { x64_sfence(^e.code) }
     x64_log(^e.code, X64EmitKind.Asm, -1, -1, -1)
-    e.code.bytes.extend(leaf.asm_code)
+    e.code.bytes.extend(leaf.asm_code.copy())
     ir_x64_keep_xmms(^e, f, al, false)
     if dst < 0 { return true }
     ty: ir_x64_type(m, f, dst)
@@ -1023,7 +1023,7 @@ ir_x64_helper: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
 // Slow paths.
 
 ir_x64_cold: fn(kind: IRX64ColdKind, sites: [Int]) -> IRX64Cold {
-    IRX64Cold{kind: kind, sites: sites, resume: -1, symbol: "", left: -1, left_imm: 0, right: -1, right_imm: 0, dst: -1, cond: X64Cond.E, text: -1, direction: 0, unsigned: 0, width: 0, line: 0, pad: -1, at: -1, drops: [Int]{}, falls: false}
+    IRX64Cold{kind: kind, sites: sites.copy(), resume: -1, symbol: "", left: -1, left_imm: 0, right: -1, right_imm: 0, dst: -1, cond: X64Cond.E, text: -1, direction: 0, unsigned: 0, width: 0, line: 0, pad: -1, at: -1, drops: [Int]{}, falls: false}
 }
 
 // `jo` when `reg` is not an inline Int (bits 63 and 62 differ), through rdx.
@@ -1451,7 +1451,7 @@ ir_x64_exact_arithmetic: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IR
     cold.left = left
     cold.right = right
     cold.dst = dst
-    cold.drops = drops
+    cold.drops = drops.copy()
     e.colds.push(cold)
 }
 
@@ -1526,7 +1526,7 @@ ir_x64_exact_compare: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64
 ir_x64_located_cold: fn(e: ^IRX64Emitter, f: IRFunction, at: Int, symbol: String, sites: [Int]) {
     ^cold: ir_x64_cold(IRX64ColdKind.LocatedRoute, sites)
     cold.resume = e.code.bytes.len()
-    cold.symbol = symbol
+    cold.symbol = symbol.copy()
     cold.left = f.a[at]
     cold.right = f.b[at]
     cold.dst = f.dst[at]
@@ -1550,7 +1550,7 @@ ir_x64_exact_bitwise: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64
     ir_x64_store(^e, m, f, al, f.dst[at], X64_RAX)
     ^cold: ir_x64_cold(IRX64ColdKind.Route, sites)
     cold.resume = e.code.bytes.len()
-    cold.symbol = symbol
+    cold.symbol = symbol.copy()
     cold.left = f.a[at]
     cold.right = f.b[at]
     cold.dst = f.dst[at]
@@ -1571,7 +1571,7 @@ ir_x64_inline_route: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
     }
     ^cold: ir_x64_cold(IRX64ColdKind.Route, sites)
     cold.resume = e.code.bytes.len()
-    cold.symbol = symbol
+    cold.symbol = symbol.copy()
     cold.left = value
     cold.dst = dst
     e.colds.push(cold)
@@ -1676,7 +1676,7 @@ ir_x64_checked_fixed: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64
     if sites.is_empty() { return true }
     ^cold: ir_x64_cold(IRX64ColdKind.Call, sites)
     cold.resume = e.code.bytes.len()
-    cold.symbol = symbol
+    cold.symbol = symbol.copy()
     cold.left = at
     e.colds.push(cold)
     true
@@ -1977,7 +1977,7 @@ ir_x64_zone_site: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allo
 ir_x64_zone_stub: fn(e: ^IRX64Emitter, start: Int, end: Int) {
     site: x64_jmp_rel32(^e.code)
     e.zone_sites.push(site)
-    e.stubs.push(IRX64Stub{start: start, end: end, site: site, resume: e.code.bytes.len(), open: e.open, heads: e.heads})
+    e.stubs.push(IRX64Stub{start: start, end: end, site: site, resume: e.code.bytes.len(), open: e.open.copy(), heads: e.heads.copy()})
 }
 
 // Lays out each zone site's stub (ir_x64_zone_stub) from the `from`th on,
@@ -1994,8 +1994,8 @@ ir_x64_zone_stubs: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
     loop (nth, stub) in e.stubs {
         if nth < from { skip }
         ir_x64_land(^e, stub.site)
-        e.open = stub.open
-        e.heads = stub.heads
+        e.open = stub.open.copy()
+        e.heads = stub.heads.copy()
         e.falses = [Int]{}
         e.end_head = [Int]{}
         e.end_tail = [Int]{}
@@ -4574,7 +4574,7 @@ ir_x64_stop_point: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
     }
     // A branch from the edge to its own If's End resumes here.
     e.end_of[branch] = e.code.bytes.len()
-    e.pads.push(IRX64Pad{at: branch, end: f.c[branch], site: site, open: e.open, heads: e.heads})
+    e.pads.push(IRX64Pad{at: branch, end: f.c[branch], site: site, open: e.open.copy(), heads: e.heads.copy()})
     f.c[branch]
 }
 
@@ -4624,7 +4624,7 @@ ir_x64_cold_if: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Alloca
     truth: ir_x64_truth(^e, m, f, al, f.a[at])
     site: x64_jcc_rel32(^e.code, truth)
     e.end_of[at] = e.code.bytes.len()
-    e.pads.push(IRX64Pad{at: at, end: end, site: site, open: e.open, heads: e.heads})
+    e.pads.push(IRX64Pad{at: at, end: end, site: site, open: e.open.copy(), heads: e.heads.copy()})
     end
 }
 
@@ -4850,8 +4850,8 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
                     label = e.code.bytes.len()
                     added: entries.add(IRX64PadEntry{key: key.move(), label: label, next: head})
                     seen[hash] = added.index()
-                    e.open = pad.open
-                    e.heads = pad.heads
+                    e.open = pad.open.copy()
+                    e.heads = pad.heads.copy()
                     e.open.push(pad.at)
                     e.heads.push(-1)
                     e.falses = [Int]{}
@@ -5607,7 +5607,7 @@ ir_x64_select_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, name
             p_turn: if turn != -2 { turn } else { (ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1) }
             plan: ir_drop_plan(m, f, p_poll, p_trap, p_turn)
             if plan.slots.len() > 0 {
-                ^fc: f
+                ^fc: f.copy()
                 ir_drop_apply(^fc, plan)
                 tables: ir_x64_function_tables_in(m, fc, names)
                 ^compiled: ir_x64_compile_body(m, fc, tables, row, poll, trap, turn, zone_plot, zone_frame)
@@ -6010,18 +6010,18 @@ ir_x64_wrap_allocation: fn(al: IRX64Allocation, regs: [Int]) -> IRX64Allocation 
     ^homes: [Int]{}
     loop _ in 0..<regs.len() { homes.push(0) }
     IRX64Allocation{
-        regs: regs,
-        xmms: al.xmms,
-        xmm_slots: al.xmm_slots,
+        regs: regs.copy(),
+        xmms: al.xmms.copy(),
+        xmm_slots: al.xmm_slots.copy(),
         routed: [Int]{},
         homes: homes,
-        consts: al.consts,
-        values: al.values,
-        frames: al.frames,
-        starts: al.starts,
-        ends: al.ends,
-        stack: al.stack,
-        saved: al.saved,
+        consts: al.consts.copy(),
+        values: al.values.copy(),
+        frames: al.frames.copy(),
+        starts: al.starts.copy(),
+        ends: al.ends.copy(),
+        stack: al.stack.copy(),
+        saved: al.saved.copy(),
         frame_bytes: al.frame_bytes,
         result_home: al.result_home,
         result_storage: al.result_storage,

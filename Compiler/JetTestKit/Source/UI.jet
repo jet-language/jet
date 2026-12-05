@@ -197,7 +197,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         if !line.starts_with("//") { skip }
         body: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
         if !body.starts_with("@") { skip }
-        name: kit_steps_byte_slice(body, 1, body.count_bytes()).replace("\t", " ").split(" ").to_list()[0]
+        name: kit_steps_byte_slice(body, 1, body.count_bytes()).replace("\t", " ").split(" ").to_list()[0].copy()
         ^known: false
         loop row in rows {
             if row.name == name {
@@ -263,7 +263,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         if row.name == "repl_deny" {
             loop line in source.split("\n") {
                 trimmed: line.trim()
-                if trimmed != "" && !trimmed.starts_with("//") {
+                if trimmed.copy() != "" && !trimmed.starts_with("//") {
                     call.stdin = "{call.stdin}{line}\n"
                 }
             }
@@ -317,7 +317,7 @@ kit_ui_collect: fn(root: String, directory: String, lint: Bool) -> [KitEntry] {
             }
         } else if kit_ui_loose(child.path, child.name) {
             stem: kit_steps_byte_slice(shown, 0, shown.count_bytes() - 4)
-            entries.push(KitEntry{path: shown, expected: "{stem}{if lint { ".warn" } else { ".stderr" }}", project: directory, suite: "ui", mode: if lint { "lint" } else { "plain" }})
+            entries.push(KitEntry{path: shown, expected: "{stem}{if lint { ".warn" } else { ".stderr" }}", project: directory.copy(), suite: "ui", mode: if lint { "lint" } else { "plain" }})
         }
     }
     entries
@@ -387,7 +387,7 @@ kit_ui_actual: fn(call: KitUICall, run: KitRun) -> String {
     if call.signal_child > 0 { return "{kit_ui_rendered_only(run.stderr)}Exit status: {run.code}\n" }
     if call.streams == "lint" { return kit_ui_rendered_only(run.stderr) }
     if call.streams == "both" { return "{run.stdout}{run.stderr}" }
-    if call.streams == "stderr" { return run.stderr }
+    if call.streams == "stderr" { return run.stderr.copy() }
     // `@all_diags` snapshots every rendered diagnostic, so a check that
     // passes with warnings shows them.
     if run.code == 0 && !(call.streams == "rendered-both" && kit_expect_diagnostics("{run.stdout}{run.stderr}") > 0) {
@@ -438,9 +438,9 @@ kit_ui_fixed: fn(entry: KitEntry, ctx: KitCtx, source: String, overlay: [KitEnvV
     if !files.exists(files.join(ctx.root, fixed)) { return outcomes }
     fixed_source: files.read(files.join(ctx.root, fixed)) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read fixed companion: {err:Debug}"), run: kit_exec_failed("read fixed companion"), tier: "fixed-check"}]
     if kit_ui_host(fixed_source, ctx) == .Val(skip) {
-        return [KitOutcome{verdict: skip, run: kit_exec_failed(skip.detail), tier: "fixed-check"}]
+        return [KitOutcome{verdict: skip.copy(), run: kit_exec_failed(skip.detail), tier: "fixed-check"}]
     }
-    checked: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet, "check", fixed], source, ctx.scratch, [U8]{}, overlay)
+    checked: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet.copy(), "check", fixed.copy()], source, ctx.scratch, [U8]{}, overlay)
     verdict: kit_exec_process_failure(checked) ?? kit_expect_verdict(if checked.code == 0 && kit_expect_diagnostics(checked.stderr) == 0 { "PASS" } else { "FAIL" }, "fixed companion must check clean")
     if verdict.status != "PASS" {
         return [KitOutcome{verdict: verdict, run: checked, tier: "fixed-check"}]
@@ -448,21 +448,21 @@ kit_ui_fixed: fn(entry: KitEntry, ctx: KitCtx, source: String, overlay: [KitEnvV
     loop tier in ctx.options.tiers {
         row: kit_golden_tier(tier)
         direct: row.direct
-        ^args: [String]{ctx.env.jet, if direct { "run" } else { "build" }, fixed.copy()}
+        ^args: [String]{ctx.env.jet.copy(), if direct { "run" } else { "build" }, fixed.copy()}
         loop flag in row.flags.move() { args.push(^^flag) }
         built: kit_exec_invoke_with_env(ctx.env, args, source, ctx.scratch, [U8]{}, overlay)
         failure: kit_exec_process_failure(built) ?? kit_expect_verdict(if built.code == 0 { "PASS" } else { "FAIL" }, "fixed companion build/run exit {built.code}")
         if failure.status != "PASS" || direct {
-            outcomes.push(KitOutcome{verdict: failure, run: built, tier: tier})
+            outcomes.push(KitOutcome{verdict: failure, run: built, tier: tier.copy()})
             skip
         }
         binary: kit_steps_artifact(fixed, source, "")
         if binary == "" {
-            outcomes.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "fixed companion build did not report artifact"), run: built, tier: tier})
+            outcomes.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "fixed companion build did not report artifact"), run: built, tier: tier.copy()})
             skip
         }
         ran: kit_exec_invoke_with_env(ctx.env, [binary], source, ctx.scratch, [U8]{}, overlay)
-        outcomes.push(KitOutcome{verdict: kit_exec_process_failure(ran) ?? kit_expect_verdict(if ran.code == 0 { "PASS" } else { "FAIL" }, "fixed companion run exit {ran.code}"), run: ran, tier: tier})
+        outcomes.push(KitOutcome{verdict: kit_exec_process_failure(ran) ?? kit_expect_verdict(if ran.code == 0 { "PASS" } else { "FAIL" }, "fixed companion run exit {ran.code}"), run: ran, tier: tier.copy()})
     }
     outcomes
 }
@@ -577,14 +577,14 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         return [KitOutcome{verdict: kit_expect_verdict("REFUSED", call.refused), run: kit_exec_failed(call.refused), tier: "-"}]
     }
     if kit_ui_host(text, ctx) == .Val(skip) {
-        return [KitOutcome{verdict: skip, run: kit_exec_failed(skip.detail), tier: "-"}]
+        return [KitOutcome{verdict: skip.copy(), run: kit_exec_failed(skip.detail), tier: "-"}]
     }
     source: if {
         call.unlocked_toolchain -> files.join(ctx.scratch, "unlocked-toolchain")
         entry.mode == "plain" || entry.mode == "lint" -> kit_ui_stage_entry(entry, ctx)
         else -> files.join(ctx.env.scratch, "ui-source")
     }
-    work: if call.unlocked_toolchain { source } else { files.join(source, entry.project) }
+    work: if call.unlocked_toolchain { source.copy() } else { files.join(source, entry.project) }
     if call.unlocked_toolchain {
         kit_exec_write(files.join(source, "package.jet"), "name: \"e1250_fixture\"\nversion: \"1\"\njet: \"a0.9\"\n")
         kit_exec_copy_file(original, files.join(source, "main.jet"))
@@ -600,7 +600,7 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
             files.remove_all(unavailable) !! panic("reset no-Cargo case: {err:Debug}")
         }
         kit_exec_write(files.join(unavailable, ".case"), "ffi_no_cargo\n")
-        overlay.push(KitEnvVar{name: "PATH", value: Val(unavailable)})
+        overlay.push(KitEnvVar{name: "PATH", value: Val(unavailable.copy())})
         overlay.push(KitEnvVar{name: ENV_JET_FFI_CACHE_DIR, value: Val(unavailable)})
     }
     if call.extension != "" {
@@ -613,7 +613,7 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         carried: files.join(ctx.scratch, "carried-core")
         overlay.push(KitEnvVar{name: ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_runtime_jet"))})
         overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_core"))})
-        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_CARRIED, value: Val(ctx.env.jet)})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_CARRIED, value: Val(ctx.env.jet.copy())})
         overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_SOURCE, value: Val(key)})
     }
     published: "{kit_steps_byte_slice(original, 0, original.count_bytes() - 4)}.published.snapshot"
@@ -629,7 +629,7 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         kit_exec_write(files.join(schema, "{name}.snapshot"), snapshot)
         overlay.push(KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: Val(schema)})
     }
-    ^args: [String]{if call.hangar_tamper { ctx.env.jetpack } else { ctx.env.jet }}
+    ^args: [String]{if call.hangar_tamper { ctx.env.jetpack.copy() } else { ctx.env.jet.copy() }}
     loop arg in call.argv { args.push(arg) }
     if call.hangar_tamper {
         if ctx.env.jetpack == "" {
@@ -639,7 +639,7 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         args.push(digest)
     }
     if call.fetch_first {
-        fetched: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet, "fetch"], work, ctx.scratch, [U8]{}, overlay)
+        fetched: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet.copy(), "fetch"], work, ctx.scratch, [U8]{}, overlay)
         if fetched.code != 0 {
             return [KitOutcome{verdict: kit_expect_verdict("ERROR", "jet fetch exited {fetched.code}: {fetched.stderr}"), run: fetched, tier: "-"}]
         }
@@ -651,7 +651,7 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         // The staged directory alone decides the engine: none is named.
         overlay.push(KitEnvVar{name: ENV_JETPACK_BIN, value: None})
     }
-    ^cwd: if call.parent { work } else { source }
+    ^cwd: if call.parent { work.copy() } else { source.copy() }
     if call.check_core {
         cwd = kit_ui_stage_core(ctx, text, work, call.core_top, call.core_after) !! {
             return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: "-"}]
@@ -662,7 +662,7 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
     result: kit_exec_run(ctx.env, args, cwd, ctx.scratch, call.stdin.bytes(), overlay, None, call.signal_child)
     actual: kit_ui_normalize(entry.path, kit_ui_actual(call, result), if call.check_core { cwd } else { source })
     verdict: kit_ui_snapshot(entry, call, result, actual, ctx)
-    ^outcomes: [KitOutcome]{KitOutcome{verdict: verdict, run: result, tier: "-"}}
+    ^outcomes: [KitOutcome]{KitOutcome{verdict: verdict.copy(), run: result, tier: "-"}}
     if verdict.status == "PASS" {
         loop outcome in kit_ui_fixed(entry, ctx, source, overlay) { outcomes.push(outcome) }
     }
@@ -752,7 +752,7 @@ kit_ui_core_insert: fn(text: String, below: String, top: String, after: String) 
 kit_ui_hangar_tamper: fn(ctx: KitCtx, source: String, overlay: [KitEnvVar]) -> String Err! {
     tree: files.join(source, "hangar-source")
     kit_exec_write(files.join(tree, "payload"), "trusted bytes\n")
-    ingest: kit_exec_invoke_with_env(ctx.env, [ctx.env.jetpack, "hangar", "ingest", tree, "--name", "ui-e1315", "--version", "1.0.0", "--no-color"], source, ctx.scratch, [U8]{}, overlay)
+    ingest: kit_exec_invoke_with_env(ctx.env, [ctx.env.jetpack.copy(), "hangar", "ingest", tree, "--name", "ui-e1315", "--version", "1.0.0", "--no-color"], source, ctx.scratch, [U8]{}, overlay)
     if ingest.code != 0 { return Err("jetpack hangar ingest exited {ingest.code}: {ingest.stderr}") }
     digests: "{ingest.stdout}\n{ingest.stderr}".replace("\n", " ").split(" ").filter(fn(word) { word.starts_with("sha256-") }).to_list()
     if digests.len() == 0 { return Err("jetpack hangar ingest printed no digest: {ingest.stderr}") }
@@ -763,7 +763,7 @@ kit_ui_hangar_tamper: fn(ctx: KitCtx, source: String, overlay: [KitEnvVar]) -> S
     files.set_mode(object, 0o755) !! return Err("unseal {object}: {err:Debug}")
     files.set_mode(payload, 0o644) !! return Err("unseal {payload}: {err:Debug}")
     files.write(payload, "tampered bytes\n") !! return Err("tamper {payload}: {err:Debug}")
-    Ok(digest)
+    Ok(digest.copy())
 }
 
 // The typed rows from their one home, the diagnostic types in
@@ -948,9 +948,9 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
         if row.code == "" || !kit_ui_report_code(row.code) || kit_expect_named(registered, row.code) {
             return kit_expect_verdict("FAIL", "invalid or duplicate registry code: {row.code}")
         }
-        registered.push(row.code)
+        registered.push(row.code.copy())
         if kit_expect_named(emitted, row.code) && !kit_ui_excluded(row.code) {
-            left.push(row.code)
+            left.push(row.code.copy())
         }
     }
     loop code in rendered {
@@ -978,7 +978,7 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
         }
         valid: kit_ui_report_code(code) && (side == "right-only" || kit_expect_named(registered, code)) && !duplicate && (side == "left-only" || side == "right-only") && fields[2].trim() != ""
         if !valid { errors.push("invalid coverage allowlist row: {line}") }
-        allowances.push(KitUIAllowance{code: code, side: side, card: fields[2]})
+        allowances.push(KitUIAllowance{code: code.copy(), side: side.copy(), card: fields[2].copy()})
         needed: if side == "left-only" { kit_expect_named(left, code) && !kit_expect_named(right, code) } else { kit_expect_named(right, code) && !kit_expect_named(left, code) }
         if valid && !needed {
             errors.push("stale coverage allowance: {code} ({side}; {fields[2]})")

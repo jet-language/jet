@@ -45,20 +45,20 @@ jet_driver_read_schema_dependency: fn(root: String, type_name_value: String) -[E
         .Ok(bytes) -> bytes
         .Err(error) -> {
             outcome: if error == .NotFound(_) { JetDriverSchemaReadOutcome.Missing{error: error} } else { JetDriverSchemaReadOutcome.IO{error: error, bytes: None} }
-            return JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: outcome}
+            return JetDriverSchemaRead{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
         }
     }
     // Match core.files.read's UTF-8 refusal, while retaining the bytes of that
     // same read. Neither decoding nor a parse failure reopens the path.
     raw: String.from_bytes(bytes) !! {
-        error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("stream did not contain valid UTF-8")})
-        return JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: .IO{error: error, bytes: Val(bytes)}}
+        error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("stream did not contain valid UTF-8")})
+        return JetDriverSchemaRead{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: .IO{error: error, bytes: Val(bytes)}}
     }
     outcome: if SchemaSnapshot.parse(raw) == {
         .Ok(snapshot) -> JetDriverSchemaReadOutcome.Parsed{raw: raw, snapshot: snapshot}
         .Err(error) -> JetDriverSchemaReadOutcome.Invalid{raw: raw, error: error}
     }
-    JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: outcome}
+    JetDriverSchemaRead{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
 }
 
 load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> SchemaSnapshot? {
@@ -89,13 +89,13 @@ load_all_snapshots: fn(root: String) -[Env, FS]> [SchemaSnapshot] {
     // irrelevant unless two snapshots advertise the same type name.
     loop cached in name_column_sorted(snapshots.names, snapshots.rows) {
         row: cached.local
-        result.push(snapshots.snapshots[row])
+        result.push(snapshots.snapshots[row].copy())
         ^index: result.len() - 1
         loop index > 0 && result[index - 1].type_name > snapshots.snapshots[row].type_name {
-            result[index] = result[index - 1]
+            result[index] = result[index - 1].copy()
             index -= 1
         }
-        result[index] = snapshots.snapshots[row]
+        result[index] = snapshots.snapshots[row].copy()
     }
     result
 }
@@ -153,7 +153,7 @@ jet_driver_schema_pending_breaks: fn(ast_names: NameTable, modules: [[Item]], sn
 
 jet_driver_check_schema_migrations: fn(request: JetDriverCompileRequest, registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, retain_inputs: Bool) -[Env, FS]> JetDriverSchemaCheckResult {
     if request.schema_snapshots == .Val(snapshots) {
-        ingress: if retain_inputs { Val(JetDriverSchemaIngress.Supplied{snapshots: snapshots}) } else { None }
+        ingress: if retain_inputs { Val(JetDriverSchemaIngress.Supplied{snapshots: snapshots.copy()}) } else { None }
         ^td: [InternerDelta]{}
         checked_schema: sema_check_schema_migration_graph(^td, registration, checked, snapshots)
         return JetDriverSchemaCheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}

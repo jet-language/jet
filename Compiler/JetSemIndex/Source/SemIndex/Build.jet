@@ -301,8 +301,8 @@ semindex_identity_path: fn(identity: String) -> String {
 }
 
 semindex_active_scope: fn(ctx: SemWalk) -> String {
-    if ctx.caller_stack.len() > 0 { return ctx.caller_stack[ctx.caller_stack.len() - 1].identity }
-    ctx.scope_identity
+    if ctx.caller_stack.len() > 0 { return ctx.caller_stack[ctx.caller_stack.len() - 1].identity.copy() }
+    ctx.scope_identity.copy()
 }
 
 // sema `effect_key` as Jet spells the path: `Owner.name` for a method, the
@@ -321,11 +321,11 @@ semindex_display: fn(ctx: SemWalk, owner: String?, name: String) -> String {
 }
 
 semindex_def: fn(ctx: SemWalk, identity: String, name: String, qualified: String, span: Span, kind: SemKind) -> SemDef {
-    SemDef{identity: identity, name: name, qualified_name: qualified, def_span: span, module_path: ctx.module_path, kind: kind}
+    SemDef{identity: identity.copy(), name: name.copy(), qualified_name: qualified.copy(), def_span: span, module_path: ctx.module_path.copy(), kind: kind.copy()}
 }
 
 semindex_member: fn(ctx: SemWalk, owner: String, name: String, identity: String, kind: String, origin: String, origin_trait: String, signature: String, span: Span) -> SemMember {
-    SemMember{owner: owner, name: name, identity: identity, kind: kind, origin: origin, origin_trait: origin_trait, signature: signature, module_path: ctx.module_path, span: span}
+    SemMember{owner: owner.copy(), name: name.copy(), identity: identity.copy(), kind: kind.copy(), origin: origin.copy(), origin_trait: origin_trait.copy(), signature: signature.copy(), module_path: ctx.module_path.copy(), span: span}
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +365,7 @@ semindex_params: fn(ast_names: NameTable, tables: ASTTables, params: [Param], so
         output.push(
             SemParam{
                 name: param_name,
-                ty: parameter.ty,
+                ty: parameter.ty.copy(),
                 source: parameter.name_span,
                 label: semindex_call_label(ast_names, parameter),
                 zone: parameter.zone,
@@ -392,11 +392,11 @@ semindex_callable_kind: fn(ast_names: NameTable, tables: ASTTables, function: Fu
         callable: SemCallable{
             params: semindex_params(ast_names, tables, function.params, source, true),
             signature_facts_available: true,
-            return_type: function.return_type,
+            return_type: function.return_type.copy(),
             failure_contract: Val(failure_contract_of_declaration(ast_name_text(ast_names, function.name), function.return_type, function.return_type_span)),
             failure_unavailable: None,
             foreign_boundary: function.inline_foreign != None,
-            effects: function.declared_effects,
+            effects: function.declared_effects.copy(),
             generic_parameters: Val(generic_names),
             generic_unavailable: None,
             receiver: semindex_receiver_access(ast_names, function.params),
@@ -416,8 +416,8 @@ semindex_parameter_parts: fn(params: [SemParam]) -> [String] {
             parts.push("*")
         }
         shown: if {
-            parameter.zone == ParamZone.PositionalOnly -> parameter.name
-            parameter.label == parameter.name -> parameter.label
+            parameter.zone == ParamZone.PositionalOnly -> parameter.name.copy()
+            parameter.label == parameter.name -> parameter.label.copy()
             else -> "{parameter.label} {parameter.name}"
         }
         rest: if parameter.variadic { "..." } else { "" }
@@ -438,15 +438,15 @@ semindex_signature_tail: fn(callable: SemCallable) -> String {
     ^shown: [String]{}
     if callable.effects == .Val(rows) {
         loop row in rows {
-            root: row.name.split(".").to_list()[0]
-            if root != "Panic" && root != "Mem" { shown.push(row.name) }
+            root: row.name.split(".").to_list()[0].copy()
+            if root != "Panic" && root != "Mem" { shown.push(row.name.copy()) }
         }
     }
     ceiling: if {
         shown.len() == 0 -> ""
         else -> " -[{shown.join(", ")}]>"
     }
-    ret: if callable.failure_contract == .Val(contract) { failure_contract_signature_return(contract) } else { callable.return_type }
+    ret: if callable.failure_contract == .Val(contract) { failure_contract_signature_return(contract) } else { callable.return_type.copy() }
     result: ret ?? return ceiling
     if ceiling != "" { return "{ceiling} {type_name(result)}" }
     if result == .Result(ok, _) && ok == (Type.Named{name: "Unit"}) { return " {type_name(result)}" }
@@ -499,7 +499,7 @@ semindex_method_fact: fn(ctx: SemWalk, owner: String, function: Func, origin: St
 // the span (a call of a script function reads each script variable it takes
 // at the call's name), and those name other declarations.
 semindex_scoped_ref: fn(name: String, span: Span, module_paths: [Int:String], ctx: SemWalk) -> SemRef {
-    SemRef{name: name, span: span, module_path: ctx.module_path, scope_identity: Val(semindex_active_scope(ctx)), target: semindex_reference_target(name, span, module_paths, ctx), fact: None}
+    SemRef{name: name.copy(), span: span, module_path: ctx.module_path.copy(), scope_identity: Val(semindex_active_scope(ctx)), target: semindex_reference_target(name, span, module_paths, ctx), fact: None}
 }
 
 semindex_push_scoped_ref: fn(name: String, span: Span, db: ^SemDB, ctx: SemWalk) {
@@ -589,7 +589,7 @@ semindex_declarations: fn(modules: [JetDriverDocModule]) -> SemDeclarations {
             head: semindex_type_head(doc_module.ast_names, item) ?? skip
             if declared.has_key(head.name) { skip }
             semindex_group_add(^holders, head.name, position)
-            declared[head.name] = SemAnchor{module_path: doc_module.path, kind: head.kind, def_span: head.span, semantic_identity: None}
+            declared[head.name] = SemAnchor{module_path: doc_module.path.copy(), kind: head.kind, def_span: head.span, semantic_identity: None}
         }
         by_module.push(declared)
     }
@@ -614,7 +614,7 @@ semindex_declaration_ref: fn(name: String, span: Span, db: SemDB, ctx: SemWalk, 
             }
         }
     }
-    SemRef{name: name, span: span, module_path: ctx.module_path, scope_identity: Val(semindex_active_scope(ctx)), target: target, fact: None}
+    SemRef{name: name.copy(), span: span, module_path: ctx.module_path.copy(), scope_identity: Val(semindex_active_scope(ctx)), target: target, fact: None}
 }
 
 // The names the written types of `doc_module` hold that name a declaration
@@ -629,7 +629,7 @@ semindex_declaration_ref: fn(name: String, span: Span, db: SemDB, ctx: SemWalk, 
 // module-scope types without a `use` import).
 semindex_same_namespace_modules: fn(doc_module: JetDriverDocModule, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [Int:Bool] {
     ^same: [Int:Bool]{}
-    ledger: name_ledger ?? return same
+    ledger: name_ledger.copy() ?? return same
     from: doc_module.name_module_index
     if from < 0 { return same }
     ledger_modules: ledger.facts.modules
@@ -702,7 +702,7 @@ semindex_type_refs: fn(db: ^SemDB, doc_module: JetDriverDocModule, modules: [Jet
             }
             if target == None { skip }
             taken[start] = true
-            db.refs.push(SemRef{name: name, span: Span{start: start, end: at}, module_path: doc_module.path, scope_identity: Val(scope), target: target, fact: None})
+            db.refs.push(SemRef{name: name, span: Span{start: start, end: at}, module_path: doc_module.path.copy(), scope_identity: Val(scope.copy()), target: target, fact: None})
         }
     }
 }
@@ -727,7 +727,7 @@ semindex_record_node: fn(db: ^SemDB, ctx: SemWalk, class: String, shape: String,
     key: "{parent_key}|{ctx.structural_slot}"
     ordinal: db.structural_ordinals.get(key) ?? 0
     db.structural_ordinals[key] = ordinal + 1
-    db.nodes.push(SemNode{id: id, parent: parent, slot: ctx.structural_slot, slot_kind: ctx.structural_slot_kind, ordinal: ordinal, class: class, shape: shape, module_path: ctx.module_path, span: span})
+    db.nodes.push(SemNode{id: id, parent: parent, slot: ctx.structural_slot.copy(), slot_kind: ctx.structural_slot_kind.copy(), ordinal: ordinal, class: class.copy(), shape: shape.copy(), module_path: ctx.module_path.copy(), span: span})
     Val(id)
 }
 
@@ -769,12 +769,12 @@ semindex_slot_enter: fn(db: ^SemDB, ctx: ^SemWalk, name: String, kind: String) -
                 if ctx.block_spans[at].start != span.start { break }
                 if ctx.block_spans[at].end == span.end { ctx.block_next[at] = at + 1 }
             }
-            db.slot_boundaries.push(SemSlotBoundary{parent: parent, slot: name, module_path: db.nodes[parent].module_path, span: span})
+            db.slot_boundaries.push(SemSlotBoundary{parent: parent, slot: name.copy(), module_path: db.nodes[parent].module_path.copy(), span: span})
         }
     }
-    saved: SemSlotSave{name: ctx.structural_slot, kind: ctx.structural_slot_kind}
-    ctx.structural_slot = name
-    ctx.structural_slot_kind = kind
+    saved: SemSlotSave{name: ctx.structural_slot.copy(), kind: ctx.structural_slot_kind.copy()}
+    ctx.structural_slot = name.copy()
+    ctx.structural_slot_kind = kind.copy()
     saved
 }
 
@@ -793,8 +793,8 @@ semindex_next_unclaimed: fn(ctx: ^SemWalk, index: Int) -> Int {
 }
 
 semindex_slot_leave: fn(ctx: ^SemWalk, saved: SemSlotSave) {
-    ctx.structural_slot = saved.name
-    ctx.structural_slot_kind = saved.kind
+    ctx.structural_slot = saved.name.copy()
+    ctx.structural_slot_kind = saved.kind.copy()
 }
 
 semindex_push_parent: fn(ctx: ^SemWalk, id: Int?) {
@@ -1116,7 +1116,7 @@ semindex_structural_expr_span: fn(tables: ASTTables, expr: ExprNode) -> Span {
 semindex_record_call: fn(db: ^SemDB, ctx: SemWalk, callee: String, span: Span) {
     if ctx.caller_stack.len() == 0 { return }
     frame: ctx.caller_stack[ctx.caller_stack.len() - 1]
-    db.calls.push(SemCall{caller: semindex_effect_key(frame.owner, frame.name), callee: callee, module_path: ctx.module_path, span: span})
+    db.calls.push(SemCall{caller: semindex_effect_key(frame.owner, frame.name), callee: callee.copy(), module_path: ctx.module_path.copy(), span: span})
 }
 
 semindex_allow_markers: fn(markers: [Marker], site: String, db: ^SemDB, ctx: SemWalk) {
@@ -1128,7 +1128,7 @@ semindex_allow_markers: fn(markers: [Marker], site: String, db: ^SemDB, ctx: Sem
                     field_view: ast_expr_field(ctx.tables, value)
                     if ast_expr_kind(ctx.tables, field_view.base) == .Ident {
                         package: ast_name_text(ctx.ast_names, ast_expr_ident(ctx.tables, field_view.base).name)
-                        db.bypasses.push(SemBypass{kind: "lint_allow", site: site, detail: "{package}.{ast_name_text(ctx.ast_names, field_view.member)}", module_path: ctx.module_path, span: marker.span})
+                        db.bypasses.push(SemBypass{kind: "lint_allow", site: site.copy(), detail: "{package}.{ast_name_text(ctx.ast_names, field_view.member)}", module_path: ctx.module_path.copy(), span: marker.span})
                     }
                 }
             }
@@ -1140,7 +1140,7 @@ semindex_param_defs: fn(params: [Param], owner_identity: String, db: ^SemDB, ctx
     loop parameter in params {
         pname: ast_name_text(ctx.ast_names, parameter.name)
         if pname == "self" { skip }
-        db.defs.push(semindex_def(ctx, semindex_local_identity(owner_identity, "param", pname), ast_name_text(ctx.ast_names, parameter.name), pname, parameter.name_span, SemKind.Param{ty: parameter.ty}))
+        db.defs.push(semindex_def(ctx, semindex_local_identity(owner_identity, "param", pname), ast_name_text(ctx.ast_names, parameter.name), pname, parameter.name_span, SemKind.Param{ty: parameter.ty.copy()}))
     }
 }
 
@@ -1174,7 +1174,7 @@ semindex_method: fn(owner: String, method: Func, origin: String, origin_trait: S
         return
     }
     if params { semindex_param_defs(method.params, identity, ^db, ctx) }
-    semindex_with_caller_body(SemCallerFrame{name: mname, owner: Val(owner), identity: identity}, "method_bodies", method.body, ^db, ^ctx, modules)
+    semindex_with_caller_body(SemCallerFrame{name: mname, owner: Val(owner.copy()), identity: identity}, "method_bodies", method.body, ^db, ^ctx, modules)
 }
 
 semindex_trait_blocks: fn(owner: String, blocks: [TraitImplBlock], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
@@ -1193,7 +1193,7 @@ semindex_derive_names: fn(ast_names: NameTable, derives: [NamedSpan]) -> [String
 }
 
 semindex_type_def: fn(ctx: SemWalk, name: String, span: Span, derives: [String], prefix: String) -> SemDef {
-    semindex_def(ctx, semindex_identity(prefix, ctx.scope_identity, name), name, semindex_display(ctx, None, name), span, SemKind.Type{derives: derives})
+    semindex_def(ctx, semindex_identity(prefix, ctx.scope_identity, name), name, semindex_display(ctx, None, name), span, SemKind.Type{derives: derives.copy()})
 }
 
 semindex_derive_body: fn(body: [DeriveBodyItem], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
@@ -1228,11 +1228,11 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             semindex_func_type_nodes(f, ^db, ^ctx)
             identity: semindex_callable_identity(ctx.scope_identity, None, fname)
             if f.return_view_provenance == .Val(provenance) {
-                db.view_provenance[identity] = provenance
+                db.view_provenance[identity] = provenance.copy()
             }
             db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, f.name), semindex_display(ctx, None, fname), f.name_span, semindex_callable_kind(ctx.ast_names, ctx.tables, f, ctx.source)))
             if f.is_unsafe {
-                db.bypasses.push(SemBypass{kind: "unsafe_fn", site: ast_name_text(ctx.ast_names, f.name), detail: ast_name_text(ctx.ast_names, f.unsafe_reason), module_path: ctx.module_path, span: f.unsafe_span ?? f.name_span})
+                db.bypasses.push(SemBypass{kind: "unsafe_fn", site: ast_name_text(ctx.ast_names, f.name), detail: ast_name_text(ctx.ast_names, f.unsafe_reason), module_path: ctx.module_path.copy(), span: f.unsafe_span.copy() ?? f.name_span})
             }
             semindex_param_defs(f.params, identity, ^db, ctx)
             semindex_with_caller_body(SemCallerFrame{name: fname, owner: None, identity: identity}, "body", f.body, ^db, ^ctx, modules)
@@ -1257,7 +1257,7 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                     }
                 }
             }
-            fields: [loop field in s.fields { SemField{name: ast_name_text(ctx.ast_names, field.name), ty: field.ty} }]
+            fields: [loop field in s.fields { SemField{name: ast_name_text(ctx.ast_names, field.name), ty: field.ty.copy()} }]
             db.defs.push(semindex_def(ctx, semindex_type_identity(ctx.scope_identity, sname), ast_name_text(ctx.ast_names, s.name), semindex_display(ctx, None, sname), s.name_span, SemKind.Struct{fields: fields, derives: semindex_derive_names(ctx.ast_names, s.derives)}))
             if s.state == .Val(state) {
                 loop entry in state.states {
@@ -1271,7 +1271,7 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             loop field in s.fields {
                 fname: ast_name_text(ctx.ast_names, field.name)
                 identity: semindex_member_identity(ctx.scope_identity, sname, "field", fname)
-                db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, field.name), semindex_display(ctx, Val(sname), fname), field.name_span, SemKind.Field{ty: field.ty, parent: ast_name_text(ctx.ast_names, s.name)}))
+                db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, field.name), semindex_display(ctx, Val(sname), fname), field.name_span, SemKind.Field{ty: field.ty.copy(), parent: ast_name_text(ctx.ast_names, s.name)}))
                 db.members.push(semindex_member(ctx, sname, fname, identity, "field", "type_body", "", "{fname}: {type_name(field.ty)}", field.name_span))
             }
             loop method in s.methods {
@@ -1316,7 +1316,7 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 sname: ast_name_text(ctx.ast_names, sig.name)
                 callable: semindex_trait_callable(ctx.ast_names, ctx.tables, sig, ctx.source)
                 identity: semindex_identity("method", ctx.scope_identity, "{tname}.{sname}")
-                db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, sig.name), semindex_display(ctx, Val(tname), sname), sig.name_span, SemKind.Function{callable: callable}))
+                db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, sig.name), semindex_display(ctx, Val(tname), sname), sig.name_span, SemKind.Function{callable: callable.copy()}))
                 db.members.push(semindex_member(ctx, tname, sname, identity, "method", "trait_requirement", tname, semindex_fn_signature(sname, callable, None), sig.name_span))
             }
         }
@@ -1370,7 +1370,7 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                             callable: SemCallable{
                                 params: semindex_params(ctx.ast_names, ctx.tables, function.params, ctx.source, false),
                                 signature_facts_available: true,
-                                return_type: function.return_type,
+                                return_type: function.return_type.copy(),
                                 failure_contract: None,
                                 failure_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern Jet boundary has no checked failure contract"}),
                                 foreign_boundary: true,
@@ -1442,11 +1442,11 @@ semindex_trait_callable: fn(ast_names: NameTable, tables: ASTTables, sig: TraitM
     SemCallable{
         params: semindex_params(ast_names, tables, sig.params, source, true),
         signature_facts_available: true,
-        return_type: sig.return_type,
+        return_type: sig.return_type.copy(),
         failure_contract: Val(failure_contract_of_function(sig.return_type, None)),
         failure_unavailable: None,
         foreign_boundary: false,
-        effects: sig.declared_effects,
+        effects: sig.declared_effects.copy(),
         generic_parameters: Val([String]{}),
         generic_unavailable: None,
         receiver: semindex_receiver_access(ast_names, sig.params),
@@ -1476,11 +1476,11 @@ semindex_list: fn(slot: String, exprs: [ExprNode], db: ^SemDB, ctx: ^SemWalk, mo
 }
 
 semindex_local_def: fn(name: String, span: Span, kind: String, mutable: Bool, ty: Type?, db: ^SemDB, ctx: SemWalk) {
-    db.defs.push(semindex_def(ctx, semindex_local_identity(semindex_active_scope(ctx), kind, name), name, name, span, SemKind.Local{mutable: mutable, ty: ty}))
+    db.defs.push(semindex_def(ctx, semindex_local_identity(semindex_active_scope(ctx), kind, name), name, name, span, SemKind.Local{mutable: mutable, ty: ty.copy()}))
 }
 
 semindex_label_def: fn(label: NamedSpan?, db: ^SemDB, ctx: SemWalk) {
-    value: label ?? return
+    value: label.copy() ?? return
     semindex_local_def(ast_name_text(ctx.ast_names, value.name), value.span, "loop_label", false, None, ^db, ctx)
 }
 
@@ -1505,7 +1505,7 @@ semindex_arms: fn(arms: [SwitchArm], db: ^SemDB, ctx: ^SemWalk, modules: [JetDri
                 }
             }
             if !has_boundary && arm.body.len() == 1 {
-                db.slot_boundaries.push(SemSlotBoundary{parent: id, slot: "body", module_path: ctx.module_path, span: semindex_stmt_head(ctx.tables, arm.body[0]).span})
+                db.slot_boundaries.push(SemSlotBoundary{parent: id, slot: "body", module_path: ctx.module_path.copy(), span: semindex_stmt_head(ctx.tables, arm.body[0]).span})
             }
         }
         semindex_pop_parent(^ctx, arm_id)
@@ -1633,7 +1633,7 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             audit: ast_stmt_unsafe(ctx.tables, stmt).audit
             body: ast_view_owned(ast_stmt_unsafe(ctx.tables, stmt).body)
             span: ast_stmt_unsafe(ctx.tables, stmt).span
-            db.bypasses.push(SemBypass{kind: "unsafe_region", site: semindex_active_scope(ctx), detail: ast_name_text(ctx.ast_names, audit), module_path: ctx.module_path, span: span})
+            db.bypasses.push(SemBypass{kind: "unsafe_region", site: semindex_active_scope(ctx), detail: ast_name_text(ctx.ast_names, audit), module_path: ctx.module_path.copy(), span: span})
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Loop -> {
@@ -1839,7 +1839,7 @@ semindex_method_call: fn(receiver: ExprNode, method: String, method_span: Span, 
                 }
             }
         }
-        db.bypasses.push(SemBypass{kind: "explicit_drop", site: semindex_active_scope(ctx), detail: reason, module_path: ctx.module_path, span: method_span})
+        db.bypasses.push(SemBypass{kind: "explicit_drop", site: semindex_active_scope(ctx), detail: reason, module_path: ctx.module_path.copy(), span: method_span})
     }
     semindex_args(args, ^db, ^ctx, modules)
 }
@@ -2119,7 +2119,7 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             lambda: lambda_view.lambda
             loop parameter in lambda.params {
                 pname: ast_name_text(ctx.ast_names, parameter.name)
-                db.defs.push(semindex_def(ctx, semindex_local_identity(semindex_active_scope(ctx), "param", pname), ast_name_text(ctx.ast_names, parameter.name), pname, parameter.name_span, SemKind.Param{ty: parameter.ty ?? Type.Int}))
+                db.defs.push(semindex_def(ctx, semindex_local_identity(semindex_active_scope(ctx), "param", pname), ast_name_text(ctx.ast_names, parameter.name), pname, parameter.name_span, SemKind.Param{ty: parameter.ty.copy() ?? Type.Int}))
             }
             if lambda.body == {
                 .Expr(value) -> { semindex_scalar("body", value, ^db, ^ctx, modules) }
@@ -2233,12 +2233,12 @@ semindex_pattern_slot: fn(slot: PatSlot, db: ^SemDB, ctx: SemWalk) {
 // The module alias the walk scopes identities under (the name ledger's
 // `module_alias`): sema's module name for the module.
 semindex_module_alias: fn(doc_module: JetDriverDocModule) -> String {
-    if doc_module.module_name != "" { return doc_module.module_name }
-    if doc_module.alias != "" { return doc_module.alias }
+    if doc_module.module_name != "" { return doc_module.module_name.copy() }
+    if doc_module.alias != "" { return doc_module.alias.copy() }
     parts: doc_module.path.split("/").to_list()
     file: parts[parts.len() - 1]
     if file.ends_with(".jet") { return file.slice(0, file.len() - 4) }
-    file
+    file.copy()
 }
 
 // `add_import_alias_definitions`: one module definition per import binding,
@@ -2259,7 +2259,7 @@ semindex_import_alias_defs: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
                 }
             }
             if !bound_elsewhere && import.alias_span.start < import.alias_span.end {
-                found.push(SemDef{identity: "import:{doc_module.path}@{import.alias_span.start}..{import.alias_span.end}", name: alias_name.copy(), qualified_name: alias_name, def_span: import.alias_span, module_path: doc_module.path, kind: SemKind.Module})
+                found.push(SemDef{identity: "import:{doc_module.path}@{import.alias_span.start}..{import.alias_span.end}", name: alias_name.copy(), qualified_name: alias_name, def_span: import.alias_span, module_path: doc_module.path.copy(), kind: SemKind.Module})
             }
             if import.kind == .Unqualified(_, _, items, _, _) {
                 loop (index, imported) in items {
@@ -2267,7 +2267,7 @@ semindex_import_alias_defs: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
                     span: import.local_spans[index]
                     if span.start >= span.end { skip }
                     local: if imported.alias != name_empty() { ast_name_text(doc_module.ast_names, imported.alias) } else { ast_name_text(doc_module.ast_names, imported.original) }
-                    found.push(SemDef{identity: "import:{doc_module.path}@{span.start}..{span.end}", name: local.copy(), qualified_name: local, def_span: span, module_path: doc_module.path, kind: SemKind.Module})
+                    found.push(SemDef{identity: "import:{doc_module.path}@{span.start}..{span.end}", name: local.copy(), qualified_name: local, def_span: span, module_path: doc_module.path.copy(), kind: SemKind.Module})
                 }
             }
         }
@@ -2275,10 +2275,10 @@ semindex_import_alias_defs: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
             value: found[index]
             ^position: index
             loop position > 0 && (found[position - 1].def_span.start > value.def_span.start || (found[position - 1].def_span.start == value.def_span.start && (found[position - 1].def_span.end > value.def_span.end || (found[position - 1].def_span.end == value.def_span.end && found[position - 1].name > value.name)))) {
-                found[position] = found[position - 1]
+                found[position] = found[position - 1].copy()
                 position -= 1
             }
-            found[position] = value
+            found[position] = value.copy()
         }
         loop definition in found { db.defs.push(definition) }
     }
@@ -2327,10 +2327,10 @@ semindex_sorted_unique: fn(values: [String]) -> [String] {
         value: output[index]
         ^position: index
         loop position > 0 && output[position - 1] > value {
-            output[position] = output[position - 1]
+            output[position] = output[position - 1].copy()
             position -= 1
         }
-        output[position] = value
+        output[position] = value.copy()
     }
     output
 }
@@ -2387,7 +2387,7 @@ semindex_summaries: fn(modules: [JetDriverDocModule], name_ledger: NameLedger?{N
                 ^group: boundary_by_caller.get(fact.caller_key) ?? -1
                 if group < 0 {
                     group = boundary_groups.len()
-                    ^_: boundary_by_caller.add(fact.caller_key, group)
+                    ^_: boundary_by_caller.add(fact.caller_key.copy(), group)
                     boundary_groups.push([SemBoundaryCall]{})
                 }
                 boundary_groups[group].push(SemBoundaryCall{callee: semindex_outside_edge(^^callee_key), row: [loop entry in row { entry.name.copy() }], span: fact.span})
@@ -2437,7 +2437,7 @@ semindex_summaries: fn(modules: [JetDriverDocModule], name_ledger: NameLedger?{N
             if boundary_by_caller.get(function.key) == .Val(group) {
                 boundary_calls = boundary_groups[group].copy()
             }
-            summaries.push(SemSummary{key: "{alias}.{local}", local: local, raw_key: function.key, direct: direct, direct_spans: spans, edges: semindex_sorted_unique(edges), raw_edges: function.effects.call_edges, edge_locals: edge_locals, solved: semindex_sorted_unique(function.effects.solved), maximal: function.effects.maximal, maximal_span: maximal_span, boundary_calls: boundary_calls, library: function.effects.library, touches: function.effects.touches})
+            summaries.push(SemSummary{key: "{alias}.{local}", local: local, raw_key: function.key.copy(), direct: direct, direct_spans: spans, edges: semindex_sorted_unique(edges), raw_edges: function.effects.call_edges.copy(), edge_locals: edge_locals, solved: semindex_sorted_unique(function.effects.solved), maximal: function.effects.maximal, maximal_span: maximal_span, boundary_calls: boundary_calls, library: function.effects.library.copy(), touches: function.effects.touches.copy()})
         }
     }
     ^locals: [String:Int]{}
@@ -2459,7 +2459,7 @@ semindex_summaries: fn(modules: [JetDriverDocModule], name_ledger: NameLedger?{N
 
 semindex_summary: fn(summaries: [SemSummary], key: String) -> SemSummary? {
     loop summary in summaries {
-        if summary.key == key { return Val(summary) }
+        if summary.key == key { return Val(summary.copy()) }
     }
     None
 }
@@ -2777,7 +2777,7 @@ semindex_witness: fn(witnesses: SemWitnesses, summaries: [SemSummary], function:
     ^last: row
     ^end: SEM_WITNESS_NONE
     if graph < 0 {
-        path.push(summaries[row].key)
+        path.push(summaries[row].key.copy())
         end = semindex_own_end(summaries[row], effect_name)
     }
     loop graph >= 0 {
@@ -2790,7 +2790,7 @@ semindex_witness: fn(witnesses: SemWitnesses, summaries: [SemSummary], function:
             if position > 0 && semindex_indexed_span(summaries[last], summaries[member].key, witnesses.index) == .Val(span) {
                 spans.push(span)
             }
-            path.push(summaries[member].key)
+            path.push(summaries[member].key.copy())
             last = member
         }
         if end < 0 { break }
@@ -2805,7 +2805,7 @@ semindex_witness: fn(witnesses: SemWitnesses, summaries: [SemSummary], function:
     if end == SEM_WITNESS_OWN { semindex_own_spans(summary, effect_name, ^spans) }
     if end == SEM_WITNESS_BOUNDARY {
         call: summary.boundary_calls[semindex_boundary_call(summary, effect_name) ?? return None]
-        path.push(call.callee)
+        path.push(call.callee.copy())
         spans.push(call.span)
     }
     Val(SemWitness{path: path, spans: spans})
@@ -2823,9 +2823,9 @@ semindex_effects: fn(summaries: [SemSummary], modules: [JetDriverDocModule], nam
         ^provenance: [SemEffectProvenance]{}
         loop effect_name in summary.solved {
             found: semindex_witness(witnesses, summaries, summary.key, effect_name) ?? skip
-            provenance.push(SemEffectProvenance{effect_name: effect_name, call_path: found.path, spans: found.spans})
+            provenance.push(SemEffectProvenance{effect_name: effect_name.copy(), call_path: found.path, spans: found.spans})
         }
-        output.push(SemEffect{function: summary.key, direct: summary.direct, callees: summary.edges, inferred: summary.solved, maximal: summary.maximal, provenance: provenance})
+        output.push(SemEffect{function: summary.key.copy(), direct: summary.direct.copy(), callees: summary.edges.copy(), inferred: summary.solved.copy(), maximal: summary.maximal, provenance: provenance})
     }
     output
 }
@@ -2852,7 +2852,7 @@ semindex_index: fn(summaries: [SemSummary], modules: [JetDriverDocModule], name_
                 ^group: by_caller.get(fact.caller_key) ?? -1
                 if group < 0 {
                     group = callers.len()
-                    ^_: by_caller.add(fact.caller_key, group)
+                    ^_: by_caller.add(fact.caller_key.copy(), group)
                     callers.push([SemCallTarget]{})
                 }
                 callers[group].push(SemCallTarget{key: target, span: fact.span})
@@ -2903,7 +2903,7 @@ semindex_indexed_span: fn(summary: SemSummary, callee: String, index: SemEffectI
         local: summary.edge_locals[row]
         if local == "" { skip }
         if callee == local || callee.ends_with(".{local}") {
-            raw_callee = edge
+            raw_callee = edge.copy()
             break
         }
     }
@@ -2918,7 +2918,7 @@ semindex_indexed_span: fn(summary: SemSummary, callee: String, index: SemEffectI
 semindex_summary_rows: fn(summaries: [SemSummary]) -> [String:Int] {
     ^rows: [String:Int]{}
     loop (row, summary) in summaries {
-        if rows.get(summary.key) == None { ^_: rows.add(summary.key, row) }
+        if rows.get(summary.key) == None { ^_: rows.add(summary.key.copy(), row) }
     }
     rows
 }
@@ -2973,7 +2973,7 @@ semindex_inferred_row: fn(definition: SemDef, doc_module: JetDriverDocModule, su
     if callable.foreign_boundary || callable.effects != None {
         return None
     }
-    ^local_key: definition.name
+    ^local_key: definition.name.copy()
     if {
         inline_keys.get("{definition.def_span.start}:{definition.def_span.end}") == .Val(key) -> {
             local_key = key
@@ -2988,7 +2988,7 @@ semindex_inferred_row: fn(definition: SemDef, doc_module: JetDriverDocModule, su
     }
     row: summary_rows.get("{prefix}{local_key}") ?? return None
     summary: summaries[row]
-    rows: [loop effect_name in summary.solved { EffectRowEntry{name: effect_name, span: definition.def_span} }]
+    rows: [loop effect_name in summary.solved { EffectRowEntry{name: effect_name.copy(), span: definition.def_span} }]
     ^updated: callable.move()
     updated.effects = Val(rows)
     signature: semindex_fn_signature(definition.name, updated, view_provenance.get(definition.identity))
@@ -3020,7 +3020,7 @@ semindex_matches_target: fn(definition: SemDef, target: SemAnchor) -> Bool {
 // declaration's own kind, read from the definition at that span (`group` of
 // `sites`, the definitions by span).
 semindex_anchor_kind: fn(db: SemDB, sites: SemGroups, group: Int, target: SemAnchor) -> String {
-    if target.kind != "type" || group < 0 { return target.kind }
+    if target.kind != "type" || group < 0 { return target.kind.copy() }
     loop position in sites.groups[group] {
         definition: db.defs[position]
         if definition.kind == {
@@ -3031,7 +3031,7 @@ semindex_anchor_kind: fn(db: SemDB, sites: SemGroups, group: Int, target: SemAnc
             .Module | .Function(_) | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Local(_, _) | .Param(_) -> {}
         }
     }
-    target.kind
+    target.kind.copy()
 }
 
 // `SymbolDB.align_reference_targets`.
@@ -3052,10 +3052,10 @@ semindex_align_reference_targets: fn(db: ^SemDB) {
         if group >= 0 {
             loop position in sites.groups[group] {
                 definition: db.defs[position]
-                if semindex_matches_target(definition, anchor) { matches.push(definition.identity) }
+                if semindex_matches_target(definition, anchor) { matches.push(definition.identity.copy()) }
             }
         }
-        if matches.len() == 1 { anchor.semantic_identity = Val(matches[0]) }
+        if matches.len() == 1 { anchor.semantic_identity = Val(matches[0].copy()) }
         db.refs[index].target = Val(anchor)
     }
 }
@@ -3144,7 +3144,7 @@ semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule], name_ledger
 // The checked callee key of the first of `facts` (rows of the module's call
 // facts) whose callee the name ledger keys.
 semindex_fact_callee: fn(doc_module: JetDriverDocModule, facts: [Int], name_ledger: NameLedger?{None}) -> String? {
-    ledger: name_ledger ?? return None
+    ledger: name_ledger.copy() ?? return None
     loop row in facts {
         callee: jet_driver_doc_callee_key(ledger.symbols, doc_module.call_facts[row]) ?? skip
         return Val(callee)
@@ -3294,7 +3294,7 @@ semindex_normalize_definition: fn(source: String) -> String {
         }
         index += 1
     }
-    String.from_bytes(output) !! source
+    String.from_bytes(output) !! source.copy()
 }
 
 // One non-local definition, keyed for semindex_definition_facts: module, start, listing order.
@@ -3417,7 +3417,7 @@ semindex_definition_facts: fn(definitions: [SemDefinition], modules: [JetDriverD
             .Local(_, _) | .Param(_) | .Field(_, _) | .EnumVariant(_) -> skip
             .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const -> {}
         }
-        candidates.push(SemDefinitionAt{module_path: definition.def.module_path, start: definition.def.def_span.start, end: definition.def.def_span.end, index: index})
+        candidates.push(SemDefinitionAt{module_path: definition.def.module_path.copy(), start: definition.def.def_span.start, end: definition.def.def_span.end, index: index})
     }
     candidates.sort_by(fn(left: SemDefinitionAt, right: SemDefinitionAt) { (left.module_path <=> right.module_path).then(left.start <=> right.start).then(left.index <=> right.index) })
     ^walked: [String:Bool]{}
@@ -3447,10 +3447,10 @@ semindex_definition_facts: fn(definitions: [SemDefinition], modules: [JetDriverD
                     stable_id: "def:{sha256_hex(structural).slice(0, 16)}",
                     signature_id: "sig:{sha256_hex(signature).slice(0, 16)}",
                     content_id: "sha256:{sha256_hex(semindex_normalize_definition(text))}",
-                    human_identity: definition.def.identity,
-                    name: definition.def.qualified_name,
+                    human_identity: definition.def.identity.copy(),
+                    name: definition.def.qualified_name.copy(),
                     kind: kind,
-                    module_path: definition.def.module_path,
+                    module_path: definition.def.module_path.copy(),
                     span: declaration.span,
                 },
             )
@@ -3518,9 +3518,9 @@ semindex_collect_instances: fn(ast_names: NameTable, items: [Item], module_path:
                     }
                 }
                 // Every application is spelled in the module holding the instance.
-                applications: [loop application in identity.applications { SemInstanceApplication{name: application.name, module_path: module_path, semantic_identity: application.semantic_identity, span: application.span} }]
+                applications: [loop application in identity.applications { SemInstanceApplication{name: application.name.copy(), module_path: module_path.copy(), semantic_identity: application.semantic_identity.copy(), span: application.span} }]
                 arguments: [loop key in identity.argument_keys { semindex_hex(key) }]
-                output.push(SemInstance{name: ast_name_text(ast_names, code_module.name), module_path: module_path, fingerprint: identity.fingerprint, full_key_hex: semindex_hex(identity.full_key), template_definition_id: identity.definition_id, template_span: identity.template_span, arguments: arguments, argument_values: identity.argument_values, argument_provenance: identity.argument_provenance, applications: applications, exported_members: exported})
+                output.push(SemInstance{name: ast_name_text(ast_names, code_module.name), module_path: module_path.copy(), fingerprint: identity.fingerprint.copy(), full_key_hex: semindex_hex(identity.full_key), template_definition_id: identity.definition_id.copy(), template_span: identity.template_span, arguments: arguments, argument_values: identity.argument_values.copy(), argument_provenance: identity.argument_provenance.copy(), applications: applications, exported_members: exported})
             }
             if code_module.body == .Val(body) {
                 semindex_collect_instances(ast_names, body, module_path, ^output)
@@ -3559,13 +3559,13 @@ semindex_outputs: fn(modules: [JetDriverDocModule]) -> [SemOutput] {
                     SemOutput{
                         binding: ast_name_text(doc_module.ast_names, value.name),
                         kind: semindex_output_kind(resolved.kind),
-                        name: resolved.output_name,
-                        module_path: doc_module.path,
+                        name: resolved.output_name.copy(),
+                        module_path: doc_module.path.copy(),
                         span: value.span,
                         entry: SemOutputEntry{
                             identity: "{target_alias}.{resolved.semantic_name}",
-                            name: resolved.source_name,
-                            module_path: resolved.source_path,
+                            name: resolved.source_name.copy(),
+                            module_path: resolved.source_path.copy(),
                             definition_span: resolved.definition,
                             reference_span: resolved.reference,
                             params: params,
@@ -3573,7 +3573,7 @@ semindex_outputs: fn(modules: [JetDriverDocModule]) -> [SemOutput] {
                             failure_contract: failure_contract_shown_name(resolved.failure_contract),
                             failure_source: failure_contract_source(resolved.failure_contract),
                             authority: "safe_jet",
-                            effects: resolved.effects,
+                            effects: resolved.effects.copy(),
                         },
                     },
                 )
@@ -3593,11 +3593,11 @@ semindex_state_graphs: fn(modules: [JetDriverDocModule]) -> [SemStateGraph] {
             ^owner_state: StateDecl?{None}
             if item == .Struct(definition) {
                 owner = Val(definition.name)
-                owner_state = definition.state
+                owner_state = definition.state.copy()
             }
             if item == .Enum(definition) {
                 owner = Val(definition.name)
-                owner_state = definition.state
+                owner_state = definition.state.copy()
             }
             owner_name: owner ?? skip
             state: owner_state ?? skip
@@ -3616,7 +3616,7 @@ semindex_state_graphs: fn(modules: [JetDriverDocModule]) -> [SemStateGraph] {
                     states.push(SemStateNode{name: node.name, terminal: node.terminal, reachable: node.reachable, span: span})
                 }
                 transitions: [loop transition in fact.transitions { SemStateTransition{operation: transition.operation, from: transition.from, to: transition.to} }]
-                output.push(SemStateGraph{owner: def_name, module_path: doc_module.path, states: states, transitions: transitions})
+                output.push(SemStateGraph{owner: def_name, module_path: doc_module.path.copy(), states: states, transitions: transitions})
                 break
             }
         }
@@ -3630,7 +3630,7 @@ semindex_member_signatures: fn(members: [SemMember], by_kind: SemGroups, owner: 
     ^methods: [String]{}
     group: semindex_group(by_kind, semindex_member_key(owner, origin, trait_name))
     if group >= 0 {
-        loop position in by_kind.groups[group] { methods.push(members[position].signature) }
+        loop position in by_kind.groups[group] { methods.push(members[position].signature.copy()) }
     }
     semindex_sorted_unique(methods)
 }
@@ -3692,14 +3692,14 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if declaration == .Val(found) {
-            if found.start == span.start && found.end == span.end { return Val(item) }
+            if found.start == span.start && found.end == span.end { return Val(item.copy()) }
         }
         ^nested_items: [Item]?{None}
         if item == {
             .Module(code_module) -> {
                 if {
-                    ast_module_is_template(code_module) -> { if code_module.body == .Val(body) { nested_items = Val(body) } }
-                    ast_module_is_code(code_module) -> { nested_items = code_module.body }
+                    ast_module_is_template(code_module) -> { if code_module.body == .Val(body) { nested_items = Val(body.copy()) } }
+                    ast_module_is_code(code_module) -> { nested_items = code_module.body.copy() }
                     else -> {}
                 }
             }
@@ -3775,10 +3775,10 @@ semindex_walk: fn(doc_module: JetDriverDocModule, bodies: Bool{true}) -> SemWalk
     block_spans.sort_by(fn(left: Span, right: Span) { left.start <=> right.start })
     block_next: [loop index in 0..<block_spans.len() + 1 { index }]
     SemWalk{
-        ast_names: doc_module.ast_names,
-        module_path: doc_module.path,
-        source: doc_module.source,
-        tables: doc_module.tables,
+        ast_names: doc_module.ast_names.copy(),
+        module_path: doc_module.path.copy(),
+        source: doc_module.source.copy(),
+        tables: doc_module.tables.copy(),
         scope_identity: semindex_root_identity(semindex_module_alias(doc_module)),
         display_prefixes: [String]{""},
         caller_stack: [SemCallerFrame]{},
@@ -3787,7 +3787,7 @@ semindex_walk: fn(doc_module: JetDriverDocModule, bodies: Bool{true}) -> SemWalk
         structural_slot_kind: "list",
         block_spans: block_spans,
         block_next: block_next,
-        references: doc_module.name_references,
+        references: doc_module.name_references.copy(),
         reference_at: semindex_reference_positions(doc_module.name_references),
         written_returns: [Int:Span]{},
         local_types: [String:Type]{},
@@ -3800,7 +3800,7 @@ semindex_walk: fn(doc_module: JetDriverDocModule, bodies: Bool{true}) -> SemWalk
 // carries its own, so the id finds the module's path directly.
 semindex_module_paths: fn(modules: [JetDriverDocModule]) -> [Int:String] {
     ^module_paths: [Int:String]{}
-    loop doc_module in modules { module_paths[Int{doc_module.module_id.id}] = doc_module.path }
+    loop doc_module in modules { module_paths[Int{doc_module.module_id.id}] = doc_module.path.copy() }
     module_paths
 }
 
@@ -3818,7 +3818,7 @@ semindex_collect_instance_application_defs: fn(items: [Item], module_path: Strin
                         skip
                     }
                     present[semindex_instance_key(application.semantic_identity, module_path, application.span)] = true
-                    defs.push(SemDef{identity: application.semantic_identity, name: application.name, qualified_name: application.name, def_span: application.span, module_path: module_path, kind: SemKind.Module})
+                    defs.push(SemDef{identity: application.semantic_identity.copy(), name: application.name.copy(), qualified_name: application.name.copy(), def_span: application.span, module_path: module_path.copy(), kind: SemKind.Module})
                 }
             }
             if instance.body == .Val(body) {
@@ -3893,7 +3893,7 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         instances: semindex_instances(modules),
         outputs: semindex_outputs(modules),
         state_graphs: semindex_state_graphs(modules),
-        effect_projection: effect_projection,
+        effect_projection: effect_projection.copy(),
         references: db.refs,
         calls: db.calls,
         effects: if effects { semindex_effects(summaries, modules, name_ledger) } else { [SemEffect]{} },

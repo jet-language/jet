@@ -133,15 +133,15 @@ sema_fact_member_display: fn(member: String) -> String {
 
 sema_fact_read_is_plane: fn(read: FactRead) -> Bool { read == .RegisteredPlane(_) }
 
-sema_fact_named: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String) -> TypeID { types_make(type_table, ^type_delta, TypeView.Named{name: name}) }
+sema_fact_named: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String) -> TypeID { types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()}) }
 
 sema_fact_list_of: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String) -> TypeID {
-    elem: types_make(type_table, ^type_delta, TypeView.Named{name: name})
+    elem: types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()})
     types_make(type_table, ^type_delta, TypeView.List{element: elem})
 }
 
 sema_fact_optional: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String) -> TypeID {
-    inner: types_make(type_table, ^type_delta, TypeView.Named{name: name})
+    inner: types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()})
     types_make(type_table, ^type_delta, TypeView.Option{inner: inner})
 }
 
@@ -218,7 +218,7 @@ sema_suggest_field: fn(name: String, candidates: [String]) -> String? {
         if distance == 0 || distance > 2 { skip }
         if {
             distance < best_distance -> {
-                best = candidate
+                best = candidate.copy()
                 best_distance = distance
                 ambiguous = false
             }
@@ -251,7 +251,7 @@ sema_enum_unit_payload: fn(display_type_name: String, variant: String, span: Spa
 // value is known.
 sema_fact_enum_pattern: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, variant: String, slots: [PatSlot], leading_dot: Bool, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> SemaPatternValidation? {
     variants: sema_fact_enum_menu(^type_delta, subject_ty, environment, program) ?? return None
-    shape: TPatternShape.Variant{variant: variant, bindings: [TPatternBinding]{}, leading_dot: leading_dot, span: span}
+    shape: TPatternShape.Variant{variant: variant.copy(), bindings: [TPatternBinding]{}, leading_dot: leading_dot, span: span}
     ^complete: true
     compiler_enum: sema_fact_enum_variants(type_name(types_syntax(program.registration_graph.interner, type_delta, subject_ty))) == None
     if !variants.contains(variant) {
@@ -280,7 +280,7 @@ sema_fact_enum_pattern: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, var
 // A payload-free variant of a compiler fact enum (`.Approximate` where an
 // `ExactnessKind` is expected, or `ExactnessKind.Approximate`).
 sema_fact_enum_literal: fn(type_delta: ^[InternerDelta], enum_name: String, variant: String, args: [EnumLitArg], span: Span, variant_span: Span?, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFactReadCheck {
-    ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: enum_name})
+    ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: enum_name.copy()})
     variants: sema_fact_enum_menu(^type_delta, ty, environment, program) ?? return sema_fact_read_unhandled()
     compiler_enum: sema_fact_enum_variants(enum_name) == None
     if !variants.contains(variant) {
@@ -293,7 +293,7 @@ sema_fact_enum_literal: fn(type_delta: ^[InternerDelta], enum_name: String, vari
         check.diagnostics.push(diagnostic)
         return sema_fact_read_failed()
     }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.EnumLit{enum_type: enum_name, variant: variant, payload: TEnumPayload.Unit}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.EnumLit{enum_type: enum_name.copy(), variant: variant.copy(), payload: TEnumPayload.Unit}, span)
     SemaFactReadCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -782,7 +782,7 @@ sema_fact_reflected_type: fn(type_table: Interner, type_delta: ^[InternerDelta],
 sema_fact_struct_field: fn(value: TComptimeValue, name: String) -> TComptimeValue? {
     if value == .Struct(_, fields) {
         loop field in fields {
-            if field.name == name { return Val(field.value) }
+            if field.name == name { return Val(field.value.copy()) }
         }
     }
     None
@@ -818,7 +818,7 @@ sema_fact_list_detail: fn(facts: TComptimeValue?, read: FactRead) -> TComptimeVa
 
 sema_fact_first_dimension: fn(value: TComptimeValue) -> TComptimeValue? {
     if sema_fact_struct_field(value, "dimensions") == .Val(.List(values)) {
-        if values.len() > 0 { return Val(values[0]) }
+        if values.len() > 0 { return Val(values[0].copy()) }
     }
     None
 }
@@ -834,7 +834,7 @@ sema_fact_reflected_field: fn(value: TComptimeValue, member: String) -> TComptim
 sema_fact_reflected_read: fn(value: TComptimeValue, read: FactRead) -> TComptimeValue? {
     ^owner: ""
     if value == {
-        .Struct(type_name, _) -> owner = type_name
+        .Struct(type_name, _) -> owner = type_name.copy()
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> return None
     }
     facts: sema_fact_struct_field(value, "facts")
@@ -887,8 +887,8 @@ sema_fact_reflection_field: fn(type_delta: ^[InternerDelta], type_table: Interne
     if !sema_fact_constant_path(base, context) { return None }
     field_ty: sema_fact_reflection_field_type(type_table, ^type_delta, owner_name, member)
     if type_is_none(field_ty) { return None }
-    reference: TFieldRef{owner: None, name: member, ty: field_ty, boxed: false}
-    Val(sema_tree_node(type_table, type_delta, field_ty, TExprKind.Field{receiver: base, field: reference}, span))
+    reference: TFieldRef{owner: None, name: member.copy(), ty: field_ty, boxed: false}
+    Val(sema_tree_node(type_table, type_delta, field_ty, TExprKind.Field{receiver: base.copy(), field: reference}, span))
 }
 
 // `t.fields` and `t.variants` over a `Type` whose value the checker knows
@@ -961,14 +961,14 @@ sema_fact_build_rooted: fn(ast_names: NameTable, tables: ASTTables, own: ASTTabl
 // machine's CPU; `#build.host.*` reads the machine running the build.
 sema_fact_build_value: fn(type_table: Interner, type_delta: ^[InternerDelta], path: String, facts: SemaBuildFacts, machine: TargetMachine) -> SemaFactReadValue? {
     if {
-        path == "#package.name" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.package_name}})
-        path == "#package.version" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.package_version}})
-        path == "#build.target.os" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.os}})
-        path == "#build.profile" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.profile}})
+        path == "#package.name" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.package_name.copy()}})
+        path == "#package.version" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.package_version.copy()}})
+        path == "#build.target.os" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.os.copy()}})
+        path == "#build.profile" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.profile.copy()}})
         path == "#build.stamp.git" -> Val(SemaFactReadValue{ty: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}), value: sema_fact_optional_string(facts.stamp_git)})
         path == "#build.stamp.dirty" -> Val(SemaFactReadValue{ty: TYPE_ID_BOOL, value: TComptimeValue.Bool{value: facts.stamp_dirty}})
-        path == "#build.stamp.toolchain" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.stamp_toolchain}})
-        path == "#build.stamp.at" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.stamp_at}})
+        path == "#build.stamp.toolchain" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.stamp_toolchain.copy()}})
+        path == "#build.stamp.at" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.stamp_at.copy()}})
         path == "#build.cpu.cache_line" -> Val(SemaFactReadValue{ty: TYPE_ID_INT, value: TComptimeValue.Int{value: jet_target_layout_cache_line(machine.triple)}})
         path == "#build.cpu.features" || path == "#build.target.cpu_features" -> {
             ^combined: jet_target_layout_cpu_features(machine.triple)
@@ -977,9 +977,9 @@ sema_fact_build_value: fn(type_table: Interner, type_delta: ^[InternerDelta], pa
             }
             Val(SemaFactReadValue{ty: types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), value: TComptimeValue.List{values: [loop feature in combined { TComptimeValue.String{value: "{feature}"} }]}})
         }
-        path == "#build.host.os" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.host_os}})
-        path == "#build.host.arch" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.host_arch}})
-        path == "#build.target.triple" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: machine.triple}})
+        path == "#build.host.os" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.host_os.copy()}})
+        path == "#build.host.arch" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: facts.host_arch.copy()}})
+        path == "#build.target.triple" -> Val(SemaFactReadValue{ty: TYPE_ID_STRING, value: TComptimeValue.String{value: machine.triple.copy()}})
         path == "#build.target.layout.pointer_bits" || path == "#build.target.layout.word_bits" -> Val(SemaFactReadValue{ty: TYPE_ID_INT, value: TComptimeValue.Int{value: jet_target_layout_pointer_size(machine.triple) * 8}})
         path == "#build.target.layout.cache_line" -> Val(SemaFactReadValue{ty: TYPE_ID_INT, value: TComptimeValue.Int{value: jet_target_layout_cache_line(machine.triple)}})
         else -> None
@@ -1009,9 +1009,9 @@ sema_fact_build_setting_invalid: fn(setting: SemaBuildSetting, detail: String, s
 // decoded. Unquoted text is kept as written.
 sema_fact_build_setting_unquote: fn(raw: String) -> String {
     text: raw.trim()
-    ^body: text
+    ^body: text.copy()
     if text.count_bytes() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
-        body = text.slice(1, text.len() - 1)
+        body = text.copy().slice(1, text.len() - 1)
     }
     ^out: ""
     ^escaped: false
@@ -1039,22 +1039,22 @@ sema_fact_build_setting_unquote: fn(raw: String) -> String {
 sema_fact_build_setting_literal: fn(ty: String, text: String) -> TComptimeValue? {
     raw: text.trim()
     declared: ty.trim()
-    if declared == "Bool" {
-        if raw == "true" { return Val(TComptimeValue.Bool{value: true}) }
-        if raw == "false" { return Val(TComptimeValue.Bool{value: false}) }
+    if declared.copy() == "Bool" {
+        if raw.copy() == "true" { return Val(TComptimeValue.Bool{value: true}) }
+        if raw.copy() == "false" { return Val(TComptimeValue.Bool{value: false}) }
         return None
     }
-    if declared == "Int" {
-        number: Int.parse(raw) !! return None
+    if declared.copy() == "Int" {
+        number: Int.parse(raw.copy()) !! return None
         return Val(TComptimeValue.Int{value: number})
     }
-    if declared == "String" {
-        return Val(TComptimeValue.String{value: sema_fact_build_setting_unquote(raw)})
+    if declared.copy() == "String" {
+        return Val(TComptimeValue.String{value: sema_fact_build_setting_unquote(raw.copy())})
     }
-    if declared == "Char" {
-        ^body: raw
+    if declared.copy() == "Char" {
+        ^body: raw.copy()
         if raw.count_bytes() >= 2 && raw.starts_with("'") && raw.ends_with("'") {
-            body = sema_fact_build_setting_unquote(raw.slice(1, raw.len() - 1))
+            body = sema_fact_build_setting_unquote(raw.copy().slice(1, raw.len() - 1))
         }
         code: sema_checked_const_char(body) ?? -1
         ^count: 0
@@ -1062,9 +1062,9 @@ sema_fact_build_setting_literal: fn(ty: String, text: String) -> TComptimeValue?
         if code < 0 || count != 1 { return None }
         return Val(TComptimeValue.Char{value: code})
     }
-    ^variant: raw
-    if raw.starts_with(".") { variant = raw.slice(1, raw.len()).trim() }
-    Val(TComptimeValue.Enum{type_name: declared, variant: variant, args: [TComptimeEnumArg]{}})
+    ^variant: raw.copy()
+    if raw.starts_with(".") { variant = raw.copy().slice(1, raw.len()).trim() }
+    Val(TComptimeValue.Enum{type_name: declared.copy(), variant: variant, args: [TComptimeEnumArg]{}})
 }
 
 // The declared setting's typed value for this build: `Bool`, `Int`, `Char`,
@@ -1091,10 +1091,10 @@ sema_fact_build_setting_value: fn(type_delta: ^[InternerDelta], setting: SemaBui
         }
         return Val(SemaFactReadValue{ty: scalar, value: value})
     }
-    ^variant: raw
+    ^variant: raw.copy()
     if raw.starts_with(".") { variant = raw.slice(1, raw.len()).trim() }
     graph: program.registration_graph
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ty})
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ty.copy()})
     row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, environment.module_identity) ?? {
         diagnostics.push(sema_fact_build_setting_invalid(setting, "`{ty}` is not a declared fieldless enum", span))
         return None
@@ -1110,7 +1110,7 @@ sema_fact_build_setting_value: fn(type_delta: ^[InternerDelta], setting: SemaBui
             .Unit -> {}
             .Single(_, _) | .Named(_) -> break
         }
-        return Val(SemaFactReadValue{ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ty}), value: TComptimeValue.Enum{type_name: ty, variant: variant, args: [TComptimeEnumArg]{}}})
+        return Val(SemaFactReadValue{ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ty.copy()}), value: TComptimeValue.Enum{type_name: ty, variant: variant.copy(), args: [TComptimeEnumArg]{}}})
     }
     diagnostics.push(sema_fact_build_setting_invalid(setting, "`{ty}` has no fieldless variant `{variant}`", span))
     None
@@ -1165,7 +1165,7 @@ sema_fact_build_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: A
     // own modules: they read its name and version (sema_root_package).
     if (path == "#package.name" || path == "#package.version") && environment.package_identity != graph.package_identity && sema_root_package(graph, environment.package_identity) {
         package: loop module_row in graph.modules {
-            if module_row.package_identity == environment.package_identity { break module_row.package }
+            if module_row.package_identity == environment.package_identity { break module_row.package.copy() }
         } ?? return sema_fact_read_unhandled()
         text: if path == "#package.name" { package.name } else { package.version }
         prepared: sema_fact_prepared_expr(type_delta, TComptimeValue.String{value: text}, TYPE_ID_STRING, span, environment, program, ^context) ?? return sema_fact_read_failed()
@@ -1190,8 +1190,8 @@ sema_fact_prepared_expr: fn(type_delta: [InternerDelta], value: TComptimeValue, 
         return Val(sema_node(program.registration_graph.interner, ^context, ty, NodeKind.BoolLit{value: flag}, span))
     }
     kind: if value == {
-        .String(text) -> TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}
-        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> TExprKind.CtLit{value: value}
+        .String(text) -> TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> TExprKind.CtLit{value: value.copy()}
     }
     sema_tree_node(program.registration_graph.interner, type_delta, ty, ^^kind, span)
 }
@@ -1220,7 +1220,7 @@ sema_fact_constant_path_value: fn(value: TExpr, context: SemaCheckContext) -> TC
             ^position: -1
             if index.kind == .IntLit(number, _) { position = number }
             if base == .List(values) {
-                if position >= 0 && position < values.len() { return Val(values[position]) }
+                if position >= 0 && position < values.len() { return Val(values[position].copy()) }
             }
             if base == .Bytes(bytes) {
                 if position >= 0 && position < bytes.len() {
@@ -1234,11 +1234,11 @@ sema_fact_constant_path_value: fn(value: TExpr, context: SemaCheckContext) -> TC
 }
 
 sema_fact_struct: fn(type_name_value: String, fields: [TComptimeField]) -> TComptimeValue {
-    TComptimeValue.Struct{type_name: type_name_value, fields: fields}
+    TComptimeValue.Struct{type_name: type_name_value.copy(), fields: fields.copy()}
 }
 
 sema_fact_optional_string: fn(value: String?) -> TComptimeValue {
-    if value == .Val(text) { sema_comptime_reflection_some(TComptimeValue.String{value: text}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
+    if value == .Val(text) { sema_comptime_reflection_some(TComptimeValue.String{value: text.copy()}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
 }
 
 sema_fact_unit_scale_provenance: fn(ast_names: NameTable, value: UnitScaleProvenance) -> TComptimeValue {
@@ -1303,7 +1303,7 @@ sema_fact_function_view_provenance: fn(function: Func) -> TComptimeValue {
 
 // The declaration a subject name resolves to, if it is a module-level item.
 sema_fact_subject_item: fn(symbol: Symbol?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Item? {
-    resolved: symbol ?? return None
+    resolved: symbol.copy() ?? return None
     if resolved.kind != SymbolKind.Type && resolved.kind != SymbolKind.Function { return None }
     sema_scope_resolve_declaration(environment, program, resolved.id)
 }
@@ -1322,7 +1322,7 @@ sema_fact_type_info: fn(type_delta: ^[InternerDelta], symbol: Symbol?, name: Str
         if resolved.kind != SymbolKind.Type { return None }
         return sema_comptime_reflection_type_info(graph, ^type_delta, resolved.module_identity, name, catalog, args)
     }
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name})
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
     row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, environment.module_identity) ?? return None
     sema_comptime_reflection_type_info(graph, ^type_delta, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args)
 }
@@ -1460,7 +1460,7 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
         ^_: name_intern(^taken_keys, reflection.key)
         caller: sema_registration_module_index(graph, reflection.module_identity) ?? -1
         if reflection.type_id {
-            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "Type"), is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^type_delta, caller, reflection.ty)})
+            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key.copy(), name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "Type"), is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^type_delta, caller, reflection.ty)})
             skip
         }
         if reflection.site == "" {
@@ -1468,7 +1468,7 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
                 sema_fact_report_located(graph, reflection.read_module_identity, sema_fact_no_type_info_error(reflection.span, reflection.params[0], type_name(types_syntax(graph.interner, type_delta, reflection.ty))), ^diagnostics)
                 skip
             }
-            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
+            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key.copy(), name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
             skip
         }
         site_name: name_find(site_keys, reflection.site) ?? skip
@@ -1477,7 +1477,7 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
         refl_carrier: type_carrier_identity(types_syntax(graph.interner, type_delta, reflection.ty))
         if name_find(landed_keys, "{site.module_identity.id}:{site.key}#{refl_carrier}") == .Val(landed_name) {
             row: landed_rows[name_index(landed_name)]
-            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: COMPTIME_SITE_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: values[row].ty, is_comptime: true, is_storage: false, value: values[row].value})
+            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key.copy(), name: COMPTIME_SITE_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: values[row].ty, is_comptime: true, is_storage: false, value: values[row].value.copy()})
             skip
         }
         args: if types_view(graph.interner, type_delta, reflection.ty) == .Apply(_, filled) { filled } else { [TypeID]{} }
@@ -1566,7 +1566,7 @@ sema_fact_key_taken: fn(key: String, reflections: [SemaTypeReflection], taken: [
 sema_fact_generic_site: fn(modules: [SemaGraphModuleResult], key: String) -> SemaComptimeBodySource? {
     loop module_result in modules {
         loop source in module_result.comptime_body_sources {
-            if source.key == key && sema_comptime_generic_site(source) { return Val(source) }
+            if source.key == key && sema_comptime_generic_site(source) { return Val(source.copy()) }
         }
     }
     None
@@ -1584,7 +1584,7 @@ sema_fact_report_located: fn(graph: SemaRegistrationGraph, module_identity: Modu
     if sema_registration_module_index(graph, module_identity) == .Val(index) {
         sema_attach_diagnostic_source_locations(^located, 0, graph.modules[index].source_segments)
     }
-    diagnostics.push(located[0])
+    diagnostics.push(located[0].copy())
 }
 
 // `FunctionInfo` for a declared function (`f.reflect()`): its source shape,
@@ -1637,9 +1637,9 @@ sema_fact_declared_value: fn(value: TComptimeValue) -> TComptimeValue {
                 if declared && core_record_field(type_name, field.name) == None && !sema_fact_answered_member(type_name, field.name) {
                     skip
                 }
-                TComptimeField{name: field.name, value: sema_fact_declared_value(field.value)}
+                TComptimeField{name: field.name.copy(), value: sema_fact_declared_value(field.value)}
             }]
-            return TComptimeValue.Struct{type_name: type_name, fields: kept}
+            return TComptimeValue.Struct{type_name: type_name.copy(), fields: kept}
         }
         .List(values) -> return TComptimeValue.List{values: [loop item in values { sema_fact_declared_value(item) }]}
         .Present(inner) -> return TComptimeValue.Present{value: sema_fact_declared_value(inner)}
@@ -1672,7 +1672,7 @@ sema_fact_state_infos: fn(owner: Name, state: StateDecl?, methods: [Func], symbo
 
 sema_fact_unit: fn(type_delta: ^[InternerDelta], name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaRegistrationUnitFact? {
     graph: program.registration_graph
-    sema_registration_unit_fact_for_type(type_delta, graph, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name}))
+    sema_registration_unit_fact_for_type(type_delta, graph, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()}))
 }
 
 // The TypeInfo field fact `read` names: `layout`, `name` or `fields`.
@@ -1728,10 +1728,10 @@ sema_fact_type_info_stores: fn(info: TComptimeValue) -> Bool {
 sema_fact_read_node: fn(type_table: Interner, type_delta: ^[InternerDelta], resolved: SemaFactReadValue, span: Span) -> TExpr {
     if resolved.record == .Val(field) {
         info_ty: sema_fact_named(type_table, ^type_delta, "TypeInfo")
-        record: sema_tree_node(type_table, type_delta, info_ty, TExprKind.CtLit{value: resolved.value}, span)
-        return sema_tree_node(type_table, type_delta, resolved.ty, TExprKind.Field{receiver: record, field: TFieldRef{owner: None, name: field, ty: resolved.ty, boxed: false}}, span)
+        record: sema_tree_node(type_table, type_delta, info_ty, TExprKind.CtLit{value: resolved.value.copy()}, span)
+        return sema_tree_node(type_table, type_delta, resolved.ty, TExprKind.Field{receiver: record, field: TFieldRef{owner: None, name: field.copy(), ty: resolved.ty, boxed: false}}, span)
     }
-    sema_tree_node(type_table, type_delta, resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
+    sema_tree_node(type_table, type_delta, resolved.ty, TExprKind.CtLit{value: resolved.value.copy()}, span)
 }
 
 // `T.reflect().fact` over a type parameter `T` that a record answers. In the
@@ -1754,8 +1754,8 @@ sema_fact_type_param_read: fn(type_delta: ^[InternerDelta], read: FactRead, name
     if !check.context.generic_site || !sema_type_name_is_generic(environment.generic_params, name) {
         return None
     }
-    check.context.generic_reflections.push(types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name}))
-    typed: sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.TraitConst{owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name}), trait_name: TYPE_REFLECTION_TRAIT, name: ""}, span)
+    check.context.generic_reflections.push(types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()}))
+    typed: sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.TraitConst{owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()}), trait_name: TYPE_REFLECTION_TRAIT, name: ""}, span)
     Val(SemaFactReadCheck{handled: true, value: sema_expr_expected(^type_delta, typed, expected, environment, program, ^check.diagnostics)})
 }
 
@@ -1794,7 +1794,7 @@ sema_fact_subject_value: fn(type_delta: ^[InternerDelta], read: FactRead, name: 
         return sema_fact_type_info_read(program.registration_graph.interner, ^type_delta, read, info)
     }
     if read == FactRead.States {
-        resolved: symbol ?? return None
+        resolved: symbol.copy() ?? return None
         ^infos: TComptimeValue?{None}
         if item == .Val(.Struct(definition)) {
             infos = sema_fact_state_infos(definition.name, definition.state, definition.methods, resolved, program)
@@ -1892,14 +1892,14 @@ sema_fact_uses_check: fn(type_delta: ^[InternerDelta], name: String, symbol: Sym
         check.diagnostics.push(sema_error("E1136", span, "`{name}.reflect().uses` is read outside the package that declares `{name}`", "a marker's uses span every package that writes it, so only the marker's own package reads them", "read `{name}.reflect().uses` inside the package that declares `{name}`, and export what it builds from them"))
         return sema_fact_read_failed()
     }
-    target: SemaFactUsesTarget{module_identity: resolved.declaring_module_identity, marker: marker, field: sema_casing_snake_words(sema_name_text(program, check.context, marker.name))}
+    target: SemaFactUsesTarget{module_identity: resolved.declaring_module_identity, marker: marker.copy(), field: sema_casing_snake_words(sema_name_text(program, check.context, marker.name))}
     ^uses: [TComptimeValue]{}
     loop module_index in 0..<graph.modules.len() {
         if !sema_fact_uses_in_items(^type_delta, graph, module_index, graph.modules[module_index].program.items, "", target, ^uses, span, ^check.diagnostics) {
             return sema_fact_read_failed()
         }
     }
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name})
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
     marker_type: sema_call_resolved_type(^type_delta, named_id, environment, program)
     site_ty: sema_fact_named(program.registration_graph.interner, ^type_delta, "ItemInfo")
     use_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{
@@ -1920,7 +1920,7 @@ sema_fact_uses_marker: fn(graph: SemaRegistrationGraph, module_identity: ModuleI
     if symbol == .Val(found) && found.kind == SymbolKind.Type {
         found_module: found.module_identity
         index: sema_registration_module_index(graph, found_module) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: found_module, declaration: None}
-        return sema_marker_module_resolve_items(graph.interner.names, graph.modules[index].program.items, SemaMarkerModuleTarget{status: "found", module_identity: found_module, name: found.name, require_export: false})
+        return sema_marker_module_resolve_items(graph.interner.names, graph.modules[index].program.items, SemaMarkerModuleTarget{status: "found", module_identity: found_module, name: found.name.copy(), require_export: false})
     }
     parts: name.split(".").to_list()
     if parts.len() < 2 { return sema_marker_module_resolve(graph, module_identity, name) }
@@ -2050,14 +2050,14 @@ sema_fact_uses_at: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph
         site: sema_fact_struct(
             "ItemInfo",
             [TComptimeField]{
-                TComptimeField{name: "name", value: TComptimeValue.String{value: name}},
-                TComptimeField{name: "path", value: TComptimeValue.String{value: path}},
-                TComptimeField{name: "module", value: TComptimeValue.String{value: graph.modules[module_index].module_path}},
-                TComptimeField{name: "kind", value: TComptimeValue.String{value: kind}},
+                TComptimeField{name: "name", value: TComptimeValue.String{value: name.copy()}},
+                TComptimeField{name: "path", value: TComptimeValue.String{value: path.copy()}},
+                TComptimeField{name: "module", value: TComptimeValue.String{value: graph.modules[module_index].module_path.copy()}},
+                TComptimeField{name: "kind", value: TComptimeValue.String{value: kind.copy()}},
             },
         )
         // The record's members in the order of its tuple type.
-        uses.push(sema_fact_struct("Tuple", [TComptimeField]{TComptimeField{name: target.field, value: value}, TComptimeField{name: "site", value: site}}))
+        uses.push(sema_fact_struct("Tuple", [TComptimeField]{TComptimeField{name: target.field.copy(), value: value}, TComptimeField{name: "site", value: site}}))
     }
     true
 }
@@ -2124,7 +2124,7 @@ sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: 
             }
             if read == FactRead.Origin {
                 binding_index: index ?? return sema_fact_read_failed()
-                ^origin: check.scopes.bindings[binding_index].origin
+                ^origin: check.scopes.bindings[binding_index].origin.copy()
                 place: sema_ownership_place_from_expr_inner(program.registration_graph.interner.names, tables, check.tables_own, base, check.scopes)
                 if place == .Val(found) && sema_ownership_place_moved(check.state, found) != None {
                     origin = None
@@ -2182,7 +2182,7 @@ sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: 
             return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.CtLit{value: value}, span), expected, environment, program, ^check.diagnostics)}
         }
         if sema_fact_constant_path(checked_base, check.context) {
-            reference: TFieldRef{owner: None, name: member, ty: ty, boxed: false}
+            reference: TFieldRef{owner: None, name: member.copy(), ty: ty, boxed: false}
             return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Field{receiver: checked_base, field: reference}, span), expected, environment, program, ^check.diagnostics)}
         }
         return sema_fact_read_no_value(member, span, ^check.diagnostics)

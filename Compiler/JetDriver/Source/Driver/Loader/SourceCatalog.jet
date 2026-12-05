@@ -78,7 +78,7 @@ jet_driver_bind_script_dependencies: fn(packages: ^[JetDriverPackageInfo], snaps
     if entry_index < 0 {
         return
     }
-    ^package: packages[entry_index]
+    ^package: packages[entry_index].copy()
     if package.manifest_path != None {
         diagnostics.push(jet_driver_diagnostic_without_span("E0003", "script dependencies were supplied for a package entry", "inline dependency admission applies only to manifestless scripts", "use the package's declared dependency graph"))
         return
@@ -136,7 +136,7 @@ jet_driver_bind_script_dependencies: fn(packages: ^[JetDriverPackageInfo], snaps
             diagnostics.push(diagnostic_with_source_path(pkg_inline_deps_l0203_unpinned(reference), source_path, 0))
         }
         if jet_driver_find_dependency(package, admitted.name) != None { skip }
-        package.dependencies.push(JetDriverPackageDependency{name: admitted.name, source: "inline:{admitted.name}#{admitted.selector}", source_path: source_path.copy(), span: Val(admitted.span), target_root_index: target, script_version: Val(admitted.resolved_version)})
+        package.dependencies.push(JetDriverPackageDependency{name: admitted.name.copy(), source: "inline:{admitted.name}#{admitted.selector}", source_path: source_path.copy(), span: Val(admitted.span), target_root_index: target, script_version: Val(admitted.resolved_version.copy())})
     }
     packages[entry_index] = package
 }
@@ -208,11 +208,11 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
                 JetDriverSourceUnit{
                     root_index: root_index,
                     file_index: file_index,
-                    root_identity: root.identity,
-                    package_identity: package.identity,
+                    root_identity: root.identity.copy(),
+                    package_identity: package.identity.copy(),
                     module_name: jet_driver_default_module_alias(file.relative_path),
                     path: unit_path.copy(),
-                    relative_path: file.relative_path,
+                    relative_path: file.relative_path.copy(),
                     source_segments: jet_driver_unparsed_source_segments_hashed(^^unit_path, file.source.count_bytes(), SemaSourceOrigin.Snapshot, "sha256:{sha256_hex(file.source)}"),
                     source_origin: SemaSourceOrigin.Snapshot,
                     in_namespace: package.manifest_path != None && !package.inline_package && !jet_driver_declares_workspace(file.source),
@@ -248,11 +248,11 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
             JetDriverSourceUnit{
                 root_index: owner,
                 file_index: -1,
-                root_identity: snapshot.roots[owner].identity,
-                package_identity: generated.package_identity,
-                module_name: generated.name,
+                root_identity: snapshot.roots[owner].identity.copy(),
+                package_identity: generated.package_identity.copy(),
+                module_name: generated.name.copy(),
                 path: path.move(),
-                relative_path: generated.relative_path,
+                relative_path: generated.relative_path.copy(),
                 source_segments: source_segments.move(),
                 source_origin: SemaSourceOrigin.CompilerGenerated,
                 // A generated module shares its package's namespace; a package
@@ -274,7 +274,7 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         entry_root_index == None -> {
             diagnostics.push(jet_driver_diagnostic_without_span("E0003", "the entry authority root has no parsed package identity", "the compilation package comes from the selected root manifest", "select the entry package root from the authorized source snapshot"))
         }
-        else -> entry_package_identity = packages[entry_root_index ?? 0].identity
+        else -> entry_package_identity = packages[entry_root_index ?? 0].identity.copy()
     }
     entry_display: jet_driver_display_path(entry_root, snapshot.entry_path)
     entry_unit_found: loop unit in source_units {
@@ -297,7 +297,7 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         }
         if co_row >= 0 && entry_root_index == .Val(entry_row) && !jet_driver_root_shares_graph(packages[entry_row], packages[co_row]) {
             co_root_packages.push("")
-            deferred_entries.push(co_entry.entry_path)
+            deferred_entries.push(co_entry.entry_path.copy())
             skip
         }
         co_display: jet_driver_display_path(entry_root, co_entry.entry_path)
@@ -307,7 +307,7 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         if co_row < 0 || !co_found {
             diagnostics.push(jet_driver_diagnostic_without_span("E0603", "the entry file is not a Jet source in the selected package root", "compilation begins from one checked `.jet` file", "select a source file from the authorized package root"))
         }
-        co_root_packages.push(if co_row >= 0 { packages[co_row].identity } else { "" })
+        co_root_packages.push(if co_row >= 0 { packages[co_row].identity.copy() } else { "" })
     }
     // Handwritten code uses what its `build: fn` generates by name (spec
     // "Programmable builds"): in a package without a manifest, or whose
@@ -327,7 +327,7 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
             }
             listed: source_units[index].source_origin == SemaSourceOrigin.Snapshot && request.target_sources.contains(source_units[index].relative_path)
             if source_units[index].path != entry_display && !listed { skip }
-            ^unit: source_units[index]
+            ^unit: source_units[index].copy()
             unit.in_namespace = true
             source_units[index] = unit
         }
@@ -338,7 +338,7 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         entry_package_identity: entry_package_identity,
         co_root_packages: co_root_packages,
         deferred_entries: deferred_entries,
-        diagnostics: diagnostics,
+        diagnostics: diagnostics.copy(),
         complete: !jet_driver_has_errors(diagnostics),
     }
 }
@@ -521,7 +521,7 @@ jet_driver_find_snapshot_source_file: fn(snapshot: JetDriverAuthorizedSourceSnap
                 diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source provenance path resolves to multiple authorized records", "one source path must name one immutable physical file", "remove the duplicate authorized source record"))
                 return None
             }
-            found = Val(file)
+            found = Val(file.copy())
         }
     }
     loop file in root.foreign_cache_files {
@@ -530,7 +530,7 @@ jet_driver_find_snapshot_source_file: fn(snapshot: JetDriverAuthorizedSourceSnap
                 diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source provenance path resolves to both source and cache records", "one source path must name one immutable physical file", "use distinct canonical paths for source and cache records"))
                 return None
             }
-            found = Val(file)
+            found = Val(file.copy())
         }
     }
     found
@@ -559,7 +559,7 @@ jet_driver_find_generated_source_file: fn(generated_sources: [SourceFile], path:
                 diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a compiler-generated source path has multiple exact text records", "generated source identities are unique and retain one immutable byte sequence", "give each generated source a unique identity"))
                 return None
             }
-            found = Val(file)
+            found = Val(file.copy())
         }
     }
     found
@@ -573,7 +573,7 @@ jet_driver_find_generated_source_indexed: fn(generated_sources: [SourceFile], ge
         return None
     }
     if slot < 0 { return None }
-    Val(generated_sources[slot])
+    Val(generated_sources[slot].copy())
 }
 
 jet_driver_source_segment_bytes_match: fn(aggregate_bytes: [U8], segment: SemaSourceSegment, source_bytes: [U8]) -> Bool {
@@ -693,7 +693,7 @@ jet_driver_collect_source_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot,
                     diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a snapshot source unit's path differs from its authorized file", "physical bytes and source identity remain attached to one checked file", "rebuild the source unit from its exact authorized file"))
                     skip
                 }
-                aggregate_file = Val(SourceFile{id: source_file_id(unit.path), path: unit.path, source: file.source})
+                aggregate_file = Val(SourceFile{id: source_file_id(unit.path), path: unit.path.copy(), source: file.source.copy()})
             }
             .CompilerGenerated -> {
                 if unit.file_index != -1 || name_find(auth_paths, jet_driver_physical_path(entry_root, unit.path)) != None {
@@ -750,7 +750,7 @@ jet_driver_collect_source_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot,
                             raw_found = jet_driver_find_snapshot_source_file(snapshot, unit.root_index, segment.source_file, ^diagnostics)
                         } else if auth_root[aid] == unit.root_index {
                             slot: auth_slot[aid]
-                            raw_found = if slot >= 0 { Val(root.files[slot]) } else { Val(root.foreign_cache_files[-2 - slot]) }
+                            raw_found = if slot >= 0 { Val(root.files[slot].copy()) } else { Val(root.foreign_cache_files[-2 - slot].copy()) }
                         }
                     }
                     raw: raw_found ?? {
@@ -802,5 +802,5 @@ jet_driver_collect_source_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot,
         }
         jet_driver_add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, generated, ^diagnostics)
     }
-    JetDriverSourceFileCollection{files: files, diagnostics: diagnostics, complete: !jet_driver_has_errors(diagnostics)}
+    JetDriverSourceFileCollection{files: files, diagnostics: diagnostics.copy(), complete: !jet_driver_has_errors(diagnostics)}
 }

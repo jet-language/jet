@@ -98,7 +98,7 @@ pkg_worker_action: fn(root: String) -> String {
 // Why a failed tool run failed, from the captured streams. `stderr_only`
 // is the capture form that never falls back to stdout.
 pkg_worker_launder: fn(root: String, output: BinderToolOutput, stderr_only: Bool) -> String {
-    detail: if stderr_only || output.stderr.len() > 0 { output.stderr } else { output.stdout }
+    detail: if stderr_only || output.stderr.len() > 0 { output.stderr.copy() } else { output.stdout.copy() }
     text: String.from_bytes_lossy(detail)
     if root == PWSH_MODULE_ROOT {
         if text.contains("ParserError") { return "the script has a PowerShell parse error" }
@@ -128,7 +128,7 @@ pkg_worker_require_supported_host: fn(root: String, unix: Bool) ForeignBindError
 pkg_worker_run_tool: fn(argv: [String], tool: String, root: String, stderr_only: Bool) -[Exec, Time.Wait]> [U8] ForeignBindError! {
     output: pkg_binder_capture(argv, None, tool, pkg_worker_action(root))!
     if !output.success {
-        return Err(ForeignBindError.ToolFailed{tool: tool, action: pkg_worker_action(root), detail: pkg_worker_launder(root, output, stderr_only)})
+        return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: pkg_worker_action(root), detail: pkg_worker_launder(root, output, stderr_only)})
     }
     Ok(output.stdout)
 }
@@ -140,10 +140,10 @@ pkg_worker_build_archive: fn(root: String, abi: String, build: String, cache: St
     c: files.join(build, "{abi}.c")
     object: files.join(build, "{abi}.o")
     pkg_binder_write(c, bridge, write_context)!
-    pkg_worker_run_tool([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c, "-o", object}, "cc", root, false)!
+    pkg_worker_run_tool([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c, "-o", object.copy()}, "cc", root, false)!
     archive: files.join(cache, "lib{abi}.a")
     pkg_binder_remove_file_quiet(archive)
-    pkg_worker_run_tool([String]{"ar", "rcs", archive, object}, "ar", root, false)!
+    pkg_worker_run_tool([String]{"ar", "rcs", archive.copy(), object}, "ar", root, false)!
     Ok(archive)
 }
 

@@ -93,11 +93,11 @@ kit_exec_nothing_selected: fn(filter: String) -> String {
 }
 
 kit_exec_failed: fn(message: String) -> KitRun {
-    KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message}
+    KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy()}
 }
 
 kit_exec_refused: fn(message: String) -> KitRun {
-    KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message, refused: true}
+    KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy(), refused: true}
 }
 
 // Each case's children get a home of their own under its scratch: HOME,
@@ -148,7 +148,7 @@ kit_exec_user_home: fn() -> String {
 // `value` resolved from `cwd`, through its symbolic links; a path that does
 // not exist yet resolves through its parent.
 kit_exec_resolved: fn(value: String?, cwd: String) -> String? {
-    path: value ?? return None
+    path: value.copy() ?? return None
     if path == "" { return None }
     absolute: if path.starts_with("/") { path.copy() } else { files.join(cwd, path) }
     if files.canonicalize(absolute) == .Ok(resolved) { return Val(resolved) }
@@ -205,7 +205,7 @@ kit_exec_toolchain_root: fn(root: String) -> String? {
 // profiler on it.
 kit_exec_path: fn(env: KitEnv, scratch: String) -> String? {
     inherited: sys.get("PATH")
-    under_test: if env.jet.ends_with(".jet") { sys.get("JET") ?? "" } else { env.jet }
+    under_test: if env.jet.ends_with(".jet") { sys.get("JET") ?? "" } else { env.jet.copy() }
     path: if kit_exec_jet_directory(under_test) == {
         .Val(directory) -> if inherited == .Val(rest) { "{directory}:{rest}" } else { directory }
         .None -> inherited ?? return None
@@ -268,8 +268,8 @@ kit_exec_base_value: fn(name: String, env: KitEnv, scratch: String) -> String? {
         name == "PATH" -> kit_exec_path(env, scratch)
         // Children that run `jet` themselves (jetpack, scripts) run the `jet`
         // under test, never the caller's JET.
-        name == "JET" -> if env.jet != "" { Val(env.jet) } else { None }
-        name == ENV_JET_FFI_CACHE_DIR -> if env.ffi_cache != "" { Val(env.ffi_cache) } else { Val(files.join(env.scratch, "ffi")) }
+        name == "JET" -> if env.jet != "" { Val(env.jet.copy()) } else { None }
+        name == ENV_JET_FFI_CACHE_DIR -> if env.ffi_cache != "" { Val(env.ffi_cache.copy()) } else { Val(files.join(env.scratch, "ffi")) }
         // A row's tools that stage files of their own keep them in its tree.
         name == "TMPDIR" || name == "TMP" || name == "TEMP" || name == ENV_JET_TEST_SCRATCH_DIR -> Val(files.join(scratch, "tmp"))
         name == "HOME" -> Val(kit_exec_home(scratch))
@@ -280,8 +280,8 @@ kit_exec_base_value: fn(name: String, env: KitEnv, scratch: String) -> String? {
         name == "XDG_STATE_HOME" -> Val(files.join(kit_exec_home(scratch), ".local/state"))
         name == ENV_JETPACK_ROOT -> Val(files.join(scratch, "jetpack"))
         // The `jet` under test runs its engine verbs with the run's jetpack.
-        name == ENV_JETPACK_BIN -> if env.jetpack != "" { Val(env.jetpack) } else { sys.get(name) }
-        name == ENV_JET_CC_PACK_ROOT -> if env.cc_pack != "" { Val(env.cc_pack) } else { sys.get(name) }
+        name == ENV_JETPACK_BIN -> if env.jetpack != "" { Val(env.jetpack.copy()) } else { sys.get(name) }
+        name == ENV_JET_CC_PACK_ROOT -> if env.cc_pack != "" { Val(env.cc_pack.copy()) } else { sys.get(name) }
         name == ENV_JET_SCHEMA_CACHE_DIR -> Val(files.join(scratch, "schema"))
         else -> sys.get(name)
     }
@@ -368,12 +368,12 @@ kit_exec_receipt: fn(receipt: ProcessReceipt, elapsed_ns: Int, input_error: Stri
         .None -> ""
     }
     KitRun{
-        stdout: receipt.output,
-        stderr: receipt.errors,
+        stdout: receipt.output.copy(),
+        stderr: receipt.errors.copy(),
         code: receipt.code,
-        signal: receipt.signal,
+        signal: receipt.signal.copy(),
         timed_out: receipt.timed_out,
-        error: input_error,
+        error: input_error.copy(),
         elapsed_ns: elapsed_ns,
         limit_hit: limit_hit,
     }
@@ -475,7 +475,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     // A row's files on a memory-backed scratch are memory it holds: the guard
     // counts them beside the child's resident memory.
     files_in_memory: if env.scratch_memory { scratch.copy() } else { "" }
-    ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, claim: env.resident_claim, due: 0, killed: false, starved: false, peak: 0, scratch: files_in_memory, scratch_due: 0, scratch_bytes: 0}
+    ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, claim: env.resident_claim, due: 0, killed: false, starved: false, peak: 0, scratch: files_in_memory.copy(), scratch_due: 0, scratch_bytes: 0}
     cpu_limit: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
     ^spent: KitCPU{pid: if cpu_limit > 0 { child.id() } else { 0 }, limit: cpu_limit, due: 0, used: 0, killed: false}
     ^input_error: kit_exec_feed(child, stdin, "stdin")
@@ -1073,7 +1073,7 @@ kit_exec_copy_entry: fn(entry: files.DirEntry, destination: String, fixture_stat
         }
         return
     }
-    name: if fixture_state && (entry.name == "state" || entry.name == "fixture-state") { ".jet" } else { entry.name }
+    name: if fixture_state && (entry.name == "state" || entry.name == "fixture-state") { ".jet" } else { entry.name.copy() }
     target: files.join(destination, name)
     if entry.is_dir { kit_exec_copy_tree(entry.path, target, fixture_state, authored_jet) } else {
         kit_exec_copy_file(entry.path, target)

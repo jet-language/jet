@@ -56,7 +56,7 @@ jet_driver_setting_writers: fn(load: JetDriverLoadResult, package: JetDriverPack
                 skip
             }
             text: jet_driver_locked_setting_text(contribution.value) ?? skip
-            reason: if contribution.reason == "" { String?{None} } else { Val(contribution.reason) }
+            reason: if contribution.reason == "" { String?{None} } else { Val(contribution.reason.copy()) }
             writers.push(jet_driver_setting_writer(key, setting.ty, text, ContributionLayer.Environment, jet_driver_source_scope(contribution.scope), contribution.source, reason, "", no_site))
         }
     }
@@ -129,8 +129,8 @@ jet_driver_setting_target: fn(load: JetDriverLoadResult, name: String) -> JetDri
 
 jet_driver_setting_writer: fn(key: String, ty: String, text: String, layer: ContributionLayer, scope: SourceScope, source: String, reason: String?, file: String, span: Span) -> JetDriverSettingWriter {
     ^contribution: FactContribution.new(key, jet_driver_setting_fact_value(ty, text), scope, layer, source)
-    contribution.reason = reason
-    JetDriverSettingWriter{contribution: contribution, text: text, file: file, span: span}
+    contribution.reason = reason.copy()
+    JetDriverSettingWriter{contribution: contribution, text: text.copy(), file: file.copy(), span: span}
 }
 
 // `setting` as the build reads it: the text of the writer the contribution
@@ -140,11 +140,11 @@ jet_driver_setting_writer: fn(key: String, ty: String, text: String, layer: Cont
 // in.
 jet_driver_setting_effective: fn(setting: JetDriverPackageSetting, writers: [JetDriverSettingWriter]) -> SemaBuildSetting {
     if writers.len() == 0 {
-        return SemaBuildSetting{name: setting.name, ty: setting.ty, value: setting.default, default: setting.default, contributions: [SemaSettingContribution]{}}
+        return SemaBuildSetting{name: setting.name.copy(), ty: setting.ty.copy(), value: setting.default.copy(), default: setting.default.copy(), contributions: [SemaSettingContribution]{}}
     }
     at: jet_driver_setting_selected(writers)
-    rows: [loop (index, writer) in writers { SemaSettingContribution{value: writer.text, file: writer.file, span: writer.span, kind: jet_driver_setting_contribution_kind(writer.contribution.layer), selected: index == at} }]
-    SemaBuildSetting{name: setting.name, ty: setting.ty, value: writers[at].text, default: setting.default, contributions: rows}
+    rows: [loop (index, writer) in writers { SemaSettingContribution{value: writer.text.copy(), file: writer.file.copy(), span: writer.span, kind: jet_driver_setting_contribution_kind(writer.contribution.layer), selected: index == at} }]
+    SemaBuildSetting{name: setting.name.copy(), ty: setting.ty.copy(), value: writers[at].text.copy(), default: setting.default.copy(), contributions: rows}
 }
 
 // The index in `writers` of the writer the contribution law selects. When
@@ -152,7 +152,7 @@ jet_driver_setting_effective: fn(setting: JetDriverPackageSetting, writers: [Jet
 // reported by jet_driver_setting_writer_diagnostics).
 jet_driver_setting_selected: fn(writers: [JetDriverSettingWriter]) -> Int {
     ^contributions: [FactContribution]{}
-    loop writer in writers { contributions.push(writer.contribution) }
+    loop writer in writers { contributions.push(writer.contribution.copy()) }
     jet_driver_contribution_selected(contributions) ?? writers.len() - 1
 }
 
@@ -229,22 +229,22 @@ jet_driver_setting_contribution_kind: fn(layer: ContributionLayer) -> String {
 jet_driver_setting_fact_value: fn(ty: String, text: String) -> FactValue {
     raw: text.trim()
     declared: ty.trim()
-    if declared == "Bool" {
-        if raw == "true" { return FactValue.Bool{value: true} }
-        if raw == "false" { return FactValue.Bool{value: false} }
-        return FactValue.Text{value: raw}
+    if declared.copy() == "Bool" {
+        if raw.copy() == "true" { return FactValue.Bool{value: true} }
+        if raw.copy() == "false" { return FactValue.Bool{value: false} }
+        return FactValue.Text{value: raw.copy()}
     }
-    if declared == "Int" {
-        number: Int.parse(raw) !! return FactValue.Text{value: raw}
+    if declared.copy() == "Int" {
+        number: Int.parse(raw.copy()) !! return FactValue.Text{value: raw.copy()}
         return FactValue.Int{value: number}
     }
-    if declared == "String" { return FactValue.Text{value: jet_driver_setting_unquoted(raw, "\"")} }
-    if declared == "Char" {
-        body: jet_driver_setting_unquoted(raw, "'")
+    if declared.copy() == "String" { return FactValue.Text{value: jet_driver_setting_unquoted(raw.copy(), "\"")} }
+    if declared.copy() == "Char" {
+        body: jet_driver_setting_unquoted(raw.copy(), "'")
         ^chars: [Char]{}
         loop ch in body.chars() { chars.push(ch) }
         if chars.len() == 1 { return FactValue.Char{value: chars[0]} }
-        return FactValue.Text{value: raw}
+        return FactValue.Text{value: raw.copy()}
     }
     FactValue.Enum{variant: raw.removeprefix(".").trim()}
 }
@@ -274,7 +274,7 @@ jet_driver_manifest_label: fn(package: JetDriverPackageInfo) -> String {
     path: package.manifest_path ?? return "package.jet"
     if !package.inline_package { return "package.jet" }
     segments: path.split("/").to_list()
-    segments[segments.len() - 1]
+    segments[segments.len() - 1].copy()
 }
 
 // The row of `load.packages` that is the entry package, None for a
@@ -439,32 +439,32 @@ jet_driver_fact_error_diagnostic: fn(error: FactError) -> Diagnostic {
 // is the command-line writer of the profile.
 jet_driver_fixed_fact_writers: fn(key: String, facts: SemaBuildFacts, machine: TargetMachine, load: JetDriverLoadResult, package: Int?, request: JetDriverCompileRequest) -> [FactContribution] {
     manifest: if package == .Val(at) && load.packages[at].manifest_path != None { Val(jet_driver_manifest_label(load.packages[at])) } else { String?{None} }
-    declared_version: if package == .Val(at) { load.packages[at].version } else { String?{None} }
+    declared_version: if package == .Val(at) { load.packages[at].version.copy() } else { String?{None} }
     stamped: request.build_stamp != None
     if key == {
         "Build.Package.Name" -> {
             source: if manifest == .Val(label) { "{label}:name" } else { "<source>" }
-            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_name}, source)}
+            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_name.copy()}, source)}
         }
         "Build.Package.Version" -> {
             source: if manifest == .Val(label) && declared_version != None { "{label}:version" } else { "<default>" }
-            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_version}, source)}
+            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_version.copy()}, source)}
         }
-        "Build.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.os}, "<target>")}
+        "Build.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.os.copy()}, "<target>")}
         "Build.Profile" -> {
             ^writers: [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: JET_BUILD_DEFAULT_PROFILE}, "<default>")}
             if facts.profile != JET_BUILD_DEFAULT_PROFILE {
-                writers.push(FactContribution.new(key, FactValue.Text{value: facts.profile}, SourceScope.Package, ContributionLayer.CommandLine, "command line:--profile {facts.profile}"))
+                writers.push(FactContribution.new(key, FactValue.Text{value: facts.profile.copy()}, SourceScope.Package, ContributionLayer.CommandLine, "command line:--profile {facts.profile}"))
             }
             return writers
         }
-        "Build.Stamp.Git" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.OptionalText{value: facts.stamp_git}, jet_driver_stamp_source(stamped, "git"))}
+        "Build.Stamp.Git" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.OptionalText{value: facts.stamp_git.copy()}, jet_driver_stamp_source(stamped, "git"))}
         "Build.Stamp.Dirty" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Bool{value: facts.stamp_dirty}, jet_driver_stamp_source(stamped, "dirty"))}
-        "Build.Stamp.Toolchain" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_toolchain}, jet_driver_stamp_source(stamped, "toolchain"))}
-        "Build.Stamp.At" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_at}, jet_driver_stamp_source(stamped, "at"))}
+        "Build.Stamp.Toolchain" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_toolchain.copy()}, jet_driver_stamp_source(stamped, "toolchain"))}
+        "Build.Stamp.At" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_at.copy()}, jet_driver_stamp_source(stamped, "at"))}
         "Build.Cpu.CacheLine" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Int{value: jet_target_layout_cache_line(machine.triple)}, "<target>")}
-        "Build.Host.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_os}, "<host>")}
-        "Build.Host.Arch" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_arch}, "<host>")}
+        "Build.Host.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_os.copy()}, "<host>")}
+        "Build.Host.Arch" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_arch.copy()}, "<host>")}
         else -> return [FactContribution]{}
     }
 }

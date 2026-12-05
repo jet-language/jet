@@ -121,7 +121,7 @@ JobFact: struct {
     }
 
     metadata: fn(self) -> JobMetadata {
-        JobMetadata{scope: self.scope, after: self.after, packages: self.packages, cwd: self.cwd, inputs: self.inputs, outputs: self.outputs, skip: self.skip, cache: self.cache, parallel: Val(self.parallel), limits: self.limits}
+        JobMetadata{scope: self.scope, after: self.after.copy(), packages: self.packages.copy(), cwd: self.cwd.copy(), inputs: self.inputs.copy(), outputs: self.outputs.copy(), skip: self.skip.copy(), cache: self.cache, parallel: Val(self.parallel), limits: self.limits.copy()}
     }
 }
 
@@ -219,7 +219,7 @@ JobRegistry: struct {
         loop job in self.jobs {
             if job.scope == .Internal || name_column_get(seen_names, seen, job.name) != None { skip }
             name_column_set(^seen_names, ^seen, job.name, 0)
-            words.push(job.name)
+            words.push(job.name.copy())
         }
         words.move()
     }
@@ -244,7 +244,7 @@ cli_schema_job_index: fn(jobs: [JobFact]) -> CLIJobIndex {
         if {
             name_column_value(index.names, index.rows, job.name) == None -> {
                 name_column_set(^index.names, ^index.rows, job.name, row)
-                index.keys.push(job.name)
+                index.keys.push(job.name.copy())
             }
             else -> { name_column_set(^index.names, ^index.rows, job.name, -1) }
         }
@@ -261,7 +261,7 @@ cli_schema_job_enter: fn(jobs: [JobFact], index: CLIJobIndex, name: String, stat
         ^started: false
         loop visit in stack {
             if visit.row == row { started = true }
-            if started { cycle.push(jobs[visit.row].name) }
+            if started { cycle.push(jobs[visit.row].name.copy()) }
         }
         cycle.push(name.copy())
         return Err(CLIJobGraphError{message: "job graph contains a cycle: {cycle.join(" -> ")}"})
@@ -409,7 +409,7 @@ cli_schema_job_schedule: fn(names: NameTable, function: Func) -> String? {
 }
 
 cli_schema_job_fact: fn(names: NameTable, tables: ASTTables, function: Func) -> JobFact {
-    metadata: function.job_metadata ?? ast_job_metadata()
+    metadata: function.job_metadata.copy() ?? ast_job_metadata()
     ^arguments: [JobArgumentSchema]{}
     loop param in function.params {
         if param.name != NAME_SELF { arguments.push(cli_schema_job_argument(names, tables, param)) }
@@ -434,7 +434,7 @@ CLICommandSchema: struct {
     }
 
     command_inputs: fn(self, command: CLISubcommandSchema) -> [CLIInputSchema] {
-        command.inputs
+        command.inputs.copy()
     }
 
     command_completion_words: fn(self, command: CLISubcommandSchema) -> [String] {
@@ -446,14 +446,14 @@ CLICommandSchema: struct {
     job_completion_words: fn(self) -> [String] {
         ^words: [String]{}
         loop job in self.jobs {
-            if job.scope != JobScope.Internal { words.push(job.name) }
+            if job.scope != JobScope.Internal { words.push(job.name.copy()) }
         }
         words
     }
 
     job: fn(self, name: String) -> JobFact? {
         loop job in self.jobs {
-            if job.name == name && job.scope != JobScope.Internal { return Val(job) }
+            if job.name == name && job.scope != JobScope.Internal { return Val(job.copy()) }
         }
         None
     }
@@ -467,7 +467,7 @@ CLICommandSchema: struct {
 
     completion_words: fn(self) -> [String] {
         ^words: self.root_completion_words()
-        loop command in self.commands { words.push(command.name) }
+        loop command in self.commands { words.push(command.name.copy()) }
         words.extend(self.job_completion_words())
         words
     }
@@ -481,7 +481,7 @@ cli_schema_input_words: fn(inputs: [CLIInputSchema]) -> [String] {
     // Equal positions retain written order.
     positionals.sort_by(fn(a: Int, b: Int) { (inputs[a].positional ?? U16{0}) <=> (inputs[b].positional ?? U16{0}) })
     ^words: [String]{}
-    loop index in positionals { words.push(inputs[index].flag) }
+    loop index in positionals { words.push(inputs[index].flag.copy()) }
     loop input in inputs { words.push("--{input.flag}") }
     loop input in inputs {
         if input.short == .Val(short) { words.push("-{short}") }

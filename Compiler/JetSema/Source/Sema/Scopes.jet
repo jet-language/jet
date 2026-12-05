@@ -348,7 +348,7 @@ sema_call_site_detail_of: fn(detail: SemaCallSiteDetail) -> SemaCallSiteDetail? 
 // reader reads, or what a writer edits and stores back (`fact.detail =
 // sema_call_site_detail_of(edited)`). A hot reader matches `fact.detail`.
 sema_call_site_detail: fn(fact: SemaCallSiteFact) -> SemaCallSiteDetail {
-    fact.detail ?? SemaCallSiteDetail{}
+    fact.detail.copy() ?? SemaCallSiteDetail{}
 }
 
 // An `==` or `!=` call site: `receiver` is the operand the method is called
@@ -435,7 +435,7 @@ SemaNameReferent: struct {
 }
 
 sema_name_reference_kind_text: fn(kind: SymbolKind?) -> String {
-    declared: kind ?? return "semantic"
+    declared: kind.copy() ?? return "semantic"
     if declared == {
         .Function -> "function"
         .Constant -> "const"
@@ -453,11 +453,11 @@ sema_name_reference_kind_text: fn(kind: SymbolKind?) -> String {
 
 // The reference at `span` to `symbol`, read as `kind`.
 sema_name_reference: fn(span: Span, symbol: Symbol, kind: SymbolKind?) -> SemaNameReferenceFact {
-    SemaNameReferenceFact{span: span, symbol: sema_name_referent(symbol), kind: kind}
+    SemaNameReferenceFact{span: span, symbol: sema_name_referent(symbol), kind: kind.copy()}
 }
 
 sema_name_referent: fn(symbol: Symbol) -> SemaNameReferent {
-    SemaNameReferent{id: symbol.id, kind: symbol.kind, name: symbol.name, module_identity: symbol.module_identity, owner: symbol.owner ?? "", span: symbol.span}
+    SemaNameReferent{id: symbol.id, kind: symbol.kind, name: symbol.name.copy(), module_identity: symbol.module_identity, owner: symbol.owner.copy() ?? "", span: symbol.span}
 }
 
 SemaLoopValueKind: enum {
@@ -490,7 +490,7 @@ SemaLoopBreakFlows: struct {
 }
 
 sema_loop_value_set_pending_type: fn(context: ^SemaCheckContext, kind: SemaLoopValueKind, label: String?, ty: TypeID) {
-    context.pending_loop_value = Val(SemaPendingLoopValue{kind: kind, label: label, ty: ty})
+    context.pending_loop_value = Val(SemaPendingLoopValue{kind: kind, label: label.copy(), ty: ty})
 }
 
 sema_loop_value_push_frame: fn(type_table: Interner, context: ^SemaCheckContext, label: String?, entry: SemaOwnershipFork) {
@@ -501,7 +501,7 @@ sema_loop_value_push_frame: fn(type_table: Interner, context: ^SemaCheckContext,
     ^result_type: type_none()
     if pending == .Val(value) {
         kind = value.kind
-        if value.label != None { resolved_label = value.label }
+        if value.label != None { resolved_label = value.label.copy() }
         result_type = value.ty
     }
     context.loop_value_frames.push(SemaLoopValueFrame{kind: kind, label: resolved_label, ty: result_type, moved_before: entry.moved.copy(), scope_depth: entry.scope_depth})
@@ -548,7 +548,7 @@ sema_loop_value_break_flows: fn(context: SemaCheckContext, frame_index: Int) -> 
     if frame_index < 0 || frame_index >= context.loop_break_flows.len() {
         return [SemaOwnershipState]{}
     }
-    context.loop_break_flows[frame_index].paths
+    context.loop_break_flows[frame_index].paths.copy()
 }
 
 sema_loop_value_push_collecting_type: fn(context: ^SemaCheckContext) {
@@ -1807,7 +1807,7 @@ sema_program_tables_with: fn(graph: ^^SemaRegistrationGraph, checked_types: [TTy
     }
     SemaProgramTables{
         registration_graph: graph,
-        checked_types: checked_types,
+        checked_types: checked_types.copy(),
         checked_type_names: names,
         checked_type_name_rows: name_rows,
         boxed_edges: boxed_edges,
@@ -1819,16 +1819,16 @@ sema_program_tables_with: fn(graph: ^^SemaRegistrationGraph, checked_types: [TTy
 sema_scope_environment_init: fn(module_identity: ModuleID, package_identity: String, module_name: String, source_file: String, source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], declarations: [SemaScopeDeclaration]) -> SemaScopeEnvironment {
     SemaScopeEnvironment{
         module_identity: module_identity,
-        package_identity: package_identity,
-        module_name: module_name,
-        source_file: source_file,
+        package_identity: package_identity.copy(),
+        module_name: module_name.copy(),
+        source_file: source_file.copy(),
         source_origin: source_origin,
-        source_segments: source_segments,
+        source_segments: source_segments.copy(),
         checked_types: [TTypeDef]{},
         checked_type_names: name_table_sized(2),
         checked_type_name_rows: [[Int]]{},
         boxed_edges: [U32:[String]]{},
-        declarations: declarations,
+        declarations: declarations.copy(),
         generic_params: [TGenericParam]{},
         comptime_body_values: SemaComptimeBodyValues{},
     }
@@ -1840,7 +1840,7 @@ sema_scope_environment_module_text: fn(environment: SemaScopeEnvironment, progra
     graph: program.registration_graph
     // Snapshot: the empty graph holds no module; a lone program is named by
     // the name its check was given.
-    if graph.mode == .Snapshot { return environment.module_name }
+    if graph.mode == .Snapshot { return environment.module_name.copy() }
     module_text(graph.module_table, environment.module_identity)
 }
 
@@ -1852,7 +1852,7 @@ sema_scope_module_text: fn(environment: SemaScopeEnvironment, program: SemaProgr
     // Snapshot: the empty graph holds no module; only the lone program's own
     // has a name, the one its check was given.
     if graph.mode == .Snapshot {
-        if module_identity == environment.module_identity { return environment.module_name }
+        if module_identity == environment.module_identity { return environment.module_name.copy() }
         return ""
     }
     module_text(graph.module_table, module_identity)
@@ -1894,7 +1894,7 @@ sema_scope_checked_type_name_id: fn(program: SemaProgramTables, name: String) ->
 sema_scope_checked_type_name_rows: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> [Int] {
     id: sema_scope_checked_type_name_id(program, name)
     if id < 0 { return [Int]{} }
-    program.checked_type_name_rows[id]
+    program.checked_type_name_rows[id].copy()
 }
 
 // Retarget scope facts while the program tables retain their one graph owner.
@@ -1903,17 +1903,17 @@ sema_scope_environment_enter_module: fn(environment: ^SemaScopeEnvironment, prog
     graph: program.registration_graph
     environment.module_identity = graph.modules[module_index].module_identity
     environment.module_row = module_index
-    environment.package_identity = graph.modules[module_index].package_identity
-    environment.module_name = graph.modules[module_index].module_name
-    environment.declared_module = graph.modules[module_index].declared_module
-    environment.source_file = graph.modules[module_index].source_file
+    environment.package_identity = graph.modules[module_index].package_identity.copy()
+    environment.module_name = graph.modules[module_index].module_name.copy()
+    environment.declared_module = graph.modules[module_index].declared_module.copy()
+    environment.source_file = graph.modules[module_index].source_file.copy()
     environment.source_origin = graph.modules[module_index].source_origin
-    environment.source_segments = graph.modules[module_index].source_segments
+    environment.source_segments = graph.modules[module_index].source_segments.copy()
     environment.declarations = [SemaScopeDeclaration]{}
     environment.generic_params = [TGenericParam]{}
     environment.comptime_body_values = comptime_body_values.move()
-    environment.else_arms = graph.modules[module_index].program.else_arms
-    environment.debug_sites = graph.modules[module_index].program.debug_sites
+    environment.else_arms = graph.modules[module_index].program.else_arms.copy()
+    environment.debug_sites = graph.modules[module_index].program.debug_sites.copy()
     environment.while_building = false
     environment.function_name = ""
 }
@@ -1928,17 +1928,17 @@ sema_scope_environment_enter_comptime_module: fn(environment: ^SemaScopeEnvironm
     module_index: sema_registration_module_index(graph, module_identity) ?? return false
     environment.module_identity = graph.modules[module_index].module_identity
     environment.module_row = module_index
-    environment.package_identity = graph.modules[module_index].package_identity
-    environment.module_name = graph.modules[module_index].module_name
-    environment.declared_module = graph.modules[module_index].declared_module
-    environment.source_file = graph.modules[module_index].source_file
+    environment.package_identity = graph.modules[module_index].package_identity.copy()
+    environment.module_name = graph.modules[module_index].module_name.copy()
+    environment.declared_module = graph.modules[module_index].declared_module.copy()
+    environment.source_file = graph.modules[module_index].source_file.copy()
     environment.source_origin = graph.modules[module_index].source_origin
-    environment.source_segments = graph.modules[module_index].source_segments
+    environment.source_segments = graph.modules[module_index].source_segments.copy()
     environment.declarations = [SemaScopeDeclaration]{}
     environment.generic_params = [TGenericParam]{}
     environment.comptime_body_values = comptime_body_values.move()
     environment.else_arms = [ElseArmSpan]{}
-    environment.debug_sites = graph.modules[module_index].program.debug_sites
+    environment.debug_sites = graph.modules[module_index].program.debug_sites.copy()
     environment.while_building = true
     environment.function_name = ""
     true
@@ -2073,17 +2073,17 @@ sema_body_check_init: fn(tables: ASTTables) -> SemaBodyCheck {
 // second call undoes it. Nothing is copied. A state made outside a body
 // check takes the record's Copy-judgment generic parameters.
 sema_body_check_swap_state: fn(check: ^SemaBodyCheck, state: ^SemaOwnershipState) {
-    if state.copy_generics.len() == 0 { state.copy_generics = check.state.copy_generics }
+    if state.copy_generics.len() == 0 { state.copy_generics = check.state.copy_generics.copy() }
     held: check.state
-    check.state = state
-    state = held
+    check.state = state.copy()
+    state = held.copy()
 }
 
 // sema_body_check_swap_state for the check context.
 sema_body_check_swap_context: fn(check: ^SemaBodyCheck, context: ^SemaCheckContext) {
     held: check.context
-    check.context = context
-    context = held
+    check.context = context.copy()
+    context = held.copy()
 }
 
 // Both swaps: a check on another state and context.
@@ -2097,8 +2097,8 @@ sema_body_check_swap: fn(check: ^SemaBodyCheck, state: ^SemaOwnershipState, cont
 // in and back after.
 sema_body_check_swap_diagnostics: fn(check: ^SemaBodyCheck, diagnostics: ^[Diagnostic]) {
     held: check.diagnostics
-    check.diagnostics = diagnostics
-    diagnostics = held
+    check.diagnostics = diagnostics.copy()
+    diagnostics = held.copy()
 }
 
 // sema_body_check_swap_state for the scope table: an entry swaps its caller's
@@ -2106,8 +2106,8 @@ sema_body_check_swap_diagnostics: fn(check: ^SemaBodyCheck, diagnostics: ^[Diagn
 // swaps that one in and back after.
 sema_body_check_swap_scopes: fn(check: ^SemaBodyCheck, scopes: ^SemaScopeTable) {
     held: check.scopes
-    check.scopes = scopes
-    scopes = held
+    check.scopes = scopes.copy()
+    scopes = held.copy()
 }
 
 // sema_body_check_swap_state for the tail store. A default checks in its
@@ -2116,8 +2116,8 @@ sema_body_check_swap_scopes: fn(check: ^SemaBodyCheck, scopes: ^SemaScopeTable) 
 // after.
 sema_body_check_swap_tail_store: fn(check: ^SemaBodyCheck, tail_store: ^SemaStatementTailStore) {
     held: check.tail_store
-    check.tail_store = tail_store
-    tail_store = held
+    check.tail_store = tail_store.copy()
+    tail_store = held.copy()
 }
 
 sema_name_delta_clone: fn(source: [InternerDelta]) -> [InternerDelta] {
@@ -2139,18 +2139,18 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         suppress_partial_move_root_read: source.suppress_partial_move_root_read,
         allow_fixed_constructor: source.allow_fixed_constructor,
         generic_params: source.generic_params.copy(),
-        lambda_escapes: source.lambda_escapes,
+        lambda_escapes: source.lambda_escapes.copy(),
         lambda_lending_views: source.lambda_lending_views,
         lending_view_parameter_keys: source.lending_view_parameter_keys.copy(),
         lambda_statement_tails: source.lambda_statement_tails.copy(),
         statement_return_floor: source.statement_return_floor,
         call_facts: source.call_facts.copy(),
         module_writes: source.module_writes.copy(),
-        module_reads: ([loop item in source.module_reads { TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable} }]),
+        module_reads: ([loop item in source.module_reads { TEffectSpan{name: item.name.copy(), span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable} }]),
         rule_tables: if source.rule_tables.calls_at.len() == 0 { SemaRuleTables{} } else { source.rule_tables.copy() },
         call_return_views: source.call_return_views.copy(),
         local_view_provenance: source.local_view_provenance.copy(),
-        return_view_receiver_key: source.return_view_receiver_key,
+        return_view_receiver_key: source.return_view_receiver_key.copy(),
         return_view_parameter_keys: source.return_view_parameter_keys.copy(),
         // copy: sema_check_context_snapshot builds an independent context: the snapshot is restored
         // after a speculative check, while `source` (the live context) keeps mutating.
@@ -2186,9 +2186,9 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         escaped_copies: source.escaped_copies.copy(),
         loop_value_frames: source.loop_value_frames.copy(),
         loop_break_flows: sema_loop_break_flows_snapshot(source.loop_break_flows),
-        pending_loop_value: source.pending_loop_value,
+        pending_loop_value: source.pending_loop_value.copy(),
         collect_item_types: source.collect_item_types.copy(),
-        collect_item_if: source.collect_item_if,
+        collect_item_if: source.collect_item_if.copy(),
         last_loop_result_type: source.last_loop_result_type,
         arrow_loop_body: source.arrow_loop_body,
         reactive_upgrades: source.reactive_upgrades.copy(),
@@ -2199,20 +2199,20 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         failure_carrier_root: source.failure_carrier_root,
         failure_success_view: source.failure_success_view,
         failure_inference: source.failure_inference,
-        inferred_failure_carrier: source.inferred_failure_carrier,
+        inferred_failure_carrier: source.inferred_failure_carrier.copy(),
         callback_return_open: source.callback_return_open,
         callback_return_closed: source.callback_return_closed,
         callback_return_row: source.callback_return_row,
-        failure_contract_source: source.failure_contract_source,
-        failure_repair: source.failure_repair,
+        failure_contract_source: source.failure_contract_source.copy(),
+        failure_repair: source.failure_repair.copy(),
         unwritten_failure_at: source.unwritten_failure_at,
-        function_name: source.function_name,
-        return_alias: source.return_alias,
-        fallback_err_denial: source.fallback_err_denial,
+        function_name: source.function_name.copy(),
+        return_alias: source.return_alias.copy(),
+        fallback_err_denial: source.fallback_err_denial.copy(),
         noelse_chain_starts: source.noelse_chain_starts.copy(),
         fallback_tables: source.fallback_tables.copy(),
-        lost_tail_span: source.lost_tail_span,
-        value_tail_span: source.value_tail_span,
+        lost_tail_span: source.lost_tail_span.copy(),
+        value_tail_span: source.value_tail_span.copy(),
         failure_edges: source.failure_edges.copy(),
         failure_direct_source: source.failure_direct_source,
         failure_union_members: source.failure_union_members.copy(),
@@ -2225,7 +2225,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         subject_shorthand_depth: source.subject_shorthand_depth,
         host_hooks: source.host_hooks,
         eval_walk: sema_eval_walk_fork(source.eval_walk),
-        runtime_policy: source.runtime_policy,
+        runtime_policy: source.runtime_policy.copy(),
         compiler_generated: source.compiler_generated,
         compiler_records: source.compiler_records,
         fork_copy_rebuilding: source.fork_copy_rebuilding.copy(),
@@ -2412,14 +2412,14 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             suppress_partial_move_root_read: context.suppress_partial_move_root_read,
             allow_fixed_constructor: context.allow_fixed_constructor,
             generic_params: if context.generic_params.len() == 0 { [TGenericParam]{} } else { context.generic_params.copy() },
-            lambda_escapes: context.lambda_escapes,
+            lambda_escapes: context.lambda_escapes.copy(),
             lambda_lending_views: context.lambda_lending_views,
             lending_view_parameter_keys: if context.lending_view_parameter_keys.len() == 0 { [String]{} } else { context.lending_view_parameter_keys.copy() },
             lambda_statement_tails: if context.lambda_statement_tails.len() == 0 { [SemaStatementTailFrame]{} } else { context.lambda_statement_tails.copy() },
             rule_tables: if context.rule_tables.calls_at.len() == 0 { SemaRuleTables{} } else { context.rule_tables.copy() },
-            return_view_receiver_key: context.return_view_receiver_key,
+            return_view_receiver_key: context.return_view_receiver_key.copy(),
             return_view_parameter_keys: if context.return_view_parameter_keys.len() == 0 { [String]{} } else { context.return_view_parameter_keys.copy() },
-            return_view_provenance: context.return_view_provenance,
+            return_view_provenance: context.return_view_provenance.copy(),
             // copy: the publication view (shared facts owner and visible
             // length); rollback restores it, including a replaced generation.
             comptime_body_values: context.comptime_body_values.copy(),
@@ -2428,9 +2428,9 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             autodiff_safe_panic_context: context.autodiff_safe_panic_context,
             loop_value_frames: if context.loop_value_frames.len() == 0 { [SemaLoopValueFrame]{} } else { context.loop_value_frames.copy() },
             loop_break_flows: if context.loop_break_flows.len() == 0 { [SemaLoopBreakFlows]{} } else { sema_loop_break_flows_snapshot(context.loop_break_flows) },
-            pending_loop_value: context.pending_loop_value,
+            pending_loop_value: context.pending_loop_value.copy(),
             collect_item_types: if context.collect_item_types.len() == 0 { [TypeID]{} } else { context.collect_item_types.copy() },
-            collect_item_if: context.collect_item_if,
+            collect_item_if: context.collect_item_if.copy(),
             last_loop_result_type: context.last_loop_result_type,
             arrow_loop_body: context.arrow_loop_body,
             reactive_upgrades: if context.reactive_upgrades.len() == 0 { [String]{} } else { context.reactive_upgrades.copy() },
@@ -2441,18 +2441,18 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             failure_carrier_root: context.failure_carrier_root,
             failure_success_view: context.failure_success_view,
             failure_inference: context.failure_inference,
-            inferred_failure_carrier: context.inferred_failure_carrier,
+            inferred_failure_carrier: context.inferred_failure_carrier.copy(),
             callback_return_open: context.callback_return_open,
             callback_return_closed: context.callback_return_closed,
             callback_return_row: context.callback_return_row,
-            failure_contract_source: context.failure_contract_source,
-            failure_repair: context.failure_repair,
+            failure_contract_source: context.failure_contract_source.copy(),
+            failure_repair: context.failure_repair.copy(),
             unwritten_failure_at: context.unwritten_failure_at,
-            function_name: context.function_name,
-            return_alias: context.return_alias,
-            fallback_err_denial: context.fallback_err_denial,
-            lost_tail_span: context.lost_tail_span,
-            value_tail_span: context.value_tail_span,
+            function_name: context.function_name.copy(),
+            return_alias: context.return_alias.copy(),
+            fallback_err_denial: context.fallback_err_denial.copy(),
+            lost_tail_span: context.lost_tail_span.copy(),
+            value_tail_span: context.value_tail_span.copy(),
             failure_direct_source: context.failure_direct_source,
             failure_union_general: context.failure_union_general,
             task_body_propagates: context.task_body_propagates,
@@ -2461,7 +2461,7 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             source_nesting: context.source_nesting,
             implicit_loop_subject_depth: context.implicit_loop_subject_depth,
             subject_shorthand_depth: context.subject_shorthand_depth,
-            runtime_policy: context.runtime_policy,
+            runtime_policy: context.runtime_policy.copy(),
             compiler_generated: context.compiler_generated,
             return_view_declared: context.return_view_declared,
         },
@@ -2677,27 +2677,27 @@ sema_scope_snapshot: fn(source: SemaScopeTable) -> SemaScopeTable {
         bindings: source.bindings.copy(),
         name_slots: source.name_slots.copy(),
         name_positions: source.name_positions.copy(),
-        base_table: source.base_table,
+        base_table: source.base_table.copy(),
         base_binding_count: source.base_binding_count,
         loop_labels: source.loop_labels.copy(),
         current: source.current,
-        knowledge_gate: source.knowledge_gate,
+        knowledge_gate: source.knowledge_gate.copy(),
         return_type: source.return_type,
-        failure_carrier: source.failure_carrier,
+        failure_carrier: source.failure_carrier.copy(),
         loop_depth: source.loop_depth,
         ownership_call_depth: source.ownership_call_depth,
         comptime_execution_depth: source.comptime_execution_depth,
         transaction_depth: source.transaction_depth,
         transaction_wall_depth: source.transaction_wall_depth,
         unit_explicit_units: source.unit_explicit_units,
-        pipe_in_place_symbol: source.pipe_in_place_symbol,
+        pipe_in_place_symbol: source.pipe_in_place_symbol.copy(),
         context_allocation: source.context_allocation,
         binding_undo: source.binding_undo.copy(),
         open_marks: source.open_marks,
-        location_function: source.location_function,
+        location_function: source.location_function.copy(),
         light_types: source.light_types.copy(),
         position_free: source.position_free,
-        lookup_counters: source.lookup_counters,
+        lookup_counters: source.lookup_counters.copy(),
         method_return_views: source.method_return_views.copy(),
     }
 }
@@ -2712,20 +2712,20 @@ sema_scope_mark: fn(table: ^SemaScopeTable) -> SemaScopeMark {
         undo: table.binding_undo.len(),
         loop_labels: if table.loop_labels.len() == 0 { [SemaScopeLoopLabel]{} } else { table.loop_labels.copy() },
         current: table.current,
-        knowledge_gate: table.knowledge_gate,
+        knowledge_gate: table.knowledge_gate.copy(),
         return_type: table.return_type,
-        failure_carrier: table.failure_carrier,
+        failure_carrier: table.failure_carrier.copy(),
         loop_depth: table.loop_depth,
         ownership_call_depth: table.ownership_call_depth,
         comptime_execution_depth: table.comptime_execution_depth,
         transaction_depth: table.transaction_depth,
         transaction_wall_depth: table.transaction_wall_depth,
         unit_explicit_units: table.unit_explicit_units,
-        pipe_in_place_symbol: table.pipe_in_place_symbol,
+        pipe_in_place_symbol: table.pipe_in_place_symbol.copy(),
         context_allocation: table.context_allocation,
         open_marks: table.open_marks,
-        deep_check: table.deep_check,
-        sealed_body: table.sealed_body,
+        deep_check: table.deep_check.copy(),
+        sealed_body: table.sealed_body.copy(),
     }
     table.open_marks += 1
     mark
@@ -2755,19 +2755,19 @@ sema_scope_rollback: fn(table: ^SemaScopeTable, mark: SemaScopeMark) {
         if table.loop_labels.len() > 0 { table.loop_labels = [SemaScopeLoopLabel]{} }
     } else { table.loop_labels = mark.loop_labels.copy() }
     table.current = mark.current
-    table.knowledge_gate = mark.knowledge_gate
+    table.knowledge_gate = mark.knowledge_gate.copy()
     table.return_type = mark.return_type
-    table.failure_carrier = mark.failure_carrier
+    table.failure_carrier = mark.failure_carrier.copy()
     table.loop_depth = mark.loop_depth
     table.ownership_call_depth = mark.ownership_call_depth
     table.comptime_execution_depth = mark.comptime_execution_depth
     table.transaction_depth = mark.transaction_depth
     table.transaction_wall_depth = mark.transaction_wall_depth
     table.unit_explicit_units = mark.unit_explicit_units
-    table.pipe_in_place_symbol = mark.pipe_in_place_symbol
+    table.pipe_in_place_symbol = mark.pipe_in_place_symbol.copy()
     table.context_allocation = mark.context_allocation
-    table.deep_check = mark.deep_check
-    table.sealed_body = mark.sealed_body
+    table.deep_check = mark.deep_check.copy()
+    table.sealed_body = mark.sealed_body.copy()
     // Exact even when a nested mark was abandoned by an early return.
     table.open_marks = mark.open_marks
 }
@@ -2809,7 +2809,7 @@ sema_scope_function_owner_key: fn(table: SemaScopeTable) -> String {
     if table.current <= 0 { return "" }
     ^frame: table.current
     loop table.frames[frame].parent > 0 { frame = table.frames[frame].parent }
-    table.frames[frame].owner
+    table.frames[frame].owner.copy()
 }
 
 // Whether the current scope is lexically inside an `#Impure` block.
@@ -2829,7 +2829,7 @@ sema_scope_local_owner_key: fn(table: SemaScopeTable) -> String {
     ^frame: table.current
     loop frame > 0 {
         frame_owner: table.frames[frame].owner
-        owner = if owner == "" { frame_owner } else { "{frame_owner}/{owner}" }
+        owner = if owner == "" { frame_owner.copy() } else { "{frame_owner}/{owner}" }
         frame = table.frames[frame].parent
     }
     owner
@@ -2838,7 +2838,7 @@ sema_scope_local_owner_key: fn(table: SemaScopeTable) -> String {
 sema_scope_enter: fn(table: ^SemaScopeTable, state: ^SemaOwnershipState, owner: String) -> Int {
     parent: table.current
     id: table.frames.len()
-    table.frames.push(SemaScopeFrame{parent: parent, owner: owner})
+    table.frames.push(SemaScopeFrame{parent: parent, owner: owner.copy()})
     table.current = id
     sema_ownership_enter_scope(^state)
     id
@@ -2871,7 +2871,7 @@ sema_scope_add_module_symbol: fn(table: ^SemaScopeTable, symbol: Symbol, key: St
             }
         }
     }
-    sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: symbol.copy(), key: key.copy(), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
     true
 }
 
@@ -2904,7 +2904,7 @@ sema_scope_add_compiler_builtin: fn(table: ^SemaScopeTable, graph: SemaRegistrat
             return true
         }
     }
-    sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: nominal.symbol, key: symbol_table_key(graph.symbols, nominal.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: true})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: nominal.symbol.copy(), key: symbol_table_key(graph.symbols, nominal.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: true})
     true
 }
 
@@ -2963,7 +2963,7 @@ sema_scope_push_knowledge_gate: fn(table: ^SemaScopeTable, gate: SemaKnowledgeGa
 }
 
 sema_scope_pop_knowledge_gate: fn(table: ^SemaScopeTable, previous: SemaKnowledgeGate?) {
-    table.knowledge_gate = previous
+    table.knowledge_gate = previous.copy()
 }
 
 sema_scope_knowledge_gate_allows: fn(table: SemaScopeTable, plane: SemaKnowledgePlane, gate: SemaKnowledgeGate) -> Bool {
@@ -3079,7 +3079,7 @@ sema_scope_push_loop_label: fn(table: ^SemaScopeTable, name: String) -> Bool {
         binding: table.bindings[binding_index]
         if sema_scope_name_blocks_binding(binding.symbol.kind) { duplicate = true }
     }
-    table.loop_labels.push(SemaScopeLoopLabel{name: name})
+    table.loop_labels.push(SemaScopeLoopLabel{name: name.copy()})
     !duplicate
 }
 
@@ -3544,7 +3544,7 @@ sema_scope_resolve_index_at: fn(table: SemaScopeTable, name: String, use_span: S
 // (sema_scope_light_copy): read the signature with sema_scope_binding_type.
 sema_scope_resolve: fn(table: SemaScopeTable, name: String) -> Symbol? {
     index: sema_scope_resolve_index(table, name) ?? return None
-    Val(table.bindings[index].symbol)
+    Val(table.bindings[index].symbol.copy())
 }
 
 // The key text of the binding `name` resolves to (SemaScopeBinding.key).
@@ -3562,33 +3562,33 @@ sema_scope_light_copy: fn(type_table: Interner, type_delta: ^[InternerDelta], so
     if source.base_binding_count > 0 && source.light_types.len() == source.bindings.len() {
         return SemaScopeTable{
             module_identity: source.module_identity,
-            frames: source.frames,
-            bindings: source.bindings,
-            name_slots: source.name_slots,
-            name_positions: source.name_positions,
-            base_table: source.base_table,
+            frames: source.frames.copy(),
+            bindings: source.bindings.copy(),
+            name_slots: source.name_slots.copy(),
+            name_positions: source.name_positions.copy(),
+            base_table: source.base_table.copy(),
             base_binding_count: source.base_binding_count,
-            loop_labels: source.loop_labels,
+            loop_labels: source.loop_labels.copy(),
             current: source.current,
-            knowledge_gate: source.knowledge_gate,
+            knowledge_gate: source.knowledge_gate.copy(),
             return_type: source.return_type,
-            failure_carrier: source.failure_carrier,
+            failure_carrier: source.failure_carrier.copy(),
             loop_depth: source.loop_depth,
             ownership_call_depth: source.ownership_call_depth,
             comptime_execution_depth: source.comptime_execution_depth,
             transaction_depth: source.transaction_depth,
             transaction_wall_depth: source.transaction_wall_depth,
             unit_explicit_units: source.unit_explicit_units,
-            pipe_in_place_symbol: source.pipe_in_place_symbol,
+            pipe_in_place_symbol: source.pipe_in_place_symbol.copy(),
             context_allocation: source.context_allocation,
-            policy_modules: source.policy_modules,
-            policy_rows: source.policy_rows,
-            binding_undo: source.binding_undo,
+            policy_modules: source.policy_modules.copy(),
+            policy_rows: source.policy_rows.copy(),
+            binding_undo: source.binding_undo.copy(),
             open_marks: source.open_marks,
-            location_function: source.location_function,
-            light_types: source.light_types,
-            lookup_counters: source.lookup_counters,
-            method_return_views: source.method_return_views,
+            location_function: source.location_function.copy(),
+            light_types: source.light_types.copy(),
+            lookup_counters: source.lookup_counters.copy(),
+            method_return_views: source.method_return_views.copy(),
         }
     }
     count: source.bindings.len()
@@ -3605,20 +3605,20 @@ sema_scope_light_copy: fn(type_table: Interner, type_delta: ^[InternerDelta], so
                 SemaScopeBinding{
                     frame: source.bindings[i].frame,
                     // Every light row gets the empty function type without interning or copying the real signature.
-                    symbol: Symbol{id: source.bindings[i].symbol.id, kind: source.bindings[i].symbol.kind, name: source.bindings[i].symbol.name, module_identity: source.bindings[i].symbol.module_identity, owner: source.bindings[i].symbol.owner, span: source.bindings[i].symbol.span, ty: Val(sema_scope_light_function_syntax()), visibility: source.bindings[i].symbol.visibility},
-                    key: source.bindings[i].key,
+                    symbol: Symbol{id: source.bindings[i].symbol.id, kind: source.bindings[i].symbol.kind, name: source.bindings[i].symbol.name.copy(), module_identity: source.bindings[i].symbol.module_identity, owner: source.bindings[i].symbol.owner.copy(), span: source.bindings[i].symbol.span, ty: Val(sema_scope_light_function_syntax()), visibility: source.bindings[i].symbol.visibility},
+                    key: source.bindings[i].key.copy(),
                     mutable: source.bindings[i].mutable,
                     access: source.bindings[i].access,
-                    integer_bounds: source.bindings[i].integer_bounds,
+                    integer_bounds: source.bindings[i].integer_bounds.copy(),
                     string_view: source.bindings[i].string_view,
                     compiler_builtin: source.bindings[i].compiler_builtin,
-                    prepared: source.bindings[i].prepared,
+                    prepared: source.bindings[i].prepared.copy(),
                     pending_prepared: source.bindings[i].pending_prepared,
-                    origin: source.bindings[i].origin,
+                    origin: source.bindings[i].origin.copy(),
                     place_alias: source.bindings[i].place_alias,
                 },
             )
-        } else { bindings.push(source.bindings[i]) }
+        } else { bindings.push(source.bindings[i].copy()) }
         light.push(function_type)
     }
     SemaScopeTable{
@@ -3627,29 +3627,29 @@ sema_scope_light_copy: fn(type_table: Interner, type_delta: ^[InternerDelta], so
         bindings: bindings.move(),
         name_slots: if source.base_binding_count > 0 { source.name_slots.copy() } else { name_table_sized(2) },
         name_positions: if source.base_binding_count > 0 { source.name_positions.copy() } else { [[Int]]{} },
-        base_table: if source.base_binding_count > 0 { source.base_table } else { [SemaScopeBaseIndex]{SemaScopeBaseIndex{name_slots: source.name_slots, name_positions: source.name_positions}} },
+        base_table: if source.base_binding_count > 0 { source.base_table.copy() } else { [SemaScopeBaseIndex]{SemaScopeBaseIndex{name_slots: source.name_slots.copy(), name_positions: source.name_positions.copy()}} },
         base_binding_count: if source.base_binding_count > 0 { source.base_binding_count } else { count },
         loop_labels: source.loop_labels.copy(),
         current: source.current,
-        knowledge_gate: source.knowledge_gate,
+        knowledge_gate: source.knowledge_gate.copy(),
         return_type: source.return_type,
-        failure_carrier: source.failure_carrier,
+        failure_carrier: source.failure_carrier.copy(),
         loop_depth: source.loop_depth,
         ownership_call_depth: source.ownership_call_depth,
         comptime_execution_depth: source.comptime_execution_depth,
         transaction_depth: source.transaction_depth,
         transaction_wall_depth: source.transaction_wall_depth,
         unit_explicit_units: source.unit_explicit_units,
-        pipe_in_place_symbol: source.pipe_in_place_symbol,
+        pipe_in_place_symbol: source.pipe_in_place_symbol.copy(),
         context_allocation: source.context_allocation,
-        policy_modules: source.policy_modules,
-        policy_rows: source.policy_rows,
+        policy_modules: source.policy_modules.copy(),
+        policy_rows: source.policy_rows.copy(),
         binding_undo: source.binding_undo.copy(),
         open_marks: source.open_marks,
-        location_function: source.location_function,
+        location_function: source.location_function.copy(),
         light_types: light.move(),
-        lookup_counters: source.lookup_counters,
-        method_return_views: source.method_return_views,
+        lookup_counters: source.lookup_counters.copy(),
+        method_return_views: source.method_return_views.copy(),
     }
 }
 
@@ -3685,10 +3685,10 @@ sema_scope_binding_type: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 sema_scope_binding_symbol: fn(environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> Symbol {
     if sema_scope_binding_is_light(table, index) {
         // The module scope is read in place; only the row's symbol leaves it.
-        if environment.module_scope == .Val(source) { return source.bindings[index].symbol }
+        if environment.module_scope == .Val(source) { return source.bindings[index].symbol.copy() }
         panic("a body thread read a module function symbol outside its parallel pass")
     }
-    table.bindings[index].symbol
+    table.bindings[index].symbol.copy()
 }
 
 // Row `index` with its checked type.
@@ -3814,12 +3814,12 @@ sema_scope_record_module_constant_read: fn(type_delta: [InternerDelta], environm
     if (scopes.location_function ?? environment.function_name) == "" { return }
     if sema_scope_module_storage_binding(environment, program, symbol) != None {
         non_sendable: sema_scope_storage_non_sendable(type_delta, ty, environment, program, scopes, context)
-        context.module_reads.push(TEffectSpan{name: name, span: span, storage: true, non_sendable: non_sendable})
+        context.module_reads.push(TEffectSpan{name: name.copy(), span: span, storage: true, non_sendable: non_sendable})
         sema_taskgroup_note_global_access(^context, symbol, name, span, AccessConvention.Read)
         return
     }
     if sema_scope_type_is_changeable_holder(program.registration_graph.interner, type_delta, ty) {
-        context.module_reads.push(TEffectSpan{name: name, span: span})
+        context.module_reads.push(TEffectSpan{name: name.copy(), span: span})
     }
 }
 
@@ -3887,7 +3887,7 @@ sema_scope_declare_local: fn(table: ^SemaScopeTable, symbol: Symbol, key: String
         if sema_scope_name_blocks_binding(previous.kind) { return false }
     }
     frame: table.current
-    sema_scope_push_binding(^table, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: mutable, access: access, integer_bounds: integer_bounds, string_view: string_view, compiler_builtin: false})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: frame, symbol: symbol.copy(), key: key.copy(), mutable: mutable, access: access, integer_bounds: integer_bounds.copy(), string_view: string_view, compiler_builtin: false})
     true
 }
 
@@ -4024,7 +4024,7 @@ sema_scope_mark_pattern_subject: fn(table: ^SemaScopeTable, name: String, subjec
 // skips the duplicate-name rule that ordinary declarations obey.
 sema_scope_refine_local: fn(table: ^SemaScopeTable, symbol: Symbol, key: String) {
     frame: table.current
-    sema_scope_push_binding(^table, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+    sema_scope_push_binding(^table, SemaScopeBinding{frame: frame, symbol: symbol.copy(), key: key.copy(), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
 }
 
 // Where sema_scope_resolve_declaration finds the declaration `id` names. A
@@ -4067,10 +4067,10 @@ sema_scope_declaration_site: fn(environment: SemaScopeEnvironment, program: Sema
 
 sema_scope_resolve_declaration: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, id: SymbolID) -> Item? {
     site: sema_scope_declaration_site(environment, program, id) ?? return None
-    if site == .Local(index) { return Val(environment.declarations[index].item) }
+    if site == .Local(index) { return Val(environment.declarations[index].item.copy()) }
     graph: program.registration_graph
     if site == .Function(module_index, row) {
-        return Val(Item.Func{value: graph.modules[module_index].functions[row].declaration})
+        return Val(Item.Func{value: graph.modules[module_index].functions[row].declaration.copy()})
     }
     if site == .Nominal(module_index, row) {
         return sema_registration_nominal_source_item(graph.modules[module_index].nominals[row].source)
@@ -4140,7 +4140,7 @@ SemaScopeStructShape: struct {
 sema_scope_item_struct: fn(item: Item) -> SemaScopeStructShape? {
     // copy: the shape is the caller's own; the declaration stays in the program.
     if item == .Struct(definition) {
-        return Val(SemaScopeStructShape{type_params: definition.type_params.copy(), fields: definition.fields.copy(), inline_module: definition.inline_module})
+        return Val(SemaScopeStructShape{type_params: definition.type_params.copy(), fields: definition.fields.copy(), inline_module: definition.inline_module.copy()})
     }
     None
 }
@@ -4220,7 +4220,7 @@ SemaScopeEnumShape: struct {
 
 sema_scope_item_enum: fn(item: Item) -> SemaScopeEnumShape? {
     if item == .Enum(definition) {
-        return Val(SemaScopeEnumShape{type_params: definition.type_params, fields: definition.fields, variants: definition.variants, groups: definition.groups})
+        return Val(SemaScopeEnumShape{type_params: definition.type_params.copy(), fields: definition.fields.copy(), variants: definition.variants.copy(), groups: definition.groups.copy()})
     }
     None
 }
@@ -4306,7 +4306,7 @@ sema_scope_nominal_distinct: fn(graph: SemaRegistrationGraph, module_index: Int,
 }
 
 sema_scope_item_function_type_params: fn(item: Item) -> [TypeParam] {
-    if item == .Func(func) { return func.type_params }
+    if item == .Func(func) { return func.type_params.copy() }
     [TypeParam]{}
 }
 
@@ -4319,7 +4319,7 @@ sema_scope_declaration_function_type_params: fn(program: SemaProgramTables, envi
     }
     graph: program.registration_graph
     if site == .Function(module_index, row) {
-        return graph.modules[module_index].functions[row].declaration.type_params
+        return graph.modules[module_index].functions[row].declaration.type_params.copy()
     }
     if site == .Nominal(module_index, row) {
         return sema_scope_nominal_function_type_params(graph, module_index, row)
@@ -4352,7 +4352,7 @@ sema_scope_declaration_function_params: fn(environment: SemaScopeEnvironment, pr
 
 sema_scope_first_marked_param: fn(params: [Param]) -> Param? {
     loop param in params {
-        if param.convention != AccessConvention.Read { return Val(param) }
+        if param.convention != AccessConvention.Read { return Val(param.copy()) }
     }
     None
 }

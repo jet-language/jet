@@ -289,12 +289,12 @@ body_tree_sort_nodes_and_types: fn(nodes: ^[BodyNode], expr_types: ^[TExprType])
             key_id: node_key.id
             ^j: i
             loop j >= gap && nodes[j - gap].id > key_id {
-                nodes[j] = nodes[j - gap]
+                nodes[j] = nodes[j - gap].copy()
                 expr_types[j] = expr_types[j - gap]
                 j -= gap
             }
             if j != i {
-                nodes[j] = node_key
+                nodes[j] = node_key.copy()
                 expr_types[j] = type_key
             }
         }
@@ -365,7 +365,7 @@ body_tree_finish: fn(tree: ^BodyTree) {
     ^types: [TExprType]{}
     loop index in 0..<count {
         if index > 0 && tree.nodes[index].id == tree.nodes[index - 1].id { skip }
-        nodes.push(tree.nodes[index])
+        nodes.push(tree.nodes[index].copy())
         types.push(tree.expr_types[index])
     }
     tree.nodes = nodes.move()
@@ -387,7 +387,7 @@ body_flat_expr: fn(type_table: Interner, type_delta: [InternerDelta], value: TEx
 // Files `value`'s row of kind `kind` (body_flat_expr).
 body_flat_row: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, kind: NodeKind, flat: ^BodyFlat) -> Int {
     id: if value.id == AST_NODE_GENERATED && !flat.into_arena { TEXPR_FIRST_FLAT_ID - flat.tree.nodes.len() } else { value.id }
-    flat.tree.nodes.push(BodyNode{id: id, kind: kind, span: value.span})
+    flat.tree.nodes.push(BodyNode{id: id, kind: kind.copy(), span: value.span})
     ty: body_flat_record_type(type_table, type_delta, ^flat, value.ty, value.type_id)
     flat.tree.expr_types.push(TExprType{id: id, ty: ty})
     if flat.into_arena { return flat.tree.node_base + flat.tree.nodes.len() - 1 }
@@ -433,7 +433,7 @@ body_flat_arena_node: fn(type_table: Interner, type_delta: [InternerDelta], valu
         same_type: if row_tid.id != 0 && val_tid.id != 0 { row_tid.id == val_tid.id } else { row_tid.id == 0 && val_tid.id == 0 && flat.arena_syntax[row_index] == value.ty }
         if flat.tree.nodes[row_index].id == value.id && same_type { return index }
         row: flat.tree.nodes[row_index]
-        flat.tree.nodes.push(BodyNode{id: value.id, kind: row.kind, span: value.span})
+        flat.tree.nodes.push(BodyNode{id: value.id, kind: row.kind.copy(), span: value.span})
         ty: body_flat_record_type(type_table, type_delta, ^flat, value.ty, value.type_id)
         flat.tree.expr_types.push(TExprType{id: value.id, ty: ty})
         return flat.tree.node_base + flat.tree.nodes.len() - 1
@@ -468,7 +468,7 @@ body_copy_expr: fn(index: Int, flat: ^BodyFlat) -> Int {
 body_copy_row: fn(index: Int, kind: NodeKind, flat: ^BodyFlat) -> Int {
     row: flat.arena.nodes[index]
     id: if row.id == AST_NODE_GENERATED { TEXPR_FIRST_FLAT_ID - flat.tree.nodes.len() } else { row.id }
-    flat.tree.nodes.push(BodyNode{id: id, kind: kind, span: row.span})
+    flat.tree.nodes.push(BodyNode{id: id, kind: kind.copy(), span: row.span})
     arena_tid: flat.arena.expr_types[index].ty
     ty: if arena_tid.id != 0 { TypeID{id: arena_tid.id} } else { type_none() }
     if ty.id == 0 {
@@ -514,7 +514,7 @@ body_copy_stmt: fn(index: Int, flat: ^BodyFlat) -> Int {
 
 body_flat_str_part: fn(type_table: Interner, type_delta: [InternerDelta], value: TStrPart, flat: ^BodyFlat) -> BodyStrPart {
     if value == {
-        .Literal(f_text) -> BodyStrPart.Literal{text: f_text}
+        .Literal(f_text) -> BodyStrPart.Literal{text: f_text.copy()}
         .Interpolation(f_value, f_debug) -> BodyStrPart.Interpolation{value: body_flat_expr(type_table, type_delta, f_value, ^flat), debug: f_debug}
     }
 }
@@ -522,14 +522,14 @@ body_flat_str_part: fn(type_table: Interner, type_delta: [InternerDelta], value:
 body_flat_call_arg: fn(type_table: Interner, type_delta: [InternerDelta], value: TCallArg, flat: ^BodyFlat) -> BodyCallArg {
     BodyCallArg{
         value: body_flat_expr(type_table, type_delta, value.value, ^flat),
-        template_items: value.template_items,
+        template_items: value.template_items.copy(),
         borrow: value.borrow,
         mut_borrow: value.mut_borrow,
-        fn_coerce: value.fn_coerce,
+        fn_coerce: value.fn_coerce.copy(),
         widen_to_vec: value.widen_to_vec,
         widen_to_union: value.widen_to_union,
         box_as_trait: value.box_as_trait,
-        label: value.label,
+        label: value.label.copy(),
         spread: value.spread,
     }
 }
@@ -550,40 +550,40 @@ body_flat_enum_payload: fn(type_table: Interner, type_delta: [InternerDelta], va
 
 body_flat_named_enum_arg: fn(type_table: Interner, type_delta: [InternerDelta], value: TNamedEnumArg, flat: ^BodyFlat) -> BodyNamedEnumArg {
     BodyNamedEnumArg{
-        name: value.name,
+        name: value.name.copy(),
         value: body_flat_enum_arg(type_table, type_delta, value.value, ^flat),
     }
 }
 
 body_flat_pattern_shape: fn(type_table: Interner, type_delta: [InternerDelta], value: TPatternShape, flat: ^BodyFlat) -> BodyPatternShape {
     if value == {
-        .Variant(f_variant, f_bindings, f_leading_dot, f_span) -> BodyPatternShape.Variant{variant: f_variant, bindings: body_flat_list_pattern_binding(type_table, type_delta, f_bindings, ^flat), leading_dot: f_leading_dot, span: f_span}
-        .Present(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Present{binding: f_binding, binding_span: f_binding_span, inner: body_flat_opt_nested_pattern(type_table, type_delta, f_inner, ^flat), span: f_span}
+        .Variant(f_variant, f_bindings, f_leading_dot, f_span) -> BodyPatternShape.Variant{variant: f_variant.copy(), bindings: body_flat_list_pattern_binding(type_table, type_delta, f_bindings, ^flat), leading_dot: f_leading_dot, span: f_span}
+        .Present(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Present{binding: f_binding.copy(), binding_span: f_binding_span, inner: body_flat_opt_nested_pattern(type_table, type_delta, f_inner, ^flat), span: f_span}
         .Absent(f_span) -> BodyPatternShape.Absent{span: f_span}
-        .Ok(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Ok{binding: f_binding, binding_span: f_binding_span, inner: body_flat_opt_nested_pattern(type_table, type_delta, f_inner, ^flat), span: f_span}
-        .Err(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Err{binding: f_binding, binding_span: f_binding_span, inner: body_flat_opt_nested_pattern(type_table, type_delta, f_inner, ^flat), span: f_span}
+        .Ok(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Ok{binding: f_binding.copy(), binding_span: f_binding_span, inner: body_flat_opt_nested_pattern(type_table, type_delta, f_inner, ^flat), span: f_span}
+        .Err(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Err{binding: f_binding.copy(), binding_span: f_binding_span, inner: body_flat_opt_nested_pattern(type_table, type_delta, f_inner, ^flat), span: f_span}
         .Range(f_lo, f_hi, f_span) -> BodyPatternShape.Range{lo: f_lo, hi: f_hi, span: f_span}
         .Or(f_alternatives, f_span) -> BodyPatternShape.Or{alternatives: body_flat_list_pattern_shape(type_table, type_delta, f_alternatives, ^flat), span: f_span}
         .Struct(f_fields, f_span) -> BodyPatternShape.Struct{fields: body_flat_list_pattern_field(type_table, type_delta, f_fields, ^flat), span: f_span}
-        .List(f_items, f_rest, f_span) -> BodyPatternShape.List{items: body_flat_list_pattern_binding(type_table, type_delta, f_items, ^flat), rest: f_rest, span: f_span}
-        .Map(f_entries, f_rest, f_span) -> BodyPatternShape.Map{entries: body_flat_list_map_pattern_entry(type_table, type_delta, f_entries, ^flat), rest: f_rest, span: f_span}
-        .Text(f_parts, f_span) -> BodyPatternShape.Text{parts: f_parts, span: f_span}
-        .Binary(f_parts, f_span) -> BodyPatternShape.Binary{parts: f_parts, span: f_span}
+        .List(f_items, f_rest, f_span) -> BodyPatternShape.List{items: body_flat_list_pattern_binding(type_table, type_delta, f_items, ^flat), rest: f_rest.copy(), span: f_span}
+        .Map(f_entries, f_rest, f_span) -> BodyPatternShape.Map{entries: body_flat_list_map_pattern_entry(type_table, type_delta, f_entries, ^flat), rest: f_rest.copy(), span: f_span}
+        .Text(f_parts, f_span) -> BodyPatternShape.Text{parts: f_parts.copy(), span: f_span}
+        .Binary(f_parts, f_span) -> BodyPatternShape.Binary{parts: f_parts.copy(), span: f_span}
     }
 }
 
 body_flat_nested_pattern: fn(type_table: Interner, type_delta: [InternerDelta], value: TNestedPattern, flat: ^BodyFlat) -> BodyNestedPattern {
     BodyNestedPattern{
         shape: body_flat_pattern_shape(type_table, type_delta, value.shape, ^flat),
-        enum_type: value.enum_type,
+        enum_type: value.enum_type.copy(),
     }
 }
 
 body_flat_pattern: fn(type_table: Interner, type_delta: [InternerDelta], value: TPattern, flat: ^BodyFlat) -> BodyPattern {
     BodyPattern{
         shape: body_flat_pattern_shape(type_table, type_delta, value.shape, ^flat),
-        bindings: value.bindings,
-        enum_type: value.enum_type,
+        bindings: value.bindings.copy(),
+        enum_type: value.enum_type.copy(),
         position: value.position,
         mutable: value.mutable,
         boxed: value.boxed,
@@ -593,7 +593,7 @@ body_flat_pattern: fn(type_table: Interner, type_delta: [InternerDelta], value: 
 body_flat_pattern_binding: fn(type_table: Interner, type_delta: [InternerDelta], value: TPatternBinding, flat: ^BodyFlat) -> BodyPatternBinding {
     if value == {
         .Wildcard -> BodyPatternBinding.Wildcard
-        .Bind(f_name, f_span) -> BodyPatternBinding.Bind{name: f_name, span: f_span}
+        .Bind(f_name, f_span) -> BodyPatternBinding.Bind{name: f_name.copy(), span: f_span}
         .Range(f_lo, f_hi) -> BodyPatternBinding.Range{lo: f_lo, hi: f_hi}
         .Nested(f_pattern) -> BodyPatternBinding.Nested{pattern: body_flat_nested_pattern(type_table, type_delta, f_pattern, ^flat)}
         .Value(f_value) -> BodyPatternBinding.Value{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
@@ -602,9 +602,9 @@ body_flat_pattern_binding: fn(type_table: Interner, type_delta: [InternerDelta],
 
 body_flat_pattern_field: fn(type_table: Interner, type_delta: [InternerDelta], value: TPatternField, flat: ^BodyFlat) -> BodyPatternField {
     if value == {
-        .Bind(f_field, f_local, f_span) -> BodyPatternField.Bind{field: f_field, local: f_local, span: f_span}
-        .Value(f_field, f_value, f_span) -> BodyPatternField.Value{field: f_field, value: body_flat_expr(type_table, type_delta, f_value, ^flat), span: f_span}
-        .Nested(f_field, f_pattern, f_span) -> BodyPatternField.Nested{field: f_field, pattern: body_flat_nested_pattern(type_table, type_delta, f_pattern, ^flat), span: f_span}
+        .Bind(f_field, f_local, f_span) -> BodyPatternField.Bind{field: f_field.copy(), local: f_local.copy(), span: f_span}
+        .Value(f_field, f_value, f_span) -> BodyPatternField.Value{field: f_field.copy(), value: body_flat_expr(type_table, type_delta, f_value, ^flat), span: f_span}
+        .Nested(f_field, f_pattern, f_span) -> BodyPatternField.Nested{field: f_field.copy(), pattern: body_flat_nested_pattern(type_table, type_delta, f_pattern, ^flat), span: f_span}
     }
 }
 
@@ -637,57 +637,57 @@ body_flat_contract: fn(type_table: Interner, type_delta: [InternerDelta], value:
         kind: value.kind,
         condition: body_flat_expr(type_table, type_delta, value.condition, ^flat),
         message: body_flat_expr(type_table, type_delta, value.message, ^flat),
-        file: value.file,
+        file: value.file.copy(),
         line: value.line,
         span: value.span,
         disposition: value.disposition,
-        site: value.site,
+        site: value.site.copy(),
     }
 }
 
 body_flat_stmt_kind: fn(type_table: Interner, type_delta: [InternerDelta], value: TStmt, flat: ^BodyFlat) -> StmtKind {
     if value == {
         .Contract(f_contract) -> StmtKind.Contract{contract: body_flat_contract(type_table, type_delta, f_contract, ^flat)}
-        .ContractScope(f_pre, f_body, f_post, f_result, f_span) -> StmtKind.ContractScope{pre: body_flat_list_contract(type_table, type_delta, f_pre, ^flat), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), post: body_flat_list_contract(type_table, type_delta, f_post, ^flat), result: f_result, span: f_span}
-        .Let(f_local, f_let_ty, f_init, f_span) -> StmtKind.Let{local: f_local, let_ty: f_let_ty, init: body_flat_expr(type_table, type_delta, f_init, ^flat), span: f_span}
+        .ContractScope(f_pre, f_body, f_post, f_result, f_span) -> StmtKind.ContractScope{pre: body_flat_list_contract(type_table, type_delta, f_pre, ^flat), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), post: body_flat_list_contract(type_table, type_delta, f_post, ^flat), result: f_result.copy(), span: f_span}
+        .Let(f_local, f_let_ty, f_init, f_span) -> StmtKind.Let{local: f_local.copy(), let_ty: f_let_ty.copy(), init: body_flat_expr(type_table, type_delta, f_init, ^flat), span: f_span}
         .RefutableBind(f_pattern, f_init, f_fallback, f_span) -> StmtKind.RefutableBind{pattern: body_flat_pattern(type_table, type_delta, f_pattern, ^flat), init: body_flat_expr(type_table, type_delta, f_init, ^flat), fallback: body_flat_list_stmt(type_table, type_delta, f_fallback, ^flat), span: f_span}
-        .TupleDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.TupleDestructure{temp: f_temp, init: body_flat_expr(type_table, type_delta, f_init, ^flat), move_fields: f_move_fields, binds: f_binds, span: f_span}
-        .StructDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.StructDestructure{temp: f_temp, init: body_flat_expr(type_table, type_delta, f_init, ^flat), move_fields: f_move_fields, binds: f_binds, span: f_span}
-        .ListDestructure(f_temp, f_init, f_count, f_line, f_elements, f_span) -> StmtKind.ListDestructure{temp: f_temp, init: body_flat_expr(type_table, type_delta, f_init, ^flat), count: f_count, line: f_line, elements: f_elements, span: f_span}
-        .Assign(f_place, f_op, f_value, f_line, f_span) -> StmtKind.Assign{place: body_flat_place(type_table, type_delta, f_place, ^flat), op: f_op, value: body_flat_expr(type_table, type_delta, f_value, ^flat), line: f_line, span: f_span}
-        .CountedLoop(f_label, f_init, f_condition, f_step, f_vectorization, f_body, f_span) -> StmtKind.CountedLoop{label: f_label, init: body_flat_stmt(type_table, type_delta, f_init, ^flat), condition: body_flat_expr(type_table, type_delta, f_condition, ^flat), step: body_flat_opt_stmt(type_table, type_delta, f_step, ^flat), vectorization: f_vectorization, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .ForRange(f_label, f_local, f_start, f_end, f_step, f_exclusive, f_body, f_vectorization, f_span) -> StmtKind.ForRange{label: f_label, local: f_local, start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), step: body_flat_opt_expr(type_table, type_delta, f_step, ^flat), exclusive: f_exclusive, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), vectorization: f_vectorization, span: f_span}
-        .Range(f_label, f_variable, f_source, f_start, f_end, f_step, f_exclusive, f_vectorization, f_body, f_span) -> StmtKind.Range{label: f_label, variable: f_variable, source: body_flat_opt_expr(type_table, type_delta, f_source, ^flat), start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), step: body_flat_opt_expr(type_table, type_delta, f_step, ^flat), exclusive: f_exclusive, vectorization: f_vectorization, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .TupleDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.TupleDestructure{temp: f_temp.copy(), init: body_flat_expr(type_table, type_delta, f_init, ^flat), move_fields: f_move_fields, binds: f_binds.copy(), span: f_span}
+        .StructDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.StructDestructure{temp: f_temp.copy(), init: body_flat_expr(type_table, type_delta, f_init, ^flat), move_fields: f_move_fields, binds: f_binds.copy(), span: f_span}
+        .ListDestructure(f_temp, f_init, f_count, f_line, f_elements, f_span) -> StmtKind.ListDestructure{temp: f_temp.copy(), init: body_flat_expr(type_table, type_delta, f_init, ^flat), count: f_count, line: f_line, elements: f_elements.copy(), span: f_span}
+        .Assign(f_place, f_op, f_value, f_line, f_span) -> StmtKind.Assign{place: body_flat_place(type_table, type_delta, f_place, ^flat), op: f_op.copy(), value: body_flat_expr(type_table, type_delta, f_value, ^flat), line: f_line, span: f_span}
+        .CountedLoop(f_label, f_init, f_condition, f_step, f_vectorization, f_body, f_span) -> StmtKind.CountedLoop{label: f_label.copy(), init: body_flat_stmt(type_table, type_delta, f_init, ^flat), condition: body_flat_expr(type_table, type_delta, f_condition, ^flat), step: body_flat_opt_stmt(type_table, type_delta, f_step, ^flat), vectorization: f_vectorization.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .ForRange(f_label, f_local, f_start, f_end, f_step, f_exclusive, f_body, f_vectorization, f_span) -> StmtKind.ForRange{label: f_label.copy(), local: f_local.copy(), start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), step: body_flat_opt_expr(type_table, type_delta, f_step, ^flat), exclusive: f_exclusive, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), vectorization: f_vectorization.copy(), span: f_span}
+        .Range(f_label, f_variable, f_source, f_start, f_end, f_step, f_exclusive, f_vectorization, f_body, f_span) -> StmtKind.Range{label: f_label.copy(), variable: f_variable.copy(), source: body_flat_opt_expr(type_table, type_delta, f_source, ^flat), start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), step: body_flat_opt_expr(type_table, type_delta, f_step, ^flat), exclusive: f_exclusive, vectorization: f_vectorization.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .ExprStmt(f_value, f_span) -> StmtKind.ExprStmt{value: body_flat_expr(type_table, type_delta, f_value, ^flat), span: f_span}
         .Return(f_value, f_span) -> StmtKind.Return{value: body_flat_opt_expr(type_table, type_delta, f_value, ^flat), span: f_span}
-        .TaskGroup(f_group, f_args, f_body, f_span) -> StmtKind.TaskGroup{group: f_group, args: BodyTaskGroupArgs{limit: body_flat_opt_expr(type_table, type_delta, f_args.limit, ^flat), stack: body_flat_opt_expr(type_table, type_delta, f_args.stack, ^flat)}, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .TaskGroup(f_group, f_args, f_body, f_span) -> StmtKind.TaskGroup{group: f_group.copy(), args: BodyTaskGroupArgs{limit: body_flat_opt_expr(type_table, type_delta, f_args.limit, ^flat), stack: body_flat_opt_expr(type_table, type_delta, f_args.stack, ^flat)}, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .DeferClose(f_close, f_resource, f_span) -> StmtKind.DeferClose{close: body_flat_expr(type_table, type_delta, f_close, ^flat), resource: f_resource, span: f_span}
         .If(f_condition, f_then_body, f_else_body, f_else_is_elseif, f_span) -> StmtKind.If{condition: body_flat_if_cond(type_table, type_delta, f_condition, ^flat), then_body: body_flat_list_stmt(type_table, type_delta, f_then_body, ^flat), else_body: body_flat_opt_list_stmt(type_table, type_delta, f_else_body, ^flat), else_is_elseif: f_else_is_elseif, span: f_span}
-        .Loop(f_label, f_body, f_span) -> StmtKind.Loop{label: f_label, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .While(f_label, f_condition, f_body, f_span) -> StmtKind.While{label: f_label, condition: body_flat_expr(type_table, type_delta, f_condition, ^flat), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .Break(f_label, f_span) -> StmtKind.Break{label: f_label, span: f_span}
-        .BreakValue(f_label, f_value, f_span) -> StmtKind.BreakValue{label: f_label, value: body_flat_expr(type_table, type_delta, f_value, ^flat), span: f_span}
-        .Continue(f_label, f_span) -> StmtKind.Continue{label: f_label, span: f_span}
+        .Loop(f_label, f_body, f_span) -> StmtKind.Loop{label: f_label.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .While(f_label, f_condition, f_body, f_span) -> StmtKind.While{label: f_label.copy(), condition: body_flat_expr(type_table, type_delta, f_condition, ^flat), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .Break(f_label, f_span) -> StmtKind.Break{label: f_label.copy(), span: f_span}
+        .BreakValue(f_label, f_value, f_span) -> StmtKind.BreakValue{label: f_label.copy(), value: body_flat_expr(type_table, type_delta, f_value, ^flat), span: f_span}
+        .Continue(f_label, f_span) -> StmtKind.Continue{label: f_label.copy(), span: f_span}
         .Match(f_subject, f_arms, f_exhaustive, f_span) -> StmtKind.Match{subject: body_flat_expr(type_table, type_delta, f_subject, ^flat), arms: body_flat_list_match_arm(type_table, type_delta, f_arms, ^flat), exhaustive: f_exhaustive, span: f_span}
         .EnumMatch(f_scrutinee, f_arms, f_else_body, f_fallthrough, f_span) -> StmtKind.EnumMatch{scrutinee: body_flat_expr(type_table, type_delta, f_scrutinee, ^flat), arms: body_flat_list_match_arm(type_table, type_delta, f_arms, ^flat), else_body: body_flat_opt_list_stmt(type_table, type_delta, f_else_body, ^flat), fallthrough: f_fallthrough, span: f_span}
         .RangeSwitch(f_subject, f_arms, f_else_body, f_span) -> StmtKind.RangeSwitch{subject: body_flat_expr(type_table, type_delta, f_subject, ^flat), arms: body_flat_list_range_arm(type_table, type_delta, f_arms, ^flat), else_body: body_flat_list_stmt(type_table, type_delta, f_else_body, ^flat), span: f_span}
-        .ForIn(f_label, f_variable, f_variable_two, f_source, f_collection, f_step, f_method_kind, f_columnar, f_by_value, f_source_stable, f_body, f_span) -> StmtKind.ForIn{label: f_label, variable: f_variable, variable_two: f_variable_two, source: body_flat_expr(type_table, type_delta, f_source, ^flat), collection: body_flat_expr(type_table, type_delta, f_collection, ^flat), step: body_flat_opt_expr(type_table, type_delta, f_step, ^flat), method_kind: f_method_kind, columnar: f_columnar, by_value: f_by_value, source_stable: f_source_stable, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .ForIn(f_label, f_variable, f_variable_two, f_source, f_collection, f_step, f_method_kind, f_columnar, f_by_value, f_source_stable, f_body, f_span) -> StmtKind.ForIn{label: f_label.copy(), variable: f_variable.copy(), variable_two: f_variable_two.copy(), source: body_flat_expr(type_table, type_delta, f_source, ^flat), collection: body_flat_expr(type_table, type_delta, f_collection, ^flat), step: body_flat_opt_expr(type_table, type_delta, f_step, ^flat), method_kind: f_method_kind.copy(), columnar: f_columnar, by_value: f_by_value, source_stable: f_source_stable, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .Inline(f_body, f_span) -> StmtKind.Inline{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .DebugOnly(f_body, f_span) -> StmtKind.DebugOnly{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .DeepCheck(f_body, f_span) -> StmtKind.DeepCheck{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .MixedSwitch(f_subject, f_class, f_arms, f_else_body, f_span) -> StmtKind.MixedSwitch{subject: body_flat_expr(type_table, type_delta, f_subject, ^flat), class: f_class, arms: body_flat_list_mixed_arm(type_table, type_delta, f_arms, ^flat), else_body: body_flat_opt_list_stmt(type_table, type_delta, f_else_body, ^flat), span: f_span}
-        .Unsafe(f_gate, f_body) -> StmtKind.Unsafe{gate: f_gate, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat)}
-        .UnsafeBlock(f_gate, f_body, f_span) -> StmtKind.UnsafeBlock{gate: f_gate, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .MixedSwitch(f_subject, f_class, f_arms, f_else_body, f_span) -> StmtKind.MixedSwitch{subject: body_flat_expr(type_table, type_delta, f_subject, ^flat), class: f_class.copy(), arms: body_flat_list_mixed_arm(type_table, type_delta, f_arms, ^flat), else_body: body_flat_opt_list_stmt(type_table, type_delta, f_else_body, ^flat), span: f_span}
+        .Unsafe(f_gate, f_body) -> StmtKind.Unsafe{gate: f_gate.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat)}
+        .UnsafeBlock(f_gate, f_body, f_span) -> StmtKind.UnsafeBlock{gate: f_gate.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .Impure(f_body, f_span) -> StmtKind.Impure{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .Reactive(f_executable, f_span) -> StmtKind.Reactive{executable: body_flat_lambda(type_table, type_delta, f_executable, ^flat), span: f_span}
         .Region(f_body, f_span) -> StmtKind.Region{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .Layout(f_handle, f_label, f_body, f_span) -> StmtKind.Layout{handle: f_handle, label: f_label, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .Layout(f_handle, f_label, f_body, f_span) -> StmtKind.Layout{handle: f_handle.copy(), label: f_label.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .ContextBlock(f_guards, f_body, f_span) -> StmtKind.ContextBlock{guards: body_flat_list_context_guard(type_table, type_delta, f_guards, ^flat), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .Live(f_body, f_span) -> StmtKind.Live{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .Shield(f_body, f_span) -> StmtKind.Shield{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .Defer(f_spec, f_body, f_span) -> StmtKind.Defer{spec: f_spec, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .Defer(f_spec, f_body, f_span) -> StmtKind.Defer{spec: f_spec.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
         .ScopeMember(f_kind, f_body, f_span) -> StmtKind.ScopeMember{kind: body_flat_scope_member_kind(type_table, type_delta, f_kind, ^flat), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
-        .Transact(f_snapshots, f_stm, f_body, f_span) -> StmtKind.Transact{snapshots: f_snapshots, stm: f_stm, body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
+        .Transact(f_snapshots, f_stm, f_body, f_span) -> StmtKind.Transact{snapshots: f_snapshots.copy(), stm: f_stm.copy(), body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat), span: f_span}
     }
 }
 
@@ -708,87 +708,87 @@ body_flat_mixed_arm: fn(type_table: Interner, type_delta: [InternerDelta], value
 
 body_flat_context_guard: fn(type_table: Interner, type_delta: [InternerDelta], value: TContextGuard, flat: ^BodyFlat) -> BodyContextGuard {
     BodyContextGuard{
-        field: value.field,
+        field: value.field.copy(),
         value: body_flat_expr(type_table, type_delta, value.value, ^flat),
-        key: value.key,
-        effect_trait: value.effect_trait,
-        effect_token: value.effect_token,
+        key: value.key.copy(),
+        effect_trait: value.effect_trait.copy(),
+        effect_token: value.effect_token.copy(),
         borrowed: value.borrowed,
         concrete_type: value.concrete_type,
-        handler_methods: value.handler_methods,
+        handler_methods: value.handler_methods.copy(),
     }
 }
 
 body_flat_expr_kind: fn(type_table: Interner, type_delta: [InternerDelta], value: TExprKind, flat: ^BodyFlat) -> NodeKind {
     if value == {
-        .IntLit(f_value, f_width) -> NodeKind.IntLit{value: f_value, width: f_width}
+        .IntLit(f_value, f_width) -> NodeKind.IntLit{value: f_value.copy(), width: f_width.copy()}
         .StrLit(f_parts) -> NodeKind.StrLit{parts: body_flat_list_str_part(type_table, type_delta, f_parts, ^flat)}
-        .Local(f_local) -> body_flat_local_shared(f_local, flat) ?? body_flat_local_file(NodeKind.Local{local: f_local}, ^flat)
+        .Local(f_local) -> body_flat_local_shared(f_local, flat) ?? body_flat_local_file(NodeKind.Local{local: f_local.copy()}, ^flat)
         .InlineBlock(f_body) -> NodeKind.InlineBlock{body: body_flat_list_stmt(type_table, type_delta, f_body, ^flat)}
-        .CtLit(f_value) -> NodeKind.CtLit{value: f_value}
-        .Call(f_callee, f_type_args, f_args) -> NodeKind.Call{callee: f_callee, type_args: f_type_args, args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
-        .IndirectCall(f_callee, f_type_args, f_args, f_signature) -> NodeKind.IndirectCall{callee: body_flat_expr(type_table, type_delta, f_callee, ^flat), type_args: f_type_args, args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat), signature: f_signature}
-        .MethodCall(f_receiver, f_method, f_type_args, f_args) -> NodeKind.MethodCall{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), method: f_method, type_args: f_type_args, args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
+        .CtLit(f_value) -> NodeKind.CtLit{value: f_value.copy()}
+        .Call(f_callee, f_type_args, f_args) -> NodeKind.Call{callee: f_callee, type_args: f_type_args.copy(), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
+        .IndirectCall(f_callee, f_type_args, f_args, f_signature) -> NodeKind.IndirectCall{callee: body_flat_expr(type_table, type_delta, f_callee, ^flat), type_args: f_type_args.copy(), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat), signature: f_signature}
+        .MethodCall(f_receiver, f_method, f_type_args, f_args) -> NodeKind.MethodCall{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), method: f_method.copy(), type_args: f_type_args.copy(), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
         .DistinctCtor(f_argument) -> NodeKind.DistinctCtor{argument: body_flat_expr(type_table, type_delta, f_argument, ^flat)}
         .TraitBox(f_value, f_target) -> NodeKind.TraitBox{value: body_flat_expr(type_table, type_delta, f_value, ^flat), target: f_target}
-        .UnitConvert(f_argument, f_scale, f_offset, f_rounding, f_fallible, f_relative_uncertainty, f_file, f_line) -> NodeKind.UnitConvert{argument: body_flat_expr(type_table, type_delta, f_argument, ^flat), scale: f_scale, offset: f_offset, rounding: body_flat_opt_unit_rounding(type_table, type_delta, f_rounding, ^flat), fallible: f_fallible, relative_uncertainty: f_relative_uncertainty, file: f_file, line: f_line}
-        .MathBuiltin(f_type_name, f_function, f_args) -> NodeKind.MathBuiltin{type_name: f_type_name, function: f_function, args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
-        .PreciseBuiltin(f_type_name, f_function, f_args) -> NodeKind.PreciseBuiltin{type_name: f_type_name, function: f_function, args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
+        .UnitConvert(f_argument, f_scale, f_offset, f_rounding, f_fallible, f_relative_uncertainty, f_file, f_line) -> NodeKind.UnitConvert{argument: body_flat_expr(type_table, type_delta, f_argument, ^flat), scale: f_scale.copy(), offset: f_offset.copy(), rounding: body_flat_opt_unit_rounding(type_table, type_delta, f_rounding, ^flat), fallible: f_fallible, relative_uncertainty: f_relative_uncertainty.copy(), file: f_file.copy(), line: f_line}
+        .MathBuiltin(f_type_name, f_function, f_args) -> NodeKind.MathBuiltin{type_name: f_type_name.copy(), function: f_function.copy(), args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
+        .PreciseBuiltin(f_type_name, f_function, f_args) -> NodeKind.PreciseBuiltin{type_name: f_type_name.copy(), function: f_function.copy(), args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
         .Print(f_value) -> NodeKind.Print{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Drop(f_value) -> NodeKind.Drop{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Close(f_value) -> NodeKind.Close{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Move(f_value) -> NodeKind.Move{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
-        .RequireStop(f_kind, f_location, f_always_stops) -> NodeKind.RequireStop{kind: body_flat_require_kind(type_table, type_delta, f_kind, ^flat), location: f_location, always_stops: f_always_stops}
-        .Binary(f_op, f_overflow, f_line, f_lhs, f_rhs) -> NodeKind.Binary{op: f_op, overflow: f_overflow, line: f_line, lhs: body_flat_expr(type_table, type_delta, f_lhs, ^flat), rhs: body_flat_expr(type_table, type_delta, f_rhs, ^flat)}
-        .CompareChain(f_operands, f_operators, f_hooks) -> NodeKind.CompareChain{operands: body_flat_list_expr(type_table, type_delta, f_operands, ^flat), operators: f_operators, hooks: f_hooks}
-        .Unary(f_op, f_operand) -> NodeKind.Unary{op: f_op, operand: body_flat_expr(type_table, type_delta, f_operand, ^flat)}
+        .RequireStop(f_kind, f_location, f_always_stops) -> NodeKind.RequireStop{kind: body_flat_require_kind(type_table, type_delta, f_kind, ^flat), location: f_location.copy(), always_stops: f_always_stops}
+        .Binary(f_op, f_overflow, f_line, f_lhs, f_rhs) -> NodeKind.Binary{op: f_op.copy(), overflow: f_overflow, line: f_line, lhs: body_flat_expr(type_table, type_delta, f_lhs, ^flat), rhs: body_flat_expr(type_table, type_delta, f_rhs, ^flat)}
+        .CompareChain(f_operands, f_operators, f_hooks) -> NodeKind.CompareChain{operands: body_flat_list_expr(type_table, type_delta, f_operands, ^flat), operators: f_operators.copy(), hooks: f_hooks.copy()}
+        .Unary(f_op, f_operand) -> NodeKind.Unary{op: f_op.copy(), operand: body_flat_expr(type_table, type_delta, f_operand, ^flat)}
         .StructLit(f_fields) -> NodeKind.StructLit{fields: body_flat_list_struct_field_value(type_table, type_delta, f_fields, ^flat)}
-        .Field(f_receiver, f_field) -> NodeKind.Field{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), field: f_field}
-        .Index(f_base, f_index, f_kind, f_access, f_checked_call, f_location) -> NodeKind.Index{base: body_flat_expr(type_table, type_delta, f_base, ^flat), index: body_flat_expr(type_table, type_delta, f_index, ^flat), kind: f_kind, access: f_access, checked_call: f_checked_call, location: f_location}
-        .Slice(f_base, f_start, f_end, f_range, f_location) -> NodeKind.Slice{base: body_flat_expr(type_table, type_delta, f_base, ^flat), start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), range: body_flat_opt_expr(type_table, type_delta, f_range, ^flat), location: f_location}
+        .Field(f_receiver, f_field) -> NodeKind.Field{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), field: f_field.copy()}
+        .Index(f_base, f_index, f_kind, f_access, f_checked_call, f_location) -> NodeKind.Index{base: body_flat_expr(type_table, type_delta, f_base, ^flat), index: body_flat_expr(type_table, type_delta, f_index, ^flat), kind: f_kind.copy(), access: f_access, checked_call: f_checked_call.copy(), location: f_location.copy()}
+        .Slice(f_base, f_start, f_end, f_range, f_location) -> NodeKind.Slice{base: body_flat_expr(type_table, type_delta, f_base, ^flat), start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), range: body_flat_opt_expr(type_table, type_delta, f_range, ^flat), location: f_location.copy()}
         .Range(f_start, f_end, f_exclusive) -> NodeKind.Range{start: body_flat_expr(type_table, type_delta, f_start, ^flat), end: body_flat_expr(type_table, type_delta, f_end, ^flat), exclusive: f_exclusive}
         .Tuple(f_values) -> NodeKind.Tuple{values: body_flat_list_expr(type_table, type_delta, f_values, ^flat)}
         .List(f_values, f_trait_coercion) -> NodeKind.List{values: body_flat_list_expr(type_table, type_delta, f_values, ^flat), trait_coercion: f_trait_coercion}
         .Map(f_entries) -> NodeKind.Map{entries: body_flat_list_map_entry(type_table, type_delta, f_entries, ^flat)}
-        .Try(f_value, f_conversion, f_failure) -> NodeKind.Try{value: body_flat_expr(type_table, type_delta, f_value, ^flat), conversion: f_conversion, failure: f_failure}
-        .TryWithContext(f_inner, f_note, f_convert, f_file, f_line, f_function) -> NodeKind.TryWithContext{inner: body_flat_expr(type_table, type_delta, f_inner, ^flat), note: body_flat_opt_expr(type_table, type_delta, f_note, ^flat), convert: f_convert, file: f_file, line: f_line, function: f_function}
+        .Try(f_value, f_conversion, f_failure) -> NodeKind.Try{value: body_flat_expr(type_table, type_delta, f_value, ^flat), conversion: f_conversion.copy(), failure: f_failure.copy()}
+        .TryWithContext(f_inner, f_note, f_convert, f_file, f_line, f_function) -> NodeKind.TryWithContext{inner: body_flat_expr(type_table, type_delta, f_inner, ^flat), note: body_flat_opt_expr(type_table, type_delta, f_note, ^flat), convert: f_convert.copy(), file: f_file.copy(), line: f_line, function: f_function.copy()}
         .Lambda(f_value) -> NodeKind.Lambda{value: body_flat_lambda(type_table, type_delta, f_value, ^flat)}
         .Borrow(f_place, f_access) -> NodeKind.Borrow{place: body_flat_expr(type_table, type_delta, f_place, ^flat), access: f_access}
         .RawAddressOf(f_place) -> NodeKind.RawAddressOf{place: body_flat_place(type_table, type_delta, f_place, ^flat)}
         .Deref(f_value) -> NodeKind.Deref{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .PtrFromAddr(f_address, f_element) -> NodeKind.PtrFromAddr{address: body_flat_expr(type_table, type_delta, f_address, ^flat), element: f_element}
         .LayoutLiteral(f_value) -> NodeKind.LayoutLiteral{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
-        .LayoutCompare(f_op, f_lhs, f_rhs) -> NodeKind.LayoutCompare{op: f_op, lhs: body_flat_expr(type_table, type_delta, f_lhs, ^flat), rhs: body_flat_expr(type_table, type_delta, f_rhs, ^flat)}
+        .LayoutCompare(f_op, f_lhs, f_rhs) -> NodeKind.LayoutCompare{op: f_op.copy(), lhs: body_flat_expr(type_table, type_delta, f_lhs, ^flat), rhs: body_flat_expr(type_table, type_delta, f_rhs, ^flat)}
         .SharedGuardValue(f_guard) -> NodeKind.SharedGuardValue{guard: body_flat_expr(type_table, type_delta, f_guard, ^flat)}
         .SharedGuardWait(f_guard, f_condition, f_predicate) -> NodeKind.SharedGuardWait{guard: body_flat_expr(type_table, type_delta, f_guard, ^flat), condition: body_flat_expr(type_table, type_delta, f_condition, ^flat), predicate: body_flat_lambda(type_table, type_delta, f_predicate, ^flat)}
         .HostCall(f_call) -> NodeKind.HostCall{call: body_flat_host_call(type_table, type_delta, f_call, ^flat)}
-        .AllocNew(f_ctor, f_args) -> NodeKind.AllocNew{ctor: f_ctor, args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
-        .EnumLit(f_enum_type, f_variant, f_payload) -> NodeKind.EnumLit{enum_type: f_enum_type, variant: f_variant, payload: body_flat_enum_payload(type_table, type_delta, f_payload, ^flat)}
-        .JSONLit(f_variant, f_arg, f_clone_arg) -> NodeKind.JSONLit{variant: f_variant, arg: body_flat_opt_expr(type_table, type_delta, f_arg, ^flat), clone_arg: f_clone_arg}
+        .AllocNew(f_ctor, f_args) -> NodeKind.AllocNew{ctor: f_ctor.copy(), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
+        .EnumLit(f_enum_type, f_variant, f_payload) -> NodeKind.EnumLit{enum_type: f_enum_type.copy(), variant: f_variant.copy(), payload: body_flat_enum_payload(type_table, type_delta, f_payload, ^flat)}
+        .JSONLit(f_variant, f_arg, f_clone_arg) -> NodeKind.JSONLit{variant: f_variant.copy(), arg: body_flat_opt_expr(type_table, type_delta, f_arg, ^flat), clone_arg: f_clone_arg}
         .ListLit(f_values) -> NodeKind.ListLit{values: body_flat_list_expr(type_table, type_delta, f_values, ^flat)}
         .ListSpread(f_parts) -> NodeKind.ListSpread{parts: body_flat_list_list_spread_part(type_table, type_delta, f_parts, ^flat)}
         .MapLit(f_entries) -> NodeKind.MapLit{entries: body_flat_list_map_entry(type_table, type_delta, f_entries, ^flat)}
-        .PoolSlot(f_pool, f_id, f_mutable, f_field, f_line, f_source_line) -> NodeKind.PoolSlot{pool: body_flat_expr(type_table, type_delta, f_pool, ^flat), id: body_flat_expr(type_table, type_delta, f_id, ^flat), mutable: f_mutable, field: f_field, line: f_line, source_line: f_source_line}
-        .Clone(f_value, f_fact) -> NodeKind.Clone{value: body_flat_expr(type_table, type_delta, f_value, ^flat), fact: f_fact}
+        .PoolSlot(f_pool, f_id, f_mutable, f_field, f_line, f_source_line) -> NodeKind.PoolSlot{pool: body_flat_expr(type_table, type_delta, f_pool, ^flat), id: body_flat_expr(type_table, type_delta, f_id, ^flat), mutable: f_mutable, field: f_field.copy(), line: f_line, source_line: f_source_line.copy()}
+        .Clone(f_value, f_fact) -> NodeKind.Clone{value: body_flat_expr(type_table, type_delta, f_value, ^flat), fact: f_fact.copy()}
         .ExplicitCopy(f_value) -> NodeKind.ExplicitCopy{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .MaterializeView(f_value) -> NodeKind.MaterializeView{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
-        .StaticCall(f_owner, f_owner_type, f_method, f_type_args, f_args) -> NodeKind.StaticCall{owner: f_owner, owner_type: f_owner_type, method: f_method, type_args: f_type_args, args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
-        .BuiltinMethod(f_receiver, f_operation, f_args) -> NodeKind.BuiltinMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation, args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
+        .StaticCall(f_owner, f_owner_type, f_method, f_type_args, f_args) -> NodeKind.StaticCall{owner: f_owner.copy(), owner_type: f_owner_type, method: f_method.copy(), type_args: f_type_args.copy(), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
+        .BuiltinMethod(f_receiver, f_operation, f_args) -> NodeKind.BuiltinMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation.copy(), args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
         .IfExpr(f_cond, f_then_body, f_then_value, f_else_body, f_else_value) -> NodeKind.IfExpr{cond: body_flat_if_cond(type_table, type_delta, f_cond, ^flat), then_body: body_flat_list_stmt(type_table, type_delta, f_then_body, ^flat), then_value: body_flat_expr(type_table, type_delta, f_then_value, ^flat), else_body: body_flat_list_stmt(type_table, type_delta, f_else_body, ^flat), else_value: body_flat_expr(type_table, type_delta, f_else_value, ^flat)}
         .RawOf(f_value) -> NodeKind.RawOf{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .DistinctRaw(f_value) -> NodeKind.DistinctRaw{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Present(f_value) -> NodeKind.Present{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Ok(f_value) -> NodeKind.Ok{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Err(f_value) -> NodeKind.Err{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
-        .OrFallback(f_value, f_fallback, f_ambient_err) -> NodeKind.OrFallback{value: body_flat_expr(type_table, type_delta, f_value, ^flat), fallback: body_flat_or_fallback(type_table, type_delta, f_fallback, ^flat), ambient_err: f_ambient_err}
-        .OptField(f_base, f_member, f_flatten) -> NodeKind.OptField{base: body_flat_expr(type_table, type_delta, f_base, ^flat), member: f_member, flatten: f_flatten}
-        .OptMethodCall(f_base, f_binding, f_call, f_flatten) -> NodeKind.OptMethodCall{base: body_flat_expr(type_table, type_delta, f_base, ^flat), binding: f_binding, call: body_flat_expr(type_table, type_delta, f_call, ^flat), flatten: f_flatten}
+        .OrFallback(f_value, f_fallback, f_ambient_err) -> NodeKind.OrFallback{value: body_flat_expr(type_table, type_delta, f_value, ^flat), fallback: body_flat_or_fallback(type_table, type_delta, f_fallback, ^flat), ambient_err: f_ambient_err.copy()}
+        .OptField(f_base, f_member, f_flatten) -> NodeKind.OptField{base: body_flat_expr(type_table, type_delta, f_base, ^flat), member: f_member.copy(), flatten: f_flatten}
+        .OptMethodCall(f_base, f_binding, f_call, f_flatten) -> NodeKind.OptMethodCall{base: body_flat_expr(type_table, type_delta, f_base, ^flat), binding: f_binding.copy(), call: body_flat_expr(type_table, type_delta, f_call, ^flat), flatten: f_flatten}
         .PatternMatches(f_subject, f_pattern) -> NodeKind.PatternMatches{subject: body_flat_expr(type_table, type_delta, f_subject, ^flat), pattern: body_flat_pattern(type_table, type_delta, f_pattern, ^flat)}
-        .ClosureMethod(f_receiver, f_operation, f_args) -> NodeKind.ClosureMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation, args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
-        .NumericMethod(f_receiver, f_operation) -> NodeKind.NumericMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation}
-        .NumericBinaryMethod(f_receiver, f_operation, f_argument) -> NodeKind.NumericBinaryMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation, argument: body_flat_expr(type_table, type_delta, f_argument, ^flat)}
-        .OverflowOpt(f_prefix, f_operation, f_line, f_lhs, f_rhs) -> NodeKind.OverflowOpt{prefix: f_prefix, operation: f_operation, line: f_line, lhs: body_flat_expr(type_table, type_delta, f_lhs, ^flat), rhs: body_flat_expr(type_table, type_delta, f_rhs, ^flat)}
-        .HandleMethod(f_receiver, f_operation, f_args) -> NodeKind.HandleMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation, args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
+        .ClosureMethod(f_receiver, f_operation, f_args) -> NodeKind.ClosureMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation.copy(), args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
+        .NumericMethod(f_receiver, f_operation) -> NodeKind.NumericMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation.copy()}
+        .NumericBinaryMethod(f_receiver, f_operation, f_argument) -> NodeKind.NumericBinaryMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation.copy(), argument: body_flat_expr(type_table, type_delta, f_argument, ^flat)}
+        .OverflowOpt(f_prefix, f_operation, f_line, f_lhs, f_rhs) -> NodeKind.OverflowOpt{prefix: f_prefix.copy(), operation: f_operation.copy(), line: f_line, lhs: body_flat_expr(type_table, type_delta, f_lhs, ^flat), rhs: body_flat_expr(type_table, type_delta, f_rhs, ^flat)}
+        .HandleMethod(f_receiver, f_operation, f_args) -> NodeKind.HandleMethod{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), operation: f_operation.copy(), args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
         .CoreClosureCall(f_kind) -> NodeKind.CoreClosureCall{kind: body_flat_core_closure_kind(type_table, type_delta, f_kind, ^flat)}
         .TaskGroupAll(f_tasks) -> NodeKind.TaskGroupAll{tasks: body_flat_expr(type_table, type_delta, f_tasks, ^flat)}
         .TaskGroupRace(f_tasks) -> NodeKind.TaskGroupRace{tasks: body_flat_expr(type_table, type_delta, f_tasks, ^flat)}
@@ -807,7 +807,7 @@ body_flat_local_shared: fn(local: TLocal, flat: BodyFlat) -> NodeKind? {
     ^at: flat.local_first.get(Int{symbol.id}) ?? -1
     loop at >= 0 {
         if flat.local_kinds[at] == .Local(filed) {
-            if filed == local { return Val(flat.local_kinds[at]) }
+            if filed == local { return Val(flat.local_kinds[at].copy()) }
         }
         at = flat.local_next[at]
     }
@@ -823,14 +823,14 @@ body_flat_local_file: fn(kind: ^^NodeKind, flat: ^BodyFlat) -> NodeKind {
         flat.local_next.push(flat.local_first.get(key) ?? -1)
         flat.local_first[key] = flat.local_kinds.len()
         flat.local_kinds.push(kind)
-        return flat.local_kinds[flat.local_kinds.len() - 1]
+        return flat.local_kinds[flat.local_kinds.len() - 1].copy()
     }
     kind
 }
 
 body_flat_struct_field_value: fn(type_table: Interner, type_delta: [InternerDelta], value: TStructFieldValue, flat: ^BodyFlat) -> BodyStructFieldValue {
     BodyStructFieldValue{
-        field: value.field,
+        field: value.field.copy(),
         value: body_flat_expr(type_table, type_delta, value.value, ^flat),
         boxed: value.boxed,
     }
@@ -853,7 +853,7 @@ body_flat_list_spread_part: fn(type_table: Interner, type_delta: [InternerDelta]
 body_flat_scope_member_kind: fn(type_table: Interner, type_delta: [InternerDelta], value: TScopeMemberKind, flat: ^BodyFlat) -> BodyScopeMemberKind {
     if value == {
         .Setup -> BodyScopeMemberKind.Setup
-        .ExpectFail(f_code, f_message) -> BodyScopeMemberKind.ExpectFail{code: f_code, message: f_message}
+        .ExpectFail(f_code, f_message) -> BodyScopeMemberKind.ExpectFail{code: f_code.copy(), message: f_message.copy()}
         .Timeout(f_duration) -> BodyScopeMemberKind.Timeout{duration: body_flat_expr(type_table, type_delta, f_duration, ^flat)}
         .Measure -> BodyScopeMemberKind.Measure
         .Skip -> BodyScopeMemberKind.Skip
@@ -864,34 +864,34 @@ body_flat_or_fallback: fn(type_table: Interner, type_delta: [InternerDelta], val
     if value == {
         .Value(f_value) -> BodyOrFallback.Value{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
         .Return(f_value) -> BodyOrFallback.Return{value: body_flat_opt_expr(type_table, type_delta, f_value, ^flat)}
-        .Panic(f_message, f_location) -> BodyOrFallback.Panic{message: body_flat_expr(type_table, type_delta, f_message, ^flat), location: f_location}
+        .Panic(f_message, f_location) -> BodyOrFallback.Panic{message: body_flat_expr(type_table, type_delta, f_message, ^flat), location: f_location.copy()}
         .Break -> BodyOrFallback.Break
         .Continue -> BodyOrFallback.Continue
-        .BreakLabel(f_label) -> BodyOrFallback.BreakLabel{label: f_label}
-        .ContinueLabel(f_label) -> BodyOrFallback.ContinueLabel{label: f_label}
+        .BreakLabel(f_label) -> BodyOrFallback.BreakLabel{label: f_label.copy()}
+        .ContinueLabel(f_label) -> BodyOrFallback.ContinueLabel{label: f_label.copy()}
     }
 }
 
 body_flat_host_call: fn(type_table: Interner, type_delta: [InternerDelta], value: THostCall, flat: ^BodyFlat) -> BodyHostCall {
     if value == {
-        .Method(f_receiver, f_method, f_args) -> BodyHostCall.Method{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), method: f_method, args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
-        .OptionProbe(f_inner, f_kind) -> BodyHostCall.OptionProbe{inner: body_flat_expr(type_table, type_delta, f_inner, ^flat), kind: f_kind}
+        .Method(f_receiver, f_method, f_args) -> BodyHostCall.Method{receiver: body_flat_expr(type_table, type_delta, f_receiver, ^flat), method: f_method.copy(), args: body_flat_list_expr(type_table, type_delta, f_args, ^flat)}
+        .OptionProbe(f_inner, f_kind) -> BodyHostCall.OptionProbe{inner: body_flat_expr(type_table, type_delta, f_inner, ^flat), kind: f_kind.copy()}
         .TupleIndex(f_base, f_index) -> BodyHostCall.TupleIndex{base: body_flat_expr(type_table, type_delta, f_base, ^flat), index: f_index}
         .SwitchSubjectValue -> BodyHostCall.SwitchSubjectValue
         .YieldSend(f_value) -> BodyHostCall.YieldSend{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
-        .NumericBounds(f_ty, f_member) -> BodyHostCall.NumericBounds{ty: f_ty, member: f_member}
-        .ComptimeInput(f_builtin, f_path, f_pin) -> BodyHostCall.ComptimeInput{builtin: f_builtin, path: body_flat_expr(type_table, type_delta, f_path, ^flat), pin: f_pin}
-        .MemoStats(f_function, f_bound) -> BodyHostCall.MemoStats{function: f_function, bound: f_bound}
-        .ContextRead(f_field) -> BodyHostCall.ContextRead{field: f_field}
-        .ContextGet(f_key, f_default, f_equatable) -> BodyHostCall.ContextGet{key: f_key, default: body_flat_expr(type_table, type_delta, f_default, ^flat), equatable: f_equatable}
+        .NumericBounds(f_ty, f_member) -> BodyHostCall.NumericBounds{ty: f_ty, member: f_member.copy()}
+        .ComptimeInput(f_builtin, f_path, f_pin) -> BodyHostCall.ComptimeInput{builtin: f_builtin.copy(), path: body_flat_expr(type_table, type_delta, f_path, ^flat), pin: f_pin.copy()}
+        .MemoStats(f_function, f_bound) -> BodyHostCall.MemoStats{function: f_function.copy(), bound: f_bound.copy()}
+        .ContextRead(f_field) -> BodyHostCall.ContextRead{field: f_field.copy()}
+        .ContextGet(f_key, f_default, f_equatable) -> BodyHostCall.ContextGet{key: f_key.copy(), default: body_flat_expr(type_table, type_delta, f_default, ^flat), equatable: f_equatable}
         .DebugTrace(f_write) -> BodyHostCall.DebugTrace{write: body_flat_expr(type_table, type_delta, f_write, ^flat)}
-        .EffectCall(f_effect_key, f_effect_token, f_trait_name, f_default_provider, f_method, f_type_args, f_args) -> BodyHostCall.EffectCall{effect_key: f_effect_key, effect_token: f_effect_token, trait_name: f_trait_name, default_provider: f_default_provider, method: f_method, type_args: f_type_args, args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
+        .EffectCall(f_effect_key, f_effect_token, f_trait_name, f_default_provider, f_method, f_type_args, f_args) -> BodyHostCall.EffectCall{effect_key: f_effect_key.copy(), effect_token: f_effect_token.copy(), trait_name: f_trait_name.copy(), default_provider: f_default_provider.copy(), method: f_method.copy(), type_args: f_type_args.copy(), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
     }
 }
 
 body_flat_core_closure_kind: fn(type_table: Interner, type_delta: [InternerDelta], value: TCoreClosureKind, flat: ^BodyFlat) -> BodyCoreClosureKind {
     if value == {
-        .Spawn(f_group, f_site, f_label, f_executable) -> BodyCoreClosureKind.Spawn{group: body_flat_opt_expr(type_table, type_delta, f_group, ^flat), site: f_site, label: f_label, executable: body_flat_lambda(type_table, type_delta, f_executable, ^flat)}
+        .Spawn(f_group, f_site, f_label, f_executable) -> BodyCoreClosureKind.Spawn{group: body_flat_opt_expr(type_table, type_delta, f_group, ^flat), site: f_site, label: f_label.copy(), executable: body_flat_lambda(type_table, type_delta, f_executable, ^flat)}
         .UIClickSlot(f_executable) -> BodyCoreClosureKind.UIClickSlot{executable: body_flat_lambda(type_table, type_delta, f_executable, ^flat)}
         .UIDropSlot(f_executable) -> BodyCoreClosureKind.UIDropSlot{executable: body_flat_lambda(type_table, type_delta, f_executable, ^flat)}
         .ReactiveDerived(f_executable) -> BodyCoreClosureKind.ReactiveDerived{executable: body_flat_lambda(type_table, type_delta, f_executable, ^flat)}
@@ -902,7 +902,7 @@ body_flat_core_closure_kind: fn(type_table: Interner, type_delta: [InternerDelta
 
 body_flat_fn_value_kind: fn(type_table: Interner, type_delta: [InternerDelta], value: TFnValueKind, flat: ^BodyFlat) -> BodyFnValueKind {
     if value == {
-        .NamedFn(f_function, f_lambda) -> BodyFnValueKind.NamedFn{function: f_function, lambda: body_flat_opt_lambda(type_table, type_delta, f_lambda, ^flat)}
+        .NamedFn(f_function, f_lambda) -> BodyFnValueKind.NamedFn{function: f_function.copy(), lambda: body_flat_opt_lambda(type_table, type_delta, f_lambda, ^flat)}
         .Call(f_callee, f_args) -> BodyFnValueKind.Call{callee: body_flat_expr(type_table, type_delta, f_callee, ^flat), args: body_flat_list_call_arg(type_table, type_delta, f_args, ^flat)}
         .Send(f_value) -> BodyFnValueKind.Send{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
     }
@@ -911,7 +911,7 @@ body_flat_fn_value_kind: fn(type_table: Interner, type_delta: [InternerDelta], v
 body_flat_require_kind: fn(type_table: Interner, type_delta: [InternerDelta], value: TRequireKind, flat: ^BodyFlat) -> BodyRequireKind {
     if value == {
         .Require(f_cond, f_msg) -> BodyRequireKind.Require{cond: body_flat_expr(type_table, type_delta, f_cond, ^flat), msg: body_flat_opt_expr(type_table, type_delta, f_msg, ^flat)}
-        .RequireEq(f_left, f_right, f_hook) -> BodyRequireKind.RequireEq{left: body_flat_expr(type_table, type_delta, f_left, ^flat), right: body_flat_expr(type_table, type_delta, f_right, ^flat), hook: f_hook}
+        .RequireEq(f_left, f_right, f_hook) -> BodyRequireKind.RequireEq{left: body_flat_expr(type_table, type_delta, f_left, ^flat), right: body_flat_expr(type_table, type_delta, f_right, ^flat), hook: f_hook.copy()}
         .Panic(f_msg) -> BodyRequireKind.Panic{msg: body_flat_expr(type_table, type_delta, f_msg, ^flat)}
     }
 }
@@ -920,24 +920,24 @@ body_flat_lambda: fn(type_table: Interner, type_delta: [InternerDelta], value: T
     BodyLambda{
         executable: body_flat_lambda_body(type_table, type_delta, value.executable, ^flat),
         source_span: value.source_span,
-        frame_schedule: value.frame_schedule,
-        frame_schedule_derivation: value.frame_schedule_derivation,
-        capture_facts: value.capture_facts,
-        failure_carrier: value.failure_carrier,
-        effects: value.effects,
-        host_param_conventions: value.host_param_conventions,
-        source_params: value.source_params,
-        source_param_symbols: value.source_param_symbols,
-        param_types: value.param_types,
+        frame_schedule: value.frame_schedule.copy(),
+        frame_schedule_derivation: value.frame_schedule_derivation.copy(),
+        capture_facts: value.capture_facts.copy(),
+        failure_carrier: value.failure_carrier.copy(),
+        effects: value.effects.copy(),
+        host_param_conventions: value.host_param_conventions.copy(),
+        source_params: value.source_params.copy(),
+        source_param_symbols: value.source_param_symbols.copy(),
+        param_types: value.param_types.copy(),
         ret: value.ret,
         is_move: value.is_move,
         boxed: value.boxed,
         rc: value.rc,
-        captures: value.captures,
-        materialized_captures: value.materialized_captures,
-        frozen_captures: value.frozen_captures,
+        captures: value.captures.copy(),
+        materialized_captures: value.materialized_captures.copy(),
+        frozen_captures: value.frozen_captures.copy(),
         uses_stack_sentry: value.uses_stack_sentry,
-        effect_scope: value.effect_scope,
+        effect_scope: value.effect_scope.copy(),
     }
 }
 
@@ -950,12 +950,12 @@ body_flat_lambda_body: fn(type_table: Interner, type_delta: [InternerDelta], val
 
 body_flat_parameter: fn(type_table: Interner, type_delta: [InternerDelta], value: TParameter, flat: ^BodyFlat) -> BodyParameter {
     BodyParameter{
-        local: value.local,
-        name: value.name,
+        local: value.local.copy(),
+        name: value.name.copy(),
         span: value.span,
         ty: value.ty,
         convention: value.convention,
-        public_label: value.public_label,
+        public_label: value.public_label.copy(),
         zone: value.zone,
         default: body_flat_opt_expr(type_table, type_delta, value.default, ^flat),
         variadic: value.variadic,
@@ -964,7 +964,7 @@ body_flat_parameter: fn(type_table: Interner, type_delta: [InternerDelta], value
 
 body_flat_place: fn(type_table: Interner, type_delta: [InternerDelta], value: TPlace, flat: ^BodyFlat) -> BodyPlace {
     if value == {
-        .Local(f_local) -> BodyPlace.Local{local: f_local}
+        .Local(f_local) -> BodyPlace.Local{local: f_local.copy()}
         .Expr(f_value) -> BodyPlace.Expr{value: body_flat_expr(type_table, type_delta, f_value, ^flat)}
     }
 }
@@ -1100,7 +1100,7 @@ body_flat_opt_lambda: fn(type_table: Interner, type_delta: [InternerDelta], valu
 // indices, rewritten with its children copied into the output tree (body_copy_expr).
 body_copy_str_part: fn(value: BodyStrPart, flat: ^BodyFlat) -> BodyStrPart {
     if value == {
-        .Literal(f_text) -> BodyStrPart.Literal{text: f_text}
+        .Literal(f_text) -> BodyStrPart.Literal{text: f_text.copy()}
         .Interpolation(f_value, f_debug) -> BodyStrPart.Interpolation{value: body_copy_expr(f_value, ^flat), debug: f_debug}
     }
 }
@@ -1108,14 +1108,14 @@ body_copy_str_part: fn(value: BodyStrPart, flat: ^BodyFlat) -> BodyStrPart {
 body_copy_call_arg: fn(value: BodyCallArg, flat: ^BodyFlat) -> BodyCallArg {
     BodyCallArg{
         value: body_copy_expr(value.value, ^flat),
-        template_items: value.template_items,
+        template_items: value.template_items.copy(),
         borrow: value.borrow,
         mut_borrow: value.mut_borrow,
-        fn_coerce: value.fn_coerce,
+        fn_coerce: value.fn_coerce.copy(),
         widen_to_vec: value.widen_to_vec,
         widen_to_union: value.widen_to_union,
         box_as_trait: value.box_as_trait,
-        label: value.label,
+        label: value.label.copy(),
         spread: value.spread,
     }
 }
@@ -1136,40 +1136,40 @@ body_copy_enum_payload: fn(value: BodyEnumPayload, flat: ^BodyFlat) -> BodyEnumP
 
 body_copy_named_enum_arg: fn(value: BodyNamedEnumArg, flat: ^BodyFlat) -> BodyNamedEnumArg {
     BodyNamedEnumArg{
-        name: value.name,
+        name: value.name.copy(),
         value: body_copy_enum_arg(value.value, ^flat),
     }
 }
 
 body_copy_pattern_shape: fn(value: BodyPatternShape, flat: ^BodyFlat) -> BodyPatternShape {
     if value == {
-        .Variant(f_variant, f_bindings, f_leading_dot, f_span) -> BodyPatternShape.Variant{variant: f_variant, bindings: body_copy_list_pattern_binding(f_bindings, ^flat), leading_dot: f_leading_dot, span: f_span}
-        .Present(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Present{binding: f_binding, binding_span: f_binding_span, inner: body_copy_opt_nested_pattern(f_inner, ^flat), span: f_span}
+        .Variant(f_variant, f_bindings, f_leading_dot, f_span) -> BodyPatternShape.Variant{variant: f_variant.copy(), bindings: body_copy_list_pattern_binding(f_bindings, ^flat), leading_dot: f_leading_dot, span: f_span}
+        .Present(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Present{binding: f_binding.copy(), binding_span: f_binding_span, inner: body_copy_opt_nested_pattern(f_inner, ^flat), span: f_span}
         .Absent(f_span) -> BodyPatternShape.Absent{span: f_span}
-        .Ok(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Ok{binding: f_binding, binding_span: f_binding_span, inner: body_copy_opt_nested_pattern(f_inner, ^flat), span: f_span}
-        .Err(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Err{binding: f_binding, binding_span: f_binding_span, inner: body_copy_opt_nested_pattern(f_inner, ^flat), span: f_span}
+        .Ok(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Ok{binding: f_binding.copy(), binding_span: f_binding_span, inner: body_copy_opt_nested_pattern(f_inner, ^flat), span: f_span}
+        .Err(f_binding, f_binding_span, f_inner, f_span) -> BodyPatternShape.Err{binding: f_binding.copy(), binding_span: f_binding_span, inner: body_copy_opt_nested_pattern(f_inner, ^flat), span: f_span}
         .Range(f_lo, f_hi, f_span) -> BodyPatternShape.Range{lo: f_lo, hi: f_hi, span: f_span}
         .Or(f_alternatives, f_span) -> BodyPatternShape.Or{alternatives: body_copy_list_pattern_shape(f_alternatives, ^flat), span: f_span}
         .Struct(f_fields, f_span) -> BodyPatternShape.Struct{fields: body_copy_list_pattern_field(f_fields, ^flat), span: f_span}
-        .List(f_items, f_rest, f_span) -> BodyPatternShape.List{items: body_copy_list_pattern_binding(f_items, ^flat), rest: f_rest, span: f_span}
-        .Map(f_entries, f_rest, f_span) -> BodyPatternShape.Map{entries: body_copy_list_map_pattern_entry(f_entries, ^flat), rest: f_rest, span: f_span}
-        .Text(f_parts, f_span) -> BodyPatternShape.Text{parts: f_parts, span: f_span}
-        .Binary(f_parts, f_span) -> BodyPatternShape.Binary{parts: f_parts, span: f_span}
+        .List(f_items, f_rest, f_span) -> BodyPatternShape.List{items: body_copy_list_pattern_binding(f_items, ^flat), rest: f_rest.copy(), span: f_span}
+        .Map(f_entries, f_rest, f_span) -> BodyPatternShape.Map{entries: body_copy_list_map_pattern_entry(f_entries, ^flat), rest: f_rest.copy(), span: f_span}
+        .Text(f_parts, f_span) -> BodyPatternShape.Text{parts: f_parts.copy(), span: f_span}
+        .Binary(f_parts, f_span) -> BodyPatternShape.Binary{parts: f_parts.copy(), span: f_span}
     }
 }
 
 body_copy_nested_pattern: fn(value: BodyNestedPattern, flat: ^BodyFlat) -> BodyNestedPattern {
     BodyNestedPattern{
         shape: body_copy_pattern_shape(value.shape, ^flat),
-        enum_type: value.enum_type,
+        enum_type: value.enum_type.copy(),
     }
 }
 
 body_copy_pattern: fn(value: BodyPattern, flat: ^BodyFlat) -> BodyPattern {
     BodyPattern{
         shape: body_copy_pattern_shape(value.shape, ^flat),
-        bindings: value.bindings,
-        enum_type: value.enum_type,
+        bindings: value.bindings.copy(),
+        enum_type: value.enum_type.copy(),
         position: value.position,
         mutable: value.mutable,
         boxed: value.boxed,
@@ -1179,7 +1179,7 @@ body_copy_pattern: fn(value: BodyPattern, flat: ^BodyFlat) -> BodyPattern {
 body_copy_pattern_binding: fn(value: BodyPatternBinding, flat: ^BodyFlat) -> BodyPatternBinding {
     if value == {
         .Wildcard -> BodyPatternBinding.Wildcard
-        .Bind(f_name, f_span) -> BodyPatternBinding.Bind{name: f_name, span: f_span}
+        .Bind(f_name, f_span) -> BodyPatternBinding.Bind{name: f_name.copy(), span: f_span}
         .Range(f_lo, f_hi) -> BodyPatternBinding.Range{lo: f_lo, hi: f_hi}
         .Nested(f_pattern) -> BodyPatternBinding.Nested{pattern: body_copy_nested_pattern(f_pattern, ^flat)}
         .Value(f_value) -> BodyPatternBinding.Value{value: body_copy_expr(f_value, ^flat)}
@@ -1188,9 +1188,9 @@ body_copy_pattern_binding: fn(value: BodyPatternBinding, flat: ^BodyFlat) -> Bod
 
 body_copy_pattern_field: fn(value: BodyPatternField, flat: ^BodyFlat) -> BodyPatternField {
     if value == {
-        .Bind(f_field, f_local, f_span) -> BodyPatternField.Bind{field: f_field, local: f_local, span: f_span}
-        .Value(f_field, f_value, f_span) -> BodyPatternField.Value{field: f_field, value: body_copy_expr(f_value, ^flat), span: f_span}
-        .Nested(f_field, f_pattern, f_span) -> BodyPatternField.Nested{field: f_field, pattern: body_copy_nested_pattern(f_pattern, ^flat), span: f_span}
+        .Bind(f_field, f_local, f_span) -> BodyPatternField.Bind{field: f_field.copy(), local: f_local.copy(), span: f_span}
+        .Value(f_field, f_value, f_span) -> BodyPatternField.Value{field: f_field.copy(), value: body_copy_expr(f_value, ^flat), span: f_span}
+        .Nested(f_field, f_pattern, f_span) -> BodyPatternField.Nested{field: f_field.copy(), pattern: body_copy_nested_pattern(f_pattern, ^flat), span: f_span}
     }
 }
 
@@ -1223,57 +1223,57 @@ body_copy_contract: fn(value: BodyContract, flat: ^BodyFlat) -> BodyContract {
         kind: value.kind,
         condition: body_copy_expr(value.condition, ^flat),
         message: body_copy_expr(value.message, ^flat),
-        file: value.file,
+        file: value.file.copy(),
         line: value.line,
         span: value.span,
         disposition: value.disposition,
-        site: value.site,
+        site: value.site.copy(),
     }
 }
 
 body_copy_stmt_kind: fn(value: StmtKind, flat: ^BodyFlat) -> StmtKind {
     if value == {
         .Contract(f_contract) -> StmtKind.Contract{contract: body_copy_contract(f_contract, ^flat)}
-        .ContractScope(f_pre, f_body, f_post, f_result, f_span) -> StmtKind.ContractScope{pre: body_copy_list_contract(f_pre, ^flat), body: body_copy_list_stmt(f_body, ^flat), post: body_copy_list_contract(f_post, ^flat), result: f_result, span: f_span}
-        .Let(f_local, f_let_ty, f_init, f_span) -> StmtKind.Let{local: f_local, let_ty: f_let_ty, init: body_copy_expr(f_init, ^flat), span: f_span}
+        .ContractScope(f_pre, f_body, f_post, f_result, f_span) -> StmtKind.ContractScope{pre: body_copy_list_contract(f_pre, ^flat), body: body_copy_list_stmt(f_body, ^flat), post: body_copy_list_contract(f_post, ^flat), result: f_result.copy(), span: f_span}
+        .Let(f_local, f_let_ty, f_init, f_span) -> StmtKind.Let{local: f_local.copy(), let_ty: f_let_ty.copy(), init: body_copy_expr(f_init, ^flat), span: f_span}
         .RefutableBind(f_pattern, f_init, f_fallback, f_span) -> StmtKind.RefutableBind{pattern: body_copy_pattern(f_pattern, ^flat), init: body_copy_expr(f_init, ^flat), fallback: body_copy_list_stmt(f_fallback, ^flat), span: f_span}
-        .TupleDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.TupleDestructure{temp: f_temp, init: body_copy_expr(f_init, ^flat), move_fields: f_move_fields, binds: f_binds, span: f_span}
-        .StructDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.StructDestructure{temp: f_temp, init: body_copy_expr(f_init, ^flat), move_fields: f_move_fields, binds: f_binds, span: f_span}
-        .ListDestructure(f_temp, f_init, f_count, f_line, f_elements, f_span) -> StmtKind.ListDestructure{temp: f_temp, init: body_copy_expr(f_init, ^flat), count: f_count, line: f_line, elements: f_elements, span: f_span}
-        .Assign(f_place, f_op, f_value, f_line, f_span) -> StmtKind.Assign{place: body_copy_place(f_place, ^flat), op: f_op, value: body_copy_expr(f_value, ^flat), line: f_line, span: f_span}
-        .CountedLoop(f_label, f_init, f_condition, f_step, f_vectorization, f_body, f_span) -> StmtKind.CountedLoop{label: f_label, init: body_copy_stmt(f_init, ^flat), condition: body_copy_expr(f_condition, ^flat), step: body_copy_opt_stmt(f_step, ^flat), vectorization: f_vectorization, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .ForRange(f_label, f_local, f_start, f_end, f_step, f_exclusive, f_body, f_vectorization, f_span) -> StmtKind.ForRange{label: f_label, local: f_local, start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), step: body_copy_opt_expr(f_step, ^flat), exclusive: f_exclusive, body: body_copy_list_stmt(f_body, ^flat), vectorization: f_vectorization, span: f_span}
-        .Range(f_label, f_variable, f_source, f_start, f_end, f_step, f_exclusive, f_vectorization, f_body, f_span) -> StmtKind.Range{label: f_label, variable: f_variable, source: body_copy_opt_expr(f_source, ^flat), start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), step: body_copy_opt_expr(f_step, ^flat), exclusive: f_exclusive, vectorization: f_vectorization, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .TupleDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.TupleDestructure{temp: f_temp.copy(), init: body_copy_expr(f_init, ^flat), move_fields: f_move_fields, binds: f_binds.copy(), span: f_span}
+        .StructDestructure(f_temp, f_init, f_move_fields, f_binds, f_span) -> StmtKind.StructDestructure{temp: f_temp.copy(), init: body_copy_expr(f_init, ^flat), move_fields: f_move_fields, binds: f_binds.copy(), span: f_span}
+        .ListDestructure(f_temp, f_init, f_count, f_line, f_elements, f_span) -> StmtKind.ListDestructure{temp: f_temp.copy(), init: body_copy_expr(f_init, ^flat), count: f_count, line: f_line, elements: f_elements.copy(), span: f_span}
+        .Assign(f_place, f_op, f_value, f_line, f_span) -> StmtKind.Assign{place: body_copy_place(f_place, ^flat), op: f_op.copy(), value: body_copy_expr(f_value, ^flat), line: f_line, span: f_span}
+        .CountedLoop(f_label, f_init, f_condition, f_step, f_vectorization, f_body, f_span) -> StmtKind.CountedLoop{label: f_label.copy(), init: body_copy_stmt(f_init, ^flat), condition: body_copy_expr(f_condition, ^flat), step: body_copy_opt_stmt(f_step, ^flat), vectorization: f_vectorization.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .ForRange(f_label, f_local, f_start, f_end, f_step, f_exclusive, f_body, f_vectorization, f_span) -> StmtKind.ForRange{label: f_label.copy(), local: f_local.copy(), start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), step: body_copy_opt_expr(f_step, ^flat), exclusive: f_exclusive, body: body_copy_list_stmt(f_body, ^flat), vectorization: f_vectorization.copy(), span: f_span}
+        .Range(f_label, f_variable, f_source, f_start, f_end, f_step, f_exclusive, f_vectorization, f_body, f_span) -> StmtKind.Range{label: f_label.copy(), variable: f_variable.copy(), source: body_copy_opt_expr(f_source, ^flat), start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), step: body_copy_opt_expr(f_step, ^flat), exclusive: f_exclusive, vectorization: f_vectorization.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .ExprStmt(f_value, f_span) -> StmtKind.ExprStmt{value: body_copy_expr(f_value, ^flat), span: f_span}
         .Return(f_value, f_span) -> StmtKind.Return{value: body_copy_opt_expr(f_value, ^flat), span: f_span}
-        .TaskGroup(f_group, f_args, f_body, f_span) -> StmtKind.TaskGroup{group: f_group, args: BodyTaskGroupArgs{limit: body_copy_opt_expr(f_args.limit, ^flat), stack: body_copy_opt_expr(f_args.stack, ^flat)}, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .TaskGroup(f_group, f_args, f_body, f_span) -> StmtKind.TaskGroup{group: f_group.copy(), args: BodyTaskGroupArgs{limit: body_copy_opt_expr(f_args.limit, ^flat), stack: body_copy_opt_expr(f_args.stack, ^flat)}, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .DeferClose(f_close, f_resource, f_span) -> StmtKind.DeferClose{close: body_copy_expr(f_close, ^flat), resource: f_resource, span: f_span}
         .If(f_condition, f_then_body, f_else_body, f_else_is_elseif, f_span) -> StmtKind.If{condition: body_copy_if_cond(f_condition, ^flat), then_body: body_copy_list_stmt(f_then_body, ^flat), else_body: body_copy_opt_list_stmt(f_else_body, ^flat), else_is_elseif: f_else_is_elseif, span: f_span}
-        .Loop(f_label, f_body, f_span) -> StmtKind.Loop{label: f_label, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .While(f_label, f_condition, f_body, f_span) -> StmtKind.While{label: f_label, condition: body_copy_expr(f_condition, ^flat), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .Break(f_label, f_span) -> StmtKind.Break{label: f_label, span: f_span}
-        .BreakValue(f_label, f_value, f_span) -> StmtKind.BreakValue{label: f_label, value: body_copy_expr(f_value, ^flat), span: f_span}
-        .Continue(f_label, f_span) -> StmtKind.Continue{label: f_label, span: f_span}
+        .Loop(f_label, f_body, f_span) -> StmtKind.Loop{label: f_label.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .While(f_label, f_condition, f_body, f_span) -> StmtKind.While{label: f_label.copy(), condition: body_copy_expr(f_condition, ^flat), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .Break(f_label, f_span) -> StmtKind.Break{label: f_label.copy(), span: f_span}
+        .BreakValue(f_label, f_value, f_span) -> StmtKind.BreakValue{label: f_label.copy(), value: body_copy_expr(f_value, ^flat), span: f_span}
+        .Continue(f_label, f_span) -> StmtKind.Continue{label: f_label.copy(), span: f_span}
         .Match(f_subject, f_arms, f_exhaustive, f_span) -> StmtKind.Match{subject: body_copy_expr(f_subject, ^flat), arms: body_copy_list_match_arm(f_arms, ^flat), exhaustive: f_exhaustive, span: f_span}
         .EnumMatch(f_scrutinee, f_arms, f_else_body, f_fallthrough, f_span) -> StmtKind.EnumMatch{scrutinee: body_copy_expr(f_scrutinee, ^flat), arms: body_copy_list_match_arm(f_arms, ^flat), else_body: body_copy_opt_list_stmt(f_else_body, ^flat), fallthrough: f_fallthrough, span: f_span}
         .RangeSwitch(f_subject, f_arms, f_else_body, f_span) -> StmtKind.RangeSwitch{subject: body_copy_expr(f_subject, ^flat), arms: body_copy_list_range_arm(f_arms, ^flat), else_body: body_copy_list_stmt(f_else_body, ^flat), span: f_span}
-        .ForIn(f_label, f_variable, f_variable_two, f_source, f_collection, f_step, f_method_kind, f_columnar, f_by_value, f_source_stable, f_body, f_span) -> StmtKind.ForIn{label: f_label, variable: f_variable, variable_two: f_variable_two, source: body_copy_expr(f_source, ^flat), collection: body_copy_expr(f_collection, ^flat), step: body_copy_opt_expr(f_step, ^flat), method_kind: f_method_kind, columnar: f_columnar, by_value: f_by_value, source_stable: f_source_stable, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .ForIn(f_label, f_variable, f_variable_two, f_source, f_collection, f_step, f_method_kind, f_columnar, f_by_value, f_source_stable, f_body, f_span) -> StmtKind.ForIn{label: f_label.copy(), variable: f_variable.copy(), variable_two: f_variable_two.copy(), source: body_copy_expr(f_source, ^flat), collection: body_copy_expr(f_collection, ^flat), step: body_copy_opt_expr(f_step, ^flat), method_kind: f_method_kind.copy(), columnar: f_columnar, by_value: f_by_value, source_stable: f_source_stable, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .Inline(f_body, f_span) -> StmtKind.Inline{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .DebugOnly(f_body, f_span) -> StmtKind.DebugOnly{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .DeepCheck(f_body, f_span) -> StmtKind.DeepCheck{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .MixedSwitch(f_subject, f_class, f_arms, f_else_body, f_span) -> StmtKind.MixedSwitch{subject: body_copy_expr(f_subject, ^flat), class: f_class, arms: body_copy_list_mixed_arm(f_arms, ^flat), else_body: body_copy_opt_list_stmt(f_else_body, ^flat), span: f_span}
-        .Unsafe(f_gate, f_body) -> StmtKind.Unsafe{gate: f_gate, body: body_copy_list_stmt(f_body, ^flat)}
-        .UnsafeBlock(f_gate, f_body, f_span) -> StmtKind.UnsafeBlock{gate: f_gate, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .MixedSwitch(f_subject, f_class, f_arms, f_else_body, f_span) -> StmtKind.MixedSwitch{subject: body_copy_expr(f_subject, ^flat), class: f_class.copy(), arms: body_copy_list_mixed_arm(f_arms, ^flat), else_body: body_copy_opt_list_stmt(f_else_body, ^flat), span: f_span}
+        .Unsafe(f_gate, f_body) -> StmtKind.Unsafe{gate: f_gate.copy(), body: body_copy_list_stmt(f_body, ^flat)}
+        .UnsafeBlock(f_gate, f_body, f_span) -> StmtKind.UnsafeBlock{gate: f_gate.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .Impure(f_body, f_span) -> StmtKind.Impure{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .Reactive(f_executable, f_span) -> StmtKind.Reactive{executable: body_copy_lambda(f_executable, ^flat), span: f_span}
         .Region(f_body, f_span) -> StmtKind.Region{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .Layout(f_handle, f_label, f_body, f_span) -> StmtKind.Layout{handle: f_handle, label: f_label, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .Layout(f_handle, f_label, f_body, f_span) -> StmtKind.Layout{handle: f_handle.copy(), label: f_label.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .ContextBlock(f_guards, f_body, f_span) -> StmtKind.ContextBlock{guards: body_copy_list_context_guard(f_guards, ^flat), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .Live(f_body, f_span) -> StmtKind.Live{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .Shield(f_body, f_span) -> StmtKind.Shield{body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .Defer(f_spec, f_body, f_span) -> StmtKind.Defer{spec: f_spec, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .Defer(f_spec, f_body, f_span) -> StmtKind.Defer{spec: f_spec.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
         .ScopeMember(f_kind, f_body, f_span) -> StmtKind.ScopeMember{kind: body_copy_scope_member_kind(f_kind, ^flat), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
-        .Transact(f_snapshots, f_stm, f_body, f_span) -> StmtKind.Transact{snapshots: f_snapshots, stm: f_stm, body: body_copy_list_stmt(f_body, ^flat), span: f_span}
+        .Transact(f_snapshots, f_stm, f_body, f_span) -> StmtKind.Transact{snapshots: f_snapshots.copy(), stm: f_stm.copy(), body: body_copy_list_stmt(f_body, ^flat), span: f_span}
     }
 }
 
@@ -1294,88 +1294,88 @@ body_copy_mixed_arm: fn(value: BodyMixedArm, flat: ^BodyFlat) -> BodyMixedArm {
 
 body_copy_context_guard: fn(value: BodyContextGuard, flat: ^BodyFlat) -> BodyContextGuard {
     BodyContextGuard{
-        field: value.field,
+        field: value.field.copy(),
         value: body_copy_expr(value.value, ^flat),
-        key: value.key,
-        effect_trait: value.effect_trait,
-        effect_token: value.effect_token,
+        key: value.key.copy(),
+        effect_trait: value.effect_trait.copy(),
+        effect_token: value.effect_token.copy(),
         borrowed: value.borrowed,
         concrete_type: value.concrete_type,
-        handler_methods: value.handler_methods,
+        handler_methods: value.handler_methods.copy(),
     }
 }
 
 body_copy_expr_kind: fn(value: NodeKind, flat: ^BodyFlat) -> NodeKind {
     if value == {
-        .IntLit(f_value, f_width) -> NodeKind.IntLit{value: f_value, width: f_width}
-        .FloatLit(f_value) -> NodeKind.FloatLit{value: f_value}
-        .BoolLit(f_value) -> NodeKind.BoolLit{value: f_value}
-        .CharLit(f_value) -> NodeKind.CharLit{value: f_value}
+        .IntLit(f_value, f_width) -> NodeKind.IntLit{value: f_value.copy(), width: f_width.copy()}
+        .FloatLit(f_value) -> NodeKind.FloatLit{value: f_value.copy()}
+        .BoolLit(f_value) -> NodeKind.BoolLit{value: f_value.copy()}
+        .CharLit(f_value) -> NodeKind.CharLit{value: f_value.copy()}
         .StrLit(f_parts) -> NodeKind.StrLit{parts: body_copy_list_str_part(f_parts, ^flat)}
-        .Local(f_local) -> body_flat_local_shared(f_local, flat) ?? body_flat_local_file(NodeKind.Local{local: f_local}, ^flat)
+        .Local(f_local) -> body_flat_local_shared(f_local, flat) ?? body_flat_local_file(NodeKind.Local{local: f_local.copy()}, ^flat)
         .Unit -> NodeKind.Unit
         .InlineBlock(f_body) -> NodeKind.InlineBlock{body: body_copy_list_stmt(f_body, ^flat)}
         .Uninit -> NodeKind.Uninit
-        .CtLit(f_value) -> NodeKind.CtLit{value: f_value}
+        .CtLit(f_value) -> NodeKind.CtLit{value: f_value.copy()}
         .ConstRef(f_symbol) -> NodeKind.ConstRef{symbol: f_symbol}
-        .TraitConst(f_owner, f_trait_name, f_name) -> NodeKind.TraitConst{owner: f_owner, trait_name: f_trait_name, name: f_name}
+        .TraitConst(f_owner, f_trait_name, f_name) -> NodeKind.TraitConst{owner: f_owner.copy(), trait_name: f_trait_name.copy(), name: f_name.copy()}
         .NumberParam(f_param) -> NodeKind.NumberParam{param: f_param}
-        .CopyPhase(f_owner, f_preparation, f_build, f_runtime) -> NodeKind.CopyPhase{owner: f_owner, preparation: f_preparation, build: f_build, runtime: f_runtime}
+        .CopyPhase(f_owner, f_preparation, f_build, f_runtime) -> NodeKind.CopyPhase{owner: f_owner.copy(), preparation: f_preparation, build: f_build, runtime: f_runtime}
         .GlobalShared(f_initializer, f_lifetime) -> NodeKind.GlobalShared{initializer: f_initializer, lifetime: f_lifetime}
-        .Call(f_callee, f_type_args, f_args) -> NodeKind.Call{callee: f_callee, type_args: f_type_args, args: body_copy_list_call_arg(f_args, ^flat)}
-        .IndirectCall(f_callee, f_type_args, f_args, f_signature) -> NodeKind.IndirectCall{callee: body_copy_expr(f_callee, ^flat), type_args: f_type_args, args: body_copy_list_call_arg(f_args, ^flat), signature: f_signature}
-        .MethodCall(f_receiver, f_method, f_type_args, f_args) -> NodeKind.MethodCall{receiver: body_copy_expr(f_receiver, ^flat), method: f_method, type_args: f_type_args, args: body_copy_list_call_arg(f_args, ^flat)}
+        .Call(f_callee, f_type_args, f_args) -> NodeKind.Call{callee: f_callee, type_args: f_type_args.copy(), args: body_copy_list_call_arg(f_args, ^flat)}
+        .IndirectCall(f_callee, f_type_args, f_args, f_signature) -> NodeKind.IndirectCall{callee: body_copy_expr(f_callee, ^flat), type_args: f_type_args.copy(), args: body_copy_list_call_arg(f_args, ^flat), signature: f_signature}
+        .MethodCall(f_receiver, f_method, f_type_args, f_args) -> NodeKind.MethodCall{receiver: body_copy_expr(f_receiver, ^flat), method: f_method.copy(), type_args: f_type_args.copy(), args: body_copy_list_call_arg(f_args, ^flat)}
         .DistinctCtor(f_argument) -> NodeKind.DistinctCtor{argument: body_copy_expr(f_argument, ^flat)}
-        .DistinctConvert(f_owner, f_argument, f_operation, f_range, f_fallible) -> NodeKind.DistinctConvert{owner: f_owner, argument: body_copy_expr(f_argument, ^flat), operation: f_operation, range: f_range, fallible: f_fallible}
+        .DistinctConvert(f_owner, f_argument, f_operation, f_range, f_fallible) -> NodeKind.DistinctConvert{owner: f_owner.copy(), argument: body_copy_expr(f_argument, ^flat), operation: f_operation.copy(), range: f_range.copy(), fallible: f_fallible}
         .TraitBox(f_value, f_target) -> NodeKind.TraitBox{value: body_copy_expr(f_value, ^flat), target: f_target}
-        .UnitConvert(f_argument, f_scale, f_offset, f_rounding, f_fallible, f_relative_uncertainty, f_file, f_line) -> NodeKind.UnitConvert{argument: body_copy_expr(f_argument, ^flat), scale: f_scale, offset: f_offset, rounding: body_copy_opt_unit_rounding(f_rounding, ^flat), fallible: f_fallible, relative_uncertainty: f_relative_uncertainty, file: f_file, line: f_line}
-        .MathBuiltin(f_type_name, f_function, f_args) -> NodeKind.MathBuiltin{type_name: f_type_name, function: f_function, args: body_copy_list_expr(f_args, ^flat)}
-        .PreciseBuiltin(f_type_name, f_function, f_args) -> NodeKind.PreciseBuiltin{type_name: f_type_name, function: f_function, args: body_copy_list_expr(f_args, ^flat)}
+        .UnitConvert(f_argument, f_scale, f_offset, f_rounding, f_fallible, f_relative_uncertainty, f_file, f_line) -> NodeKind.UnitConvert{argument: body_copy_expr(f_argument, ^flat), scale: f_scale.copy(), offset: f_offset.copy(), rounding: body_copy_opt_unit_rounding(f_rounding, ^flat), fallible: f_fallible, relative_uncertainty: f_relative_uncertainty.copy(), file: f_file.copy(), line: f_line}
+        .MathBuiltin(f_type_name, f_function, f_args) -> NodeKind.MathBuiltin{type_name: f_type_name.copy(), function: f_function.copy(), args: body_copy_list_expr(f_args, ^flat)}
+        .PreciseBuiltin(f_type_name, f_function, f_args) -> NodeKind.PreciseBuiltin{type_name: f_type_name.copy(), function: f_function.copy(), args: body_copy_list_expr(f_args, ^flat)}
         .Print(f_value) -> NodeKind.Print{value: body_copy_expr(f_value, ^flat)}
         .Drop(f_value) -> NodeKind.Drop{value: body_copy_expr(f_value, ^flat)}
         .Close(f_value) -> NodeKind.Close{value: body_copy_expr(f_value, ^flat)}
         .Move(f_value) -> NodeKind.Move{value: body_copy_expr(f_value, ^flat)}
-        .RequireStop(f_kind, f_location, f_always_stops) -> NodeKind.RequireStop{kind: body_copy_require_kind(f_kind, ^flat), location: f_location, always_stops: f_always_stops}
-        .Binary(f_op, f_overflow, f_line, f_lhs, f_rhs) -> NodeKind.Binary{op: f_op, overflow: f_overflow, line: f_line, lhs: body_copy_expr(f_lhs, ^flat), rhs: body_copy_expr(f_rhs, ^flat)}
-        .CompareChain(f_operands, f_operators, f_hooks) -> NodeKind.CompareChain{operands: body_copy_list_expr(f_operands, ^flat), operators: f_operators, hooks: f_hooks}
-        .Unary(f_op, f_operand) -> NodeKind.Unary{op: f_op, operand: body_copy_expr(f_operand, ^flat)}
+        .RequireStop(f_kind, f_location, f_always_stops) -> NodeKind.RequireStop{kind: body_copy_require_kind(f_kind, ^flat), location: f_location.copy(), always_stops: f_always_stops}
+        .Binary(f_op, f_overflow, f_line, f_lhs, f_rhs) -> NodeKind.Binary{op: f_op.copy(), overflow: f_overflow, line: f_line, lhs: body_copy_expr(f_lhs, ^flat), rhs: body_copy_expr(f_rhs, ^flat)}
+        .CompareChain(f_operands, f_operators, f_hooks) -> NodeKind.CompareChain{operands: body_copy_list_expr(f_operands, ^flat), operators: f_operators.copy(), hooks: f_hooks.copy()}
+        .Unary(f_op, f_operand) -> NodeKind.Unary{op: f_op.copy(), operand: body_copy_expr(f_operand, ^flat)}
         .StructLit(f_fields) -> NodeKind.StructLit{fields: body_copy_list_struct_field_value(f_fields, ^flat)}
-        .Field(f_receiver, f_field) -> NodeKind.Field{receiver: body_copy_expr(f_receiver, ^flat), field: f_field}
-        .Index(f_base, f_index, f_kind, f_access, f_checked_call, f_location) -> NodeKind.Index{base: body_copy_expr(f_base, ^flat), index: body_copy_expr(f_index, ^flat), kind: f_kind, access: f_access, checked_call: f_checked_call, location: f_location}
-        .Slice(f_base, f_start, f_end, f_range, f_location) -> NodeKind.Slice{base: body_copy_expr(f_base, ^flat), start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), range: body_copy_opt_expr(f_range, ^flat), location: f_location}
+        .Field(f_receiver, f_field) -> NodeKind.Field{receiver: body_copy_expr(f_receiver, ^flat), field: f_field.copy()}
+        .Index(f_base, f_index, f_kind, f_access, f_checked_call, f_location) -> NodeKind.Index{base: body_copy_expr(f_base, ^flat), index: body_copy_expr(f_index, ^flat), kind: f_kind.copy(), access: f_access, checked_call: f_checked_call.copy(), location: f_location.copy()}
+        .Slice(f_base, f_start, f_end, f_range, f_location) -> NodeKind.Slice{base: body_copy_expr(f_base, ^flat), start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), range: body_copy_opt_expr(f_range, ^flat), location: f_location.copy()}
         .Range(f_start, f_end, f_exclusive) -> NodeKind.Range{start: body_copy_expr(f_start, ^flat), end: body_copy_expr(f_end, ^flat), exclusive: f_exclusive}
         .Tuple(f_values) -> NodeKind.Tuple{values: body_copy_list_expr(f_values, ^flat)}
         .List(f_values, f_trait_coercion) -> NodeKind.List{values: body_copy_list_expr(f_values, ^flat), trait_coercion: f_trait_coercion}
         .Map(f_entries) -> NodeKind.Map{entries: body_copy_list_map_entry(f_entries, ^flat)}
-        .EnumCtor(f_owner, f_variant, f_payload) -> NodeKind.EnumCtor{owner: f_owner, variant: f_variant, payload: body_copy_enum_payload(f_payload, ^flat)}
-        .Try(f_value, f_conversion, f_failure) -> NodeKind.Try{value: body_copy_expr(f_value, ^flat), conversion: f_conversion, failure: f_failure}
-        .TryWithContext(f_inner, f_note, f_convert, f_file, f_line, f_function) -> NodeKind.TryWithContext{inner: body_copy_expr(f_inner, ^flat), note: body_copy_opt_expr(f_note, ^flat), convert: f_convert, file: f_file, line: f_line, function: f_function}
+        .EnumCtor(f_owner, f_variant, f_payload) -> NodeKind.EnumCtor{owner: f_owner.copy(), variant: f_variant.copy(), payload: body_copy_enum_payload(f_payload, ^flat)}
+        .Try(f_value, f_conversion, f_failure) -> NodeKind.Try{value: body_copy_expr(f_value, ^flat), conversion: f_conversion.copy(), failure: f_failure.copy()}
+        .TryWithContext(f_inner, f_note, f_convert, f_file, f_line, f_function) -> NodeKind.TryWithContext{inner: body_copy_expr(f_inner, ^flat), note: body_copy_opt_expr(f_note, ^flat), convert: f_convert.copy(), file: f_file.copy(), line: f_line, function: f_function.copy()}
         .Lambda(f_value) -> NodeKind.Lambda{value: body_copy_lambda(f_value, ^flat)}
         .Borrow(f_place, f_access) -> NodeKind.Borrow{place: body_copy_expr(f_place, ^flat), access: f_access}
         .RawAddressOf(f_place) -> NodeKind.RawAddressOf{place: body_copy_place(f_place, ^flat)}
         .Deref(f_value) -> NodeKind.Deref{value: body_copy_expr(f_value, ^flat)}
         .PtrFromAddr(f_address, f_element) -> NodeKind.PtrFromAddr{address: body_copy_expr(f_address, ^flat), element: f_element}
         .LayoutLiteral(f_value) -> NodeKind.LayoutLiteral{value: body_copy_expr(f_value, ^flat)}
-        .LayoutCompare(f_op, f_lhs, f_rhs) -> NodeKind.LayoutCompare{op: f_op, lhs: body_copy_expr(f_lhs, ^flat), rhs: body_copy_expr(f_rhs, ^flat)}
+        .LayoutCompare(f_op, f_lhs, f_rhs) -> NodeKind.LayoutCompare{op: f_op.copy(), lhs: body_copy_expr(f_lhs, ^flat), rhs: body_copy_expr(f_rhs, ^flat)}
         .SharedGuardValue(f_guard) -> NodeKind.SharedGuardValue{guard: body_copy_expr(f_guard, ^flat)}
-        .SharedGuardMap(f_guard, f_path, f_editable) -> NodeKind.SharedGuardMap{guard: body_copy_expr(f_guard, ^flat), path: f_path, editable: f_editable}
-        .SharedGuardSplit(f_guard, f_first, f_second, f_editable) -> NodeKind.SharedGuardSplit{guard: body_copy_expr(f_guard, ^flat), first: f_first, second: f_second, editable: f_editable}
+        .SharedGuardMap(f_guard, f_path, f_editable) -> NodeKind.SharedGuardMap{guard: body_copy_expr(f_guard, ^flat), path: f_path.copy(), editable: f_editable}
+        .SharedGuardSplit(f_guard, f_first, f_second, f_editable) -> NodeKind.SharedGuardSplit{guard: body_copy_expr(f_guard, ^flat), first: f_first.copy(), second: f_second.copy(), editable: f_editable}
         .SharedGuardWait(f_guard, f_condition, f_predicate) -> NodeKind.SharedGuardWait{guard: body_copy_expr(f_guard, ^flat), condition: body_copy_expr(f_condition, ^flat), predicate: body_copy_lambda(f_predicate, ^flat)}
         .ConditionNotify(f_condition, f_all) -> NodeKind.ConditionNotify{condition: body_copy_expr(f_condition, ^flat), all: f_all}
         .HostCall(f_call) -> NodeKind.HostCall{call: body_copy_host_call(f_call, ^flat)}
-        .AllocNew(f_ctor, f_args) -> NodeKind.AllocNew{ctor: f_ctor, args: body_copy_list_call_arg(f_args, ^flat)}
-        .EnumLit(f_enum_type, f_variant, f_payload) -> NodeKind.EnumLit{enum_type: f_enum_type, variant: f_variant, payload: body_copy_enum_payload(f_payload, ^flat)}
-        .JSONLit(f_variant, f_arg, f_clone_arg) -> NodeKind.JSONLit{variant: f_variant, arg: body_copy_opt_expr(f_arg, ^flat), clone_arg: f_clone_arg}
+        .AllocNew(f_ctor, f_args) -> NodeKind.AllocNew{ctor: f_ctor.copy(), args: body_copy_list_call_arg(f_args, ^flat)}
+        .EnumLit(f_enum_type, f_variant, f_payload) -> NodeKind.EnumLit{enum_type: f_enum_type.copy(), variant: f_variant.copy(), payload: body_copy_enum_payload(f_payload, ^flat)}
+        .JSONLit(f_variant, f_arg, f_clone_arg) -> NodeKind.JSONLit{variant: f_variant.copy(), arg: body_copy_opt_expr(f_arg, ^flat), clone_arg: f_clone_arg}
         .ListLit(f_values) -> NodeKind.ListLit{values: body_copy_list_expr(f_values, ^flat)}
         .ListSpread(f_parts) -> NodeKind.ListSpread{parts: body_copy_list_list_spread_part(f_parts, ^flat)}
         .MapLit(f_entries) -> NodeKind.MapLit{entries: body_copy_list_map_entry(f_entries, ^flat)}
-        .PoolSlot(f_pool, f_id, f_mutable, f_field, f_line, f_source_line) -> NodeKind.PoolSlot{pool: body_copy_expr(f_pool, ^flat), id: body_copy_expr(f_id, ^flat), mutable: f_mutable, field: f_field, line: f_line, source_line: f_source_line}
-        .Clone(f_value, f_fact) -> NodeKind.Clone{value: body_copy_expr(f_value, ^flat), fact: f_fact}
+        .PoolSlot(f_pool, f_id, f_mutable, f_field, f_line, f_source_line) -> NodeKind.PoolSlot{pool: body_copy_expr(f_pool, ^flat), id: body_copy_expr(f_id, ^flat), mutable: f_mutable, field: f_field.copy(), line: f_line, source_line: f_source_line.copy()}
+        .Clone(f_value, f_fact) -> NodeKind.Clone{value: body_copy_expr(f_value, ^flat), fact: f_fact.copy()}
         .ExplicitCopy(f_value) -> NodeKind.ExplicitCopy{value: body_copy_expr(f_value, ^flat)}
         .MaterializeView(f_value) -> NodeKind.MaterializeView{value: body_copy_expr(f_value, ^flat)}
-        .StaticCall(f_owner, f_owner_type, f_method, f_type_args, f_args) -> NodeKind.StaticCall{owner: f_owner, owner_type: f_owner_type, method: f_method, type_args: f_type_args, args: body_copy_list_call_arg(f_args, ^flat)}
+        .StaticCall(f_owner, f_owner_type, f_method, f_type_args, f_args) -> NodeKind.StaticCall{owner: f_owner.copy(), owner_type: f_owner_type, method: f_method.copy(), type_args: f_type_args.copy(), args: body_copy_list_call_arg(f_args, ^flat)}
         .DecodeUnder(f_segment, f_inner) -> NodeKind.DecodeUnder{segment: body_copy_expr(f_segment, ^flat), inner: body_copy_expr(f_inner, ^flat)}
-        .BuiltinMethod(f_receiver, f_operation, f_args) -> NodeKind.BuiltinMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation, args: body_copy_list_expr(f_args, ^flat)}
+        .BuiltinMethod(f_receiver, f_operation, f_args) -> NodeKind.BuiltinMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation.copy(), args: body_copy_list_expr(f_args, ^flat)}
         .IfExpr(f_cond, f_then_body, f_then_value, f_else_body, f_else_value) -> NodeKind.IfExpr{cond: body_copy_if_cond(f_cond, ^flat), then_body: body_copy_list_stmt(f_then_body, ^flat), then_value: body_copy_expr(f_then_value, ^flat), else_body: body_copy_list_stmt(f_else_body, ^flat), else_value: body_copy_expr(f_else_value, ^flat)}
         .RawOf(f_value) -> NodeKind.RawOf{value: body_copy_expr(f_value, ^flat)}
         .InvariantViolation(f_construct, f_span) -> NodeKind.InvariantViolation{construct: f_construct, span: f_span}
@@ -1384,16 +1384,16 @@ body_copy_expr_kind: fn(value: NodeKind, flat: ^BodyFlat) -> NodeKind {
         .Absent -> NodeKind.Absent
         .Ok(f_value) -> NodeKind.Ok{value: body_copy_expr(f_value, ^flat)}
         .Err(f_value) -> NodeKind.Err{value: body_copy_expr(f_value, ^flat)}
-        .OrFallback(f_value, f_fallback, f_ambient_err) -> NodeKind.OrFallback{value: body_copy_expr(f_value, ^flat), fallback: body_copy_or_fallback(f_fallback, ^flat), ambient_err: f_ambient_err}
-        .OptField(f_base, f_member, f_flatten) -> NodeKind.OptField{base: body_copy_expr(f_base, ^flat), member: f_member, flatten: f_flatten}
-        .OptMethodCall(f_base, f_binding, f_call, f_flatten) -> NodeKind.OptMethodCall{base: body_copy_expr(f_base, ^flat), binding: f_binding, call: body_copy_expr(f_call, ^flat), flatten: f_flatten}
+        .OrFallback(f_value, f_fallback, f_ambient_err) -> NodeKind.OrFallback{value: body_copy_expr(f_value, ^flat), fallback: body_copy_or_fallback(f_fallback, ^flat), ambient_err: f_ambient_err.copy()}
+        .OptField(f_base, f_member, f_flatten) -> NodeKind.OptField{base: body_copy_expr(f_base, ^flat), member: f_member.copy(), flatten: f_flatten}
+        .OptMethodCall(f_base, f_binding, f_call, f_flatten) -> NodeKind.OptMethodCall{base: body_copy_expr(f_base, ^flat), binding: f_binding.copy(), call: body_copy_expr(f_call, ^flat), flatten: f_flatten}
         .PatternMatches(f_subject, f_pattern) -> NodeKind.PatternMatches{subject: body_copy_expr(f_subject, ^flat), pattern: body_copy_pattern(f_pattern, ^flat)}
         .OptionLift2(f_function, f_left, f_right) -> NodeKind.OptionLift2{function: body_copy_expr(f_function, ^flat), left: body_copy_expr(f_left, ^flat), right: body_copy_expr(f_right, ^flat)}
-        .ClosureMethod(f_receiver, f_operation, f_args) -> NodeKind.ClosureMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation, args: body_copy_list_expr(f_args, ^flat)}
-        .NumericMethod(f_receiver, f_operation) -> NodeKind.NumericMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation}
-        .NumericBinaryMethod(f_receiver, f_operation, f_argument) -> NodeKind.NumericBinaryMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation, argument: body_copy_expr(f_argument, ^flat)}
-        .OverflowOpt(f_prefix, f_operation, f_line, f_lhs, f_rhs) -> NodeKind.OverflowOpt{prefix: f_prefix, operation: f_operation, line: f_line, lhs: body_copy_expr(f_lhs, ^flat), rhs: body_copy_expr(f_rhs, ^flat)}
-        .HandleMethod(f_receiver, f_operation, f_args) -> NodeKind.HandleMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation, args: body_copy_list_expr(f_args, ^flat)}
+        .ClosureMethod(f_receiver, f_operation, f_args) -> NodeKind.ClosureMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation.copy(), args: body_copy_list_expr(f_args, ^flat)}
+        .NumericMethod(f_receiver, f_operation) -> NodeKind.NumericMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation.copy()}
+        .NumericBinaryMethod(f_receiver, f_operation, f_argument) -> NodeKind.NumericBinaryMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation.copy(), argument: body_copy_expr(f_argument, ^flat)}
+        .OverflowOpt(f_prefix, f_operation, f_line, f_lhs, f_rhs) -> NodeKind.OverflowOpt{prefix: f_prefix.copy(), operation: f_operation.copy(), line: f_line, lhs: body_copy_expr(f_lhs, ^flat), rhs: body_copy_expr(f_rhs, ^flat)}
+        .HandleMethod(f_receiver, f_operation, f_args) -> NodeKind.HandleMethod{receiver: body_copy_expr(f_receiver, ^flat), operation: f_operation.copy(), args: body_copy_list_expr(f_args, ^flat)}
         .CoreClosureCall(f_kind) -> NodeKind.CoreClosureCall{kind: body_copy_core_closure_kind(f_kind, ^flat)}
         .TaskGroupAll(f_tasks) -> NodeKind.TaskGroupAll{tasks: body_copy_expr(f_tasks, ^flat)}
         .TaskGroupRace(f_tasks) -> NodeKind.TaskGroupRace{tasks: body_copy_expr(f_tasks, ^flat)}
@@ -1411,7 +1411,7 @@ body_copy_expr_kind: fn(value: NodeKind, flat: ^BodyFlat) -> NodeKind {
 
 body_copy_struct_field_value: fn(value: BodyStructFieldValue, flat: ^BodyFlat) -> BodyStructFieldValue {
     BodyStructFieldValue{
-        field: value.field,
+        field: value.field.copy(),
         value: body_copy_expr(value.value, ^flat),
         boxed: value.boxed,
     }
@@ -1434,7 +1434,7 @@ body_copy_list_spread_part: fn(value: BodyListSpreadPart, flat: ^BodyFlat) -> Bo
 body_copy_scope_member_kind: fn(value: BodyScopeMemberKind, flat: ^BodyFlat) -> BodyScopeMemberKind {
     if value == {
         .Setup -> BodyScopeMemberKind.Setup
-        .ExpectFail(f_code, f_message) -> BodyScopeMemberKind.ExpectFail{code: f_code, message: f_message}
+        .ExpectFail(f_code, f_message) -> BodyScopeMemberKind.ExpectFail{code: f_code.copy(), message: f_message.copy()}
         .Timeout(f_duration) -> BodyScopeMemberKind.Timeout{duration: body_copy_expr(f_duration, ^flat)}
         .Measure -> BodyScopeMemberKind.Measure
         .Skip -> BodyScopeMemberKind.Skip
@@ -1445,34 +1445,34 @@ body_copy_or_fallback: fn(value: BodyOrFallback, flat: ^BodyFlat) -> BodyOrFallb
     if value == {
         .Value(f_value) -> BodyOrFallback.Value{value: body_copy_expr(f_value, ^flat)}
         .Return(f_value) -> BodyOrFallback.Return{value: body_copy_opt_expr(f_value, ^flat)}
-        .Panic(f_message, f_location) -> BodyOrFallback.Panic{message: body_copy_expr(f_message, ^flat), location: f_location}
+        .Panic(f_message, f_location) -> BodyOrFallback.Panic{message: body_copy_expr(f_message, ^flat), location: f_location.copy()}
         .Break -> BodyOrFallback.Break
         .Continue -> BodyOrFallback.Continue
-        .BreakLabel(f_label) -> BodyOrFallback.BreakLabel{label: f_label}
-        .ContinueLabel(f_label) -> BodyOrFallback.ContinueLabel{label: f_label}
+        .BreakLabel(f_label) -> BodyOrFallback.BreakLabel{label: f_label.copy()}
+        .ContinueLabel(f_label) -> BodyOrFallback.ContinueLabel{label: f_label.copy()}
     }
 }
 
 body_copy_host_call: fn(value: BodyHostCall, flat: ^BodyFlat) -> BodyHostCall {
     if value == {
-        .Method(f_receiver, f_method, f_args) -> BodyHostCall.Method{receiver: body_copy_expr(f_receiver, ^flat), method: f_method, args: body_copy_list_expr(f_args, ^flat)}
-        .OptionProbe(f_inner, f_kind) -> BodyHostCall.OptionProbe{inner: body_copy_expr(f_inner, ^flat), kind: f_kind}
+        .Method(f_receiver, f_method, f_args) -> BodyHostCall.Method{receiver: body_copy_expr(f_receiver, ^flat), method: f_method.copy(), args: body_copy_list_expr(f_args, ^flat)}
+        .OptionProbe(f_inner, f_kind) -> BodyHostCall.OptionProbe{inner: body_copy_expr(f_inner, ^flat), kind: f_kind.copy()}
         .TupleIndex(f_base, f_index) -> BodyHostCall.TupleIndex{base: body_copy_expr(f_base, ^flat), index: f_index}
         .SwitchSubjectValue -> BodyHostCall.SwitchSubjectValue
         .YieldSend(f_value) -> BodyHostCall.YieldSend{value: body_copy_expr(f_value, ^flat)}
-        .NumericBounds(f_ty, f_member) -> BodyHostCall.NumericBounds{ty: f_ty, member: f_member}
-        .ComptimeInput(f_builtin, f_path, f_pin) -> BodyHostCall.ComptimeInput{builtin: f_builtin, path: body_copy_expr(f_path, ^flat), pin: f_pin}
-        .MemoStats(f_function, f_bound) -> BodyHostCall.MemoStats{function: f_function, bound: f_bound}
-        .ContextRead(f_field) -> BodyHostCall.ContextRead{field: f_field}
-        .ContextGet(f_key, f_default, f_equatable) -> BodyHostCall.ContextGet{key: f_key, default: body_copy_expr(f_default, ^flat), equatable: f_equatable}
+        .NumericBounds(f_ty, f_member) -> BodyHostCall.NumericBounds{ty: f_ty, member: f_member.copy()}
+        .ComptimeInput(f_builtin, f_path, f_pin) -> BodyHostCall.ComptimeInput{builtin: f_builtin.copy(), path: body_copy_expr(f_path, ^flat), pin: f_pin.copy()}
+        .MemoStats(f_function, f_bound) -> BodyHostCall.MemoStats{function: f_function.copy(), bound: f_bound.copy()}
+        .ContextRead(f_field) -> BodyHostCall.ContextRead{field: f_field.copy()}
+        .ContextGet(f_key, f_default, f_equatable) -> BodyHostCall.ContextGet{key: f_key.copy(), default: body_copy_expr(f_default, ^flat), equatable: f_equatable}
         .DebugTrace(f_write) -> BodyHostCall.DebugTrace{write: body_copy_expr(f_write, ^flat)}
-        .EffectCall(f_effect_key, f_effect_token, f_trait_name, f_default_provider, f_method, f_type_args, f_args) -> BodyHostCall.EffectCall{effect_key: f_effect_key, effect_token: f_effect_token, trait_name: f_trait_name, default_provider: f_default_provider, method: f_method, type_args: f_type_args, args: body_copy_list_call_arg(f_args, ^flat)}
+        .EffectCall(f_effect_key, f_effect_token, f_trait_name, f_default_provider, f_method, f_type_args, f_args) -> BodyHostCall.EffectCall{effect_key: f_effect_key.copy(), effect_token: f_effect_token.copy(), trait_name: f_trait_name.copy(), default_provider: f_default_provider.copy(), method: f_method.copy(), type_args: f_type_args.copy(), args: body_copy_list_call_arg(f_args, ^flat)}
     }
 }
 
 body_copy_core_closure_kind: fn(value: BodyCoreClosureKind, flat: ^BodyFlat) -> BodyCoreClosureKind {
     if value == {
-        .Spawn(f_group, f_site, f_label, f_executable) -> BodyCoreClosureKind.Spawn{group: body_copy_opt_expr(f_group, ^flat), site: f_site, label: f_label, executable: body_copy_lambda(f_executable, ^flat)}
+        .Spawn(f_group, f_site, f_label, f_executable) -> BodyCoreClosureKind.Spawn{group: body_copy_opt_expr(f_group, ^flat), site: f_site, label: f_label.copy(), executable: body_copy_lambda(f_executable, ^flat)}
         .UIClickSlot(f_executable) -> BodyCoreClosureKind.UIClickSlot{executable: body_copy_lambda(f_executable, ^flat)}
         .UIDropSlot(f_executable) -> BodyCoreClosureKind.UIDropSlot{executable: body_copy_lambda(f_executable, ^flat)}
         .ReactiveDerived(f_executable) -> BodyCoreClosureKind.ReactiveDerived{executable: body_copy_lambda(f_executable, ^flat)}
@@ -1483,7 +1483,7 @@ body_copy_core_closure_kind: fn(value: BodyCoreClosureKind, flat: ^BodyFlat) -> 
 
 body_copy_fn_value_kind: fn(value: BodyFnValueKind, flat: ^BodyFlat) -> BodyFnValueKind {
     if value == {
-        .NamedFn(f_function, f_lambda) -> BodyFnValueKind.NamedFn{function: f_function, lambda: body_copy_opt_lambda(f_lambda, ^flat)}
+        .NamedFn(f_function, f_lambda) -> BodyFnValueKind.NamedFn{function: f_function.copy(), lambda: body_copy_opt_lambda(f_lambda, ^flat)}
         .Call(f_callee, f_args) -> BodyFnValueKind.Call{callee: body_copy_expr(f_callee, ^flat), args: body_copy_list_call_arg(f_args, ^flat)}
         .Send(f_value) -> BodyFnValueKind.Send{value: body_copy_expr(f_value, ^flat)}
     }
@@ -1492,7 +1492,7 @@ body_copy_fn_value_kind: fn(value: BodyFnValueKind, flat: ^BodyFlat) -> BodyFnVa
 body_copy_require_kind: fn(value: BodyRequireKind, flat: ^BodyFlat) -> BodyRequireKind {
     if value == {
         .Require(f_cond, f_msg) -> BodyRequireKind.Require{cond: body_copy_expr(f_cond, ^flat), msg: body_copy_opt_expr(f_msg, ^flat)}
-        .RequireEq(f_left, f_right, f_hook) -> BodyRequireKind.RequireEq{left: body_copy_expr(f_left, ^flat), right: body_copy_expr(f_right, ^flat), hook: f_hook}
+        .RequireEq(f_left, f_right, f_hook) -> BodyRequireKind.RequireEq{left: body_copy_expr(f_left, ^flat), right: body_copy_expr(f_right, ^flat), hook: f_hook.copy()}
         .Panic(f_msg) -> BodyRequireKind.Panic{msg: body_copy_expr(f_msg, ^flat)}
     }
 }
@@ -1501,24 +1501,24 @@ body_copy_lambda: fn(value: BodyLambda, flat: ^BodyFlat) -> BodyLambda {
     BodyLambda{
         executable: body_copy_lambda_body(value.executable, ^flat),
         source_span: value.source_span,
-        frame_schedule: value.frame_schedule,
-        frame_schedule_derivation: value.frame_schedule_derivation,
-        capture_facts: value.capture_facts,
-        failure_carrier: value.failure_carrier,
-        effects: value.effects,
-        host_param_conventions: value.host_param_conventions,
-        source_params: value.source_params,
-        source_param_symbols: value.source_param_symbols,
-        param_types: value.param_types,
+        frame_schedule: value.frame_schedule.copy(),
+        frame_schedule_derivation: value.frame_schedule_derivation.copy(),
+        capture_facts: value.capture_facts.copy(),
+        failure_carrier: value.failure_carrier.copy(),
+        effects: value.effects.copy(),
+        host_param_conventions: value.host_param_conventions.copy(),
+        source_params: value.source_params.copy(),
+        source_param_symbols: value.source_param_symbols.copy(),
+        param_types: value.param_types.copy(),
         ret: value.ret,
         is_move: value.is_move,
         boxed: value.boxed,
         rc: value.rc,
-        captures: value.captures,
-        materialized_captures: value.materialized_captures,
-        frozen_captures: value.frozen_captures,
+        captures: value.captures.copy(),
+        materialized_captures: value.materialized_captures.copy(),
+        frozen_captures: value.frozen_captures.copy(),
         uses_stack_sentry: value.uses_stack_sentry,
-        effect_scope: value.effect_scope,
+        effect_scope: value.effect_scope.copy(),
     }
 }
 
@@ -1531,7 +1531,7 @@ body_copy_lambda_body: fn(value: BodyLambdaBody, flat: ^BodyFlat) -> BodyLambdaB
 
 body_copy_place: fn(value: BodyPlace, flat: ^BodyFlat) -> BodyPlace {
     if value == {
-        .Local(f_local) -> BodyPlace.Local{local: f_local}
+        .Local(f_local) -> BodyPlace.Local{local: f_local.copy()}
         .Expr(f_value) -> BodyPlace.Expr{value: body_copy_expr(f_value, ^flat)}
     }
 }

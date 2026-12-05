@@ -106,8 +106,8 @@ pkg_dotnet_bind: fn(path: String, source: String, lib: String, cache: String) -[
     project: files.join(build, "Inspect.csproj")
     pkg_binder_write(project, DOTNET_PROJECT.replace("@OUTPUT@", "Exe"), "could not write reflection project")!
     pkg_binder_write(files.join(build, "Program.cs"), DOTNET_INSPECTOR, "could not write reflection inspector")!
-    pkg_dotnet_run([String]{"dotnet", "build", project, "-c", "Release", "--nologo", "-v:q", "--disable-build-servers"}, "dotnet")!
-    inspected: pkg_dotnet_run([String]{"dotnet", files.join(build, "bin/Release/net8.0/Inspect.dll"), class}, "dotnet")!
+    pkg_dotnet_run([String]{"dotnet", "build", project.copy(), "-c", "Release", "--nologo", "-v:q", "--disable-build-servers"}, "dotnet")!
+    inspected: pkg_dotnet_run([String]{"dotnet", files.join(build, "bin/Release/net8.0/Inspect.dll"), class.copy()}, "dotnet")!
     surface: pkg_dotnet_parse_surface(inspected.stdout, class)!
     files.remove(files.join(build, "Program.cs")) !! return Err(ForeignBindError.IO("could not replace reflection inspector: {err:Debug}"))
     pkg_binder_write(files.join(build, "Bridge.cs"), pkg_dotnet_render_cs(lib, surface), "could not write managed .NET bridge")!
@@ -126,9 +126,9 @@ pkg_dotnet_bind: fn(path: String, source: String, lib: String, cache: String) -[
     object: files.join(build, "{stem}.o")
     archive: files.join(cache, "lib{stem}.a")
     pkg_binder_write(bridge, pkg_dotnet_render_c(lib, surface, hostfxr, assembly, runtime_config), "could not write native hostfxr bridge")!
-    pkg_dotnet_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge, "-o", object}, "cc")!
+    pkg_dotnet_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge, "-o", object.copy()}, "cc")!
     pkg_binder_remove_file_quiet(archive)
-    pkg_dotnet_run([String]{"ar", "rcs", archive, object}, "ar")!
+    pkg_dotnet_run([String]{"ar", "rcs", archive.copy(), object}, "ar")!
     jet: pkg_dotnet_render_jet(lib, surface)
     ^identity: [U8]{}
     pkg_binder_append_field(^identity, DOTNET_BIND_SCHEMA.bytes())
@@ -153,7 +153,7 @@ pkg_dotnet_parse_surface: fn(bytes: [U8], expected: String) -> DotNetSurface For
         fields: line.split("\t").to_list()
         if fields[0] == {
             "CLASS" -> {
-                if fields.len() == 2 { class = Val(fields[1]) }
+                if fields.len() == 2 { class = Val(fields[1].copy()) }
             }
             "CTOR" -> {
                 params: pkg_dotnet_parse_scalars(fields, 1, "constructor")!
@@ -174,7 +174,7 @@ pkg_dotnet_parse_surface: fn(bytes: [U8], expected: String) -> DotNetSurface For
                 names.push(name.copy())
                 result: DotNetScalar.parse(fields[3]) ?? return Err(ForeignBindError.Source("C# method `{name}` uses an unsupported return type; use long or double"))
                 params: pkg_dotnet_parse_scalars(fields, 4, name)!
-                methods.push(DotNetMethod{name: name, is_static: fields[2] == "S", result: result, params: params})
+                methods.push(DotNetMethod{name: name.copy(), is_static: fields[2] == "S", result: result, params: params})
             }
             else -> {}
         }
@@ -208,7 +208,7 @@ pkg_dotnet_render_cs: fn(lib: String, surface: DotNetSurface) -> String {
     loop method in surface.methods {
         entry: "{abi}_{method.name}"
         handle: if method.is_static { "" } else if method.params.len() > 0 { "long handle," } else { "long handle" }
-        target: if method.is_static { class } else { "Get(handle)" }
+        target: if method.is_static { class.copy() } else { "Get(handle)" }
         out = "{out}    [UnmanagedCallersOnly(EntryPoint=\"{entry}\")] public static {method.result.cs()} {entry}({handle}{pkg_dotnet_cs_params(method.params)}){{try{{return {target}.{method.name}({pkg_dotnet_args(method.params.len())});}}catch{{error=1;return default;}}}}\n"
     }
     "{out}}}\n"
@@ -336,7 +336,7 @@ pkg_dotnet_c_escape: fn(value: String) -> String {
 pkg_dotnet_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> BinderToolOutput ForeignBindError! {
     output: pkg_binder_capture(argv, None, tool, DOTNET_TOOL_ACTION)!
     if output.success { return Ok(output) }
-    Err(ForeignBindError.ToolFailed{tool: tool, action: DOTNET_TOOL_ACTION, detail: pkg_dotnet_launder(output.stdout, output.stderr)})
+    Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: DOTNET_TOOL_ACTION, detail: pkg_dotnet_launder(output.stdout, output.stderr)})
 }
 
 // A C# compiler error's message, else the first meaningful build line.
@@ -355,7 +355,7 @@ pkg_dotnet_launder: fn(stdout: [U8], stderr: [U8]) -> String {
     }
     loop raw in lines {
         line: raw.trim()
-        if line == "" || line.starts_with("Determining projects") || line.starts_with("Restore") || line.starts_with("Build FAILED") || line.starts_with("The build failed") {
+        if line.copy() == "" || line.starts_with("Determining projects") || line.starts_with("Restore") || line.starts_with("Build FAILED") || line.starts_with("The build failed") {
             skip
         }
         return pkg_binder_take_chars(pkg_binder_after_last(line.copy(), ": "), 160)

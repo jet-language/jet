@@ -49,7 +49,7 @@ sema_comptime_constant_values: fn(values: [SemaComptimeItemValue], symbols: Symb
         if value.kind != SemaComptimeItemKind.Constant { skip }
         symbol: symbol_find(symbols, value.key) ?? skip
         slot: sema_comptime_value_slot(value.module_identity, symbol)
-        if constants.get(slot) == None { constants[slot] = value }
+        if constants.get(slot) == None { constants[slot] = value.copy() }
     }
     constants
 }
@@ -249,7 +249,7 @@ sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
             }
             .ItemType -> {
                 if graph.modules[entry.a].program.items[entry.b] == .Const(definition) {
-                    ^restored: definition
+                    ^restored: definition.copy()
                     restored.ty = None
                     graph.modules[entry.a].program.items[entry.b] = Item.Const{value: restored}
                 }
@@ -540,7 +540,7 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
                 kind == SEMA_COMPTIME_SITE_ITEM -> {
                     if graph.modules[site_a].program.items[site_b] == .Const(definition) {
                         if definition.ty == None {
-                            ^updated_definition: definition
+                            ^updated_definition: definition.copy()
                             updated_definition.ty = Val(type_syntax(graph.interner, value.ty))
                             graph.modules[site_a].program.items[site_b] = Item.Const{value: updated_definition}
                             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ItemType, a: site_a, b: site_b})
@@ -661,7 +661,7 @@ sema_comptime_module_apply_values: fn(type_table: Interner, type_delta: [Interne
         symbol: sema_comptime_constant_item_symbol(ast_names, module_name, module_row.program.items[item_index], symbols) ?? skip
         value: sema_comptime_value_for_symbol(constants, module_identity, symbol) ?? skip
         if module_row.program.items[item_index] == .Const(definition) {
-            ^updated_definition: definition
+            ^updated_definition: definition.copy()
             updated_definition.ty = Val(types_syntax(type_table, type_delta, value.ty))
             module_row.program.items[item_index] = Item.Const{value: updated_definition}
             trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ItemType, a: module_index_value, b: item_index})
@@ -771,23 +771,23 @@ sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegis
         if slot.constants[index].source == {
             .Symbol(position) -> {
                 if sema_comptime_symbol_waits(graph.modules[module_index_value].symbols[position]) {
-                    waiting.push(slot.constants[index])
+                    waiting.push(slot.constants[index].copy())
                 } else {
-                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index_value].symbols[position]
+                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index_value].symbols[position].copy()
                 }
             }
             .Import(import_index, binding) -> {
                 if sema_comptime_symbol_waits(graph.modules[module_index_value].imports[import_index].bindings[binding].symbol) {
-                    waiting.push(slot.constants[index])
+                    waiting.push(slot.constants[index].copy())
                 } else {
-                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index_value].imports[import_index].bindings[binding].symbol
+                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[module_index_value].imports[import_index].bindings[binding].symbol.copy()
                 }
             }
             .Namespace(owner, position) -> {
                 if sema_comptime_symbol_waits(graph.modules[owner].symbols[position]) {
-                    waiting.push(slot.constants[index])
+                    waiting.push(slot.constants[index].copy())
                 } else {
-                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[owner].symbols[position]
+                    slot.table.bindings[slot.constants[index].binding].symbol = graph.modules[owner].symbols[position].copy()
                 }
             }
         }
@@ -1172,8 +1172,8 @@ sema_comptime_precheck_thread_scopes: fn(type_table: Interner, type_delta: ^[Int
                     module_identity: source.module_identity,
                     table: sema_scope_light_copy(type_table, ^type_delta, table),
                     applied: source.applied,
-                    diagnostics: source.diagnostics,
-                    constants: source.constants,
+                    diagnostics: source.diagnostics.copy(),
+                    constants: source.constants.copy(),
                     version: source.version,
                 },
             },
@@ -1426,7 +1426,7 @@ sema_comptime_walk_open: fn(program: SemaProgramTables, host_hooks: SemaRegistra
 // environment, program tables, available constants, values and memory plan,
 // and the pure host services of `host_hooks`, the run's own.
 sema_comptime_walk_inputs: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, available: SemaComptimeAvailableConstants, values: [SemaComptimeItemValue], memory_plan: SemaFunctionMemoryPlan, host_hooks: SemaRegistrationHostHooks) -> SemaComptimeWalkInputs {
-    SemaComptimeWalkInputs{environment: environment, program: program, available: available, values: values, memory_plan: memory_plan, services: sema_host_services(host_hooks)}
+    SemaComptimeWalkInputs{environment: environment.copy(), program: program.copy(), available: available.copy(), values: values.copy(), memory_plan: memory_plan.copy(), services: sema_host_services(host_hooks)}
 }
 
 // The source bytes of the function registered under `function_key`, a
@@ -1483,8 +1483,8 @@ sema_comptime_function_thread_scopes: fn(type_table: Interner, type_delta: ^[Int
                 table: sema_scope_light_copy(type_table, ^type_delta, slot.table),
                 applied: slot.applied,
                 // Shared with the slot: a check writes only the scopes' table.
-                diagnostics: slot.diagnostics,
-                constants: slot.constants,
+                diagnostics: slot.diagnostics.copy(),
+                constants: slot.constants.copy(),
                 version: slot.version,
             },
         },
@@ -1606,7 +1606,7 @@ sema_comptime_walk_watched: fn(inputs: SemaComptimeWalkInputs, scope: SemaCompti
 sema_comptime_walk_checks: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
     // copy: each thread checks in an environment of its own.
     ^environment: inputs.environment.copy()
-    environment.module_scope = Val(scope.table)
+    environment.module_scope = Val(scope.table.copy())
     program: sema_comptime_function_thread_program(inputs.program)
     ^type_delta: [InternerDelta]{}
     ^comptime_scopes: sema_comptime_function_thread_scopes(program.registration_graph.interner, ^type_delta, scope, inputs.services)
@@ -1624,7 +1624,7 @@ sema_comptime_walk_answer: fn(answers: Sender<SemaComptimeWalkAnswer>, answer: ^
 
 // The answer of a module task's thread that `failure` stopped.
 sema_comptime_walk_failed: fn(slot: Int, failure: TaskFailure) -> SemaComptimeWalkAnswer {
-    SemaComptimeWalkAnswer{slot: slot, job: SemaComptimeFunctionJob{module_identity: module_none(), function_key: ""}, check: None, entered: true, failure: Val(failure)}
+    SemaComptimeWalkAnswer{slot: slot, job: SemaComptimeFunctionJob{module_identity: module_none(), function_key: ""}, check: None, entered: true, failure: Val(failure.copy())}
 }
 
 // Closes one started module with no job queued, freeing its threads; false
@@ -1752,7 +1752,7 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, program: SemaProgramTables,
             // The walk holds a receiving end of every module's channel
             // (`entries`) and queues only on an open one, so a send is
             // refused only when the driver is canceled.
-            walk.senders[slot].send(SemaComptimeFunctionJob{module_identity: job.module_identity, function_key: job.function_key}) !! compiler_threads_failed(TaskFailure.Canceled)
+            walk.senders[slot].send(SemaComptimeFunctionJob{module_identity: job.module_identity, function_key: job.function_key.copy()}) !! compiler_threads_failed(TaskFailure.Canceled)
             walk.pending[slot] = walk.pending[slot] + 1
             walk.outstanding += 1
         }

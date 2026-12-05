@@ -15,7 +15,7 @@ PlanInput: struct {
     digest: String,
 
     new: fn(path: String, digest: String) -> PlanInput {
-        PlanInput{path: path, digest: digest}
+        PlanInput{path: path.copy(), digest: digest.copy()}
     }
 
     // Inputs ordered by path, then digest.
@@ -46,7 +46,7 @@ PlanFragmentAction: struct {
     platform: String,
 
     new: fn(name: String, tool: String) -> PlanFragmentAction {
-        PlanFragmentAction{name: name, tool: tool, args: [String]{}, inputs: [String]{}, outputs: [String]{}, env: [String:String]{}, effects: [BuildEffect]{}, dependencies: [String]{}, platform: ""}
+        PlanFragmentAction{name: name.copy(), tool: tool.copy(), args: [String]{}, inputs: [String]{}, outputs: [String]{}, env: [String:String]{}, effects: [BuildEffect]{}, dependencies: [String]{}, platform: ""}
     }
 }
 
@@ -63,7 +63,7 @@ BuildPlanFragment: struct {
     // Actions by name; every set-like field sorted so emission order never
     // changes the identity.
     write_canonical: fn(self, writer: ^RecipeCanonicalWriter) {
-        ^actions: self.actions
+        ^actions: self.actions.copy()
         actions.sort_by(fn(action) { action.name })
         writer.push_count(actions.len())
         loop action in actions {
@@ -104,7 +104,7 @@ StagedPlanAction: struct {
     authority: PlanAuthority,
 
     new: fn(name: String, stage: Int, stage_bound: Int, inputs: [PlanInput], authority: PlanAuthority) -> StagedPlanAction {
-        StagedPlanAction{name: name, stage: stage, stage_bound: stage_bound, inputs: inputs, authority: authority}
+        StagedPlanAction{name: name.copy(), stage: stage, stage_bound: stage_bound, inputs: inputs.copy(), authority: authority.copy()}
     }
 
     // Validate the declaration before the sandbox is entered.
@@ -122,16 +122,16 @@ StagedPlanAction: struct {
         ^declared: [String]{}
         loop input in self.inputs {
             if pkg_staged_path_problem(input.path) == {
-                .Val(reason) -> return Err(StagedPlanError.InvalidInput{path: input.path, reason: reason})
+                .Val(reason) -> return Err(StagedPlanError.InvalidInput{path: input.path.copy(), reason: reason})
                 .None -> {}
             }
             if input.digest.trim() == "" || pkg_text_has_control(input.digest) {
-                return Err(StagedPlanError.MissingInputDigest(input.path))
+                return Err(StagedPlanError.MissingInputDigest(input.path.copy()))
             }
             if declared.contains(input.path) {
-                return Err(StagedPlanError.DuplicateInput(input.path))
+                return Err(StagedPlanError.DuplicateInput(input.path.copy()))
             }
-            declared.push(input.path)
+            declared.push(input.path.copy())
         }
         ^_: pkg_staged_unique_tools(self.authority.tools)!
         ^_: pkg_staged_unique_effects(self.authority.effects)!
@@ -141,7 +141,7 @@ StagedPlanAction: struct {
     validate: fn(self, fragment: BuildPlanFragment) StagedPlanError! {
         self.validate_declaration()!
         ^declared_inputs: [String]{}
-        loop input in self.inputs { declared_inputs.push(input.path) }
+        loop input in self.inputs { declared_inputs.push(input.path.copy()) }
         authority_tools: pkg_staged_unique_tools(self.authority.tools)!
         authority_effects: pkg_staged_unique_effects(self.authority.effects)!
         ^names: [String]{}
@@ -153,59 +153,59 @@ StagedPlanAction: struct {
                 return Err(StagedPlanError.EmptyFragmentActionName)
             }
             if names.contains(action.name) {
-                return Err(StagedPlanError.DuplicateFragmentActionName(action.name))
+                return Err(StagedPlanError.DuplicateFragmentActionName(action.name.copy()))
             }
-            names.push(action.name)
+            names.push(action.name.copy())
             if action.tool.trim() == "" || pkg_text_has_control(action.tool) {
-                return Err(StagedPlanError.EmptyFragmentTool(action.name))
+                return Err(StagedPlanError.EmptyFragmentTool(action.name.copy()))
             }
             if !authority_tools.contains(action.tool) {
-                return Err(StagedPlanError.UnauthorizedTool{action: action.name, tool: action.tool})
+                return Err(StagedPlanError.UnauthorizedTool{action: action.name.copy(), tool: action.tool.copy()})
             }
             if action.platform != self.authority.platform {
-                return Err(StagedPlanError.PlatformMismatch{action: action.name, expected: self.authority.platform, actual: action.platform})
+                return Err(StagedPlanError.PlatformMismatch{action: action.name.copy(), expected: self.authority.platform.copy(), actual: action.platform.copy()})
             }
             loop build_effect in pkg_staged_unique_effects(action.effects)! {
                 if !authority_effects.contains(build_effect) {
-                    return Err(StagedPlanError.UnauthorizedEffect{action: action.name, build_effect: build_effect})
+                    return Err(StagedPlanError.UnauthorizedEffect{action: action.name.copy(), build_effect: build_effect})
                 }
             }
             loop input in action.inputs {
                 if pkg_staged_path_problem(input) == {
-                    .Val(reason) -> return Err(StagedPlanError.InvalidInput{path: input, reason: reason})
+                    .Val(reason) -> return Err(StagedPlanError.InvalidInput{path: input.copy(), reason: reason})
                     .None -> {}
                 }
                 if !declared_inputs.contains(input) {
-                    return Err(StagedPlanError.UndeclaredInput{action: action.name, path: input})
+                    return Err(StagedPlanError.UndeclaredInput{action: action.name.copy(), path: input.copy()})
                 }
             }
-            if action.outputs.len() == 0 { return Err(StagedPlanError.MissingOutput(action.name)) }
+            if action.outputs.len() == 0 { return Err(StagedPlanError.MissingOutput(action.name.copy())) }
             loop output in action.outputs {
                 if pkg_staged_path_problem(output) == {
-                    .Val(reason) -> return Err(StagedPlanError.InvalidOutput{path: output, reason: reason})
+                    .Val(reason) -> return Err(StagedPlanError.InvalidOutput{path: output.copy(), reason: reason})
                     .None -> {}
                 }
                 loop owned in output_owners {
                     if pkg_staged_paths_overlap(owned.output, output) {
-                        return Err(StagedPlanError.OutputConflict{first: owned.output, first_owner: owned.owner, second: output.copy(), second_owner: action.name})
+                        return Err(StagedPlanError.OutputConflict{first: owned.output, first_owner: owned.owner, second: output.copy(), second_owner: action.name.copy()})
                     }
                 }
-                output_owners.push({output: output, owner: action.name})
+                output_owners.push({output: output.copy(), owner: action.name.copy()})
             }
             loop dependency in action.dependencies {
                 if dependency == action.name || dependency.trim() == "" {
-                    return Err(StagedPlanError.InvalidDependency{action: action.name, dependency: dependency})
+                    return Err(StagedPlanError.InvalidDependency{action: action.name.copy(), dependency: dependency.copy()})
                 }
             }
-            dependencies[action.name] = action.dependencies
+            dependencies[action.name] = action.dependencies.copy()
             loop entry in action.env {
                 if entry.key.trim() == "" || pkg_text_has_control(entry.key) || pkg_text_has_control(entry.value) {
-                    return Err(StagedPlanError.InvalidEnvironment(action.name))
+                    return Err(StagedPlanError.InvalidEnvironment(action.name.copy()))
                 }
             }
             loop arg in action.args {
                 if pkg_text_has_control(arg) {
-                    return Err(StagedPlanError.InvalidArguments(action.name))
+                    return Err(StagedPlanError.InvalidArguments(action.name.copy()))
                 }
             }
         }
@@ -237,7 +237,7 @@ StagedPlanAction: struct {
     lock: fn(self, fragment: BuildPlanFragment) -> StagedPlanLock StagedPlanError! {
         identity: self.identity(fragment)!
         fragment_digest: self.fragment_digest(fragment)!
-        Ok(StagedPlanLock{action_identity: identity, fragment_digest: fragment_digest, stage: self.stage, stage_bound: self.stage_bound, inputs: self.inputs, authority: self.authority})
+        Ok(StagedPlanLock{action_identity: identity, fragment_digest: fragment_digest, stage: self.stage, stage_bound: self.stage_bound, inputs: self.inputs.copy(), authority: self.authority.copy()})
     }
 
     write_canonical: fn(self, writer: ^RecipeCanonicalWriter) {
@@ -250,7 +250,7 @@ StagedPlanAction: struct {
             writer.push_text(input.path)
             writer.push_text(input.digest)
         }
-        ^tools: self.authority.tools
+        ^tools: self.authority.tools.copy()
         tools.sort()
         writer.push_texts(tools)
         effects: BuildEffect.sorted(self.authority.effects)
@@ -283,7 +283,7 @@ StagedPlanLock: struct {
         loop input in PlanInput.sorted(self.inputs) {
             lines.push("input={input.path}\t{input.digest}")
         }
-        ^tools: self.authority.tools
+        ^tools: self.authority.tools.copy()
         tools.sort()
         loop tool in tools { lines.push("tool={tool}") }
         loop build_effect in BuildEffect.sorted(self.authority.effects) {
@@ -294,7 +294,7 @@ StagedPlanLock: struct {
     }
 
     // The engine writes the exact same facts it keys.
-    canonical_identity: fn(self) -> String { self.action_identity }
+    canonical_identity: fn(self) -> String { self.action_identity.copy() }
 }
 
 // Why a staged plan declaration or fragment was rejected.
@@ -368,9 +368,9 @@ pkg_staged_unique_tools: fn(values: [String]) -> [String] StagedPlanError! {
     ^out: [String]{}
     loop value in values {
         if value.trim() == "" || pkg_text_has_control(value) {
-            return Err(StagedPlanError.InvalidInput{path: value, reason: "authority name is empty or contains control characters"})
+            return Err(StagedPlanError.InvalidInput{path: value.copy(), reason: "authority name is empty or contains control characters"})
         }
-        if out.contains(value) { return Err(StagedPlanError.DuplicateTool(value)) }
+        if out.contains(value) { return Err(StagedPlanError.DuplicateTool(value.copy())) }
         out.push(value.copy())
     }
     Ok(out)
@@ -455,7 +455,7 @@ pkg_staged_cycle_chain: fn(stack: [String], node: String) -> [String] {
         }
     }
     ^chain: [String]{}
-    loop index in start..<stack.len() { chain.push(stack[index]) }
+    loop index in start..<stack.len() { chain.push(stack[index].copy()) }
     chain.push(node.copy())
     chain
 }

@@ -93,7 +93,7 @@ pkg_cffi_automatic_result_type: fn(prefix: String) -> String {
 pkg_cffi_last_token: fn(parameter: String) -> String? {
     tokens: pkg_cffi_whitespace_tokens(parameter)
     if tokens.len() == 0 { return None }
-    Val(tokens[tokens.len() - 1])
+    Val(tokens[tokens.len() - 1].copy())
 }
 
 pkg_cffi_count_parameter: fn(parameter: String) -> Bool {
@@ -147,7 +147,7 @@ pkg_cffi_automatic_operation: fn(name: String, source: String) -> BindingOperati
             break
         }
     }
-    ^native_signature: declaration
+    ^native_signature: declaration.copy()
     loop native_signature.ends_with(";") { native_signature = native_signature.removesuffix(";") }
     ^result_type: "Unit"
     if declaration.split_once(call) == .Val(parts) {
@@ -214,7 +214,7 @@ pkg_cffi_record_obligation_marker: fn(contract: ^ForeignBoundaryContract, line: 
                 assumptions = [String]{}
                 loop item in value.split("|") {
                     trimmed: item.trim()
-                    if trimmed != "" { assumptions.push(trimmed.copy()) }
+                    if trimmed.copy() != "" { assumptions.push(trimmed.copy()) }
                 }
             }
             else -> {}
@@ -242,7 +242,7 @@ pkg_cffi_annotated_contract: fn(contract: ForeignBoundaryContract, source: Strin
 pkg_cffi_automatic_header_facade_from_result: fn(header_source: String, header_path: String, generated: CBindResult) -[Env]> String? ForeignBridgeError! {
     contract: pkg_cffi_annotated_contract(generated.boundary, header_source, header_path)!
     inputs: BindingInputs.new(pkg_bridge_foreign_host_target(), "jet-bindgen-v1", "{header_path}:sha256-{pkg_sha256_hex(header_source.bytes())}").with_dependencies([String]{}).with_compiler_flags([String]{})
-    ^names: generated.bound
+    ^names: generated.bound.copy()
     names.sort()
     ^facade: ""
     ^planned: [String]{}
@@ -331,7 +331,7 @@ pkg_cffi_binding_plan_facade: fn(project_root: String, lib: String, header_sourc
     if !facade.contains("#Import c.{lib}: module") {
         return Err(pkg_bridge_error("binding `{lib}` facade does not import its canonical C library"))
     }
-    Ok(Val(facade))
+    Ok(Val(facade.copy()))
 }
 
 // The first non-empty `// jet-ffi-plan=<digest>` marker.
@@ -359,7 +359,7 @@ pkg_cffi_binding_cache_boundary: fn(source: String) -> String? {
         index -= 1
         if !line.starts_with("// jet-ffi-boundary=") { skip }
         tokens: pkg_cffi_whitespace_tokens(line.removeprefix("// jet-ffi-boundary="))
-        if tokens.len() > 0 { return Val(tokens[0]) }
+        if tokens.len() > 0 { return Val(tokens[0].copy()) }
     }
     None
 }
@@ -405,7 +405,7 @@ pkg_cffi_collect_binding_metadata: fn(metadata: ^CBindingMetadata, cache: String
 
 // A header path: absolute as written, else relative to the project root.
 pkg_cffi_resolve_header_path: fn(header_path: String, project_root: String) -> String {
-    if files.is_absolute(header_path) { header_path } else { files.join(project_root, header_path) }
+    if files.is_absolute(header_path) { header_path.copy() } else { files.join(project_root, header_path) }
 }
 
 // A generated `#Bindgen` cache must carry the current C descriptor stamp;
@@ -431,7 +431,7 @@ pkg_cffi_queue_load: fn(preparation: ^CBindingPreparation, source: String, path:
         preparation.diagnostics.push(diagnostic)
         return
     }
-    preparation.loads.push(CBindingLoad{path: path, lib: lib, source: source})
+    preparation.loads.push(CBindingLoad{path: path.copy(), lib: lib.copy(), source: source.copy()})
 }
 
 // Discover, generate, and refresh the binding caches of every C library the
@@ -442,15 +442,15 @@ pkg_cffi_prepare_binding_caches: fn(project_root: String, imports: [CBindingImpo
     ^libs: [String]{}
     ^headers: [String:String]{}
     loop import in imports {
-        if !libs.contains(import.lib) { libs.push(import.lib) }
+        if !libs.contains(import.lib) { libs.push(import.lib.copy()) }
         if import.header == .Val(header) {
-            if !headers.has_key(import.lib) { headers[import.lib] = header }
+            if !headers.has_key(import.lib) { headers[import.lib] = header.copy() }
         }
     }
     frozen: pkg_cffi_binding_policy_is_frozen(project_root)
     loop lib in libs {
         overlay: overlays.get(lib) ?? HandleOverlay.empty()
-        request: CBindingRequest{project_root: project_root, lib: lib, header_path: headers.get(lib), overlay: overlay, overlay_supplied: overlays.has_key(lib), entry: entry, frozen: frozen}
+        request: CBindingRequest{project_root: project_root.copy(), lib: lib.copy(), header_path: headers.get(lib), overlay: overlay, overlay_supplied: overlays.has_key(lib), entry: entry.copy(), frozen: frozen}
         cache_path: pkg_cffi_binding_cache_file(project_root, C_MODULE_ROOT, lib)
         if loaded_paths.contains(cache_path) {
             if pkg_cffi_prepare_loaded_cache(request, cache_path, ^preparation) == .Err(error) {
@@ -480,9 +480,9 @@ CBindingRequest: struct {
 // current header evidence.
 pkg_cffi_expected_boundary: fn(request: CBindingRequest, source: String, header_source: String?) -[FS, Env]> String? ForeignBridgeError! {
     if source.contains("// jet-ffi-plan=") { return Ok(pkg_cffi_binding_cache_boundary(source)) }
-    header: header_source ?? return Ok(None)
+    header: header_source.copy() ?? return Ok(None)
     if !files.is_file(pkg_cffi_plan_lock_path(request.project_root, request.lib)) { return Ok(None) }
-    header_path: request.header_path ?? request.lib
+    header_path: request.header_path.copy() ?? request.lib.copy()
     Ok(Val(pkg_cffi_canonical_header_boundary(header, header_path, request.lib, request.overlay)!))
 }
 
@@ -503,7 +503,7 @@ pkg_cffi_select_facade: fn(request: CBindingRequest, source: String, header_sour
         return Ok(Val(facade))
     }
     if source.contains("// jet-ffi-plan=") { return Ok(None) }
-    header: header_source ?? return Ok(None)
+    header: header_source.copy() ?? return Ok(None)
     pkg_cffi_automatic_header_facade(header, request.header_path ?? request.lib, request.lib, request.overlay)!
 }
 
@@ -524,7 +524,7 @@ pkg_cffi_prepare_loaded_cache: fn(request: CBindingRequest, cache_path: String, 
 // explicit headerless mode) a present cache is loaded as written.
 pkg_cffi_prepare_cache: fn(request: CBindingRequest, cache_path: String, preparation: ^CBindingPreparation) -[FS, Env, Exec, Time.Wait]> {
     lib: request.lib
-    header_path: request.header_path ?? {
+    header_path: request.header_path.copy() ?? {
         if files.is_file(cache_path) {
             if request.overlay_supplied {
                 pkg_cffi_load_headerless_cache(request, cache_path, ^preparation)
@@ -668,6 +668,6 @@ pkg_cffi_fresh_cache_facade: fn(request: CBindingRequest, source: ^String, heade
         return Ok(None)
     }
     if source.contains("// jet-ffi-plan=") { return Ok(None) }
-    header: header_source ?? return Ok(None)
+    header: header_source.copy() ?? return Ok(None)
     pkg_cffi_automatic_header_facade(header, request.header_path ?? request.lib, request.lib, request.overlay)!
 }

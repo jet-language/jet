@@ -99,7 +99,7 @@ jet_driver_file_import_path: fn(importing_relative_path: String, import_path: St
     importing_parts: importing_relative_path.split("/").to_list()
     ^target_parts: [String]{}
     loop index in 0..<importing_parts.len() - 1 {
-        if importing_parts[index].len() > 0 { target_parts.push(importing_parts[index]) }
+        if importing_parts[index].len() > 0 { target_parts.push(importing_parts[index].copy()) }
     }
     imported_parts: import_path.split("/").to_list()
     ^imported_count: 0
@@ -148,7 +148,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     if request.selected_entry == .Val(name) {
         loop package_index in 0..<catalog.packages.len() {
             if catalog.packages[package_index].identity == catalog.entry_package_identity {
-                catalog.packages[package_index].entry = Val(JetDriverPackageEntry{module_alias: None, function_name: name.copy(), source_path: request.authorized_sources.entry_path, span: None})
+                catalog.packages[package_index].entry = Val(JetDriverPackageEntry{module_alias: None, function_name: name.copy(), source_path: request.authorized_sources.entry_path.copy(), span: None})
             }
         }
     }
@@ -199,8 +199,8 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         if catalog.co_root_packages[at] == "" { skip }
         co_index: name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, jet_driver_display_path(jet_driver_entry_root_path(request.authorized_sources), co_entry.entry_path)) ?? skip
         co_entry_indices.push(co_index)
-        co_entry_packages.push(catalog.co_root_packages[at])
-        co_entry_paths.push(co_entry.entry_path)
+        co_entry_packages.push(catalog.co_root_packages[at].copy())
+        co_entry_paths.push(co_entry.entry_path.copy())
     }
     entry_source_identity: jet_driver_source_identity(selected_entry.package_identity, selected_entry.path)
     entry_module_identity: module_intern(^table, jet_driver_module_identity(selected_entry.package_identity, selected_entry.path))
@@ -208,7 +208,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     ^entry_module: ""
     if jet_driver_source_unit_text(request, selected_entry) == .Val(entry_text) {
         if jet_driver_runtime_entry_row(request.core_sources, selected_entry, entry_text) == .Val(entry_row) {
-            entry_module = request.core_sources[entry_row].module_name
+            entry_module = request.core_sources[entry_row].module_name.copy()
         }
     }
     ^pending: [Int]{entry_index ?? 0}
@@ -342,7 +342,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     ^co_roots: [JetDriverLoadRoot]{}
     loop (at, co_index) in co_entry_indices {
         co_module: module_intern(^table, jet_driver_unit_module_identity(source_units[co_index]))
-        co_roots.push(JetDriverLoadRoot{package_identity: co_entry_packages[at], entry_module_identity: co_module, entry_path: co_entry_paths[at]})
+        co_roots.push(JetDriverLoadRoot{package_identity: co_entry_packages[at].copy(), entry_module_identity: co_module, entry_path: co_entry_paths[at].copy()})
     }
     modules = jet_driver_order_core_modules(compilation_names, modules, source_units, request.core_sources, bare_modules)
     jet_driver_attach_app_route_roots(compilation_names, ^modules, source_units, request.authorized_sources)
@@ -397,7 +397,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
 // of each root package whose dependency closure holds it, in root order,
 // and the entry package's when none does.
 jet_driver_root_policies: fn(request: JetDriverCompileRequest, catalog: JetDriverSourceCatalogResult) -> [[PolicyDeclaration]] {
-    ^entry_policy: request.organization_policy
+    ^entry_policy: request.organization_policy.copy()
     loop package in catalog.packages {
         if package.identity == catalog.entry_package_identity {
             entry_policy.extend(package.policy_declarations.copy())
@@ -406,7 +406,7 @@ jet_driver_root_policies: fn(request: JetDriverCompileRequest, catalog: JetDrive
     }
     // One root: every unit takes the one row.
     if catalog.co_root_packages.len() == 0 { return [[PolicyDeclaration]]{entry_policy.move()} }
-    ^roots: [String]{catalog.entry_package_identity}
+    ^roots: [String]{catalog.entry_package_identity.copy()}
     loop co_package in catalog.co_root_packages {
         // copy: the catalog keeps its root list; this one holds each root once.
         if co_package != "" && !roots.contains(co_package) { roots.push(co_package.copy()) }
@@ -539,11 +539,11 @@ jet_driver_load_walk: fn(
                 target_unit: source_units[target_unit_index]
                 edge: SemaRegistrationImportEdge{
                     source_module_identity: modules[source_module].module_identity,
-                    source_scope: scoped.scope,
+                    source_scope: scoped.scope.copy(),
                     source_scope_exported: scoped.exported,
                     target_module_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit)),
-                    target_package_identity: target_unit.package_identity,
-                    declaration: scoped.declaration,
+                    target_package_identity: target_unit.package_identity.copy(),
+                    declaration: scoped.declaration.copy(),
                     foreign_binding: None,
                 }
                 jet_driver_module_edges_add(^module_edges, edge)
@@ -621,7 +621,7 @@ jet_driver_load_walk: fn(
         parse_diagnostic_start: diagnostics.len()
         loop diagnostic in parse_result.diagnostics { diagnostics.push(diagnostic) }
         loop parse_diagnostic_index in parse_diagnostic_start..<diagnostics.len() {
-            diagnostics[parse_diagnostic_index] = diagnostic_with_source_path(diagnostics[parse_diagnostic_index], unit.path, 0)
+            diagnostics[parse_diagnostic_index] = diagnostic_with_source_path(diagnostics[parse_diagnostic_index].copy(), unit.path, 0)
         }
         if jet_driver_has_errors(parse_result.diagnostics) {
             failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
@@ -953,7 +953,7 @@ jet_driver_load_walk: fn(
                 source_scope: scoped.scope,
                 source_scope_exported: scoped.exported,
                 target_module_identity: target_identity,
-                target_package_identity: target_unit.package_identity,
+                target_package_identity: target_unit.package_identity.copy(),
                 declaration: scoped.declaration,
                 foreign_binding: None,
             }
@@ -1069,7 +1069,7 @@ jet_driver_load_walk: fn(
                     edge: SemaRegistrationImportEdge{
                         source_module_identity: module_identity,
                         target_module_identity: target_identity,
-                        target_package_identity: target_unit.package_identity,
+                        target_package_identity: target_unit.package_identity.copy(),
                         declaration: ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span}, alias: Name{id: definition.name.id}, alias_span: definition.name_span, span: definition.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None},
                         foreign_binding: None,
                     }
@@ -1160,7 +1160,7 @@ jet_driver_load_walk: fn(
                     }
                     selected_index: target_index ?? {
                         if core_module == None {
-                            root: module_alias_text.split(".").to_list()[0]
+                            root: module_alias_text.split(".").to_list()[0].copy()
                             if JET_DRIVER_RESERVED_ROOTS.contains(root) {
                                 diagnostics.push(jet_driver_diagnostic("E1002", module_alias_span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
                             } else {
@@ -1177,7 +1177,7 @@ jet_driver_load_walk: fn(
                             source_scope: scoped.scope,
                             source_scope_exported: scoped.exported,
                             target_module_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit)),
-                            target_package_identity: target_unit.package_identity,
+                            target_package_identity: target_unit.package_identity.copy(),
                             declaration: scoped.declaration,
                             foreign_binding: None,
                         },
@@ -1223,7 +1223,7 @@ jet_driver_load_walk: fn(
         modules.push(jet_driver_loaded_module(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
         modules[modules.len() - 1].units_mentions = unit_mentions.move()
         loop import_diagnostic_index in import_diagnostic_start..<diagnostics.len() {
-            diagnostics[import_diagnostic_index] = diagnostic_with_source_path(diagnostics[import_diagnostic_index], unit.path, 0)
+            diagnostics[import_diagnostic_index] = diagnostic_with_source_path(diagnostics[import_diagnostic_index].copy(), unit.path, 0)
         }
     }
     jet_driver_parse_volume_emit(request, stream.volume)

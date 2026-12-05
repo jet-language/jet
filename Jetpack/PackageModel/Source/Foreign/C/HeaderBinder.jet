@@ -157,12 +157,12 @@ pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_pa
     loop field in bound.boundary.provenance_fields() { fields.push(field) }
     // One `handle-fact` row per handle: a stable key is itself a
     // `key=value;...` record, never folded into one multi-line value.
-    loop key in bound.handle_keys { fields.push({name: "handle-fact", value: key}) }
-    fields.push({name: "link-closure", value: bound.link_closure})
-    if dependency == .Val(target) { fields.push({name: "dependency", value: target}) }
+    loop key in bound.handle_keys { fields.push({name: "handle-fact", value: key.copy()}) }
+    fields.push({name: "link-closure", value: bound.link_closure.copy()})
+    if dependency == .Val(target) { fields.push({name: "dependency", value: target.copy()}) }
     loop input in archives {
-        fields.push({name: "linked-library", value: input.library})
-        fields.push({name: "linked-archive", value: input.path})
+        fields.push({name: "linked-library", value: input.library.copy()})
+        fields.push({name: "linked-archive", value: input.path.copy()})
         digest: if input.bytes == .Val(bytes) { pkg_sha256_hex(bytes) } else { "missing" }
         fields.push({name: "linked-archive-sha256", value: digest})
     }
@@ -190,7 +190,7 @@ pkg_cbind_declared_dependency: fn(package_source: String, package_path: String, 
 // `system` and `nixpkgs:` targets are provisioned, never local archives.
 pkg_cbind_local_archives: fn(project_root: String, target: String, lib: String) -[FS, Env]> [ArchiveInput] {
     if target == SYSTEM_LIB_TARGET || target.starts_with("nixpkgs:") { return [ArchiveInput]{} }
-    directory: if cbind_core_files.is_absolute(target) { target } else { cbind_core_files.join(project_root, target) }
+    directory: if cbind_core_files.is_absolute(target) { target.copy() } else { cbind_core_files.join(project_root, target) }
     pkg_bridge_local_archive_inputs([String]{directory}, [String]{lib})
 }
 
@@ -210,11 +210,11 @@ pkg_cffi_sorted_facts: fn(facts: [FFIHandleFact]) -> [FFIHandleFact] {
 
 // The binder's handle fact as the canonical bundle fact.
 pkg_cffi_canonical_handle_fact: fn(fact: HandleFact) -> FFIHandleFact {
-    FFIHandleFact{lib: fact.link_closure.primary, typedef_name: fact.typedef_name, jet_name: fact.jet_name, close: pkg_cbind_close_function_name(fact.close), close_source: fact.close_source, thread_safety: fact.thread_safety}
+    FFIHandleFact{lib: fact.link_closure.primary.copy(), typedef_name: fact.typedef_name.copy(), jet_name: fact.jet_name.copy(), close: pkg_cbind_close_function_name(fact.close), close_source: fact.close_source, thread_safety: fact.thread_safety}
 }
 
 pkg_cffi_canonical_link_closure: fn(closure: LinkClosure) -> FFILinkClosure {
-    FFILinkClosure.new([String]{closure.primary}, closure.transitive)
+    FFILinkClosure.new([String]{closure.primary.copy()}, closure.transitive)
 }
 
 // Percent-escape every byte outside `[A-Za-z0-9._/-]` as `%XX`.
@@ -318,7 +318,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
     ^close_returns_value: [String:Bool]{}
     loop raw_decl in pkg_opaque_split_declarations(cleaned) {
         decl: raw_decl.trim()
-        if decl == "" { skip }
+        if decl.copy() == "" { skip }
         proto: pkg_cbind_parse_prototype(decl.copy()) ?? skip
         if pkg_cbind_render_binding(proto, ^used_names, contract, discovery, catalog) == {
             .Ok(line) -> {
@@ -458,7 +458,7 @@ pkg_cbind_boundary_overlay_identity: fn(overlay: HandleOverlay) -> String {
         }
         safety.push("{pkg_cbind_debug_quote(key)}: {spelled}")
     }
-    ^links: overlay.links
+    ^links: overlay.links.copy()
     links.sort()
     ^quoted_links: [String]{}
     loop link in links { quoted_links.push(pkg_cbind_debug_quote(link)) }

@@ -108,7 +108,7 @@ JetCLIPublishLog: struct {
     }
 
     finish: fn(self, exit_code: Int) -> JetDriverVerbOutput {
-        JetDriverVerbOutput{stdout: self.stdout, stderr: self.stderr, exit_code: exit_code}
+        JetDriverVerbOutput{stdout: self.stdout.copy(), stderr: self.stderr.copy(), exit_code: exit_code}
     }
 }
 
@@ -136,7 +136,7 @@ jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan {
     if words.len() < 2 || words[1] == "" {
         return JetCLIPlan.Refused{report: pkg_diagnostic_from_row("E2606", [{name: String, value: String}]{}, None), color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""}
     }
-    JetCLIPlan.Yank{version: words[1], message: jet_cli_option_value(jet_argv, "--message"), color: color}
+    JetCLIPlan.Yank{version: words[1].copy(), message: jet_cli_option_value(jet_argv, "--message"), color: color}
 }
 
 // The package root at or above the working directory.
@@ -259,7 +259,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     dirty: jet_cli_publish_dirty_files(root)
     if dirty.len() > 0 {
         if !force {
-            log.render(pkg_diagnostic_from_row("E2605", [{name: String, value: String}]{{name: "name", value: name}, {name: "version", value: version}}, None))
+            log.render(pkg_diagnostic_from_row("E2605", [{name: String, value: String}]{{name: "name", value: name.copy()}, {name: "version", value: version.copy()}}, None))
             log.err("\n  Uncommitted changes ({dirty.len()}):\n")
             loop (index, line) in dirty {
                 if index >= 10 { break }
@@ -340,7 +340,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     ^build_ok: false
     if {
         entry != "" && publish_files.is_file(entry) -> {
-            if jet_cli_publish_self(root, [String]{"check", entry}) == {
+            if jet_cli_publish_self(root, [String]{"check", entry.copy()}) == {
                 .Val(checked) -> {
                     if {
                         checked.success -> {
@@ -381,7 +381,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     api: public_api.rows
     coverage: publication_example_coverage(api, public_api.documented)
     if public_api.examples > 0 {
-        if jet_cli_publish_self(root, [String]{"test", entry, "--docs"}) == {
+        if jet_cli_publish_self(root, [String]{"test", entry.copy(), "--docs"}) == {
             .Val(ran) -> {
                 if !ran.success {
                     log.raw_out(ran.stdout)
@@ -583,7 +583,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             }
         }
         .Community -> {
-            candidate: PublicationIndexEntry{name: name, version: version, content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: .Community, gate_status: publication_core_reviewed(), public_key: public_key, signature: signature}
+            candidate: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: .Community, gate_status: publication_core_reviewed(), public_key: public_key.copy(), signature: signature.copy()}
             chain: jet_cli_publish_has_metadata_chain(repo)
             status: publication_with_examples(publication_community_gate_status(root, existing_entries, candidate, registry.name, chain, name_policy), coverage)
             if !publication_community_open(status) {
@@ -605,7 +605,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry API snapshot", "{error:Debug}"))
         }
     }
-    entry_record: PublicationIndexEntry{name: name, version: version, content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: registry.tier, gate_status: gate_status, public_key: public_key, signature: signature, publisher: publisher}
+    entry_record: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: registry.tier, gate_status: gate_status, public_key: public_key, signature: signature, publisher: publisher}
     if publication_validate_takeover(repo, existing_entries, entry_record) == .Err(error) {
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }
@@ -702,8 +702,8 @@ jet_cli_publish_public_api: fn(root: String, entry: String, package: String, col
 // exports` prints: the rows of every checked module that lives in the package
 // at `root` (not under `.jet/`, not a dependency), canonically ordered.
 jet_cli_public_api_rows: fn(type_table: Interner, modules: [JetDriverDocModule], root: String, entry: String, package: String) -> [PublicAPIItem] {
-    package_root: publish_files.realpath(root) !! root
-    entry_path: publish_files.realpath(entry) !! entry
+    package_root: publish_files.realpath(root) !! root.copy()
+    entry_path: publish_files.realpath(entry) !! entry.copy()
     ^rows: [PublicAPIItem]{}
     loop doc in modules {
         prefix: jet_cli_public_api_prefix(doc, package_root, entry_path) ?? skip
@@ -716,14 +716,14 @@ jet_cli_public_api_rows: fn(type_table: Interner, modules: [JetDriverDocModule],
 }
 
 jet_cli_public_api_module: fn(doc: JetDriverDocModule) -> String {
-    if doc.module_name == "" { doc.alias } else { doc.module_name }
+    if doc.module_name == "" { doc.alias.copy() } else { doc.module_name.copy() }
 }
 
 // The prefix the API rows of `doc` carry: empty for the entry module, the
 // module's name and a dot for another module of the package, None for a
 // module outside the package at `package_root` or under its `.jet/`.
 jet_cli_public_api_prefix: fn(doc: JetDriverDocModule, package_root: String, entry_path: String) -> String? {
-    path: publish_files.realpath(doc.physical_path) !! doc.physical_path
+    path: publish_files.realpath(doc.physical_path) !! doc.physical_path.copy()
     if !path.starts_with("{package_root}/") || path.starts_with("{publish_files.join(package_root, ".jet")}/") { return None }
     if path == entry_path { return Val("") }
     Val("{jet_cli_public_api_module(doc)}.")
@@ -732,8 +732,8 @@ jet_cli_public_api_prefix: fn(doc: JetDriverDocModule, package_root: String, ent
 // Each item a `///` example of a package module documents
 // (jet_cli_doctest_item), named as jet_cli_public_api_rows names its row.
 jet_cli_publish_documented: fn(modules: [JetDriverDocModule], root: String, entry: String) -> [String] {
-    package_root: publish_files.realpath(root) !! root
-    entry_path: publish_files.realpath(entry) !! entry
+    package_root: publish_files.realpath(root) !! root.copy()
+    entry_path: publish_files.realpath(entry) !! entry.copy()
     ^documented: [String]{}
     loop doc in modules {
         prefix: jet_cli_public_api_prefix(doc, package_root, entry_path) ?? skip
@@ -814,8 +814,8 @@ jet_cli_publish_report: fn(code: String, what: String, fix: String) -> Diagnosti
 // A refused project-entry plan as this command's output.
 jet_cli_publish_refusal: fn(plan: JetCLIPlan, color: Bool) -> JetDriverVerbOutput {
     if plan == {
-        .Done(done) -> JetDriverVerbOutput{stdout: done.stdout, stderr: done.stderr, exit_code: done.exit_code}
-        .Refused(report, report_color, exit_code, notice) -> JetDriverVerbOutput{stdout: "", stderr: "{notice}{diagnostic_render_all("", "", [Diagnostic]{report}, report_color)}", exit_code: exit_code}
+        .Done(done) -> JetDriverVerbOutput{stdout: done.stdout.copy(), stderr: done.stderr.copy(), exit_code: done.exit_code}
+        .Refused(report, report_color, exit_code, notice) -> JetDriverVerbOutput{stdout: "", stderr: "{notice}{diagnostic_render_all("", "", [Diagnostic]{report.copy()}, report_color)}", exit_code: exit_code}
         .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
             shared: jet_cli_diagnostic_copy("E2105")
             jet_cli_report_output("", "E2105", "the package's project entry could not be resolved for `jet registry publish`", shared.why, shared.fix, color, JET_DRIVER_EXIT_USER_ERROR)

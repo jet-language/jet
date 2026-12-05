@@ -582,7 +582,7 @@ sema_budget_validate_module: fn(type_table: Interner, type_delta: ^[InternerDelt
         loop entry in perf.budgets {
             if sema_budget_elaborate(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, contribution.path), entry, workloads) == {
                 .Ok(spec) -> { specs.push(spec) }
-                .Err(error) -> diagnostics.push(error.diagnostics[0])
+                .Err(error) -> diagnostics.push(error.diagnostics[0].copy())
             }
         }
     }
@@ -695,14 +695,14 @@ sema_budget_elaborate: fn(type_table: Interner, type_delta: ^[InternerDelta], as
     sema_budget_validate_scope_provider_pair(name, metric_variant, scope, provider, span)!
     Ok(
         BudgetSpec{
-            role: role,
+            role: role.copy(),
             name: name,
-            metric: metric,
+            metric: metric.copy(),
             scope: scope,
             provider: provider,
             applicability: applicability,
             enforcement: enforcement,
-            comparison: comparison,
+            comparison: comparison.copy(),
             limit: limit,
             comparison_fact: comparison_fact,
             limit_fact: limit_fact,
@@ -952,7 +952,7 @@ sema_budget_parse_applicability: fn(type_table: Interner, type_delta: ^[Interner
             return Err(sema_budget_fail(sema_budget_invalid(name, "`{ast_name_text(ast_names, field.name)}` is not a BudgetApplies field", "use only `targets` and `profiles`", ast_expr_span(tables, field.value))))
         }
         axis: sema_budget_parse_axis(ast_names, tables, name, ast_name_text(ast_names, field.name), field.value)!
-        previous: if ast_name_is(ast_names, field.name, "targets") { targets } else { profiles }
+        previous: if ast_name_is(ast_names, field.name, "targets") { targets.copy() } else { profiles.copy() }
         if ast_name_is(ast_names, field.name, "targets") { targets = Val(axis) } else { profiles = Val(axis) }
         if previous != None {
             return Err(sema_budget_fail(sema_budget_invalid(name, "`{ast_name_text(ast_names, field.name)}` is written more than once", "keep one applicability value for this axis", ast_expr_span(tables, field.value))))
@@ -1090,7 +1090,7 @@ SemaBudgetWorkloads: struct {
 }
 
 sema_budget_workload: fn(workloads: SemaBudgetWorkloads, name: String) -> CompileWorkloadFact? {
-    Val(workloads.facts[name_column_get(workloads.names, workloads.rows, name) ?? return None])
+    Val(workloads.facts[name_column_get(workloads.names, workloads.rows, name) ?? return None].copy())
 }
 
 sema_budget_required: fn(ast_names: NameTable, fields: [BudgetField], field: String, span: Span) -> BudgetField BudgetSpecError! {
@@ -1154,11 +1154,11 @@ sema_budget_normalize_limit: fn(type_table: Interner, type_delta: ^[InternerDelt
     }
     if limit == "RegressionAtMost" || limit == "ImprovementAtLeast" {
         percent: sema_budget_normalize_percent(ast_names, tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "relative limits use the `pct` unit with at most two decimal places", "write a percent such as `3pct` or `0.25pct`", ast_expr_span(tables, value))))
-        return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
+        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
     }
     if metric == "Throughput" {
         rate: sema_budget_normalize_rate(type_table, ^type_delta, ast_names, tables, name, value)!
-        return Ok(BudgetLimitFact{kind: limit, quantity: rate.quantity, raw: rate.raw})
+        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: rate.quantity, raw: rate.raw})
     }
     allowed: if {
         metric == "BinarySize" || metric == "ArtifactSize" || metric == "AllocationBytes" || metric == "MemoryHighWater" || metric == "SceneAssetBytes" -> sema_units_catalog_suffixes("DataSize", true, 0)
@@ -1170,7 +1170,7 @@ sema_budget_normalize_limit: fn(type_table: Interner, type_delta: ^[InternerDelt
         if ast_expr_kind(tables, value) == .Int {
             count: ast_expr_int(tables, value).value
             if count < 0 || count > sema_budget_u128_max() { return Err(count_error) }
-            return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.Count{value: count}, raw: BudgetRawQuantity.Scalar{digits: "{count}", suffix: None}})
+            return Ok(BudgetLimitFact{kind: limit.copy(), quantity: BudgetQuantity.Count{value: count}, raw: BudgetRawQuantity.Scalar{digits: "{count}", suffix: None}})
         }
         return Err(count_error)
     }
@@ -1186,7 +1186,7 @@ sema_budget_normalize_limit: fn(type_table: Interner, type_delta: ^[InternerDelt
         base: sema_budget_checked_mul(whole, multiplier) ?? return Err(range_error)
         bytes: sema_units_catalog_scale("DataSize", ast_name_text(ast_names, suffix)) != None
         quantity: if bytes { BudgetQuantity.Bytes{value: base} } else { BudgetQuantity.DurationNs{value: base} }
-        return Ok(BudgetLimitFact{kind: limit, quantity: quantity, raw: BudgetRawQuantity.Scalar{digits: ast_name_text(ast_names, raw), suffix: Val(ast_name_text(ast_names, suffix))}})
+        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: quantity, raw: BudgetRawQuantity.Scalar{digits: ast_name_text(ast_names, raw), suffix: Val(ast_name_text(ast_names, suffix))}})
     }
     Err(unit_error)
 }
@@ -1245,7 +1245,7 @@ sema_budget_normalize_rate: fn(type_table: Interner, type_delta: ^[InternerDelta
         if !ast_name_is(ast_names, field.name, "count") && ast_name_text(ast_names, field.name) != "per" {
             return Err(sema_budget_fail(sema_budget_invalid(name, "`{ast_name_text(ast_names, field.name)}` is not a Rate field", "use exactly `count` and `per`", ast_expr_span(tables, field.value))))
         }
-        previous: if ast_name_is(ast_names, field.name, "count") { count } else { per }
+        previous: if ast_name_is(ast_names, field.name, "count") { count.copy() } else { per.copy() }
         if ast_name_is(ast_names, field.name, "count") { count = Val(field.value) } else { per = Val(field.value) }
         if previous != None {
             return Err(sema_budget_fail(sema_budget_invalid(name, "Rate `{ast_name_text(ast_names, field.name)}` is written more than once", "keep one value for each Rate field", ast_expr_span(tables, field.value))))

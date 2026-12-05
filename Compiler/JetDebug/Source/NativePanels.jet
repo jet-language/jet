@@ -114,8 +114,8 @@ native_panel_machine: fn(session: ^NativeSession, index: Int) -> NativePanelFram
 // The machine frame `index` among `frames`, at the inlined run `site` (-1:
 // its function's own code).
 native_panel_level: fn(session: ^NativeSession, frames: [NativeUnwound], index: Int, site: Int) -> NativePanelFrame {
-    caller: if site < 0 && index + 1 < frames.len() { NativeUnwound?{Val(frames[index + 1])} } else { None }
-    NativePanelFrame{frame: frames[index], caller: caller, lookup: native_lookup(index, frames[index].pc), site: site, innermost: index == 0 && session.focus == None && session.dump == None}
+    caller: if site < 0 && index + 1 < frames.len() { NativeUnwound?{Val(frames[index + 1].copy())} } else { None }
+    NativePanelFrame{frame: frames[index].copy(), caller: caller, lookup: native_lookup(index, frames[index].pc), site: site, innermost: index == 0 && session.focus == None && session.dump == None}
 }
 
 // A frame a place in `memory` is found in, with its function's name, and
@@ -142,8 +142,8 @@ native_panel_jet_frame: fn(session: ^NativeSession) -> NativePanelJet? NativeDeb
 
 // The memory a stop's places are read from: a dump's, else the program's.
 native_panel_memory: fn(session: NativeSession) -> NativeMemory {
-    if session.dump == .Val(dumped) { return dumped.memory }
-    NativeMemory{trace: Val(session.trace), blocks: [NativeBlock]{}}
+    if session.dump == .Val(dumped) { return dumped.memory.copy() }
+    NativeMemory{trace: Val(session.trace.copy()), blocks: [NativeBlock]{}}
 }
 
 // The selected frame's registers: rax to r15, rip and rflags, and with
@@ -235,14 +235,14 @@ NATIVE_PANEL_DWARF_XMM0: 17
 native_panel_code: fn(session: ^NativeSession, pc: Int) -> String {
     rows: native_listing_window(^session, pc, 0, 1)
     if rows.len() == 0 || !rows[0].valid { return "" }
-    rows[0].symbol
+    rows[0].symbol.copy()
 }
 
 // The flags set in `value`, by name in bit order.
 native_panel_flags: fn(value: Int) -[]> String {
     ^set: [String]{}
     loop (k, bit) in X64_TRACE_FLAG_BITS {
-        if (value >> bit) & 1 == 1 { set.push(X64_TRACE_FLAG_NAMES[k]) }
+        if (value >> bit) & 1 == 1 { set.push(X64_TRACE_FLAG_NAMES[k].copy()) }
     }
     set.join(" ")
 }
@@ -441,7 +441,7 @@ NativeMemoryAsk: struct {
 }
 
 native_memory_refused: fn(refusal: String) -[]> NativeMemoryAsk {
-    NativeMemoryAsk{place: "", count: -1, type_name: "", size: 0, refusal: refusal}
+    NativeMemoryAsk{place: "", count: -1, type_name: "", size: 0, refusal: refusal.copy()}
 }
 
 // The operand of `memory`: WHERE, then COUNT, then `as TYPE`. WHERE may
@@ -454,7 +454,7 @@ native_memory_ask: fn(operand: String) -> NativeMemoryAsk {
     ^type_name: "U8"
     typed: words.len() >= 2 && words[words.len() - 2] == "as"
     if typed {
-        type_name = words[words.len() - 1]
+        type_name = words[words.len() - 1].copy()
         ^_: words.pop()
         ^_: words.pop()
     }
@@ -463,7 +463,7 @@ native_memory_ask: fn(operand: String) -> NativeMemoryAsk {
         return native_memory_refused("`{type_name}` is not a number type; memory reads as {NATIVE_MEMORY_TYPES}")
     }
     if words.len() == 0 { return native_memory_refused(NATIVE_MEMORY_SHAPE) }
-    ^place: words[0]
+    ^place: words[0].copy()
     ^next_word: 1
     loop place.contains("[") && !place.contains("]") && next_word < words.len() {
         place = "{place} {words[next_word]}"
@@ -537,7 +537,7 @@ NativeMemoryAim: struct {
 }
 
 native_memory_answered: fn(text: String, refused: Bool{true}) -[]> NativeMemoryAim {
-    NativeMemoryAim{address: 0, heading: "", limit: -1, at: None, answer: text, refused: refused}
+    NativeMemoryAim{address: 0, heading: "", limit: -1, at: None, answer: text.copy(), refused: refused}
 }
 
 // Where `place` (WHERE, its offset split off) starts in the stopped
@@ -562,7 +562,7 @@ native_memory_aim: fn(session: ^NativeSession, place: String, path: NativeWatchP
         return Ok(NativeMemoryAim{address: value + split.offset, heading: heading, limit: -1, at: selected})
     }
     if native_memory_address(base) == .Val(address) {
-        return Ok(NativeMemoryAim{address: address + split.offset, heading: place, limit: -1, at: selected})
+        return Ok(NativeMemoryAim{address: address + split.offset, heading: place.copy(), limit: -1, at: selected})
     }
     if base.starts_with(".") { return native_memory_section(^session, base, split.offset, selected)! }
     native_memory_place(^session, place, path)!
@@ -637,7 +637,7 @@ native_memory_section: fn(session: ^NativeSession, name: String, offset: Int, at
     if offset < 0 || offset >= section.size {
         return Ok(native_memory_answered("`{name}` holds {section.size} bytes, so {offset} is outside it\n"))
     }
-    Ok(NativeMemoryAim{address: section.address + offset, heading: "{name}, {section.size} bytes", limit: section.size - offset, at: at})
+    Ok(NativeMemoryAim{address: section.address + offset, heading: "{name}, {section.size} bytes", limit: section.size - offset, at: at.copy()})
 }
 
 // The local, field or List item `place` names (`path`, found as a watch
@@ -683,7 +683,7 @@ native_memory_place: fn(session: ^NativeSession, place: String, path: NativeWatc
         capacity: if list.cap >= 0 { " cap={list.cap}" } else { "" }
         shown = "len={list.length}{capacity} buffer={x64_hex(list.data)}"
     }
-    Ok(NativeMemoryAim{address: own.address + split.offset, heading: "{place}: {shown}{where}", limit: -1, at: Val(at)})
+    Ok(NativeMemoryAim{address: own.address + split.offset, heading: "{place}: {shown}{where}", limit: -1, at: Val(at.copy())})
 }
 
 // A watch's refusal of a place, as `memory` says it: its own shape in
@@ -700,7 +700,7 @@ native_memory_refusal: fn(refusal: String) -[]> String {
 native_panel_register_name: fn(index: Int) -[]> String {
     loop (dwarf, slot) in NATIVE_DEBUG_DWARF_REGISTERS {
         if slot == index && dwarf < NATIVE_PLACE_REGS.len() {
-            return X64_REGISTER_NAMES[NATIVE_PLACE_REGS[dwarf]]
+            return X64_REGISTER_NAMES[NATIVE_PLACE_REGS[dwarf]].copy()
         }
     }
     if {
@@ -748,7 +748,7 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
     if values == 0 {
         return Ok(NativeMemoryRead{aim: aim, view: None, after: "the section ends before one {ask.type_name}\n"})
     }
-    Ok(NativeMemoryRead{aim: aim, view: Val(native_memory_view(session, aim.at, aim.address, values * ask.size)), after: after})
+    Ok(NativeMemoryRead{aim: aim.copy(), view: Val(native_memory_view(session, aim.at, aim.address, values * ask.size)), after: after})
 }
 
 // `memory WHERE [COUNT] [as TYPE]` at the console: a heading naming what
@@ -922,7 +922,7 @@ native_memory_row_labels: fn(session: NativeSession, view: NativeMemoryView, low
     ^labels: [String]{}
     loop span in view.spans {
         if span.stride == 0 {
-            if span.address >= low && span.address < high { labels.push(span.name) }
+            if span.address >= low && span.address < high { labels.push(span.name.copy()) }
             skip
         }
         ^first: -1
@@ -953,7 +953,7 @@ native_gdb_word: fn(command: String) -[]> String? {
     trimmed: command.trim()
     word: trimmed.before(" ")
     operand: if trimmed.contains(" ") { trimmed.after(" ").trim() } else { "" }
-    if word == "info" {
+    if word.copy() == "info" {
         return if operand == {
             "registers" | "reg" | "r" -> Val("registers")
             "all-registers" -> Val("registers --all")
@@ -965,10 +965,10 @@ native_gdb_word: fn(command: String) -[]> String? {
             else -> None
         }
     }
-    if word == "dprintf" { return Val("log FILE:LINE \"TEXT {{EXPR}}\"") }
-    if word == "x" || word.starts_with("x/") {
+    if word.copy() == "dprintf" { return Val("log FILE:LINE \"TEXT {{EXPR}}\"") }
+    if word.copy() == "x" || word.starts_with("x/") {
         if operand == "" { return Val("memory WHERE [COUNT] [as TYPE]") }
-        format: if word.starts_with("x/") { word.slice(2, word.len()) } else { "" }
+        format: if word.starts_with("x/") { word.copy().slice(2, word.len()) } else { "" }
         ^count: 0
         ^letter: ""
         ^unit: ""

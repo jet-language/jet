@@ -216,19 +216,19 @@ sema_stmt_definitely_returns: fn(type_table: Interner, type_delta: ^[InternerDel
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body)
+            !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body.copy())
         }
         .While -> {
             while_view: ast_over_stmt_while(tables, own, statement)
             cond: while_view.cond
             body: while_view.body
-            sema_stmt_refutable_expr_is_true(tables, own, cond) && !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body)
+            sema_stmt_refutable_expr_is_true(tables, own, cond) && !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body.copy())
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
             cond: counted_loop_view.cond
             body: counted_loop_view.body
-            sema_stmt_refutable_expr_is_true(tables, own, cond) && !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body)
+            sema_stmt_refutable_expr_is_true(tables, own, cond) && !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body.copy())
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
@@ -240,7 +240,7 @@ sema_stmt_definitely_returns: fn(type_table: Interner, type_delta: ^[InternerDel
             loop arm in arms {
                 if !sema_stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, arm.body) { return false }
             }
-            if else_body == .Val(body) { return sema_stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, body) }
+            if else_body == .Val(body) { return sema_stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, body.copy()) }
             !sema_stmt_refutable_is_subjectless_guard(tables, own, subject, span)
         }
         // A `#Context` block runs its body once.
@@ -516,13 +516,13 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 if negated_guard == .Val(guard) {
                     // `if !(x == .Val(v)) { exit }` binds `v` for the rest of
                     // the block, as `x == .Val(v) ?? { exit }` does.
-                    refuted: sema_stmt_check_refutable_binding(^type_delta, tables, guard.binding, guard.pattern, OrFallback.Block{body: arms[0].body, value: None, span: span}, guard.names, span, program, environment, ^check)
+                    refuted: sema_stmt_check_refutable_binding(^type_delta, tables, guard.binding, guard.pattern, OrFallback.Block{body: arms[0].body.copy(), value: None, span: span}, guard.names, span, program, environment, ^check)
                     if refuted == {
                         .Val(refuted_statement) -> { output.push(refuted_statement) }
                         .None -> complete = false
                     }
                 } else if exit_guard == .Val(guarded_name) {
-                    refined: sema_stmt_check_optional_refinement(^type_delta, tables, guarded_name, OrFallback.Block{body: arms[0].body, value: None, span: span}, span, program, environment, ^check)
+                    refined: sema_stmt_check_optional_refinement(^type_delta, tables, guarded_name, OrFallback.Block{body: arms[0].body.copy(), value: None, span: span}, span, program, environment, ^check)
                     if refined == {
                         .Val(refined_statement) -> { output.push(refined_statement) }
                         .None -> complete = false
@@ -560,7 +560,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
             .Val -> {
                 val_view: ast_over_stmt_val(tables, check.tables_own, statements[index])
                 binding: val_view.binding
-                ^lambda_escapes: check.context.lambda_escapes
+                ^lambda_escapes: check.context.lambda_escapes.copy()
                 if ast_over_expr_kind(tables, check.tables_own, binding.init) == {
                     .Lambda -> {
                         lambda_escapes = sema_expression_lambda_bound_escapes(^type_delta, tables, binding, statements, index + 1, program, environment, ^check)
@@ -631,7 +631,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     check.context.link_write_end = ast_over_expr_source_end(tables, check.tables_own, expr)
                     always: ast_add_expr_bool(^check.tables_own, true, guard_span, AST_NODE_GENERATED)
                     checked: sema_stmt_check_switch(^type_delta, tables, always, [SwitchArm]{arm}, None, guard_span, return_type, program, environment, ^check, loop_depth)
-                    check.context.link_write_end = outer_write_end
+                    check.context.link_write_end = outer_write_end.copy()
                     if {
                         !checked.complete -> complete = false
                         else -> {
@@ -1397,7 +1397,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, check.tables_own, statements[index])
                 body: loop_view.body
-                if !sema_stmt_refutable_loop_body_can_break(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if !sema_stmt_refutable_loop_body_can_break(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             // A table whose every path leaves, or a literal `true` loop that
             // nothing breaks, ends the reachable path too. A fallback table's
@@ -1415,55 +1415,55 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, check.tables_own, statements[index])
                 body: unsafe_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .Impure -> {
                 impure_view: ast_over_stmt_impure(tables, check.tables_own, statements[index])
                 body: impure_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .Shield -> {
                 shield_view: ast_over_stmt_shield(tables, check.tables_own, statements[index])
                 body: shield_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .Live -> {
                 live_view: ast_over_stmt_live(tables, check.tables_own, statements[index])
                 body: live_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .AssumeDet -> {
                 assume_det_view: ast_over_stmt_assume_det(tables, check.tables_own, statements[index])
                 body: assume_det_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .Region -> {
                 region_view: ast_over_stmt_region(tables, check.tables_own, statements[index])
                 body: region_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_over_stmt_authority_scope(tables, check.tables_own, statements[index])
                 body: authority_scope_view.body
-                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .ScopeMember -> {
                 scope_member_view: ast_over_stmt_scope_member(tables, check.tables_own, statements[index])
                 name: scope_member_view.name
                 body: scope_member_view.body
-                if name != Name{id: U32{225}} && !sema_name_is(program, check.context, name, "expect_fail") && sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) {
+                if name != Name{id: U32{225}} && !sema_name_is(program, check.context, name, "expect_fail") && sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) {
                     reachable = false
                 }
             }
             .Transact -> {
                 transact_view: ast_over_stmt_transact(tables, check.tables_own, statements[index])
                 body: transact_view.body
-                if sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .Policy -> {
                 policy_view: ast_over_stmt_policy(tables, check.tables_own, statements[index])
                 body: policy_view.body
-                if sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) { reachable = false }
+                if sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
             .Expr | .Val | .Assign | .For | .Reactive | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Yield | .DeferClose | .Defer -> {}
         }
@@ -1479,7 +1479,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
     check.scopes.return_type = previous_return_type
-    check.scopes.failure_carrier = previous_failure_carrier
+    check.scopes.failure_carrier = previous_failure_carrier.copy()
     check.scopes.loop_depth = previous_loop_depth
     SemaStatementResult{value: output, complete: complete}
 }
@@ -1577,12 +1577,12 @@ sema_stmt_check_unreachable_statement: fn(type_delta: ^[InternerDelta], environm
         dead_frame_types.push(check.context.loop_value_frames[frame_index].ty)
     }
     loop edge_index in dead_mark.failure_edges..<check.context.failure_edges.len() {
-        dead_edges.push(check.context.failure_edges[edge_index])
+        dead_edges.push(check.context.failure_edges[edge_index].copy())
     }
     dead_direct_source: check.context.failure_direct_source
     dead_members: [loop member_index in dead_mark.failure_union_members..<check.context.failure_union_members.len() { check.context.failure_union_members[member_index] }]
-    dead_cases: [loop case_index in dead_mark.failure_union_cases..<check.context.failure_union_cases.len() { check.context.failure_union_cases[case_index] }]
-    dead_union_edges: [loop union_edge_index in dead_mark.failure_union_edges..<check.context.failure_union_edges.len() { check.context.failure_union_edges[union_edge_index] }]
+    dead_cases: [loop case_index in dead_mark.failure_union_cases..<check.context.failure_union_cases.len() { check.context.failure_union_cases[case_index].copy() }]
+    dead_union_edges: [loop union_edge_index in dead_mark.failure_union_edges..<check.context.failure_union_edges.len() { check.context.failure_union_edges[union_edge_index].copy() }]
     dead_general: check.context.failure_union_general
     sema_check_context_rollback(^check.context, ^^dead_mark)
     sema_scope_rollback(^check.scopes, dead_scope_mark)
@@ -1691,7 +1691,7 @@ sema_stmt_check_expression_statement: fn(type_delta: ^[InternerDelta], tables: A
                 outer_write_end: check.context.link_write_end
                 if ast_over_expr_kind(tables, check.tables_own, expr) == .OptMethodCall { check.context.link_write_end = ast_over_expr_source_end(tables, check.tables_own, expr) }
                 value: if raw_call { sema_check_expression_carrier(^type_delta, tables, expr, type_none(), program, environment, ^check) } else { sema_check_expression(^type_delta, tables, expr, type_none(), program, environment, ^check) }
-                check.context.link_write_end = outer_write_end
+                check.context.link_write_end = outer_write_end.copy()
                 check.context.discarded_recovery = previous_discarded
                 if raw_call && type_is_none(check.context.callback_return_row) && value == .Val(raw) {
                     if sema_stmt_type_is_fallible(program.registration_graph.interner, type_delta, raw.ty) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, raw.ty)) == .Result(_, _) {
@@ -1937,7 +1937,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                     loop row in check.state.references.len()..<erased_state.references.len() {
                         check.state.used_ids[erased_state.references[row].def_id.id] = true
                     }
-                    erased_reasons: [loop reason_index in erased_mark.incomplete_reasons..<check.context.incomplete_reasons.len() { check.context.incomplete_reasons[reason_index] }]
+                    erased_reasons: [loop reason_index in erased_mark.incomplete_reasons..<check.context.incomplete_reasons.len() { check.context.incomplete_reasons[reason_index].copy() }]
                     if {
                         kept && sema_name_text(program, check.context, marker.name) == MARKER_ON -> {
                             sema_check_context_rollback_keep_calls(^check.context, ^^erased_mark)
@@ -2004,7 +2004,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 complete = false
             }
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "policy@{span.start}", loop_depth)
-            check.context.runtime_policy = outer_runtime
+            check.context.runtime_policy = outer_runtime.copy()
             sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
             // A policy only changes how its body is checked, so the checked
             // body joins the enclosing statements.

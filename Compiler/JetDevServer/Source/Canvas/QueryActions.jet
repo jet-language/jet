@@ -275,12 +275,12 @@ open_project_query_context: fn(checker: LSPChecker, entry: String, selected_path
         if revision != file.revision {
             return Err(query_error("conflict", "project source changed while Canvas was building its query"))
         }
-        checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path, source: source}})
+        checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path.copy(), source: source.copy()}})
         if jet_driver_has_errors(checked.diagnostics) {
             return Err(query_error("check", diagnostic_render_all(path, source, checked.diagnostics, false)))
         }
         index: checked.index ?? return Err(query_error("check", "Canvas has no semantic index for `{file.path}`"))
-        sources.push(ProjectSourceIndex{path: path, source_id: file.path.removeprefix("./"), source: source, revision: revision, index: index})
+        sources.push(ProjectSourceIndex{path: path, source_id: file.path.removeprefix("./"), source: source, revision: revision, index: index.copy()})
     }
     selected: project_source_at(sources, selected_source_id) ?? return Err(query_error("not_found", "Canvas query source is not in the projected project"))
     if sources[selected].revision != source_revision(selected_src) {
@@ -295,8 +295,8 @@ open_project_query_context: fn(checker: LSPChecker, entry: String, selected_path
             project_root: project.project_root,
             project_revision: project.project_revision,
             selected_source_id: selected_source_id,
-            selected_path: selected_path,
-            selected_source: selected_src,
+            selected_path: selected_path.copy(),
+            selected_source: selected_src.copy(),
             sources: sources,
         },
     )
@@ -327,7 +327,7 @@ project_symbol_definitions: fn(context: ProjectQueryContext, symbol: String, by_
         loop definition in context.sources[at].index.definitions {
             if definition.def.name != symbol { skip }
             source: if by_owner { project_source_owner(context, at, definition.def.module_path) } else { at }
-            hits.push(ProjectDefinitionHit{source: source, def: definition.def})
+            hits.push(ProjectDefinitionHit{source: source, def: definition.def.copy()})
         }
     }
     hits
@@ -467,14 +467,14 @@ canvas_actions: fn(checker: LSPChecker, path: String, src: String) -> String Err
 callable_export_callee: fn(exports: [CanvasCallableExport], def: SemDef) -> String? {
     loop export in exports {
         if export.module_path == def.module_path && export.span.start == def.def_span.start && export.span.end == def.def_span.end {
-            return Val(export.callee)
+            return Val(export.callee.copy())
         }
     }
     None
 }
 
 callable_params: fn(callable: SemCallable) -> [CanvasParam] {
-    [loop param in callable.params { CanvasParam{name: param.name, ty: type_name(param.ty)} }]
+    [loop param in callable.params { CanvasParam{name: param.name.copy(), ty: type_name(param.ty)} }]
 }
 
 callable_return: fn(callable: SemCallable) -> String? {
@@ -570,13 +570,13 @@ core_registry_modules: fn(exports: [CoreCatalogExport]) -> [CoreCatalogModule] {
                 }
             }
         }
-        merged.push(CoreCatalogModule{path: export.path, title: export.path, summary: CORE_REGISTRY_MODULE_SUMMARY, members: members})
+        merged.push(CoreCatalogModule{path: export.path.copy(), title: export.path.copy(), summary: CORE_REGISTRY_MODULE_SUMMARY, members: members})
     }
     merged
 }
 
 core_registry_member: fn(module_path: String, name: String) -> CoreCatalogMember {
-    CoreCatalogMember{name: name, signature: "{module_path}.{name}", summary: "Compiler-known Core item from the Core export registry.", source: CORE_REGISTRY_SOURCE, pure: core_member_pure(module_path, name)}
+    CoreCatalogMember{name: name.copy(), signature: "{module_path}.{name}", summary: "Compiler-known Core item from the Core export registry.", source: CORE_REGISTRY_SOURCE, pure: core_member_pure(module_path, name)}
 }
 
 core_catalog_has_member: fn(members: [CoreCatalogMember], name: String) -> Bool {
@@ -708,7 +708,7 @@ core_member_receiver_type: fn(module_path: String, member_name: String, signatur
 
 core_source_callee: fn(src: String, module_path: String) -> String {
     if imported_core_alias(src, module_path) == .Val(alias) { return alias }
-    if module_path.cut_last(".") == .Val(parts) { parts.after } else { module_path }
+    if module_path.cut_last(".") == .Val(parts) { parts.after } else { module_path.copy() }
 }
 
 // The local name of `module_path` when the source imports it: an `alias:`
@@ -870,7 +870,7 @@ default_arg_for_type: fn(ty: String) -> String {
 
 canvas_game_action_json: fn(fact: CanvasGameFact, authority: CanvasAuthority, revision: String) -> String {
     resource_kind: if fact.kind == "asset" { "asset" } else { "component" }
-    operation_leaf: if fact.operation.cut_last(".") == .Val(parts) { parts.after } else { fact.operation }
+    operation_leaf: if fact.operation.cut_last(".") == .Val(parts) { parts.after } else { fact.operation.copy() }
     title: if fact.kind == "asset" { "Edit {operation_leaf} asset" } else { "Edit component" }
     target: "{{\"source_id\":{json_str(fact.source_id)},\"revision\":{json_str(revision)},\"authored_instance_id\":{json_str(fact.authored_instance_id)},\"source_span\":{span_json(fact.source_span)}}}"
     patch: "{{\"field\":{json_str(fact.field)},\"value\":{json_str(canvas_game_patch_value(fact))}}}"
@@ -925,10 +925,10 @@ canvas_structural_action_json: fn(name: String, title: String, transaction: Stri
 canvas_command_action_jsons: fn(authority: CanvasAuthority) -> [String] {
     source: authority.touched_file
     ^actions: [String]{
-        canvas_command_action_json("run", "Run program", [String]{"jet", "run", source}, "none", [String]{"canvas.command:run", authority.grant}, true, None, authority),
-        canvas_command_action_json("check", "Check project", [String]{"jet", "check", source}, "none", [String]{"canvas.command:check", authority.grant}, true, None, authority),
-        canvas_command_action_json("test", "Test project", [String]{"jet", "test", source}, "test_outputs", [String]{"canvas.command:test", "canvas.build_output:test", authority.grant}, true, None, authority),
-        canvas_command_action_json("build", "Build project", [String]{"jet", "build", source}, "build_outputs", [String]{"canvas.command:build", "canvas.build_output:binary", authority.grant}, true, None, authority),
+        canvas_command_action_json("run", "Run program", [String]{"jet", "run", source.copy()}, "none", [String]{"canvas.command:run", authority.grant.copy()}, true, None, authority),
+        canvas_command_action_json("check", "Check project", [String]{"jet", "check", source.copy()}, "none", [String]{"canvas.command:check", authority.grant.copy()}, true, None, authority),
+        canvas_command_action_json("test", "Test project", [String]{"jet", "test", source.copy()}, "test_outputs", [String]{"canvas.command:test", "canvas.build_output:test", authority.grant.copy()}, true, None, authority),
+        canvas_command_action_json("build", "Build project", [String]{"jet", "build", source.copy()}, "build_outputs", [String]{"canvas.command:build", "canvas.build_output:binary", authority.grant.copy()}, true, None, authority),
     }
     services_available: env_project_json(authority.project_root).services.contains("\"enable\":true")
     denied: if services_available { String?{None} } else { Val("no env service selected") }

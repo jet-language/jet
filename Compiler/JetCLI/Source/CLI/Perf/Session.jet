@@ -115,8 +115,8 @@ jet_cli_perf_session_lenses: fn(raw: String) -> [String] JetCLIReadError! {
     ^asked: [String]{}
     loop part in raw.split(",") {
         item: part.trim()
-        if item == "" { skip }
-        if item != "cpu" && item != "memory" && item != "alloc" && item != "topdown" && item != "causal" {
+        if item.copy() == "" { skip }
+        if item.copy() != "cpu" && item.copy() != "memory" && item.copy() != "alloc" && item.copy() != "topdown" && item.copy() != "causal" {
             return Err(jet_cli_read_error("`--lens` item `{item}` is not a lens; lenses: cpu, memory, alloc, topdown, causal"))
         }
         if !asked.contains(item.copy()) { asked.push(item.copy()) }
@@ -144,7 +144,7 @@ jet_cli_perf_capture_allowlist: fn(raw: String) -> [String] JetCLIReadError! {
     ^items: [String]{}
     loop part in raw.split(",") {
         item: part.trim()
-        if item == "" { skip }
+        if item.copy() == "" { skip }
         if !DEFAULT_EXCLUSIONS.contains(item.copy()) {
             return Err(jet_cli_read_error("`--capture` item `{item}` is not a privacy field; allowed: {DEFAULT_EXCLUSIONS.join(", ")}"))
         }
@@ -862,7 +862,7 @@ JetCLIPerfHeapError: struct {
 
 // A heap snapshot whose operation `message` failed.
 jet_cli_perf_heap_failed: fn(message: String) -> JetCLIPerfHeapError {
-    JetCLIPerfHeapError{message: message, unobserved: false}
+    JetCLIPerfHeapError{message: message.copy(), unobserved: false}
 }
 
 // An attach's heap snapshot (jet_cli_perf_attach_heap): its records, read,
@@ -1019,9 +1019,9 @@ jet_cli_perf_flight_home: fn() -[FS, Env]> String JetCLIPerfHomeError! {
     if held.create_directory(place.name, mode: Val(0o700)) == {
         .Ok(_) -> {}
         .Err(.AlreadyExists(_)) -> {}
-        .Err(failure) -> return Err(JetCLIPerfHomeError{home: home, cause: "cannot make {home}: {jet_cli_io_error_text(failure)}", shared: false})
+        .Err(failure) -> return Err(JetCLIPerfHomeError{home: home.copy(), cause: "cannot make {home}: {jet_cli_io_error_text(failure)}", shared: false})
     }
-    facts: perf_files.stat(home) !! return Err(JetCLIPerfHomeError{home: home, cause: "cannot inspect {home}: {jet_cli_io_error_text(err)}", shared: false})
+    facts: perf_files.stat(home) !! return Err(JetCLIPerfHomeError{home: home.copy(), cause: "cannot inspect {home}: {jet_cli_io_error_text(err)}", shared: false})
     cause: if {
         facts.is_symlink -> "it is a link"
         !facts.is_dir -> "it isn't a directory"
@@ -1356,7 +1356,7 @@ jet_cli_perf_attach_keep_window: fn(capture: ^JetCLIPerfCapture, pid: Int, close
             {key: "exited_threads", value: CanonicalJSON.Integer("{closed.exited}")},
         },
     )
-    capture.receipts.push(TraceReceiptSection{name: "window", type_name: "JetPerfAttachWindow", value: value, digest: canonical_json_sha256(value)})
+    capture.receipts.push(TraceReceiptSection{name: "window", type_name: "JetPerfAttachWindow", value: value.copy(), digest: canonical_json_sha256(value)})
 }
 
 // An attach's run-wide rows, which a run's exit publication sets, are its
@@ -1385,7 +1385,7 @@ jet_cli_perf_attach_rows: fn(capture: ^JetCLIPerfCapture, window: JetCLIPerfRunt
             skip
         }
         capture.native[index].observed_at_ns = window.elapsed_ns
-        capture.native[index].duration_ns = window.cpu_ns
+        capture.native[index].duration_ns = window.cpu_ns.copy()
         if window.cpu_ns == None {
             capture.native[index].status = "unavailable"
             capture.native[index].reason = "/proc showed no CPU for the attach's window at one end"
@@ -1519,7 +1519,7 @@ jet_cli_perf_session_target: fn() -[Env]> String {
 jet_cli_perf_session_receipt: fn(action: String, argv: [String], source: String?, allowlist: [String], sampled: Bool, lenses: [String], pc: CanonicalJSON, interval_us: Int) -[FS, Env]> TraceReceiptSection JetCLIReadError! {
     ^build: CanonicalJSON.Null
     if action == "run" {
-        file: source ?? ""
+        file: source.copy() ?? ""
         text: perf_files.read(file) !! ""
         if jet_cli_build_options(argv, action, file, text, false, true) == .Selected(options, _) {
             values: [loop choice in options.values.move() { CanonicalJSONField{key: choice.name.move(), value: CanonicalJSON.String(choice.value.move())} }]
@@ -1542,7 +1542,7 @@ jet_cli_perf_session_receipt: fn(action: String, argv: [String], source: String?
                 {key: "clock", value: if cpu { CanonicalJSON.String("cpu") } else { CanonicalJSON.Null }},
                 {key: "interval_us", value: if cpu { CanonicalJSON.Integer("{interval_us}") } else { CanonicalJSON.Null }},
                 {key: "lenses", value: CanonicalJSON.Array(named)},
-                {key: "pc", value: if cpu { pc } else { CanonicalJSON.Null }},
+                {key: "pc", value: if cpu { pc.copy() } else { CanonicalJSON.Null }},
             },
         )
     }
@@ -1681,7 +1681,7 @@ jet_cli_perf_session_write: fn(capture: JetCLIPerfCapture, action: String, argv:
     ^path: ""
     if {
         out == .Val(chosen) -> {
-            path = if chosen.starts_with("/") { chosen } else { perf_files.join(cwd, chosen) }
+            path = if chosen.starts_with("/") { chosen.copy() } else { perf_files.join(cwd, chosen) }
         }
         else -> {
             verified: verify_jettrace(bytes) !! return Err(jet_cli_read_error(err.message))

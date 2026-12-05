@@ -39,7 +39,7 @@ build_check_name: fn(name: String, kind: BuildNameKind) -> String HermeticBuildE
 
 build_validate_toolchain: fn(name: String, spec: ToolchainSpec) HermeticBuildError! {
     if spec.host_triple.trim() == "" || spec.target_triple.trim() == "" {
-        return Err(HermeticBuildError.EmptyToolchainTriple(name))
+        return Err(HermeticBuildError.EmptyToolchainTriple(name.copy()))
     }
     if spec.sdk == .Val(sdk) {
         build_validate_identity(name, sdk.name, sdk.provenance)!
@@ -49,7 +49,7 @@ build_validate_toolchain: fn(name: String, spec: ToolchainSpec) HermeticBuildErr
     loop tool in spec.tools.keys() {
         path: spec.tools[tool]
         if tool.trim() == "" || path.trim() == "" || build_has_nul(path) {
-            return Err(HermeticBuildError.EmptyIdentityField(name))
+            return Err(HermeticBuildError.EmptyIdentityField(name.copy()))
         }
     }
     loop mount in spec.mounts {
@@ -75,7 +75,7 @@ build_path_has_parent: fn(path: String) -> Bool {
 }
 
 build_validate_identity: fn(name: String, field: String, provenance: BuildProvenance) HermeticBuildError! {
-    if field.trim() == "" { return Err(HermeticBuildError.EmptyIdentityField(name)) }
+    if field.trim() == "" { return Err(HermeticBuildError.EmptyIdentityField(name.copy())) }
     build_validate_provenance(name, provenance)!
 }
 
@@ -94,10 +94,10 @@ build_validate_probe: fn(name: String, spec: ProbeSpec) HermeticBuildError! {
             check.trim() == "" || code.trim() == "" || bad_include
         }
     }
-    if invalid { return Err(HermeticBuildError.EmptyProbeField(name)) }
+    if invalid { return Err(HermeticBuildError.EmptyProbeField(name.copy())) }
     build_validate_provenance(name, spec.provenance)!
     if spec.reproducibility == ReproducibilityClass.Reproducible && spec.provenance.lock == None {
-        return Err(HermeticBuildError.MissingLockedProvenance(name))
+        return Err(HermeticBuildError.MissingLockedProvenance(name.copy()))
     }
 }
 
@@ -130,44 +130,44 @@ build_validate_provenance: fn(name: String, provenance: BuildProvenance) Hermeti
         .UserDeclared(dep) -> dep.trim() == ""
         .InferredHost -> false
     }
-    if blank { return Err(HermeticBuildError.EmptyIdentityField(name)) }
+    if blank { return Err(HermeticBuildError.EmptyIdentityField(name.copy())) }
     if provenance.lock == .Val(lock) {
         if lock.key.trim() == "" || lock.digest.trim() == "" {
-            return Err(HermeticBuildError.EmptyIdentityField(name))
+            return Err(HermeticBuildError.EmptyIdentityField(name.copy()))
         }
     }
 }
 
 build_validate_action: fn(name: String, spec: ActionSpec) HermeticBuildError! {
-    if spec.argv.len() == 0 { return Err(HermeticBuildError.EmptyActionArgv(name)) }
+    if spec.argv.len() == 0 { return Err(HermeticBuildError.EmptyActionArgv(name.copy())) }
     loop arg in spec.argv {
-        if arg.trim() == "" { return Err(HermeticBuildError.EmptyActionArgv(name)) }
+        if arg.trim() == "" { return Err(HermeticBuildError.EmptyActionArgv(name.copy())) }
     }
     build_validate_paths(spec.inputs)!
     build_validate_paths(spec.outputs)!
-    loop folder in spec.folders { build_validate_paths([String]{folder.path})! }
+    loop folder in spec.folders { build_validate_paths([String]{folder.path.copy()})! }
     loop key in spec.env.keys() {
-        if key.trim() == "" { return Err(HermeticBuildError.EmptyEnvName(name)) }
+        if key.trim() == "" { return Err(HermeticBuildError.EmptyEnvName(name.copy())) }
     }
     loop key in spec.env_allowlist {
-        if key.trim() == "" { return Err(HermeticBuildError.EmptyEnvName(name)) }
+        if key.trim() == "" { return Err(HermeticBuildError.EmptyEnvName(name.copy())) }
         if spec.env.get(key) == None {
-            return Err(HermeticBuildError.UndeclaredEnvName{action: name, key: key})
+            return Err(HermeticBuildError.UndeclaredEnvName{action: name.copy(), key: key.copy()})
         }
     }
     if build_effects_reusable(spec.caps) && spec.outputs.len() == 0 {
-        return Err(HermeticBuildError.ReusableActionWithoutOutputs(name))
+        return Err(HermeticBuildError.ReusableActionWithoutOutputs(name.copy()))
     }
     ^seen: [String]{}
     loop output in spec.outputs {
         if seen.contains(output) {
-            return Err(HermeticBuildError.DuplicateActionOutput{action: name, output: output})
+            return Err(HermeticBuildError.DuplicateActionOutput{action: name.copy(), output: output.copy()})
         }
         seen.push(output.copy())
     }
     loop kept in spec.kept {
         if !spec.outputs.contains(kept.path) {
-            return Err(HermeticBuildError.UndeclaredKeptOutput{action: name, output: kept.path})
+            return Err(HermeticBuildError.UndeclaredKeptOutput{action: name.copy(), output: kept.path.copy()})
         }
     }
 }
@@ -180,16 +180,16 @@ build_validate_action_output_owners: fn(actions: [HermeticBuildAction]) Hermetic
     loop action in actions {
         loop output in action.outputs {
             if owners.get(output) == .Val(first_action) {
-                return Err(HermeticBuildError.DuplicateBuildOutput{output: output, first_action: first_action, second_action: action.name})
+                return Err(HermeticBuildError.DuplicateBuildOutput{output: output.copy(), first_action: first_action, second_action: action.name.copy()})
             }
-            owners[output] = action.name
+            owners[output] = action.name.copy()
         }
     }
     loop action in actions {
         loop folder in action.folders {
             loop output in owners.keys() {
                 if build_path_within(output, folder.path) {
-                    return Err(HermeticBuildError.OutputInFolder{action: action.name, output: output, folder: folder.path})
+                    return Err(HermeticBuildError.OutputInFolder{action: action.name.copy(), output: output, folder: folder.path.copy()})
                 }
             }
         }
@@ -204,6 +204,6 @@ build_path_within: fn(path: String, folder: String) -> Bool {
 build_validate_paths: fn(paths: [String]) HermeticBuildError! {
     loop path in paths {
         if path.trim() == "" { return Err(HermeticBuildError.EmptyPath) }
-        if !build_path_is_relative_normal(path) { return Err(HermeticBuildError.InvalidPath(path)) }
+        if !build_path_is_relative_normal(path) { return Err(HermeticBuildError.InvalidPath(path.copy())) }
     }
 }

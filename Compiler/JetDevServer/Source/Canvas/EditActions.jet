@@ -351,9 +351,9 @@ apply_create_trait_impl: fn(checker: LSPChecker, path: String, src: String, type
     checked: checked_source(checker, path, src)!
     doc: checked.modules[checked.at]
     ledger: checked.name_ledger ?? return Err(edit_error("check", "Canvas could not read checked trait facts"))
-    local_name: if trait_name.cut_last(".") == .Val(parts) { parts.after } else { trait_name }
+    local_name: if trait_name.cut_last(".") == .Val(parts) { parts.after } else { trait_name.copy() }
     requested_scope: if trait_name.cut_last(".") == .Val(parts) { "{parts.before}." } else { "" }
-    request: TraitRequest{name: trait_name, local_name: local_name, scope: requested_scope, module_index: doc.name_module_index, module_alias: doc.alias}
+    request: TraitRequest{name: trait_name.copy(), local_name: local_name.copy(), scope: requested_scope, module_index: doc.name_module_index, module_alias: doc.alias.copy()}
     location: find_trait_location(doc.ast_names, doc.items, "", src.count_bytes(), request, src, ledger) ?? return Err(edit_error("not_found", "Canvas trait was not found in source"))
     if location.has_assoc_types {
         return Err(edit_error("needs_associated_types", "Canvas will not guess associated type implementations; add each associated type in source first"))
@@ -489,7 +489,7 @@ extract_inline_candidate: fn(checker: LSPChecker, path: String, src: String, inl
 
 inline_helper_candidate: fn(checker: LSPChecker, path: String, src: String, inline_id: String?, start: Int?, end: Int?) -> String Err! {
     projection: projection_for_edit(checker, path, src)!
-    ^span: Span{start: start ?? 0, end: end ?? 0}
+    ^span: Span{start: start.copy() ?? 0, end: end.copy() ?? 0}
     if inline_id == .Val(id) { span = inline_span(projection.inline_exprs, id)! }
     call: parse_simple_call(snippet(src, span)) ?? return Err(edit_error("diagnostic", "Canvas inline needs a direct helper call expression"))
     helper: find_simple_helper(src, call.name) ?? return Err(edit_error("diagnostic", "Canvas inline could not find a simple helper return body"))
@@ -509,7 +509,7 @@ inline_helper_candidate: fn(checker: LSPChecker, path: String, src: String, inli
 graph_anchor: fn(anchors: [GraphEditAnchor], graph_id: String) -> GraphEditAnchor Err! {
     loop anchor in anchors {
         if anchor.graph_id == graph_id {
-            return Ok(GraphEditAnchor{graph_id: anchor.graph_id, insert_offset: anchor.insert_offset, fallible: anchor.fallible})
+            return Ok(GraphEditAnchor{graph_id: anchor.graph_id.copy(), insert_offset: anchor.insert_offset, fallible: anchor.fallible})
         }
     }
     Err(edit_error("not_found", "Canvas graph no longer exists"))
@@ -553,7 +553,7 @@ widest_node: fn(nodes: [NodeQueryRef], graph_id: String, node_id: String, suffix
         width: node.span.end - node.span.start
         if width >= best_width {
             best_width = width
-            best = Val(NodeHit{node_id: node.node_id, span: Span{start: node.span.start, end: node.span.end}})
+            best = Val(NodeHit{node_id: node.node_id.copy(), span: Span{start: node.span.start, end: node.span.end}})
         }
     }
     best
@@ -569,7 +569,7 @@ clamp_to_source: fn(src: String, offset: Int) -> Int {
 // A call wired from a pin goes before its node (input) or after it (output);
 // a node written inline in its function's one-line body splits that line.
 call_insert_target: fn(src: String, graph_id: String, projection: Projection, anchor: GraphEditAnchor, origin_pin_id: String?) -> InsertTarget Err! {
-    pin_id: origin_pin_id ?? return Ok(InsertTarget{offset: anchor.insert_offset, indent: "    "})
+    pin_id: origin_pin_id.copy() ?? return Ok(InsertTarget{offset: anchor.insert_offset, indent: "    "})
     pin: pin_node(pin_id) ?? return Err(edit_error("not_found", "Canvas insertion pin no longer exists"))
     node: widest_node(projection.node_refs, graph_id, pin.node_id, true) ?? return Err(edit_error("not_found", "Canvas insertion pin no longer exists"))
     if node.node_id.ends_with(":entry") {
@@ -641,7 +641,7 @@ InsertCallPlan: struct {
 }
 
 insert_call_plan: fn(src: String, callee: String, module_path: String?) -> InsertCallPlan {
-    target: core_target_for_callee(src, callee, module_path) ?? return InsertCallPlan{callee: callee, import: None}
+    target: core_target_for_callee(src, callee, module_path) ?? return InsertCallPlan{callee: callee.copy(), import: None}
     if imported_core_prefix(src, target.module_ref) == .Val(prefix) {
         return InsertCallPlan{callee: "{prefix}.{target.member}", import: None}
     }
@@ -667,18 +667,18 @@ core_target_for_callee: fn(src: String, callee: String, module_path: String?) ->
     two_parts: owner == head
     if module_path == .Val(module_ref) {
         if module_ref.starts_with("core.") && two_parts && head == default_core_alias(module_ref) {
-            return Val(CoreCallTarget{module_ref: "{module_ref}", member: member})
+            return Val(CoreCallTarget{module_ref: "{module_ref}", member: member.copy()})
         }
     }
     middle: if two_parts { "" } else { owner.remove_prefix(head) }
-    if head == "core" && !two_parts { return Val(CoreCallTarget{module_ref: owner, member: member}) }
+    if head == "core" && !two_parts { return Val(CoreCallTarget{module_ref: owner.copy(), member: member.copy()}) }
     loop import in core_imports(src) {
         if import.alias == head {
-            return Val(CoreCallTarget{module_ref: "{import.module_ref}{middle}", member: member})
+            return Val(CoreCallTarget{module_ref: "{import.module_ref}{middle}", member: member.copy()})
         }
     }
     if core_module_for_alias(head) == .Val(module_ref) {
-        return Val(CoreCallTarget{module_ref: "{module_ref}{middle}", member: member})
+        return Val(CoreCallTarget{module_ref: "{module_ref}{middle}", member: member.copy()})
     }
     None
 }
@@ -780,7 +780,7 @@ core_import_insert_point: fn(src: String) -> CoreImportPoint {
                 insert_at = line_end
             }
             saw_use -> { break }
-            trimmed == "" || trimmed.starts_with(COMMENT_PREFIX) -> { insert_at = line_end }
+            trimmed.copy() == "" || trimmed.starts_with(COMMENT_PREFIX) -> { insert_at = line_end }
             else -> { break }
         }
         offset = line_end
@@ -838,13 +838,13 @@ apply_insert_structural: fn(checker: LSPChecker, path: String, src: String, grap
 
 // A structural node wired from a pin connects through that pin's exec type.
 structural_insert_target: fn(src: String, graph_id: String, projection: Projection, anchor: GraphEditAnchor, origin_pin_id: String?, target_pin: String?) -> InsertTarget Err! {
-    pin_id: origin_pin_id ?? {
+    pin_id: origin_pin_id.copy() ?? {
         if target_pin != None {
             return Err(edit_error("bad_request", "Canvas structural wire origin is missing"))
         }
         return Ok(InsertTarget{offset: anchor.insert_offset, indent: "    "})
     }
-    target: target_pin ?? return Err(edit_error("bad_request", "Canvas structural wire target is missing"))
+    target: target_pin.copy() ?? return Err(edit_error("bad_request", "Canvas structural wire target is missing"))
     if target != "exec" {
         return Err(edit_error("bad_request", "Canvas structural nodes connect through the exec pin"))
     }
@@ -906,12 +906,12 @@ apply_create_comment_region: fn(checker: LSPChecker, path: String, src: String, 
 apply_update_comment_region: fn(checker: LSPChecker, path: String, src: String, region_id: String, title: String?, color: String?, alpha: String?, bounds: String?) -> String Err! {
     projection: projection_for_edit(checker, path, src)!
     hint: find_comment_hint(src, projection.json, region_id) ?? return Err(edit_error("not_found", "Canvas comment region no longer exists"))
-    new_color: color ?? hint.color
-    new_alpha: alpha ?? hint.alpha
+    new_color: color.copy() ?? hint.color
+    new_alpha: alpha.copy() ?? hint.alpha
     validate_comment_color(new_color)!
     validate_comment_alpha(new_alpha)!
     new_bounds: normalize_bounds(bounds ?? "{hint.bounds.x},{hint.bounds.y},{hint.bounds.w},{hint.bounds.h}")!
-    new_title: title ?? hint.title
+    new_title: title.copy() ?? hint.title
     replacement: "// canvas:comment span={hint.anchor.start}..{hint.anchor.end} title={quoted_attr(new_title)} color={quoted_attr(new_color)} alpha={new_alpha} bounds=({new_bounds})"
     changed: jet_driver_apply_edits(src, [TextEdit]{edit(hint.hint_span, replacement)}) !! return Err(edit_error("overlap", "Canvas comment edit overlapped"))
     write_checked_formatted(checker, path, src, changed)!

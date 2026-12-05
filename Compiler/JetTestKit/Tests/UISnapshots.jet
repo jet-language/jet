@@ -14,12 +14,12 @@ kit_ui_test_context: fn(root: String, label: String) -> KitCtx Err! {
     ^options: kit_test_checkout_options(root)
     options.tiers = ["o0", "o1"]
     limits: kit_test_run_limits()
-    env: KitEnv{root: root, scratch: root, jet: files.join(sys.current_dir()!, "Compiler/JetTestKit/Tests/Fixtures/UI/compiler.jet"), jetpack: "", timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0}
-    KitCtx{env: env, root: root, scratch: files.join(root, label), bless: options.bless, known: kit_known_load(options.ledger), options: options}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: files.join(sys.current_dir()!, "Compiler/JetTestKit/Tests/Fixtures/UI/compiler.jet"), jetpack: "", timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0}
+    KitCtx{env: env, root: root.copy(), scratch: files.join(root, label), bless: options.bless, known: kit_known_load(options.ledger), options: options}
 }
 
 kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
-    KitRun{stdout: "", stderr: stderr, code: code, signal: None, timed_out: false, error: ""}
+    KitRun{stdout: "", stderr: stderr.copy(), code: code, signal: None, timed_out: false, error: ""}
 }
 
 #Test("UI plain success ignores lints; failures retain renderer and exact normalized paths") {
@@ -148,7 +148,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
         return
     }
     root: kit_ui_test_scratch("signal-child")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
     // The child spins until the signal; the parent outlives it and reports
     // the status the signal left it.
     spinning: kit_exec_run(env, ["/bin/sh", "-c", "sh -c 'while :; do :; done'; echo \"child: $?\" >&2"], root, root, [U8]{}, [KitEnvVar]{}, None, 9)
@@ -298,7 +298,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     entries: kit_ui_discover(kit_ui_test_context(root, "discovery")!)
     assert_eq(entries.len(), 4)
     loop (index, entry) in entries {
-        outcome: kit_ui_run(entry, kit_ui_test_context(root, "case-{index}")!)[0]
+        outcome: kit_ui_run(entry, kit_ui_test_context(root, "case-{index}")!)[0].copy()
         if entry.path == "Tests/UI/owned.jet" {
             assert_eq(outcome.verdict.status, "KNOWN-FAILING")
             assert(outcome.verdict.detail.starts_with("#4868 owned ui mismatch: "))
@@ -344,7 +344,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     root: kit_ui_test_scratch("requires")
     missing: "tool:jet-ui-test-absent-tool"
     met: "env:JET_UI_TEST_UNSET_VARIABLE="
-    assert_eq(kit_ui_requirements("// @requires {met}\nrun: fn() {{}}\n//\t@requires\t{missing}\n// @requires_not\n"), [met, missing])
+    assert_eq(kit_ui_requirements("// @requires {met}\nrun: fn() {{}}\n//\t@requires\t{missing}\n// @requires_not\n"), [met.copy(), missing.copy()])
     assert_eq(kit_ui_invocation("// @requires {missing}\n", "a.jet", false).refused, "")
     kit_exec_write(files.join(root, "Tests/UI/needs_tool.jet"), "run: fn() {{}}\n// @requires {missing}\n")
     kit_exec_write(files.join(root, "Tests/UI/needs_tool.stderr"), "Error: Jet.UnknownName: never compared\n")
@@ -496,21 +496,21 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
 #Test("UI coverage independently derives source codes report openers and allowances") {
     row: KitUIRegistryRow{code: "E0109", name: "Jet.OperatorTypeMismatch", lint: false}
     ^kept: [String]{}
-    assert_eq(kit_ui_set_coverage([row], ["E0109"], [], "", ^kept).status, "FAIL")
-    assert_eq(kit_ui_set_coverage([row], ["E0109"], [], "E0109\tleft-only\tTower #2093\n", ^kept).status, "PASS")
-    assert_eq(kit_ui_set_coverage([row], ["E0109"], ["E0109"], "E0109\tleft-only\tTower #2093\n", ^kept).status, "FAIL")
-    assert_eq(kit_ui_set_coverage([row], ["E0109"], ["E0109"], "", ^kept).status, "PASS")
-    assert_eq(kit_ui_set_coverage([row], [], ["FFI01"], "FFI01\tright-only\tTower #6752\n", ^kept).status, "PASS")
-    assert_eq(kit_ui_set_coverage([row], ["FFI01"], [], "FFI01\tleft-only\tTower #6752\n", ^kept).status, "FAIL")
+    assert_eq(kit_ui_set_coverage([row.copy()], ["E0109"], [], "", ^kept).status, "FAIL")
+    assert_eq(kit_ui_set_coverage([row.copy()], ["E0109"], [], "E0109\tleft-only\tTower #2093\n", ^kept).status, "PASS")
+    assert_eq(kit_ui_set_coverage([row.copy()], ["E0109"], ["E0109"], "E0109\tleft-only\tTower #2093\n", ^kept).status, "FAIL")
+    assert_eq(kit_ui_set_coverage([row.copy()], ["E0109"], ["E0109"], "", ^kept).status, "PASS")
+    assert_eq(kit_ui_set_coverage([row.copy()], [], ["FFI01"], "FFI01\tright-only\tTower #6752\n", ^kept).status, "PASS")
+    assert_eq(kit_ui_set_coverage([row.copy()], ["FFI01"], [], "FFI01\tleft-only\tTower #6752\n", ^kept).status, "FAIL")
     ^over: ""
     loop _ in 0..<153 { over = "{over}E0109\tleft-only\tTower #2093\n" }
-    assert(kit_ui_set_coverage([row], ["E0109"], [], over, ^kept).detail.contains("ceiling 152"))
+    assert(kit_ui_set_coverage([row.copy()], ["E0109"], [], over, ^kept).detail.contains("ceiling 152"))
     stop: KitUIRegistryRow{code: "E3003", name: "Jet.DeadlineExceeded", lint: false}
     lint: KitUIRegistryRow{code: "L0302", name: "Jet.SameEnumGuardTable", lint: true}
-    assert_eq(kit_ui_extract_reports("Error: Jet.OperatorTypeMismatch: root\n Warning: Jet.SameEnumGuardTable: indented\n Fix: E0001\nStop: Jet.DeadlineExceeded: runtime\nLint: Jet.SameEnumGuardTable: lint\nError: Jet.Unknown: unregistered\nError: FFI01: foreign\nError: E0002: unregistered\nError: couldn't read it: no\n", [row, stop, lint]), ["E0109", "E3003", "L0302", "E0002"])
+    assert_eq(kit_ui_extract_reports("Error: Jet.OperatorTypeMismatch: root\n Warning: Jet.SameEnumGuardTable: indented\n Fix: E0001\nStop: Jet.DeadlineExceeded: runtime\nLint: Jet.SameEnumGuardTable: lint\nError: Jet.Unknown: unregistered\nError: FFI01: foreign\nError: E0002: unregistered\nError: couldn't read it: no\n", [row.copy(), stop.copy(), lint.copy()]), ["E0109", "E3003", "L0302", "E0002"])
     trail: KitUIRegistryRow{code: "E3002", name: "Jet.FailureTrail", lint: false}
-    assert_eq(kit_ui_extract_reports("Error: boom\n Trail (2 calls passed it up, origin first):\n  1. f (a.jet:1)\nsee the Trail (above)\n  Trail (indented)\n", [row, trail]), ["E3002"])
-    assert_eq(kit_ui_extract_source("\"E0109\" [L0302] \"FS\" \"E-WEB-ABI-TYPE\" \"JT0001\"", [row]), ["E0109", "L0302", "E-WEB-ABI-TYPE", "JT0001"])
+    assert_eq(kit_ui_extract_reports("Error: boom\n Trail (2 calls passed it up, origin first):\n  1. f (a.jet:1)\nsee the Trail (above)\n  Trail (indented)\n", [row.copy(), trail]), ["E3002"])
+    assert_eq(kit_ui_extract_source("\"E0109\" [L0302] \"FS\" \"E-WEB-ABI-TYPE\" \"JT0001\"", [row.copy()]), ["E0109", "L0302", "E-WEB-ABI-TYPE", "JT0001"])
     assert_eq(kit_ui_extract_source("\"Stop: Jet.DeadlineExceeded: late\" \"Jet.SameEnumGuardTable: x\" core.Jet.OperatorTypeMismatch: no Jet.Unknown: no\n", [row, stop, lint]), ["E3003", "L0302"])
     parsed: kit_ui_registry("// header\nA: struct {{\n    impl Diagnostic {{\n        code: \"E0109\",\n        severity: .Lint,\n        structured_fix: .CryptoMisuse,\n        no_fix: None,\n        what: fn(self) -> String {{ \"w\" }}\n    }}\n}}\n\nB: struct {{\n    path: String,\n\n    impl Diagnostic {{\n        code: \"E0001\",\n        stage: [.Jet, .Parse],\n    }}\n}}\n")
     assert_eq(parsed.len(), 2)
@@ -525,7 +525,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     other: KitUIRegistryRow{code: "E0001", name: "Jet.StrayCharacter", lint: false}
     allowlist: "# code\tside\tcard\nE0109\tleft-only\tTower #2093\nE0001\tleft-only\tTower #1\n"
     ^kept: [String]{}
-    verdict: kit_ui_set_coverage([row, other], ["E0109", "E0001"], ["E0001"], allowlist, ^kept)
+    verdict: kit_ui_set_coverage([row.copy(), other.copy()], ["E0109", "E0001"], ["E0001"], allowlist, ^kept)
     assert_eq(verdict.status, "FAIL")
     assert(verdict.detail.contains("stale coverage allowance: E0001"))
     assert_eq(kept.join("\n"), "# code\tside\tcard\nE0109\tleft-only\tTower #2093\n")

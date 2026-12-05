@@ -365,7 +365,7 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
                 arms: ast_view_owned(switch_view.arms)
                 else_body: switch_view.else_body
                 loop arm in arms { sema_stmt_transaction_collect_roots(ast_names, tables, own, arm.body, ^roots) }
-                if else_body != None { sema_stmt_transaction_collect_roots(ast_names, tables, own, else_body, ^roots) }
+                if else_body != None { sema_stmt_transaction_collect_roots(ast_names, tables, own, else_body.copy(), ^roots) }
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
@@ -373,7 +373,7 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
                 then_body: ast_view_owned(comptime_if_view.then_body)
                 else_body: comptime_if_view.else_body
                 sema_stmt_transaction_collect_roots(ast_names, tables, own, then_body, ^roots)
-                if else_body != None { sema_stmt_transaction_collect_roots(ast_names, tables, own, else_body, ^roots) }
+                if else_body != None { sema_stmt_transaction_collect_roots(ast_names, tables, own, else_body.copy(), ^roots) }
             }
             .ComptimeBlock | .ComptimeSwitch -> {}
             .Transact -> {}
@@ -430,7 +430,7 @@ sema_stmt_transaction_snapshots: fn(type_delta: ^[InternerDelta], roots: [SemaTr
         }
         ^local: checked_symbol_local(root.name, binding.symbol.span, binding.symbol.id, ty_id)
         local.mutable = binding.mutable
-        local.integer_bounds = binding.integer_bounds
+        local.integer_bounds = binding.integer_bounds.copy()
         snapshots.push(TTransactionSnapshot{local: local})
     }
 }
@@ -525,7 +525,7 @@ sema_stmt_tree_core_closure_touches_shared: fn(type_delta: [InternerDelta], kind
     if kind == {
         .Spawn(group, _, _, _) -> {
             if group != None {
-                value: group
+                value: group.copy()
                 if sema_stmt_tree_expr_touches_shared(type_delta, value, program, environment, check) { return true }
             }
             false
@@ -556,7 +556,7 @@ sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], stateme
             if sema_stmt_tree_statement_touches_shared(type_delta, init, program, environment, check) { return true }
             if sema_stmt_tree_expr_touches_shared(type_delta, condition, program, environment, check) { return true }
             if step != None {
-                nested: step
+                nested: step.copy()
                 if sema_stmt_tree_statement_touches_shared(type_delta, nested, program, environment, check) { return true }
             }
             sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
@@ -566,7 +566,7 @@ sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], stateme
                 return true
             }
             if step != None {
-                nested: step
+                nested: step.copy()
                 if sema_stmt_tree_expr_touches_shared(type_delta, nested, program, environment, check) { return true }
             }
             sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
@@ -621,7 +621,7 @@ sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], stateme
                 return true
             }
             if step != None {
-                nested: step
+                nested: step.copy()
                 if sema_stmt_tree_expr_touches_shared(type_delta, nested, program, environment, check) { return true }
             }
             sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
@@ -1111,7 +1111,7 @@ sema_stmt_check_reactive: fn(type_delta: ^[InternerDelta], tables: ASTTables, bo
     check.context.lambda_escapes = Val(true)
     fn_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: TYPE_ID_UNIT, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     checked: sema_expression_lambda(^type_delta, tables, lambda, fn_id, program, environment, ^check)
-    check.context.lambda_escapes = previous_escapes
+    check.context.lambda_escapes = previous_escapes.copy()
     if forbidden { return None }
     expression: checked ?? return None
     if expression.kind == {
@@ -1154,7 +1154,7 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
             }
         }
         if !dsl_args_valid {
-            header_span: args_span ?? span
+            header_span: args_span.copy() ?? span
             // The marker rules check the header against the block's registered
             // signature first (E0930); a header they already rejected is not
             // reported a second time.
@@ -1181,7 +1181,7 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
             row_view: ast_over_expr_ident(tables, check.tables_own, args[0])
             row_name: row_view.name
             row_span: row_view.span
-            generic_names: [loop parameter in environment.generic_params { parameter.name }]
+            generic_names: [loop parameter in environment.generic_params { parameter.name.copy() }]
             caller: sema_scope_caller_row(environment, graph)
             if sema_type_written_name_unknown(^type_delta, graph, caller, sema_name_text(program, check.context, row_name), generic_names) {
                 check.diagnostics.push(sema_unknown_type_name(sema_name_text(program, check.context, row_name), row_span, sema_type_declared_names(graph, caller), sema_source_word_span(graph, caller, row_span, sema_name_text(program, check.context, row_name))))
@@ -1436,7 +1436,7 @@ sema_stmt_dyn_path_root: fn(place: ^^TExpr, keys: ^[Bool], steps: ^[TExpr]) -> T
                         .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
                     },
                 )
-                steps.push(args[0])
+                steps.push(args[0].copy())
                 return root
             }
             .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> {}
@@ -1880,7 +1880,7 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 17")
     }
     assign_span: Span{start: place.span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}
-    ^assigned: checked
+    ^assigned: checked.copy()
     if op != None {
         operator: op
         if read == .Val(current) && sema_stmt_precise_compound(type_delta, program.registration_graph.interner, operator, place.ty, current, checked, assign_span, check.context) == .Val(exact) {
@@ -2211,7 +2211,7 @@ sema_stmt_compound_missing_struct_hook: fn(type_delta: ^[InternerDelta], op: Bin
 // Only a local or a field of a local qualifies: a nominal field below an
 // index keeps E0362, and an indexed slot keeps E0164.
 sema_stmt_compound_hook_operator: fn(op: BinOp?) -> BinOp? {
-    operator: op ?? return None
+    operator: op.copy() ?? return None
     if operator != BinOp.Add && operator != BinOp.Sub && operator != BinOp.Mul && operator != BinOp.Div {
         return None
     }

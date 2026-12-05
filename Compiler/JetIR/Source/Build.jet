@@ -576,7 +576,7 @@ ir_checks_of: fn(bounds: String, backtrace: String, dead_code: String, modules: 
         "off" -> IRBacktrace.Off
         else -> panic("`{backtrace}` is not a value of the `backtrace` build option")
     }
-    IRChecks{bounds: mode, modules: modules, backtrace: trace, keep: dead_code == "keep"}
+    IRChecks{bounds: mode, modules: modules.copy(), backtrace: trace, keep: dead_code == "keep"}
 }
 
 // The bounds mode of a body built from `function` (glue's names no module:
@@ -796,7 +796,7 @@ ir_source_texts: fn(files: [SourceFile]) -> IRSourceTexts {
     ^sources: IRSourceTexts{keys: name_column_table(files.len()), texts: [String]{""}}
     loop file in files {
         if ir_source_texts_hold(sources, file.path) { skip }
-        ir_source_texts_add(^sources, file.path, file.source)
+        ir_source_texts_add(^sources, file.path, file.source.copy())
     }
     sources
 }
@@ -816,7 +816,7 @@ ir_source_texts_add: fn(sources: ^IRSourceTexts, path: String, source: ^^String)
 // The text of checked source `path`, if `sources` holds it.
 ir_source_text: fn(sources: IRSourceTexts, path: String) -> String? {
     found: name_find(sources.keys, path) ?? return None
-    Val(sources.texts[name_index(found)])
+    Val(sources.texts[name_index(found)].copy())
 }
 
 // The checked source files as rows of bytes and line starts:
@@ -1726,12 +1726,12 @@ ir_declared_owner_rekey: fn(table: ^Interner, function: ^FnBody, declared: IRDec
         .Method(convention, owner_type) -> {
             owner: ir_declared_owner(^table, declared.keys, declared.rows, types, function.module_identity, owner_type)
             if type_is_none(owner) { return }
-            function.kind = TFuncKind.Method{self_convention: convention, owner_type: owner}
+            function.kind = TFuncKind.Method{self_convention: convention.copy(), owner_type: owner}
         }
         .TraitMethod(is_unsafe, convention, owner_type, trait_name, codec) -> {
             owner: ir_declared_owner(^table, declared.keys, declared.rows, types, function.module_identity, owner_type)
             if type_is_none(owner) { return }
-            function.kind = TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention, owner_type: owner, trait_name: trait_name, serde_codec: codec}
+            function.kind = TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention.copy(), owner_type: owner, trait_name: trait_name, serde_codec: codec.copy()}
         }
         .TopLevel -> {}
     }
@@ -1922,7 +1922,7 @@ ir_program_scan_bodies_apply: fn(p: ^IRProgram, spawns: [IRBodyScanSpawn], candi
     ^seen: name_table_sized(8)
     loop c in candidates.move() { ir_trait_boxed_put_short(p, ^boxed, ^seen, c.concrete, c.short) }
     p.trait_boxed = boxed
-    p.print_style = print_value
+    p.print_style = print_value.copy()
     ^keys: installs
     keys.sort()
     ^unique: [Int]{}
@@ -1986,9 +1986,9 @@ ir_module_for: fn(p: IRProgram) -> IRModule {
     m.zones_stripped = p.checks.zones_stripped
     m.zone_table = p.zone_table
     if p.checks.quiet_exports.len() > 0 {
-        m.quiet_exports = p.checks.quiet_exports
-        m.quiet_stops = p.checks.quiet_stops
-    } else { m.quiet_routes = p.checks.quiet_routes }
+        m.quiet_exports = p.checks.quiet_exports.copy()
+        m.quiet_stops = p.checks.quiet_stops.copy()
+    } else { m.quiet_routes = p.checks.quiet_routes.copy() }
     m
 }
 
@@ -2185,7 +2185,7 @@ ir_function_row_id: fn(m: ^IRModule, p: IRProgram, row: Int, type_args: [TypeID]
     m.functions.push(made)
     ir_function_bind(^m, instance, id)
     name_column_set(^m.instances_keys, ^m.instances, instance, id)
-    m.queue.push(IRQueued{row: row, id: id, args: type_args})
+    m.queue.push(IRQueued{row: row, id: id, args: type_args.copy()})
     Val(id)
 }
 
@@ -2195,7 +2195,7 @@ ir_function_row_id: fn(m: ^IRModule, p: IRProgram, row: Int, type_args: [TypeID]
 ir_generic_names: fn(p: IRProgram, function: FnBody) -> [String] {
     ^names: [String]{}
     loop binder in ir_owner_binders(p, function) { names.push(binder.name) }
-    loop parameter in function.generic_params { names.push(parameter.name) }
+    loop parameter in function.generic_params { names.push(parameter.name.copy()) }
     names
 }
 
@@ -2332,7 +2332,7 @@ ir_fact_conversion: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, conversion: TT
     if conversion == .Typed(fn_name, source, target) {
         s: ir_fact(^m, p, ^b, source, span)
         t: ir_fact(^m, p, ^b, target, span)
-        return TTryConvert.Typed{fn_name: fn_name, source: s, target: t}
+        return TTryConvert.Typed{fn_name: fn_name.copy(), source: s, target: t}
     }
     conversion.copy()
 }
@@ -2382,7 +2382,7 @@ ir_symbol_name: fn(function: FnBody) -> String {
 ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], entry_key: String, checks: IRChecks, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRBuildResult {
     if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
     ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
-    p.checks = checks
+    p.checks = checks.copy()
     p.zone_table = true
     p.sentries = ir_checks_sentries(checks)
     p.user_values = true
@@ -2397,7 +2397,7 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     p.checks.hooks = exported.rows.move()
     row: ir_function_row(p, entry_key) ?? {
         if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
-        failures: [IRBuildFailure]{IRBuildFailure{key: entry_key, name: entry_key, message: "the entry function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}}}
+        failures: [IRBuildFailure]{IRBuildFailure{key: entry_key.copy(), name: entry_key.copy(), message: "the entry function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}}}
         return IRBuildResult{program: ir_module_for(p), failures: failures}
     }
     p.entry = row
@@ -2530,7 +2530,7 @@ ir_build_root_jobs: fn(program: IRProgram, rows: [Int]) -> [IRWaveJob] {
 // ir_held_symbols).
 ir_held_program: fn(program: ^^IRProgram, decls: DeclTable, foreign: ^^[SemaCheckedForeignFunction], checks: IRChecks, bind: Bool{false}) -> IRProgram {
     ^p: program.move()
-    p.checks = checks
+    p.checks = checks.copy()
     p.sentries = ir_checks_sentries(p.checks)
     p.user_values = true
     if !ir_core_image_fits(p) { p.checks.core = None }
@@ -2610,7 +2610,7 @@ ir_build_held_root: fn(program: ^^IRProgram, root: ^^FnBody, text: String, threa
     // copy: the build moved the program's Interner into the merged module,
     // whose lowering reads it, and the held program's next check and build
     // read it too: a superset of the one it held, as IR-made types append.
-    kept.program.interner = kept.result.program.interner[0]
+    kept.program.interner = kept.result.program.interner[0].copy()
     kept
 }
 
@@ -2730,7 +2730,7 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
     ir_entry_call(^m, p, ^b, entry, row, ty, span)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     if b.error != "" {
-        failures.push(IRBuildFailure{key: key, name: "entry", message: b.error, source_file: source_file, span: b.error_span})
+        failures.push(IRBuildFailure{key: key.copy(), name: "entry", message: b.error, source_file: source_file, span: b.error_span})
     }
     ir_resolve_deferred(^m, p, ^b)
     id: m.functions.len()
@@ -2987,7 +2987,7 @@ ir_keep_failures: fn(failures: ^[IRBuildFailure], b: IRBuilder, m: IRModule, id:
         failures.push(IRBuildFailure{key: key.copy(), name: name.copy(), message: row.message.copy(), source_file: source_file.copy(), span: if row.span.end > 0 { row.span } else { whole }})
     }
     if b.error != "" {
-        failures.push(IRBuildFailure{key: key, name: name, message: b.error, source_file: source_file, span: if b.error_span.end > 0 { b.error_span } else { whole }})
+        failures.push(IRBuildFailure{key: key, name: name, message: b.error.copy(), source_file: source_file.copy(), span: if b.error_span.end > 0 { b.error_span } else { whole }})
     }
 }
 
@@ -3007,7 +3007,7 @@ ir_builder_new: fn(f: ^^IRFunction) -> IRBuilder {
 // Makes `b` build from checked function `row` (None: glue): the body its
 // reads come from (ir_builder_body) and the bounds mode it builds under.
 ir_builder_from: fn(p: IRProgram, b: ^IRBuilder, row: Int?) {
-    b.row = row
+    b.row = row.copy()
     b.bounds = ir_bounds_mode(p, ir_builder_body(p, row)[0])
 }
 
@@ -3091,7 +3091,7 @@ ir_made_node_index: fn(id: Int) -> Int { IR_FIRST_NODE_ID - id }
 // Span of node `id` without cloning its NodeKind payload.
 ir_body_node_span: fn(p: IRProgram, b: IRBuilder, id: Int) -> Span {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].span }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     tree.nodes[body_node_index(tree, id)].span
 }
 
@@ -3105,13 +3105,13 @@ ir_body_stmt_span: fn(p: IRProgram, b: IRBuilder, index: Int) -> Span {
 
 ir_body_node_is_local: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .Local(_) }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     tree.nodes[body_node_index(tree, id)].kind == .Local(_)
 }
 
 ir_body_node_is_int_lit: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .IntLit(_, _) }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     tree.nodes[body_node_index(tree, id)].kind == .IntLit(_, _)
 }
 
@@ -3120,20 +3120,20 @@ ir_body_node_int_lit: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int? {
         if b.made.nodes[ir_made_node_index(id)].kind == .IntLit(value, _) { return Val(value) }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if tree.nodes[body_node_index(tree, id)].kind == .IntLit(value, _) { return Val(value) }
     None
 }
 
 ir_body_node_is_uninit: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .Uninit }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     tree.nodes[body_node_index(tree, id)].kind == .Uninit
 }
 
 ir_body_node_is_move: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .Move(_) }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     tree.nodes[body_node_index(tree, id)].kind == .Move(_)
 }
 
@@ -3141,7 +3141,7 @@ ir_body_node_is_slice: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID {
         return b.made.nodes[ir_made_node_index(id)].kind == .Slice(_, _, _, _, _)
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     tree.nodes[body_node_index(tree, id)].kind == .Slice(_, _, _, _, _)
 }
 
@@ -3150,7 +3150,7 @@ ir_body_node_borrow_inner: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int? {
         if b.made.nodes[ir_made_node_index(id)].kind == .Borrow(inner, _) { return Val(inner) }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if tree.nodes[body_node_index(tree, id)].kind == .Borrow(inner, _) { return Val(inner) }
     None
 }
@@ -3162,7 +3162,7 @@ ir_body_node_write_borrow_inner: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int?
         }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if tree.nodes[body_node_index(tree, id)].kind == .Borrow(inner, access) && access == .Write {
         return Val(inner)
     }
@@ -3176,7 +3176,7 @@ ir_body_node_or_fallback_operand: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int
         }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if tree.nodes[body_node_index(tree, id)].kind == .OrFallback(operand, _, _) {
         return Val(operand)
     }
@@ -3188,7 +3188,7 @@ ir_body_node_is_split_call: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
         idx: ir_made_node_index(id)
         return b.made.nodes[idx].kind == .HandleMethod(_, _, _)
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     idx: body_node_index(tree, id)
     tree.nodes[idx].kind == .HandleMethod(_, _, _)
 }
@@ -3200,7 +3200,7 @@ ir_body_node_is_no_else: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
         }
         return false
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if tree.nodes[body_node_index(tree, id)].kind == .Never(reason, _) {
         return reason == "no else arm"
     }
@@ -3254,7 +3254,7 @@ ir_expr_is_pure_atom: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID {
         return ir_expr_is_pure_atom_in(p, b, b.made.nodes[ir_made_node_index(id)])
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_expr_is_pure_atom_in(p, b, tree.nodes[body_node_index(tree, id)])
 }
 
@@ -3278,7 +3278,7 @@ ir_expr_is_pure_tag_test: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID {
         return ir_expr_is_pure_tag_test_in(p, b, b.made.nodes[ir_made_node_index(id)])
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_expr_is_pure_tag_test_in(p, b, tree.nodes[body_node_index(tree, id)])
 }
 
@@ -3305,7 +3305,7 @@ ir_ty: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, value: Int) -> TypeID {
 // Fast TypeID lookup of node `value` without constructing a Type on the non-generic path.
 ir_ty_id: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, value: Int) -> TypeID {
     if value <= IR_FIRST_NODE_ID { return b.made.expr_types[ir_made_node_index(value)].ty }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if b.instance.names.len() == 0 { return body_type_id(tree, value) }
     substitute_type: sema_inference_substitute_type(p.interner, ^m.type_delta, body_type(p.interner, tree, value), b.instance.names, b.instance.args)
     ir_intern_tid(^m, p, ir_tid_syntax(m, p, substitute_type))
@@ -3324,7 +3324,7 @@ ir_node: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, kind: NodeKin
     b.next_node -= 1
     tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
     b.made.expr_types.push(TExprType{id: id, ty: tid})
-    b.made.nodes.push(BodyNode{id: id, kind: kind, span: span})
+    b.made.nodes.push(BodyNode{id: id, kind: kind.copy(), span: span})
     id
 }
 
@@ -3394,7 +3394,7 @@ ir_bind_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
                 ir_fail(^b, Span{start: 0, end: 0}, "a write window into an inline {ir_type_name(m, p, ir_row_ty(m, p, subject_row))} without its place")
                 skip
             }
-            b.bindings.push(IRBinding{name: row.name, slot: address, indirect: row_type})
+            b.bindings.push(IRBinding{name: row.name.copy(), slot: address, indirect: row_type})
             skip
         }
         // A recursive edge's counted wrapper may be shared by copies of
@@ -3406,12 +3406,12 @@ ir_bind_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
             pointer_row: ir_pointer_row(^m)
             address: ir_temp(m, ^b, pointer_row)
             ir_emit(^b.f, if row.boxed { IROp.Load } else { IROp.Offset }, address, row.subject, row.offset, -1, b.line)
-            b.bindings.push(IRBinding{name: row.name, slot: address, indirect: row_type})
+            b.bindings.push(IRBinding{name: row.name.copy(), slot: address, indirect: row_type})
             skip
         }
         if !row.loaded { ir_pending_load(^m, ^b, row, row.slot) }
         ir_close_note(^m, p, ^b, row.slot, row.subject, IRPartStep{selector: row.selector, offset: row.offset})
-        b.bindings.push(IRBinding{name: row.name, slot: row.slot, write: row.window, carrier: if row.boxed { -1 } else { row.subject }})
+        b.bindings.push(IRBinding{name: row.name.copy(), slot: row.slot, write: row.window, carrier: if row.boxed { -1 } else { row.subject }})
     }
 }
 
@@ -3453,7 +3453,7 @@ ir_fail: fn(b: ^IRBuilder, span: Span, message: String) {
     if b.error != "" {
         return
     }
-    b.error = message
+    b.error = message.copy()
     b.error_span = span
 }
 
@@ -4457,7 +4457,7 @@ ir_scope_open: fn(b: ^IRBuilder) { ir_scope_open_meta(^b, -1) }
 // Binds `local` to `slot`, a value it reads and does not own.
 ir_bind_alias: fn(b: ^IRBuilder, local: TLocal, slot: Int) {
     symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-    b.bindings.push(IRBinding{name: local.name, slot: slot, owned: false, symbol: symbol})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: slot, owned: false, symbol: symbol})
 }
 
 // Closes the innermost scope: its owned variables are dropped, latest first.

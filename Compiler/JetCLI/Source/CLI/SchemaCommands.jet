@@ -48,35 +48,38 @@ jet_cli_schema_squash_summary: fn(count: Int, before: String) -> String {
 }
 
 jet_cli_schema_squash_host: fn(root: String, request: JetDriverCompileRequest?, before: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
-    prepared: request ?? return jet_cli_maintenance_error("E2105", "couldn't load the project to read its current schema shape", None, color, json)
-    loaded: jet_driver_source_query(prepared)!
-    if !loaded.complete {
-        return jet_cli_maintenance_error("E2105", "couldn't load the project to read its current schema shape", None, color, json)
-    }
-    // This public loader fact is supplied by SolSema2's source-query seam;
-    // do not infer a version from syntax, display paths, or identity strings.
-    version: loaded.entry_package_version ?? "0.0.0"
-    ^count: 0
-    ^out: ""
-    loop source_module in loaded.modules {
-        loop item in source_module.program.items {
-            if item == .Struct(definition) {
-                // Squash uses the legacy single-marker flag, not the
-                // full-build grouped-marker registry's broader predicate.
-                if !definition.is_published_schema { skip }
-                ^snapshot: snapshot_from_struct(loaded.ast_names, source_module.program.tables, definition, source_module.source, version)
-                snapshot.squashed_before = Val(before)
-                if save_snapshot(root, snapshot) == {
-                    .Ok(_) -> {
-                        count += 1
-                        out = "{out}  re-baselined `{ast_name_text(loaded.ast_names, definition.name)}` to version {version} (squashed before {before})\n"
+    if request == .Val(prepared) {
+        loaded: jet_driver_source_query(prepared)!
+        if !loaded.complete {
+            return jet_cli_maintenance_error("E2105", "couldn't load the project to read its current schema shape", None, color, json)
+        }
+        // This public loader fact is supplied by SolSema2's source-query seam;
+        // do not infer a version from syntax, display paths, or identity strings.
+        version: loaded.entry_package_version ?? "0.0.0"
+        ^count: 0
+        ^out: ""
+        loop source_module in loaded.modules {
+            loop item in source_module.program.items {
+                if item == .Struct(definition) {
+                    // Squash uses the legacy single-marker flag, not the
+                    // full-build grouped-marker registry's broader predicate.
+                    if !definition.is_published_schema { skip }
+                    ^snapshot: snapshot_from_struct(loaded.ast_names, source_module.program.tables, definition, source_module.source, version)
+                    snapshot.squashed_before = Val(before)
+                    if save_snapshot(root, snapshot) == {
+                        .Ok(_) -> {
+                            count += 1
+                            out = "{out}  re-baselined `{ast_name_text(loaded.ast_names, definition.name)}` to version {version} (squashed before {before})\n"
+                        }
+                        // Individual failed saves deliberately do not become
+                        // reports; count only successfully saved rows.
+                        .Err(_) -> {}
                     }
-                    // Individual failed saves deliberately do not become
-                    // reports; count only successfully saved rows.
-                    .Err(_) -> {}
                 }
             }
         }
+        JetDriverVerbOutput{stdout: "{out}{jet_cli_schema_squash_summary(count, before)}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    } else {
+        return jet_cli_maintenance_error("E2105", "couldn't load the project to read its current schema shape", None, color, json)
     }
-    JetDriverVerbOutput{stdout: "{out}{jet_cli_schema_squash_summary(count, before)}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

@@ -136,7 +136,7 @@ sema_call_memory_pin: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: 
         return sema_expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)
     }
     parameter: SemaCallParam{label: "place", name: "place", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Write, ty: checked.ty, variadic: false}
-    ^call_args: [CallArg]{argument}
+    ^call_args: [CallArg]{argument.copy()}
     ownership: sema_ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "pin", [SemaCallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted { return None }
     pinned_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_PIN, args: [TypeID]{checked.ty}})
@@ -178,7 +178,7 @@ sema_call_memory_call_arg: fn(ast_names: NameTable, argument: CallArg, value: TE
         .None -> None
     }
     return TCallArg{
-        value: value,
+        value: value.copy(),
         template_items: [SymbolID]{},
         borrow: borrow,
         mut_borrow: mut_borrow,
@@ -341,7 +341,7 @@ sema_call_try_memory_fixed: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     checked: sema_check_expression(^type_delta, tables, argument.expr, required ?? type_none(), program, environment, ^check) ?? return rejected
     if over && !sema_call_memory_check_fixed_buffer(^type_delta, tables, argument, checked, program, environment, ^check) { return rejected }
     ^constructor: TAllocCtor.FixedOver
-    ^tree_value: checked
+    ^tree_value: checked.copy()
     if !over {
         size: sema_call_memory_fixed_size(^type_delta, tables, argument, checked, span, program, environment, ^check) ?? return rejected
         constructor = TAllocCtor.Fixed{size: size}
@@ -447,7 +447,7 @@ sema_call_memory_allocator_method: fn(type_delta: ^[InternerDelta], tables: ASTT
                 sema_ownership_invalidate_view_owner(^check.state, place, "reset", span)
             }
         }
-        value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.AllocReset, args: [TExpr]{}}, span)
+        value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.AllocReset, args: [TExpr]{}}, span)
         return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
     payload: sema_check_expression(^type_delta, tables, updated_args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -467,7 +467,7 @@ sema_call_memory_allocator_method: fn(type_delta: ^[InternerDelta], tables: ASTT
     if !sema_call_memory_record_allocator_effect(type_delta, name, method, result, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{payload}}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{payload}}, span)
     return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -645,7 +645,7 @@ sema_call_memory_shared_guard_method: fn(type_delta: ^[InternerDelta], tables: A
             if !sema_effect_record_intrinsic_effects(program, environment, ^check, "SharedGuard.wait", span, [EffectRowEntry]{EffectRowEntry{name: "Time.Wait", span: span}}) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: TYPE_ID_UNIT, err: TYPE_ID_STRING}), TExprKind.SharedGuardWait{guard: receiver_value, condition: condition, predicate: lambda}, span)
+            value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: TYPE_ID_UNIT, err: TYPE_ID_STRING}), TExprKind.SharedGuardWait{guard: receiver_value.copy(), condition: condition, predicate: lambda}, span)
             return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
         }
         check.diagnostics.push(sema_error("E0112", args[1].span, "`SharedGuard.wait` predicate must be a lambda", "wait rechecks the predicate after each wake", "write `value -> predicate`"))
@@ -661,7 +661,7 @@ sema_call_memory_shared_guard_method: fn(type_delta: ^[InternerDelta], tables: A
                 lambda_view_2: ast_over_expr_lambda(tables, check.tables_own, args[index].expr)
                 lambda: lambda_view_2.lambda
                 ^updated_args: args
-                ^updated_lambda: lambda
+                ^updated_lambda: lambda.copy()
                 updated_lambda.meta.guard_projection = projection
                 updated_args[index].expr = ast_add_expr_lambda(^check.tables_own, updated_lambda, AST_NODE_GENERATED)
             }
@@ -693,8 +693,8 @@ sema_call_memory_shared_guard_method: fn(type_delta: ^[InternerDelta], tables: A
         index += 1
     }
     if method == "split" && paths.len() == 2 {
-        first: paths[0] ?? [TFieldRef]{}
-        second: paths[1] ?? [TFieldRef]{}
+        first: paths[0].copy() ?? [TFieldRef]{}
+        second: paths[1].copy() ?? [TFieldRef]{}
         if paths[0] == None || paths[1] == None || sema_call_memory_guard_paths_overlap(first, second) {
             check.diagnostics.push(sema_error("E0216", span, "`SharedGuard.split` needs two disjoint field projections", "two editable guards may never point at the same field or at an enclosing and nested field", "project sibling fields, such as `value.left` and `value.right`"))
             paths[0] = None
@@ -709,9 +709,9 @@ sema_call_memory_shared_guard_method: fn(type_delta: ^[InternerDelta], tables: A
         }
         mapped_type: type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, first_callback.ty), TYPE_ID_UNIT)
         apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "SharedGuard", args: [TypeID]{mapped_type}})
-        mapped_guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: guard.marker, inner: apply_id})
+        mapped_guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: guard.marker.copy(), inner: apply_id})
         guard_row: sema_arena_adopt(program.registration_graph.interner, ^check.context, receiver_value)
-        value: sema_node(program.registration_graph.interner, ^check.context, mapped_guard, NodeKind.SharedGuardMap{guard: guard_row, path: projection, editable: guard.editable}, span)
+        value: sema_node(program.registration_graph.interner, ^check.context, mapped_guard, NodeKind.SharedGuardMap{guard: guard_row, path: projection.copy(), editable: guard.editable}, span)
         return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
     second_callback: values[1] ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -723,12 +723,12 @@ sema_call_memory_shared_guard_method: fn(type_delta: ^[InternerDelta], tables: A
     first_type: type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, first_callback.ty), TYPE_ID_UNIT)
     second_type: type_or(sema_call_signature_return(program.registration_graph.interner, type_delta, second_callback.ty), TYPE_ID_UNIT)
     apply_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "SharedGuard", args: [TypeID]{first_type}})
-    first_guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: guard.marker, inner: apply_id2})
+    first_guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: guard.marker.copy(), inner: apply_id2})
     apply_id3: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "SharedGuard", args: [TypeID]{second_type}})
-    second_guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: guard.marker, inner: apply_id3})
+    second_guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: guard.marker.copy(), inner: apply_id3})
     result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "first", ty: first_guard}, TypeIDTupleField{name: "second", ty: second_guard}}})
     guard_row: sema_arena_adopt(program.registration_graph.interner, ^check.context, receiver_value)
-    value: sema_node(program.registration_graph.interner, ^check.context, result_type, NodeKind.SharedGuardSplit{guard: guard_row, first: first_path, second: second_path, editable: guard.editable}, span)
+    value: sema_node(program.registration_graph.interner, ^check.context, result_type, NodeKind.SharedGuardSplit{guard: guard_row, first: first_path.copy(), second: second_path.copy(), editable: guard.editable}, span)
     return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 

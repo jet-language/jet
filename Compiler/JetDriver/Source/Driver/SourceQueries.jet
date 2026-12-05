@@ -53,7 +53,7 @@ jet_driver_source_query_loaded: fn(load: JetDriverLoadResult, request: JetDriver
     ^dependency_roots: BuildSessionDependencies{}
     loop package in load.packages {
         if package.identity == load.package_identity {
-            entry_package_version = package.version
+            entry_package_version = package.version.copy()
             loop dependency in package.dependencies {
                 loop target in load.packages {
                     if target.root_index == dependency.target_root_index && target.identity != package.identity {
@@ -69,24 +69,24 @@ jet_driver_source_query_loaded: fn(load: JetDriverLoadResult, request: JetDriver
     source_positions: jet_driver_source_file_positions(load.source_files)
     loop loaded in load.modules {
         unit: load.source_units[loaded.source_unit_index]
-        ^physical: unit.path
+        ^physical: unit.path.copy()
         ^source: ""
         if unit.source_origin == SemaSourceOrigin.Snapshot && unit.root_index >= 0 && unit.file_index >= 0 {
             file: request.authorized_sources.roots[unit.root_index].files[unit.file_index]
-            physical = file.path
-            source = file.source
+            physical = file.path.copy()
+            source = file.source.copy()
         } else {
             source = jet_driver_source_text_at(load.source_files, source_positions, unit.path)
         }
         modules.push(
             JetDriverSourceQueryModule{
                 module_identity: module_text(load.module_table, loaded.module_identity),
-                package_identity: loaded.package_identity,
-                path: unit.path,
-                module_name: unit.module_name,
+                package_identity: loaded.package_identity.copy(),
+                path: unit.path.copy(),
+                module_name: unit.module_name.copy(),
                 physical_path: physical,
                 source: source,
-                program: loaded.program,
+                program: loaded.program.copy(),
             },
         )
     }
@@ -95,7 +95,7 @@ jet_driver_source_query_loaded: fn(load: JetDriverLoadResult, request: JetDriver
         if module_row.module_identity == load.entry_module_identity { entry_index = index }
     }
     host_held: jet_driver_comptime_host_packages(jet_driver_registration_package_policies(request, load), load.package_identity).contains(load.package_identity)
-    JetDriverSourceQueryResult{modules: modules, diagnostics: load.diagnostics, complete: load.complete, entry_package_version: entry_package_version, entry_module_index: entry_index, names: load.names, dependency_roots: dependency_roots, host_held: host_held, ast_names: load.compilation_names}
+    JetDriverSourceQueryResult{modules: modules, diagnostics: load.diagnostics.copy(), complete: load.complete, entry_package_version: entry_package_version, entry_module_index: entry_index, names: load.names.copy(), dependency_roots: dependency_roots, host_held: host_held, ast_names: load.compilation_names.copy()}
 }
 
 // The name facts read each module's items once: the items move out of the
@@ -108,8 +108,8 @@ jet_driver_loaded_names: fn(ast_names: NameTable, loaded: ^[JetDriverLoadedModul
     loop index in 0..<loaded.len() {
         unit_index: loaded[index].source_unit_index
         positions[loaded[index].module_identity.id] = index
-        namespace: if units[unit_index].in_namespace { Val(loaded[index].package_identity) } else { None }
-        modules.push(NameModule{alias: loaded[index].module_name, path: jet_driver_module_display(units[unit_index].relative_path), package: loaded[index].package_identity, namespace: namespace})
+        namespace: if units[unit_index].in_namespace { Val(loaded[index].package_identity.copy()) } else { None }
+        modules.push(NameModule{alias: loaded[index].module_name.copy(), path: jet_driver_module_display(units[unit_index].relative_path), package: loaded[index].package_identity.copy(), namespace: namespace})
         ^items: ast_program()
         compiler_transfer_rows<Item>(^items.items, ^loaded[index].program.items)
         programs.push(items)
@@ -121,8 +121,8 @@ jet_driver_loaded_names: fn(ast_names: NameTable, loaded: ^[JetDriverLoadedModul
         target: positions.get(edge.target_module_identity.id) ?? skip
         declaration: edge.declaration
         visibility: if declaration.is_pub { NameVisibility.Public } else if declaration.is_package_pub { NameVisibility.Package } else { NameVisibility.Private }
-        aliases.push(NameAlias{module_index: source, name: ast_name_text(ast_names, declaration.alias), target: modules[target].alias, target_module: Val(target), span: declaration.alias_span, visibility: visibility})
-        structure.push(StructureFact{kind: StructureFactKind.ImportEdge, subject: "{modules[source].alias} -> {modules[target].alias}", source: units[loaded[source].source_unit_index].path, span: declaration.span, status: "resolved", detail: "resolved import edge", gate: None})
+        aliases.push(NameAlias{module_index: source, name: ast_name_text(ast_names, declaration.alias), target: modules[target].alias.copy(), target_module: Val(target), span: declaration.alias_span, visibility: visibility})
+        structure.push(StructureFact{kind: StructureFactKind.ImportEdge, subject: "{modules[source].alias} -> {modules[target].alias}", source: units[loaded[source].source_unit_index].path.copy(), span: declaration.span, status: "resolved", detail: "resolved import edge", gate: None})
     }
     facts: sema_name_loaded_facts(ast_names, modules, programs, aliases, structure)
     loop index in 0..<loaded.len() {

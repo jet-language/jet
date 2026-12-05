@@ -13,7 +13,7 @@ XMLNS_NAMESPACE_URI: "http://www.w3.org/2000/xmlns/"
 pkg_data_bind_xml: fn(input: String, root_name: String?) -> SchemaBuilder DataBindError! {
     ^parser: XMLParser{chars: pkg_data_scalars(input), pos: 0}
     root: parser.parse_document()!
-    preferred: root_name ?? pkg_data_type_name(root.name)
+    preferred: root_name.copy() ?? pkg_data_type_name(root.name)
     ^builder: SchemaBuilder.new()
     _: pkg_data_add_xml_record(^builder, preferred, [XMLNode]{root})
     Ok(builder)
@@ -300,7 +300,7 @@ XMLParser: struct {
                 pkg_data_validate_xml_entities(value)!
                 raw_attrs.push({name: attr_name, value: value})
             }
-            inherited: if stack.len() > 0 { stack[stack.len() - 1].namespaces } else { pkg_data_xml_initial_namespaces() }
+            inherited: if stack.len() > 0 { stack[stack.len() - 1].namespaces.copy() } else { pkg_data_xml_initial_namespaces() }
             namespaces: pkg_data_xml_resolve_namespaces(inherited, raw_attrs)!
             name: pkg_data_xml_resolve_name(raw_name, namespaces, true)!
             ^attrs: [{name: String, value: String}]{}
@@ -331,7 +331,7 @@ XMLParser: struct {
 // root after the attachment.
 pkg_data_xml_attach: fn(stack: ^[XMLNode], root: XMLNode?, node: XMLNode) -> XMLNode? DataBindError! {
     if stack.len() > 0 {
-        stack[stack.len() - 1].content.push(XMLContent.Element(node))
+        stack[stack.len() - 1].content.push(XMLContent.Element(node.copy()))
         return Ok(root)
     }
     if root != None { return Err(DataBindError{message: "XML has more than one root element"}) }
@@ -347,7 +347,7 @@ pkg_data_xml_resolve_namespaces: fn(inherited: [String:String], attrs: [{name: S
     ^namespaces: inherited
     loop attr in attrs {
         if !attr.name.starts_with("xmlns:") {
-            if attr.name == "xmlns" { namespaces[""] = attr.value }
+            if attr.name == "xmlns" { namespaces[""] = attr.value.copy() }
             skip
         }
         prefix: attr.name.removeprefix("xmlns:")
@@ -363,7 +363,7 @@ pkg_data_xml_resolve_namespaces: fn(inherited: [String:String], attrs: [{name: S
         if attr.value == XMLNS_NAMESPACE_URI {
             return Err(DataBindError{message: "XML namespace URI for xmlns is reserved"})
         }
-        namespaces[prefix] = attr.value
+        namespaces[prefix] = attr.value.copy()
     }
     if namespaces.get("xml") == {
         .Val(xml_uri) -> {
@@ -523,7 +523,7 @@ pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [
     ^child_names: [String]{}
     loop node in nodes {
         loop attr in node.attrs {
-            if !attr_names.contains(attr.name) { attr_names.push(attr.name) }
+            if !attr_names.contains(attr.name) { attr_names.push(attr.name.copy()) }
         }
         loop child in pkg_data_xml_child_elements(node) {
             if !child_names.contains(child.name) { child_names.push(child.name) }
@@ -573,7 +573,7 @@ pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [
             if child.attrs.len() > 0 || !pkg_data_xml_is_simple(child) { all_simple = false }
         }
         element: if all_simple { BoundType.Scalar("String") } else { BoundType.Named(pkg_data_add_xml_record(^builder, "{record.name}{pkg_data_type_name(child_name)}", children)) }
-        ty: if repeated { BoundType.Array(element) } else { element }
+        ty: if repeated { BoundType.Array(element.copy()) } else { element }
         fields.push(FieldSeed{wire_name: child_name, ty: ty, optional: present_count != nodes.len(), note: None})
     }
     builder.set_fields(record.index, fields)

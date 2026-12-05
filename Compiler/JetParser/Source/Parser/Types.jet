@@ -276,7 +276,7 @@ parser_tokens_text: fn(state: JetParserState, first: Int, end: Int) -> String {
 
 parser_add_type_mark_error: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String, replacement: String) {
     diagnostic: diagnostic_from_registry(code, Val(span), what, why, fix)
-    state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: replacement}))
+    state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: replacement.copy()}))
 }
 
 parser_parse_type_union: fn(state: ^JetParserState, depth: Int) -> ParsedType {
@@ -378,9 +378,9 @@ parser_parse_inline_range: fn(state: ^JetParserState, base: ParsedType) -> Parse
     }
     if base.ty != Type.Int {
         parser_add_error_code(^state, "E0137", parser_cover(open.span, close.span), "inline value ranges apply to `Int`, not `{type_name(base.ty)}`", "an inline range carries an interval on the default integer carrier", "write `Int(lo..hi)` here, or declare a named distinct type for another carrier")
-        return Val(ParsedType{ty: base.ty, span: span})
+        return Val(ParsedType{ty: base.ty.copy(), span: span})
     }
-    Val(ParsedType{ty: Type.InlineRange{base: base.ty, lo: lower.value, hi: upper.value}, span: span})
+    Val(ParsedType{ty: Type.InlineRange{base: base.ty.copy(), lo: lower.value, hi: upper.value}, span: span})
 }
 
 parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
@@ -489,7 +489,7 @@ parser_named_type: fn(state: JetParserState, name: String) -> Type {
     if state.bound_size_rows != 0 {
         loop row in 0..<FOUNDATION_SIZE_ALIASES.len() {
             if FOUNDATION_SIZE_ALIASES[row].name == name && (state.bound_size_rows & (1 << row)) != 0 {
-                return Type.Named{name: name}
+                return Type.Named{name: name.copy()}
             }
         }
     }
@@ -637,7 +637,7 @@ parser_size_params: fn(tokens: [Token], open: Int, ids: [Int], rows: [Int]) -> I
 parser_size_test_param_type: fn(source: String, name: String) -> Type? {
     parsed: parse_source(source.bytes())
     loop item in parsed.program.items {
-        if item == .Func(function) && ast_name_is(parsed.names, function.name, name) { return Val(function.params[0].ty) }
+        if item == .Func(function) && ast_name_is(parsed.names, function.name, name) { return Val(function.params[0].ty.copy()) }
     }
     None
 }
@@ -693,7 +693,7 @@ parser_parse_tuple_type: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     }
     close: parser_expect(^state, TOKEN_RPAREN, "`)` after the tuple type")
     if fields.len() == 1 && fields[0].name == "" {
-        return ParsedType{ty: fields[0].ty, span: parser_cover(open.span, close.span)}
+        return ParsedType{ty: fields[0].ty.copy(), span: parser_cover(open.span, close.span)}
     }
     ParsedType{ty: Type.Tuple{fields: fields}, span: parser_cover(open.span, close.span)}
 }
@@ -875,7 +875,7 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
     if (saw_slash || saw_star) && !unlabeled_label_only {
         ^rows: [CallContractRow]{}
         loop index in 0..<zones.len() {
-            label: if zones[index] == ParamZone.LabelOnly { names[index] } else { "" }
+            label: if zones[index] == ParamZone.LabelOnly { names[index].copy() } else { "" }
             rows.push(CallContractRow{label: label, zone: zones[index]})
         }
         param_contract = Val(rows)
@@ -922,7 +922,7 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
         }
     }
     if result == None && parser_current_kind(^state) == TOKEN_BANG { parser_refuse_lone_failure_mark(^state) }
-    owners: [loop index in 0..<names.len() { if names[index] == "" { "_{index}" } else { names[index] } }]
+    owners: [loop index in 0..<names.len() { if names[index] == "" { "_{index}" } else { names[index].copy() } }]
     return_view: parser_parse_opt_declared_view_from(^state, owners)
     // An effect row comes right after the parameters; one after the result
     // is not a function type, so it gets the generic parse error.
@@ -935,7 +935,7 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
     ^call_metadata: FunctionCallMetadata?{None}
     if marked || once {
         call_metadata = Val(FunctionCallMetadata{
-            names: [loop index in 0..<zones.len() { if zones[index] == ParamZone.LabelOnly { names[index] } else { "" } }],
+            names: [loop index in 0..<zones.len() { if zones[index] == ParamZone.LabelOnly { names[index].copy() } else { "" } }],
             defaults: [loop _ in params { FunctionDefaultRef?{None} }],
             variadic: [loop _ in params { false }],
             conventions: conventions,
@@ -993,7 +993,7 @@ parser_parse_applied_type: fn(state: ^JetParserState, name: String, prefix: Span
     if !parser_type_close_here(^state) {
         token: parser_current(^state)
         parser_add_error(^state, token.span, "expected `>` after type arguments", "generic type arguments must be closed", "add `>`")
-        return ParsedType{ty: Type.Apply{name: name, args: args}, span: parser_cover(prefix, token.span)}
+        return ParsedType{ty: Type.Apply{name: name.copy(), args: args}, span: parser_cover(prefix, token.span)}
     }
     close: parser_type_gt_span(^state)
     span: parser_cover(prefix, close)
@@ -1020,21 +1020,21 @@ parser_parse_measure: fn(state: ^JetParserState, kind: String, depth: Int) -> Me
         parser_bump(^state)
         number: parser_bump(^state)
         parser_add_fatal_code(^state, "E0963", parser_cover(token.span, number.span), "a fixed-size list length is outside the supported range", "the list length must fit the target's array-size representation", "use a non-negative comptime integer within the supported range")
-        return Measure.Literal{kind: kind, value: 0}
+        return Measure.Literal{kind: kind.copy(), value: 0}
     }
     if kind == "length" && token.kind == TOKEN_FLOAT {
         parser_bump(^state)
         parser_add_fatal_code(^state, "E0963", token.span, "a fixed-size list length must be an integer, got Float (an approximate binary number)", "a fixed-size list needs one known number of elements", "use an integer literal or a compile-time expression that produces Int")
-        return Measure.Literal{kind: kind, value: 0}
+        return Measure.Literal{kind: kind.copy(), value: 0}
     }
     if token.kind == {
         TOKEN_INT -> {
             parser_bump(^state)
-            Measure.Literal{kind: kind, value: parser_integer(state, token) ?? 0}
+            Measure.Literal{kind: kind.copy(), value: parser_integer(state, token) ?? 0}
         }
         TOKEN_IDENT -> {
             parser_bump(^state)
-            Measure.Symbol{kind: kind, name: parser_value(state, token)}
+            Measure.Symbol{kind: kind.copy(), name: parser_value(state, token)}
         }
         TOKEN_LPAREN -> {
             parser_bump(^state)
@@ -1045,7 +1045,7 @@ parser_parse_measure: fn(state: ^JetParserState, kind: String, depth: Int) -> Me
                 right: parser_parse_measure(^state, kind, depth + 1)
                 close: parser_expect(^state, TOKEN_RPAREN, "`)` after the measure expression")
                 rule: if op == TOKEN_STAR { MeasureRule.Mul } else { MeasureRule.Add }
-                return Measure.Combined{kind: kind, rule: rule, left: left, right: right}
+                return Measure.Combined{kind: kind.copy(), rule: rule, left: left, right: right}
             }
             parser_expect(^state, TOKEN_RPAREN, "`)` after the measure")
             left
@@ -1053,17 +1053,17 @@ parser_parse_measure: fn(state: ^JetParserState, kind: String, depth: Int) -> Me
         else -> {
             parser_add_error(^state, token.span, "expected a declared type measure", "type measures accept integer literals, names, and declared arithmetic", "write an integer or a module value parameter")
             if token.kind != TOKEN_EOF { parser_bump(^state) }
-            Measure.Literal{kind: kind, value: 0}
+            Measure.Literal{kind: kind.copy(), value: 0}
         }
     }
 }
 
 parser_apply_named_type: fn(name: String, args: [Type]) -> Type {
     if {
-        name == "Shared" && args.len() == 1 -> Type.Shared{inner: args[0]}
-        name == "Option" && args.len() == 1 -> Type.Option{inner: args[0]}
-        name == "Result" && args.len() == 2 -> Type.Result{ok: args[0], err: args[1]}
-        (name == "Vec" || name == "Matrix") && args.len() > 0 -> Type.Apply{name: name, args: args}
-        else -> Type.Apply{name: name, args: args}
+        name == "Shared" && args.len() == 1 -> Type.Shared{inner: args[0].copy()}
+        name == "Option" && args.len() == 1 -> Type.Option{inner: args[0].copy()}
+        name == "Result" && args.len() == 2 -> Type.Result{ok: args[0].copy(), err: args[1].copy()}
+        (name == "Vec" || name == "Matrix") && args.len() > 0 -> Type.Apply{name: name.copy(), args: args.copy()}
+        else -> Type.Apply{name: name.copy(), args: args.copy()}
     }
 }

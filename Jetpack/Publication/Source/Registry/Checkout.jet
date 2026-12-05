@@ -45,7 +45,7 @@ publication_checkout_cleanup_diagnostic: fn(checkout: PublicationPublishCheckout
 }
 
 publication_attach_checkout_cleanup: fn(primary: PublicationDiagnosticError, checkout: PublicationPublishCheckout, error: IOError) -> PublicationDiagnosticError {
-    ^diagnostic: primary.diagnostic
+    ^diagnostic: primary.diagnostic.copy()
     existing: diagnostic.detail ?? ""
     separator: if existing != "" && !existing.ends_with("\n") { "\n" } else { "" }
     diagnostic.detail = Val("{existing}{separator}cleanup failed: {publication_checkout_cleanup_problem(checkout, error)}")
@@ -67,7 +67,7 @@ publication_cleanup_publish_checkout: fn(checkout: PublicationPublishCheckout) -
 // rides on the primary diagnostic.
 publication_checkout_failure: fn(checkout: PublicationPublishCheckout, primary: PublicationDiagnosticError) -[FS]> PublicationDiagnosticError {
     if publication_cleanup_publish_checkout(checkout) == {
-        .Ok(_) -> primary
+        .Ok(_) -> primary.copy()
         .Err(error) -> publication_attach_checkout_cleanup(primary, checkout, error)
     }
 }
@@ -91,7 +91,7 @@ publication_prepare_publish_checkout: fn(registry: PublicationRegistryConfig) -[
 // rides on a failure.
 publication_finish_publish_checkout: fn(checkout: PublicationPublishCheckout, failure: PublicationDiagnosticError?) -[FS]> PublicationDiagnosticError? {
     if publication_cleanup_publish_checkout(checkout) == {
-        .Ok(_) -> failure
+        .Ok(_) -> failure.copy()
         .Err(error) -> if failure == {
             .Val(primary) -> Val(publication_attach_checkout_cleanup(primary, checkout, error))
             .None -> Val(publication_checkout_cleanup_diagnostic(checkout, error))
@@ -108,7 +108,7 @@ publication_checkout_git: fn(registry: PublicationRegistryConfig, transport: Pub
 // `path` relative to the checkout `repo`, with `/` separators; None when it
 // escapes the checkout.
 publication_checkout_relative: fn(repo: String, path: String) -> String? {
-    prefix: if repo.ends_with("/") { repo } else { "{repo}/" }
+    prefix: if repo.ends_with("/") { repo.copy() } else { "{repo}/" }
     if !path.starts_with(prefix) { return None }
     relative: path.removeprefix(prefix)
     if relative == "" { return None }
@@ -229,7 +229,7 @@ publication_verify_remote_winner_in: fn(registry: PublicationRegistryConfig, rep
 }
 
 publication_rebuild_publication_after_race: fn(registry: PublicationRegistryConfig, stale_repo: String, message: String, expected: PublicationIndexEntry?) -[FS, Env, Exec, Net, Time, Time.Wait, State]> PublicationDiagnosticError! {
-    entry: expected ?? return Err(publication_registry_cache_error(registry, "concurrent publication cannot be rebuilt without an immutable entry"))
+    entry: expected.copy() ?? return Err(publication_registry_cache_error(registry, "concurrent publication cannot be rebuilt without an immutable entry"))
     checkout: publication_prepare_publish_checkout(registry)!
     ^failure: PublicationDiagnosticError?{None}
     if publication_rebuild_publication_in(registry, checkout.path, stale_repo, message, entry) == .Err(error) {

@@ -260,7 +260,7 @@ jet_native_test_isolated_rows: fn(functions: [FnBody], keys: NameTable, by_key: 
 // test that reaches a process-state writer is isolated.
 jet_cli_native_test_selection: fn(tests: [TTestFact], functions: [FnBody], filter: String?, shuffle_seed: String?) -> [JetNativeTestCase] Err! {
     ^modules: [String:String]{}
-    loop function in functions { modules[function.key] = function.module_name }
+    loop function in functions { modules[function.key] = function.module_name.copy() }
     ^keys: name_column_table(functions.len())
     ^by_key: name_column(functions.len())
     loop (row, function) in functions { name_column_set_first(^keys, ^by_key, function.key, row) }
@@ -279,7 +279,7 @@ jet_cli_native_test_selection: fn(tests: [TTestFact], functions: [FnBody], filte
         }
         id: checked(U64{index + 1}) ?? panic("test count fits U64")
         alone: row >= 0 && isolated[row]
-        rows.push(JetNativeTestRow{test: JetNativeTestCase{id: id, key: test.function.key, name: test.name, expected_failure: test.expected_failure, faults: test.faults, isolated: alone}, module_name: module_name, start: test.span.start})
+        rows.push(JetNativeTestRow{test: JetNativeTestCase{id: id, key: test.function.key.copy(), name: test.name.copy(), expected_failure: test.expected_failure, faults: test.faults.copy(), isolated: alone}, module_name: module_name, start: test.span.start})
     }
     if faults.len() > 0 { return Err(faults.join("\n")) }
     rows.sort_by(fn(left: JetNativeTestRow, right: JetNativeTestRow) {
@@ -321,12 +321,12 @@ jet_native_test_merge: fn(records: [JetNativeTestRecord], selected: [U64:Int], o
         if outcomes.get(record.function) != None {
             return Err("native child returned a duplicate test outcome")
         }
-        outcomes.add(record.function, record.wire).drop("checked absent above")
+        outcomes.add(record.function, record.wire.copy()).drop("checked absent above")
     }
 }
 
 jet_native_test_failure: fn(test: JetNativeTestCase, receipt: ProcessReceipt) -> String {
-    ^message: receipt.errors
+    ^message: receipt.errors.copy()
     if {
         receipt.timed_out -> {
             message = "test exceeded its time limit and was stopped\n{receipt.errors}"
@@ -362,11 +362,11 @@ JetNativeTestError: struct {
 }
 
 priv jet_native_test_err: fn(message: String) -> JetNativeTestError {
-    JetNativeTestError{message: message, fault: None}
+    JetNativeTestError{message: message.copy(), fault: None}
 }
 
 priv jet_native_test_fault_err: fn(message: String, path: String, cause: String) -> JetNativeTestError {
-    JetNativeTestError{message: message, fault: Val(JetNativeTestRecordsFault{path: path, cause: cause})}
+    JetNativeTestError{message: message.copy(), fault: Val(JetNativeTestRecordsFault{path: path.copy(), cause: cause.copy()})}
 }
 
 jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contracts: ^[JetNativeTestContract]) -> [JetNativeTestRecord] JetNativeTestError! {
@@ -400,7 +400,7 @@ jet_native_test_contracts_attribute: fn(contracts: ^[JetNativeTestContract], pen
 // batch already recorded.
 jet_native_test_contracts_unique: fn(contracts: [JetNativeTestContract], tests: [JetNativeTestCase]) -> [JetNativeTestContract] {
     ^names: [U64:String]{}
-    loop test in tests { names[test.id] = test.name }
+    loop test in tests { names[test.id] = test.name.copy() }
     ^seen: [String:Bool]{}
     ^unique: [JetNativeTestContract]{}
     loop contract in contracts {
@@ -506,7 +506,7 @@ jet_native_test_one: fn(test: JetNativeTestCase, receipt: ProcessReceipt, path: 
     }
     if receipt.success {
         if records.len() == 0 { return Err(jet_native_test_err("selected native child completed without its outcome")) }
-        return Ok(records[0].wire)
+        return Ok(records[0].wire.copy())
     }
     Ok(jet_native_test_failure(test, receipt))
 }
@@ -515,7 +515,7 @@ jet_native_test_one: fn(test: JetNativeTestCase, receipt: ProcessReceipt, path: 
 // outcome before dying, a child that ran clean keeps the batch's outcome (it
 // observed the batch's state); a child that died keeps its fatal outcome.
 jet_native_test_settle: fn(outcomes: ^[U64:String], streamed: [U64:String], id: U64, wire: String, success: Bool) {
-    kept: if success { streamed.get(id) ?? wire } else { wire }
+    kept: if success { streamed.get(id) ?? wire.copy() } else { wire.copy() }
     outcomes.add(id, kept).drop("only missing tests are retried")
 }
 
@@ -678,7 +678,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                         spawn_error = Val(jet_native_test_err("couldn't run native test {test.name}: {err:Debug}"))
                         break
                     }
-                    children.push(JetNativeTestChild{test: test, child: child, path: path})
+                    children.push(JetNativeTestChild{test: test.copy(), child: child, path: path})
                 }
                 // Reap every child already launched even when a later spawn fails.
                 loop running in children {
@@ -744,7 +744,7 @@ jet_cli_native_test_report: fn(spec: ^^ProcessSpec, outcomes: JetNativeTestOutco
     if reported.signal != None {
         return Err(jet_native_test_err("canonical native test reporter terminated by a signal"))
     }
-    Ok(JetNativeTestRun{receipt: reported, output: "{outcomes.outputs.join("")}{reported.output}", errors: "{outcomes.errors.join("")}{reported.errors}"})
+    Ok(JetNativeTestRun{receipt: reported.copy(), output: "{outcomes.outputs.join("")}{reported.output}", errors: "{outcomes.errors.join("")}{reported.errors}"})
 }
 
 // The fields of one well-formed outcome wire (jet_cli_native_test_records
@@ -841,16 +841,14 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String {
     ^contracts: [JetNativeTestContract]{}
     records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 200/3/7\na\n", false, ^contracts) !! panic("a property record parses")
     assert_eq(records.len(), 1)
-    ^signed: ""
-    if jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 +2/0/0\na\n", false, ^contracts) == .Err(problem) {
-        signed = problem.message
+    signed: if {
+        jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 +2/0/0\na\n", false, ^contracts) == .Err(problem) -> problem.message
+        else -> ""
     }
     assert_eq(signed, "native test outcome header has an unknown fifth field")
-    ^bare: ""
-    if jet_cli_native_test_wire_parts("1 1 0 0 200\na") == .Err(problem) { bare = problem.message }
+    bare: if jet_cli_native_test_wire_parts("1 1 0 0 200\na") == .Err(problem) { problem.message } else { "" }
     assert_eq(bare, "native test outcome header has an unknown fifth field")
-    ^unknown: ""
-    if jet_cli_native_test_wire_parts("1 1 0 0 x\na") == .Err(problem) { unknown = problem.message }
+    unknown: if jet_cli_native_test_wire_parts("1 1 0 0 x\na") == .Err(problem) { problem.message } else { "" }
     assert_eq(unknown, "native test outcome header has an unknown fifth field")
 }
 
@@ -885,12 +883,12 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String {
     assert_eq(contracts[0].site, "Pre\t3\t7\ta b.jet")
     assert(!contracts[1].held)
     assert_eq(contracts[1].site, "Post\t4\t8\ta.jet")
-    ^bad: ""
-    if jet_cli_native_test_records("JET_NATIVE_CONTRACT 2 1\nx\n", false, ^contracts) == .Err(problem) {
-        bad = problem.message
+    bad: if {
+        jet_cli_native_test_records("JET_NATIVE_CONTRACT 2 1\nx\n", false, ^contracts) == .Err(problem) -> problem.message
+        else -> ""
     }
     assert_eq(bad, "native contract record header is invalid")
-    unique: jet_native_test_contracts_unique([JetNativeTestContract]{contracts[0], contracts[1], contracts[0]}, [JetNativeTestCase]{})
+    unique: jet_native_test_contracts_unique([JetNativeTestContract]{contracts[0].copy(), contracts[1].copy(), contracts[0].copy()}, [JetNativeTestCase]{})
     assert_eq(unique.len(), 2)
 }
 

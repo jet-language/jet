@@ -267,7 +267,7 @@ jet_eval_compiler_services_int: fn(value: Int) -> TComptimeValue {
 }
 
 jet_eval_compiler_services_string: fn(value: String) -> TComptimeValue {
-    TComptimeValue.String{value: value}
+    TComptimeValue.String{value: value.copy()}
 }
 
 // `span` as a SourceSpan of the text of `file`. A text a query was given as a
@@ -532,14 +532,14 @@ jet_eval_compiler_services_lex: fn(input: JetCompilerServicesSourceInput) -> Jet
     ^lexed: Lexed{tokens: [Token]{}, tables: token_tables(), diagnostics: [Diagnostic]{}}
     if preparation == {
         .Masked(source) -> {
-            compiler_source = source
+            compiler_source = source.copy()
             bytes: source.bytes()
             lexed = lex(bytes)
         }
         .Rejected(diagnostic) -> lexed.diagnostics.push(diagnostic.copy())
     }
     value: jet_eval_compiler_services_lex_value(input.source, lexed) ?? return None
-    Val(JetCompilerServicesLexFacts{source: input.source, compiler_source: compiler_source, lexed: lexed, value: value})
+    Val(JetCompilerServicesLexFacts{source: input.source.copy(), compiler_source: compiler_source, lexed: lexed, value: value})
 }
 
 jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TComptimeValue {
@@ -589,7 +589,7 @@ jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TCom
         }
         .EffectDecl(value) -> {
             kind = "effect"
-            name = Val(value.name)
+            name = Val(value.name.copy())
             span = value.name_span
         }
         .Impl(value) -> {
@@ -696,7 +696,7 @@ jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> J
         else -> parse_lexed(lex_facts.lexed.copy())
     }
     value: jet_eval_compiler_services_syntax_value(input.source, parsed)
-    Val(JetCompilerServicesParseFacts{source: input.source, compiler_source: lex_facts.compiler_source, lexed: lex_facts.lexed, parsed: parsed, value: value})
+    Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source, lexed: lex_facts.lexed, parsed: parsed, value: value})
 }
 
 // `package` is the identity of the package that declares the function, as
@@ -722,18 +722,18 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
         if function_key == .Val(key) {
             loop checked_function in checked.functions {
                 if checked_function.key != key { skip }
-                solved_effects = Val(checked_function.effects.solved)
-                library_reached = checked_function.effects.library
+                solved_effects = Val(checked_function.effects.solved.copy())
+                library_reached = checked_function.effects.library.copy()
                 loop effect_name in checked_function.effects.solved {
                     if effect_name == "Panic" { reaches_panic = true }
                 }
             }
-            recorded = sema_recorded_lists(checked.recorded_calls, SemaRuleFunctionSource{key: key, within: None, returned: [Int]{}})
+            recorded = sema_recorded_lists(checked.recorded_calls, SemaRuleFunctionSource{key: key.copy(), within: None, returned: [Int]{}})
             callees = sema_recorded_callees(registration, checked.call_facts, key)
         }
     }
     function_name: ast_name_text(registration.interner.names, function.name)
-    identity_text: identity ?? "{registration_module.module_name}.{function_name}"
+    identity_text: identity.copy() ?? "{registration_module.module_name}.{function_name}"
     facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity_text)
     TComptimeValue.Struct{
         type_name: "FunctionInfo",
@@ -746,7 +746,7 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
             TComptimeField{name: "span", value: jet_eval_compiler_services_span(function.name_span, registration_module.source_file)},
             TComptimeField{name: "reaches_panic", value: TComptimeValue.Bool{value: reaches_panic}},
             TComptimeField{name: "facts", value: TComptimeValue.List{values: facts}},
-            TComptimeField{name: "markers", value: TComptimeValue.List{values: markers}},
+            TComptimeField{name: "markers", value: TComptimeValue.List{values: markers.copy()}},
             TComptimeField{name: "location", value: sema_comptime_reflection_location(registration.interner, ^types, registration_module.source_segments, sema_comptime_reflection_module_of(registration_module), Val(function.name_span))},
             TComptimeField{name: "documentation", value: TComptimeValue.List{values: sema_comptime_reflection_documentation(source, Val(function.name_span))}},
             TComptimeField{name: "recorded", value: TComptimeValue.List{values: recorded.recorded}},
@@ -894,7 +894,7 @@ jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, gr
         ^checked_module: SemaGraphModuleResult?{None}
         loop candidate in graph.modules {
             if candidate.module_identity == registration_module.module_identity {
-                checked_module = Val(candidate)
+                checked_module = Val(candidate.copy())
             }
         }
         ^registry: SemaScopeMembersMarkerRegistry?{None}
@@ -967,7 +967,7 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
     // The origins read the files as the loader named them; every record
     // after them names the entry as its caller does.
     origins: sema_diagnostic_checked_origins(diagnostics, input.registration, source_digest, input.entry_path)
-    ^registration: input.registration
+    ^registration: input.registration.copy()
     jet_eval_compiler_services_name_entry(^registration, input.entry_path ?? "")
     ^effects: [TComptimeValue]{}
     // The registration is read-only here, so a Type of a type it has no
@@ -1004,7 +1004,7 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
         fields: [TComptimeField]{
             TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(JET_COMPILER_SERVICES_SCHEMA_VERSION)},
             TComptimeField{name: "source", value: jet_eval_compiler_services_string(input.parsed.source)},
-            TComptimeField{name: "syntax", value: input.parsed.value},
+            TComptimeField{name: "syntax", value: input.parsed.value.copy()},
             TComptimeField{name: "diagnostics", value: jet_eval_compiler_services_diagnostic_values(diagnostics, origins)},
             TComptimeField{name: "functions", value: TComptimeValue.List{values: functions}},
             TComptimeField{name: "effects", value: TComptimeValue.List{values: effects}},
@@ -1025,7 +1025,7 @@ jet_eval_compiler_services_failed_check: fn(source: String, syntax: TComptimeVal
         fields: [TComptimeField]{
             TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(JET_COMPILER_SERVICES_SCHEMA_VERSION)},
             TComptimeField{name: "source", value: jet_eval_compiler_services_string(source)},
-            TComptimeField{name: "syntax", value: syntax},
+            TComptimeField{name: "syntax", value: syntax.copy()},
             TComptimeField{name: "diagnostics", value: jet_eval_compiler_services_diagnostic_values(diagnostics, origins)},
             TComptimeField{name: "functions", value: TComptimeValue.List{values: [TComptimeValue]{}}},
             TComptimeField{name: "effects", value: TComptimeValue.List{values: [TComptimeValue]{}}},
@@ -1088,7 +1088,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
         doc_text: sema_comptime_reflection_source(module_row.source, module_row.source_file)
         ^checked: SemaGraphModuleResult?{None}
         loop candidate in graph.modules {
-            if candidate.module_identity == module_row.module_identity { checked = Val(candidate) }
+            if candidate.module_identity == module_row.module_identity { checked = Val(candidate.copy()) }
         }
         if checked == None {
             return .Missing{fact: "module `{module_text(registration.module_table, module_row.module_identity)}` has no checked result"}
@@ -1276,7 +1276,7 @@ jet_eval_compiler_services_type_table_empty: fn() -> JetCompilerServicesTypeTabl
 // the root module to that very type; each type is keyed as the checker
 // keys it (sema_type_resolve_declared_recursive).
 jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, frozen: Interner) -> JetCompilerServicesTypeTable {
-    ^table: JetCompilerServicesTypeTable{interner: frozen, heads: [SemaTypeIDHead]{}, root_names: name_column_table(), roots: name_column(), scope: [Int:String]{}}
+    ^table: JetCompilerServicesTypeTable{interner: frozen.copy(), heads: [SemaTypeIDHead]{}, root_names: name_column_table(), roots: name_column(), scope: [Int:String]{}}
     ^td: [InternerDelta]{}
     root: sema_registration_module_index(registration, registration.entry_module_identity) ?? return table
     namespace: registration.modules[root].namespace
@@ -1296,7 +1296,7 @@ jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, f
             loop alias in aliases { spellings.push("{alias}.{name}") }
             loop (index, spelling) in spellings {
                 if sema_comptime_reflection_names_row(^td, registration, root, target, spelling) {
-                    named_id: types_intern_syntax(registration.interner, ^td, Type.Named{name: spelling})
+                    named_id: types_intern_syntax(registration.interner, ^td, Type.Named{name: spelling.copy()})
                     keyed: sema_type_resolve_declared_recursive(^td, registration, named_id, root, [TGenericParam]{})
                     sema_comptime_reflection_type_heads_into(^td, registration, root, keyed, ^table.heads)
                     id: Int{type_intern_syntax(^table.interner, types_syntax(registration.interner, td, keyed)).id}
@@ -1326,7 +1326,7 @@ jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, f
 // declares, spelled bare.
 jet_eval_compiler_services_type_scope: fn(registration: SemaRegistrationGraph, table: ^JetCompilerServicesTypeTable, module_index: Int, name: String) {
     ^td: [InternerDelta]{}
-    named_id: types_intern_syntax(registration.interner, ^td, Type.Named{name: name})
+    named_id: types_intern_syntax(registration.interner, ^td, Type.Named{name: name.copy()})
     keyed: sema_type_resolve_declared_recursive(^td, registration, named_id, module_index, [TGenericParam]{})
     table.scope[Int{type_intern_syntax(^table.interner, types_syntax(registration.interner, td, keyed)).id}] = "{name}"
 }

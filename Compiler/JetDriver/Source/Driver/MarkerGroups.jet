@@ -15,7 +15,7 @@ JetDriverScopedImport: struct {
 
 jet_driver_scoped_imports: fn(ast_names: NameTable, imports: [ImportDecl], items: [Item], scope: String, exported: Bool, rows: ^[JetDriverScopedImport]) {
     loop declaration in imports {
-        rows.push(JetDriverScopedImport{declaration: declaration.copy(), scope: scope, exported: exported && declaration.is_pub})
+        rows.push(JetDriverScopedImport{declaration: declaration.copy(), scope: scope.copy(), exported: exported && declaration.is_pub})
     }
     loop item in items {
         if item == .Module(code_module) && ast_module_is_code(code_module) && code_module.body == .Val(body) {
@@ -59,7 +59,7 @@ JetDriverMarkerGroup: struct {
 
 jet_driver_marker_group_source: fn(source_files: [SourceFile], path: String) -> String? {
     loop file in source_files {
-        if file.path == path { return Val(file.source) }
+        if file.path == path { return Val(file.source.copy()) }
     }
     None
 }
@@ -67,7 +67,7 @@ jet_driver_marker_group_source: fn(source_files: [SourceFile], path: String) -> 
 jet_driver_marker_group_resolve: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], edges: [SemaRegistrationImportEdge], module_identity: ModuleID, name: String, scope: String) -> SemaMarkerModuleResolution {
     ^prefix: scope
     loop {
-        candidate: if prefix == "" { name } else { "{sema_casing_marker_qualifier(prefix)}.{name}" }
+        candidate: if prefix == "" { name.copy() } else { "{sema_casing_marker_qualifier(prefix)}.{name}" }
         target: sema_marker_module_target_in_scope(ast_names, edges, module_identity, candidate, scope)
         if target.status != "found" {
             return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
@@ -90,7 +90,7 @@ jet_driver_marker_group_resolve: fn(ast_names: NameTable, modules: [JetDriverLoa
 jet_driver_marker_group_name: fn(alias: String, name: String) -> String {
     parts: name.split(".").to_list()
     path: parts.slice(0, parts.len() - 1).join(".")
-    qualifier: if alias == "" { path } else if path == "" { alias } else { "{alias}.{path}" }
+    qualifier: if alias == "" { path } else if path == "" { alias.copy() } else { "{alias}.{path}" }
     if qualifier == "" { return name.copy() }
     "{sema_casing_marker_qualifier(qualifier)}.{parts[parts.len() - 1]}"
 }
@@ -136,8 +136,8 @@ jet_driver_marker_group_imports: fn(existing: [ImportDecl], parsed: [ImportDecl]
 
 jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing_tables: ASTTables, dst_tables: ^ASTTables, existing: Item, parsed: Item, from_existing: Bool) -> Item {
     if !from_existing && existing == .Module(old) && ast_module_is_code(old) && parsed == .Module(value) && ast_module_is_code(value) {
-        ^module_value: value
-        module_value.instance_identity = old.instance_identity
+        ^module_value: value.copy()
+        module_value.instance_identity = old.instance_identity.copy()
         module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
         if old.body == .Val(before) && module_value.body == .Val(after) {
             module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
@@ -145,7 +145,7 @@ jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing_tables: A
         return Item.Module{value: module_value}
     }
     if !from_existing && existing == .Module(old) && ast_module_is_template(old) && parsed == .Module(value) && ast_module_is_template(value) {
-        ^module_value: value
+        ^module_value: value.copy()
         module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
         if old.body == .Val(before) && module_value.body == .Val(after) {
             module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
@@ -215,7 +215,7 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
         unit: units[modules[module_index].source_unit_index]
         source: jet_driver_marker_group_source(source_files, unit.path) ?? return false
         ^groups: [JetDriverMarkerGroup]{}
-        ^used_names: modules[module_index].program.used_import_names
+        ^used_names: modules[module_index].program.used_import_names.copy()
         group_source: lex_generated(source.bytes())
         loop tokens in named_marker_groups(group_source.tokens, group_source.tables) {
             declaration: sema_marker_module_declaration_by_span(modules[module_index].program.items, tokens.name_span) ?? skip
@@ -242,7 +242,7 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
                     }
                 }
             }
-            groups.push(JetDriverMarkerGroup{tokens: tokens, declaring_module: modules[module_index].module_identity, scope: scope, members: members})
+            groups.push(JetDriverMarkerGroup{tokens: tokens, declaring_module: modules[module_index].module_identity, scope: scope, members: members.copy()})
         }
         if groups.len() > 0 { ^_: raw.add(modules[module_index].module_identity.id, groups) }
         modules[module_index].program.used_import_names = used_names
@@ -282,7 +282,7 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
                 ^row: group
                 row.tokens.name = qualified
                 if edge.source_scope != "" && !edge.source_scope_exported {
-                    row.tokens.required_scope = Val(edge.source_scope)
+                    row.tokens.required_scope = Val(edge.source_scope.copy())
                 }
                 rows.push(row)
             }
@@ -304,7 +304,7 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
         if trace_sink == .Val(sink) { sink.end("load.marker_groups.relex", source_bytes.len()) }
         if expanded.uses.len() == 0 { skip }
         ^bindings: [SemaMarkerModuleBinding]{}
-        ^used_names: modules[module_index].program.used_import_names
+        ^used_names: modules[module_index].program.used_import_names.copy()
         loop application in expanded.uses {
             loop row in rows {
                 if row.tokens.name != application.name { skip }
@@ -323,7 +323,7 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
                 if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
                     alias = ast_name_text(compilation_names, module_alias)
                 }
-                prefix: if edge.source_scope == "" { alias } else { "{edge.source_scope}.{alias}" }
+                prefix: if edge.source_scope == "" { alias.copy() } else { "{edge.source_scope}.{alias}" }
                 if application.name.starts_with("{sema_casing_marker_qualifier(prefix)}.") && !used_names.contains(alias) {
                     used_names.push(alias)
                 }

@@ -69,7 +69,7 @@ CppOverlay: struct {
     default: fn() -> CppOverlay { CppOverlay{identity: "none", source: "none"} }
 
     new: fn(identity: String, source: String) -> CppOverlay {
-        CppOverlay{identity: identity, source: source}
+        CppOverlay{identity: identity.copy(), source: source.copy()}
     }
 
     stable_identity: fn(self) -> String { "identity={self.identity};source={self.source}" }
@@ -237,11 +237,11 @@ pkg_cpp_bind_with_overlay_and_plans: fn(header: String, cache: String, options: 
 // The cache identity a header and options would produce with no AST, shim,
 // or generated source, for cache-key tests.
 pkg_cpp_cache_identity_for_test: fn(header: String, options: CppBindOptions, target: String) -[FS, Env, Exec, Time.Wait]> String {
-    canonical: files.canonicalize(header) !! header
+    canonical: files.canonicalize(header) !! header.copy()
     bytes: files.read_bytes(canonical) !! [U8]{}
     ^resolved: options
-    resolved.clang = files.canonicalize(options.clang) !! options.clang
-    resolved.archiver = files.canonicalize(options.archiver) !! options.archiver
+    resolved.clang = files.canonicalize(options.clang) !! options.clang.copy()
+    resolved.archiver = files.canonicalize(options.archiver) !! options.archiver.copy()
     clang_version: pkg_cpp_tool_version(resolved.clang, "clang++") !! [U8]{}
     archiver_version: pkg_cpp_tool_version(resolved.archiver, "ar") !! [U8]{}
     pkg_cpp_binding_identity(canonical, bytes, [U8]{}, clang_version, archiver_version, "", "", resolved, target, CppOverlay.default())
@@ -262,7 +262,7 @@ pkg_cpp_validate_options: fn(options: CppBindOptions) -[FS]> ForeignBindError! {
     if options.target.trim() == "" {
         return Err(ForeignBindError.Source("a selected target triple is required"))
     }
-    tools: [{name: String, path: String}]{{name: "clang++", path: options.clang}, {name: "ar", path: options.archiver}}
+    tools: [{name: String, path: String}]{{name: "clang++", path: options.clang.copy()}, {name: "ar", path: options.archiver.copy()}}
     loop tool in tools {
         if !files.is_abs(tool.path) || !files.is_file(tool.path) {
             return Err(ForeignBindError.SelectedToolMissing("{tool.name}` at `{tool.path}"))
@@ -288,11 +288,11 @@ pkg_cpp_validate_options: fn(options: CppBindOptions) -[FS]> ForeignBindError! {
 pkg_cpp_clang_asts: fn(header: String, options: CppBindOptions) -[Exec, Time.Wait]> [BinderToolOutput] ForeignBindError! {
     ^filters: [String?]{}
     if options.namespaces.len() == 0 { filters.push(None) } else {
-        loop name in options.namespaces { filters.push(Val(name)) }
+        loop name in options.namespaces { filters.push(Val(name.copy())) }
     }
     ^outputs: [BinderToolOutput]{}
     loop filter in filters {
-        ^argv: [String]{options.clang, "-std=c++17", "-Xclang", "-ast-dump=json"}
+        ^argv: [String]{options.clang.copy(), "-std=c++17", "-Xclang", "-ast-dump=json"}
         if filter == {
             .Val(name) -> {
                 argv.push("-Xclang")
@@ -302,7 +302,7 @@ pkg_cpp_clang_asts: fn(header: String, options: CppBindOptions) -[Exec, Time.Wai
         }
         argv.push("-fsyntax-only")
         argv.push("-target")
-        argv.push(options.target)
+        argv.push(options.target.copy())
         loop directory in options.include_dirs {
             argv.push("-I")
             argv.push(directory.copy())
@@ -380,7 +380,7 @@ pkg_cpp_build_archive: fn(shim: String, archive: String, store: String, options:
     object: files.join(build, "shim.o")
     proof: files.join(build, "proof.{pkg_ffi_proof_suffix_for_target(options.target)}")
     pkg_binder_write(cpp, shim, "could not write the C++ shim")!
-    ^compile: [String]{options.clang, "-std=c++17", "-fPIC", "-c", "-target", options.target}
+    ^compile: [String]{options.clang.copy(), "-std=c++17", "-fPIC", "-c", "-target", options.target.copy()}
     loop directory in options.include_dirs {
         compile.push("-I")
         compile.push(directory.copy())
@@ -389,7 +389,7 @@ pkg_cpp_build_archive: fn(shim: String, archive: String, store: String, options:
     compile.push("-o")
     compile.push(object.copy())
     pkg_cpp_run(compile, "clang++")!
-    ^link: [String]{options.clang, "-target", options.target, "-shared", pkg_ffi_undefined_symbol_flag_for_target(options.target), object}
+    ^link: [String]{options.clang.copy(), "-target", options.target.copy(), "-shared", pkg_ffi_undefined_symbol_flag_for_target(options.target), object.copy()}
     loop directory in options.library_dirs {
         link.push("-L")
         link.push(directory.copy())
@@ -401,7 +401,7 @@ pkg_cpp_build_archive: fn(shim: String, archive: String, store: String, options:
     link.push("-o")
     link.push(proof)
     pkg_cpp_run(link, "clang++")!
-    pkg_cpp_run([String]{options.archiver, "rcs", archive, object}, "ar")!
+    pkg_cpp_run([String]{options.archiver.copy(), "rcs", archive, object}, "ar")!
     pkg_binder_remove_tree_quiet(build)
 }
 
@@ -432,9 +432,9 @@ pkg_cpp_render_provenance: fn(header: String, digest: String, surface: CppSurfac
         {name: "source-sha256", value: header_digest},
         {name: "link", value: resolved_link},
         {name: "link-sha256", value: link_digest},
-        {name: "target", value: options.target},
-        {name: "clang", value: options.clang},
-        {name: "archiver", value: options.archiver},
+        {name: "target", value: options.target.copy()},
+        {name: "clang", value: options.clang.copy()},
+        {name: "archiver", value: options.archiver.copy()},
         {name: "clang-version", value: pkg_cpp_flatten_tool_version(clang_version)},
         {name: "archiver-version", value: pkg_cpp_flatten_tool_version(archiver_version)},
         {name: "classes", value: "{surface.classes.len()}"},
@@ -443,12 +443,12 @@ pkg_cpp_render_provenance: fn(header: String, digest: String, surface: CppSurfac
         {name: "overlay", value: overlay.stable_identity()},
     }
     loop field in boundary.provenance_fields() { fields.push(field) }
-    loop namespace in options.namespaces { fields.push({name: "namespace", value: namespace}) }
-    loop directory in options.include_dirs { fields.push({name: "include", value: directory}) }
+    loop namespace in options.namespaces { fields.push({name: "namespace", value: namespace.copy()}) }
+    loop directory in options.include_dirs { fields.push({name: "include", value: directory.copy()}) }
     loop directory in options.library_dirs {
-        fields.push({name: "library-search", value: directory})
+        fields.push({name: "library-search", value: directory.copy()})
     }
-    loop library in options.libraries { fields.push({name: "library", value: library}) }
+    loop library in options.libraries { fields.push({name: "library", value: library.copy()}) }
     loop template in options.templates {
         fields.push({name: "template", value: "{template.qualified_name}<{template.cpp_args.join(",")}> as {template.jet_name}"})
     }
@@ -498,7 +498,7 @@ pkg_cpp_flatten_tool_version: fn(bytes: [U8]) -> String {
     ^lines: [String]{}
     loop line in pkg_binder_lines(String.from_bytes_lossy(bytes)) {
         trimmed: line.trim()
-        if trimmed != "" { lines.push(trimmed.copy()) }
+        if trimmed.copy() != "" { lines.push(trimmed.copy()) }
     }
     if lines.len() == 0 { return "unknown" }
     lines.join(" | ")
@@ -525,7 +525,7 @@ pkg_cpp_launder: fn(value: [U8]) -> String {
     }
     loop line in lines {
         trimmed: line.trim()
-        if trimmed != "" { return pkg_binder_take_chars(trimmed.copy(), 240) }
+        if trimmed.copy() != "" { return pkg_binder_take_chars(trimmed.copy(), 240) }
     }
     "the tool returned a failure status"
 }

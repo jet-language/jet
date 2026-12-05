@@ -135,7 +135,7 @@ sema_call_concurrency_reject_parallel_type: fn(type_delta: [InternerDelta], role
 sema_call_concurrency_check_parallel_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, source: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == {
         .Lambda(lambda) -> {
-            ^updated_lambda: lambda
+            ^updated_lambda: lambda.copy()
             ^valid: true
             loop name in updated_lambda.capture_facts.mutable {
                 check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, "parallel worker", updated_lambda.source_span))
@@ -193,10 +193,10 @@ sema_call_concurrency_names_module_function: fn(scopes: SemaScopeTable, name: St
 // argument mismatch (E0108), shown with the slot's `result` when the caller
 // knows it.
 sema_call_concurrency_infer_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, params: [TypeID], method: String, index: Int, result: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    required: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    required: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     if sema_call_concurrency_written_params_differ(^type_delta, tables, argument.expr, required, program, environment, check) {
         written: sema_check_expression_with_lambda_escapes(^type_delta, tables, argument.expr, type_none(), program, environment, ^check, Val(false)) ?? return None
-        shown: if !type_is_none(result) { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: result.copy(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { required }
+        shown: if !type_is_none(result) { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: result.copy(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { required }
         check.diagnostics.push(sema_value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, shown, written.ty, argument.span))
         return None
     }
@@ -209,7 +209,7 @@ sema_call_concurrency_infer_callback: fn(type_delta: ^[InternerDelta], tables: A
         return None
     }
     if !sema_taskgroup_check_para_global_accesses(^type_delta, program, environment, ^check, global_access_start) { return None }
-    contract: if types_view(program.registration_graph.interner, type_delta, checked.ty) == .Fn(_, adopted, _, _, _, _) { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: adopted, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) }
+    contract: if types_view(program.registration_graph.interner, type_delta, checked.ty) == .Fn(_, adopted, _, _, _, _) { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: adopted, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) }
     compatible: sema_call_host_callback_assignable(^type_delta, contract, checked.ty, program, environment, check) ?? return None
     if !compatible {
         check.diagnostics.push(sema_type_mismatch(^type_delta, contract, checked.ty, argument.span, program))
@@ -323,7 +323,7 @@ sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: AST
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     operation: if try_send { BodyHandleOp.SenderTrySend } else { BodyHandleOp.SenderSend }
-    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: lowered}, span)
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: lowered}, span)
     checked: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)
     SemaMethodSpecialCheck{handled: true, value: checked}
 }
@@ -390,7 +390,7 @@ sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         err_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error)
         types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: err_id})
     } else { result_type }
-        built: sema_tree_node(program.registration_graph.interner, type_delta, call_type, TExprKind.ClosureMethod{receiver: receiver_value, operation: operation, args: typed}, span)
+        built: sema_tree_node(program.registration_graph.interner, type_delta, call_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed}, span)
         checked: sema_expression_call_expected(^type_delta, built, expected, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: checked}
     }
@@ -531,7 +531,7 @@ sema_call_concurrency_callback_makes: fn(type_delta: ^[InternerDelta], ty: TypeI
     ret: sema_call_signature_return(program.registration_graph.interner, type_delta, ty)
     if type_is_none(ret) { return true }
     if sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) == want { return true }
-    required: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: want, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    required: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: want, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     check.diagnostics.push(sema_type_mismatch(^type_delta, required, ty, span, program))
     false
 }
@@ -552,10 +552,10 @@ sema_call_concurrency_callback_error: fn(type_table: Interner, type_delta: [Inte
 sema_call_concurrency_parallel_result: fn(type_delta: ^[InternerDelta], receiver_value: TExpr, operation: TClosureOp, typed: [TExpr], result_type: TypeID, error: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failure: TypeID{id: error.id}
     if type_is_none(failure) {
-        built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value, operation: operation, args: typed}, span)
+        built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
         return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
     }
-    built: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: failure}), TExprKind.ClosureMethod{receiver: receiver_value, operation: operation, args: typed}, span)
+    built: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: failure}), TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(^type_delta, built, expected, program, environment, ^check)}
 }
 

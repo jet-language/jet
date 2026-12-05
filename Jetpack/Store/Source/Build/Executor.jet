@@ -120,7 +120,7 @@ build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, gran
         if !selected_actions.contains(action.id) { skip }
         loop cap in action.caps {
             if !grants.contains(cap) {
-                return Err(BuildExecutionError.MissingGrant{action: action.name, capability: cap})
+                return Err(BuildExecutionError.MissingGrant{action: action.name.copy(), capability: cap})
             }
         }
     }
@@ -180,10 +180,10 @@ build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] 
             held.push([String:Int]{})
             slot = batches.len() - 1
         }
-        ^counts: held[slot]
+        ^counts: held[slot].copy()
         loop pool in pools { counts[pool] = (counts.get(pool) ?? 0) + 1 }
         held[slot] = counts
-        ^batch: batches[slot]
+        ^batch: batches[slot].copy()
         batch.push(action_id)
         batches[slot] = batch
     }
@@ -191,14 +191,14 @@ build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] 
 }
 
 build_io_action: fn(action: HermeticBuildAction, error: BuildIOError) -> BuildExecutionError {
-    BuildExecutionError.IO{action: action.name, detail: error.message}
+    BuildExecutionError.IO{action: action.name.copy(), detail: error.message.copy()}
 }
 
 build_native_sandbox_error: fn(action: HermeticBuildAction, error: NativeSandboxError) -> BuildExecutionError {
     if error == {
-        .Unsupported(reason) -> BuildExecutionError.SandboxUnavailable{reason: reason}
-        .IO(detail) -> BuildExecutionError.IO{action: action.name, detail: detail}
-        .TimedOut(limit_ms) -> BuildExecutionError.TimedOut{action: action.name, limit_ms: limit_ms}
+        .Unsupported(reason) -> BuildExecutionError.SandboxUnavailable{reason: reason.copy()}
+        .IO(detail) -> BuildExecutionError.IO{action: action.name.copy(), detail: detail.copy()}
+        .TimedOut(limit_ms) -> BuildExecutionError.TimedOut{action: action.name.copy(), limit_ms: limit_ms}
     }
 }
 
@@ -208,7 +208,7 @@ build_action_environment: fn(action: HermeticBuildAction) -> [String:String] {
     ^env: [String:String]{}
     loop name in action.env.keys() {
         if action.env_allowlist.len() == 0 || action.env_allowlist.contains(name) {
-            env[name] = action.env[name]
+            env[name] = action.env[name].copy()
         }
     }
     env
@@ -339,7 +339,7 @@ build_keep_step_traces: fn(run_value: BuildActionRun, traces: String) -[FS]> {
 build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, Time.Wait]> [ProcessReceipt BuildExecutionError!] {
     ^results: [ProcessReceipt BuildExecutionError!]{}
     if !runs.any(fn(run) { run.cpu_limit_ms > 0 }) {
-        specs: [loop run in runs { run.command.spec }]
+        specs: [loop run in runs { run.command.spec.copy() }]
         if process.run_all(specs, jobs) == {
             .Ok(receipts) -> {
                 loop index in 0..<runs.len() {
@@ -436,7 +436,7 @@ build_wait_action: fn(run_value: BuildActionRun, child: ProcessChild, watch: Bui
 build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, project_root: String, grants: [BuildEffect], probe_facts: [BuildProbeFact], traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildActionRun BuildExecutionError! {
     loop cap in declared.caps {
         if !grants.contains(cap) {
-            return Err(BuildExecutionError.MissingGrant{action: declared.name, capability: cap})
+            return Err(BuildExecutionError.MissingGrant{action: declared.name.copy(), capability: cap})
         }
     }
     action: build_found_folders(plan, declared, probe_facts) !! return Err(err)
@@ -453,7 +453,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name, detail: "tool {action.argv[0]} was not found"}) }
     executable_digest: build_tool_digest(action, inputs, executable) !! return Err(err)
     ^action_probe_names: [String]{}
-    loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name) }
+    loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name.copy()) }
     ^effective_probe_facts: [BuildProbeFact]{}
     loop fact in probe_facts {
         if action_probe_names.contains(fact.name) { effective_probe_facts.push(fact.copy()) }
@@ -513,7 +513,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         files.create_dir_all(files.join(sandbox, BUILD_STEP_TRACE_FOLDER)) !! return Err(build_io_action(action, BuildIOError.from(err)))
         // The child's own path to its work tree: the Linux sandbox binds it
         // at BUILD_WORK_MOUNT; Seatbelt runs it where it is.
-        work: if sys.is_linux() { BUILD_WORK_MOUNT } else { sandbox }
+        work: if sys.is_linux() { BUILD_WORK_MOUNT } else { sandbox.copy() }
         runtime_env["JET_TRACE_FILE"] = "{work}/{BUILD_STEP_TRACE_FOLDER}/%p.json"
     }
     if threads == .Val(cap) { runtime_env[ENV_JET_BUILD_THREADS] = "{cap}" }
@@ -536,7 +536,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     }
     if made_tool {
         if sys.is_linux() {
-            mounts.push(NativeSandboxMount{source: executable, destination: "{BUILD_MADE_TOOL_MOUNT}/{files.basename(executable)}"})
+            mounts.push(NativeSandboxMount{source: executable.copy(), destination: "{BUILD_MADE_TOOL_MOUNT}/{files.basename(executable)}"})
         } else {
             executable = build_resolve_under(sandbox, action.argv[0]) !! return Err(build_io_action(action, err))
             files.set_mode(executable, 493) !! return Err(build_io_action(action, BuildIOError.from(err)))
@@ -639,7 +639,7 @@ build_found_folders: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, pr
     ^resolved: action
     ^folders: [ActionFolder]{}
     loop folder in action.folders {
-        probe: folder.found ?? {
+        probe: folder.found.copy() ?? {
             folders.push(folder.copy())
             skip
         }
@@ -648,8 +648,8 @@ build_found_folders: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, pr
             if fact.name == name && fact.success {
                 break fact.detail.copy()
             }
-        } ?? return Err(BuildExecutionError.IO{action: action.name, detail: "the folder `{folder.path}` is the one the probe `{name}` finds, and that probe did not run"})
-        folders.push(ActionFolder{path: folder.path.copy(), source: Val(chosen), found: folder.found})
+        } ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "the folder `{folder.path}` is the one the probe `{name}` finds, and that probe did not run"})
+        folders.push(ActionFolder{path: folder.path.copy(), source: Val(chosen), found: folder.found.copy()})
     }
     resolved.folders = folders
     Ok(resolved)
@@ -666,7 +666,7 @@ build_found_programs: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, p
             if fact.name == name && fact.success {
                 break fact.detail.copy()
             }
-        } ?? return Err(BuildExecutionError.IO{action: action.name, detail: "argument {program.at} is the program the probe `{name}` finds, and that probe found none"})
+        } ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "argument {program.at} is the program the probe `{name}` finds, and that probe found none"})
         programs.push(files.canonicalize(found) !! return Err(build_io_action(action, BuildIOError.from(err))))
     }
     Ok(programs)
@@ -698,7 +698,7 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
     }
     if edited == .Val(path) {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the hand edit is reported")
-        return Err(BuildExecutionError.HandEdited{action: action.name, path: path})
+        return Err(BuildExecutionError.HandEdited{action: action.name.copy(), path: path})
     }
     outcome: ActionOutcome.Succeeded{exit_code: code}
     files.remove_all(sandbox) !! return Err(build_io_action(action, BuildIOError.from(err)))
@@ -753,14 +753,14 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
             }
             .FindFolder(file) -> {
                 search: foundation_find_folder(file, foundation_library_folders())
-                found: search.found ?? return Err(BuildExecutionError.FolderNotFound{probe: probe.name, file: file, searched: [loop miss in search.misses { "{miss.folder}: {miss.reason}" }]})
-                {success: true, detail: found.folder}
+                found: search.found ?? return Err(BuildExecutionError.FolderNotFound{probe: probe.name.copy(), file: file.copy(), searched: [loop miss in search.misses { "{miss.folder}: {miss.reason}" }]})
+                {success: true, detail: found.folder.copy()}
             }
             .PkgConfig(package, min_version) -> {
-                pkg_config: build_resolve_program_path(plan, probe.toolchain, "pkg-config") ?? return Err(BuildExecutionError.ProbeFailed{probe: probe.name, detail: "pkg-config not found"})
+                pkg_config: build_resolve_program_path(plan, probe.toolchain, "pkg-config") ?? return Err(BuildExecutionError.ProbeFailed{probe: probe.name.copy(), detail: "pkg-config not found"})
                 requirement: if min_version == {
                     .Val(version) -> "{package} >= {version}"
-                    .None -> package
+                    .None -> package.copy()
                 }
                 receipt: build_run_probe_sandboxed(pkg_config, [String]{"--exists", requirement}, None, time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))!
                 {success: receipt.success, detail: "pkg-config exit {build_receipt_code(receipt)}"}
@@ -773,9 +773,9 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
                 build_run_compile_probe(plan, probe.toolchain, source)!
             }
         }
-        facts.push(BuildProbeFact{name: probe.name, success: result.success, detail: result.detail, reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
+        facts.push(BuildProbeFact{name: probe.name.copy(), success: result.success, detail: result.detail, reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
         if !result.success {
-            return Err(BuildExecutionError.ProbeFailed{probe: probe.name, detail: result.detail})
+            return Err(BuildExecutionError.ProbeFailed{probe: probe.name.copy(), detail: result.detail})
         }
     }
     Ok(facts)
@@ -933,7 +933,7 @@ build_canonical_tool_path: fn(toolchain: HermeticBuildToolchain, declared: Strin
     loop mount in toolchain.mounts {
         relative: build_strip_path_prefix(declared, mount.destination) ?? skip
         if relative.contains("..") { return None }
-        ^source: mount.source
+        ^source: mount.source.copy()
         loop part in relative { source = files.join(source, part) }
         return build_canonical_executable_path(source)
     }
@@ -994,11 +994,11 @@ build_runtime_toolchain_argument: fn(toolchain: HermeticBuildToolchain, argument
 
 build_runtime_mount_path: fn(toolchain: HermeticBuildToolchain, value: String) -> String? {
     loop mount in toolchain.mounts {
-        ^destination: mount.destination
+        ^destination: mount.destination.copy()
         loop destination.ends_with("/") || destination.ends_with("\\") {
             destination = destination.slice(0, destination.len() - 1)
         }
-        if value == destination { return Val(mount.source) }
+        if value == destination { return Val(mount.source.copy()) }
         if !value.starts_with(destination) { skip }
         suffix: value.removeprefix(destination)
         if !suffix.starts_with("/") && !suffix.starts_with("\\") { skip }

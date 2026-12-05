@@ -9,12 +9,12 @@ kit_steps_action_run: fn() -> KitRun {
 }
 
 kit_steps_action_error: fn(state: KitStepState, message: String) -> KitStepResult {
-    KitStepResult{state: state, verdict: kit_expect_verdict("ERROR", message)}
+    KitStepResult{state: state.copy(), verdict: kit_expect_verdict("ERROR", message)}
 }
 
 // The step a refused or unprepared spawn stops (see kit_exec_prepare).
 kit_steps_action_stopped: fn(state: KitStepState, stopped: KitRun) -> KitStepResult {
-    KitStepResult{state: state, verdict: kit_exec_process_failure(stopped) ?? kit_expect_verdict("ERROR", stopped.error)}
+    KitStepResult{state: state.copy(), verdict: kit_exec_process_failure(stopped) ?? kit_expect_verdict("ERROR", stopped.error)}
 }
 
 // A snapshot (write template, stdin, sent payload, or expected bytes) is
@@ -85,11 +85,11 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
     }
     if step.action == "capture" {
         if step.argv[1] == "+=" {
-            ^words: step.argv
+            ^words: step.argv.copy()
             words[1] = "="
             captured: kit_steps_capture_value(words, context, state)
             if captured.verdict.status != "PASS" {
-                return KitStepResult{state: state, verdict: captured.verdict}
+                return KitStepResult{state: state.copy(), verdict: captured.verdict}
             }
             suffix: if captured.value == {
                 .Text(text) -> text
@@ -105,21 +105,21 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
                 }
             }
             if !found {
-                state.captures.push(KitCapture{name: words[0], value: captured.value, aggregate: true})
+                state.captures.push(KitCapture{name: words[0].copy(), value: captured.value, aggregate: true})
             }
             return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
         if step.argv[1] == "=" && step.argv[2] == "opt-bytes" {
             path: kit_steps_work_path(step.argv[4], context.env, context.work, context.scratch, state.built) ?? return kit_steps_action_error(state, "capture bytes path escapes work")
             bytes: if files.exists(path) { Val(files.read_bytes(path) !! return kit_steps_action_error(state, "capture bytes: {err:Debug}")) } else { None }
-            state.captures.push(KitCapture{name: step.argv[0], value: KitCapturedValue.Bytes(bytes)})
+            state.captures.push(KitCapture{name: step.argv[0].copy(), value: KitCapturedValue.Bytes(bytes)})
             state.last = kit_steps_action_run()
         } else {
             captured: kit_steps_capture_value(step.argv, context, state)
             if captured.verdict.status != "PASS" {
                 return KitStepResult{state: state, verdict: captured.verdict}
             }
-            state.captures.push(KitCapture{name: step.argv[0], value: captured.value})
+            state.captures.push(KitCapture{name: step.argv[0].copy(), value: captured.value})
             selector: if step.argv[1] == "=" && (step.argv[2] == "text" || step.argv[2] == "lines") { kit_steps_subject(step.argv[3]) } else { kit_steps_subject(step.argv[1]) }
             if selector == "file" || selector == "file?" || (step.argv[1] == "=" && step.argv[2] != "text" && step.argv[2] != "lines") {
                 state.last = kit_steps_action_run()
@@ -129,7 +129,7 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
     }
     if step.action == "write" {
         destination: kit_steps_work_path(step.argv[1], context.env, context.work, context.scratch, state.built) ?? return kit_steps_action_error(state, "write destination escapes work directory")
-        template: if step.literal_input { step.argv[2] } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[2])) !! return kit_steps_action_error(state, "write template: {err:Debug}") }
+        template: if step.literal_input { step.argv[2].copy() } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[2])) !! return kit_steps_action_error(state, "write template: {err:Debug}") }
         if kit_steps_build_target_text(template) {
             return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build-target")}
         }
@@ -142,7 +142,7 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
     if step.action == "inventory" {
         path: kit_steps_work_path(step.argv[0], context.env, context.work, context.scratch, state.built) ?? return kit_steps_action_error(state, "inventory directory escapes work")
         items: kit_steps_inventory(path, path) !! return kit_steps_action_error(state, "{err:Debug}")
-        if step.label != "" { state.inventories.push(KitInventory{label: step.label, items: items}) } else {
+        if step.label != "" { state.inventories.push(KitInventory{label: step.label.copy(), items: items}) } else {
             ^found: false
             loop saved in state.inventories {
                 if saved.label == step.argv[2] {
@@ -168,7 +168,7 @@ kit_steps_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState)
         child: kit_exec_spawn(kit_exec_spec(prepared.env, prepared.argv, prepared.cwd, context.scratch, prepared.overlay), prepared.env.timeout) !! return kit_steps_action_error(state, "spawn: {err:Debug}")
         input_error: kit_exec_feed(child, prepared.stdin, "stdin")
         child.stdin.close()
-        state.children.push(KitPendingChild{label: step.label, child: child, started: started, step: step, joined: false, input_error: input_error})
+        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error})
         return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
     kit_steps_action_error(state, "unknown kit action: {step.action}")
@@ -194,7 +194,7 @@ kit_steps_finish: fn(state: KitStepState, verdict: KitVerdict) -> KitOutcome {
         }
     }
     if errors.len() > 0 {
-        return KitOutcome{verdict: kit_expect_verdict("ERROR", "{verdict.detail}; {errors.join("; ")}"), run: state.last}
+        return KitOutcome{verdict: kit_expect_verdict("ERROR", "{verdict.detail}; {errors.join("; ")}"), run: state.last.copy()}
     }
-    KitOutcome{verdict: verdict, run: state.last}
+    KitOutcome{verdict: verdict.copy(), run: state.last.copy()}
 }

@@ -60,7 +60,7 @@ sema_name_visibility: fn(value: Int) -> NameVisibility {
 // a reference that repeats an added one is dropped before it is formatted
 // (SemaNameReferenceFilter).
 sema_name_add_declaration: fn(facts: ^NameFacts, module_index_value: Int, name: String, path: String, kind: String, span: Span, visibility: NameVisibility) {
-    facts.declarations.push(NameDeclaration{module_index: module_index_value, name: name, path: path, kind: kind, span: span, visibility: visibility})
+    facts.declarations.push(NameDeclaration{module_index: module_index_value, name: name.copy(), path: path.copy(), kind: kind.copy(), span: span, visibility: visibility})
 }
 
 // The references sema_name_build_facts_threads has added so far. A reference row is
@@ -86,7 +86,7 @@ sema_name_add_reference: fn(facts: ^NameFacts, filter: ^SemaNameReferenceFilter,
         return
     }
     source_module: graph.modules[module_index_value]
-    ^declaration_name: symbol.name
+    ^declaration_name: symbol.name.copy()
     if owner_key != "" {
         if symbol_find(graph.symbols, owner_key) == .Val(owner) {
             owner_name: owner_names.get(sema_name_owner_index_key(module_index_value, owner))
@@ -99,11 +99,11 @@ sema_name_add_reference: fn(facts: ^NameFacts, filter: ^SemaNameReferenceFilter,
             kind == "function" && owner_key != "" -> "method"
             kind == "function" -> "fn"
             kind == "import_alias" -> "import"
-            else -> kind
+            else -> kind.copy()
         }
         semantic_identity = Val("{word}:{source_module.module_name}.{declaration_name}")
     }
-    facts.references.push(NameReference{module_path: source_module.module_path, kind: kind, def_span: symbol.span, semantic_identity: semantic_identity})
+    facts.references.push(NameReference{module_path: source_module.module_path.copy(), kind: kind.copy(), def_span: symbol.span, semantic_identity: semantic_identity})
 }
 
 // Owner symbol `owner` of module `module_index` as one sema_name_owner_index
@@ -121,10 +121,10 @@ sema_name_owner_index: fn(graph: SemaRegistrationGraph) -> [Int:String] {
     loop module_index_value < graph.modules.len() {
         graph_module: graph.modules[module_index_value]
         loop nominal in graph_module.nominals {
-            names[sema_name_owner_index_key(module_index_value, nominal.symbol.id)] = nominal.symbol.name
+            names[sema_name_owner_index_key(module_index_value, nominal.symbol.id)] = nominal.symbol.name.copy()
         }
         loop implementation in graph_module.impls {
-            names[sema_name_owner_index_key(module_index_value, implementation.symbol.id)] = implementation.target_type_name
+            names[sema_name_owner_index_key(module_index_value, implementation.symbol.id)] = implementation.target_type_name.copy()
         }
         module_index_value += 1
     }
@@ -143,7 +143,7 @@ sema_name_index_symbol: fn(index: ^SemaNameSymbolIndex, symbol: Symbol, kind: St
         return
     }
     index.keys[symbol.id.id] = index.declarations.len()
-    index.declarations.push(SemaNameResolvedDeclaration{symbol: symbol, kind: kind})
+    index.declarations.push(SemaNameResolvedDeclaration{symbol: symbol.copy(), kind: kind.copy()})
 }
 
 // The declaration row of `id`, or -1.
@@ -373,7 +373,7 @@ sema_name_add_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index_val
                 sema_name_add_declaration(^facts, module_index_value, "{name}.{ast_name_text(ast_names, field.name)}", "{path}.{ast_name_text(ast_names, field.name)}", "field", field.name_span, sema_name_visibility_flags(field.is_pub, field.is_package_pub))
             }
             if definition.state != None {
-                state: definition.state ?? StateDecl{type_name: name_empty(), type_name_span: definition.name_span, head_span: definition.span, raw: "", raw_span: definition.span, span: definition.span}
+                state: definition.state.copy() ?? StateDecl{type_name: name_empty(), type_name_span: definition.name_span, head_span: definition.span, raw: "", raw_span: definition.span, span: definition.span}
                 state_visibility: sema_name_visibility_flags(false, false)
                 loop value in state.states {
                     sema_name_add_declaration(^facts, module_index_value, "{name}.State.{ast_name_text(ast_names, value.name)}", "{path}.State.{ast_name_text(ast_names, value.name)}", "state", value.span, state_visibility)
@@ -483,7 +483,7 @@ sema_name_add_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index_val
                     if c_module.body != None { kind = "module" }
                     sema_name_add_declaration(^facts, module_index_value, name, path, kind, c_module.name_span, sema_name_visibility_flags(c_module.is_pub, c_module.is_package_pub))
                     if c_module.body != None {
-                        body: c_module.body ?? [Item]{}
+                        body: c_module.body.copy() ?? [Item]{}
                         loop nested in body { sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested) }
                     }
                 }
@@ -526,13 +526,13 @@ sema_name_add_tree_declarations: fn(facts: ^NameFacts, module_index_value: Int, 
 }
 
 sema_name_add_alias: fn(facts: ^NameFacts, module_index_value: Int, name: String, target: String, target_module: Int?, span: Span, visibility: Int) {
-    facts.aliases.push(NameAlias{module_index: module_index_value, name: name, target: target, target_module: target_module, span: span, visibility: sema_name_visibility(visibility)})
+    facts.aliases.push(NameAlias{module_index: module_index_value, name: name.copy(), target: target.copy(), target_module: target_module.copy(), span: span, visibility: sema_name_visibility(visibility)})
 }
 
 // Parser/load projection: share declaration and display-path writers with the
 // checked projection, but never register types or inspect callable bodies.
 sema_name_loaded_facts: fn(ast_names: NameTable, modules: [NameModule], programs: [Program], aliases: [NameAlias], structure: [StructureFact]) -> NameFacts {
-    ^facts: NameFacts{modules: modules, declarations: [], aliases: aliases, references: [], structure_facts: structure}
+    ^facts: NameFacts{modules: modules.copy(), declarations: [], aliases: aliases.copy(), references: [], structure_facts: structure.copy()}
     loop (index, program) in programs {
         loop item in program.items {
             sema_name_add_item(ast_names, ^facts, index, modules[index].path, "", item)
@@ -567,7 +567,7 @@ sema_name_part_facts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         loop import in source.imports {
             target_index: sema_registration_cached_module_index(graph, import.target_module_identity, ^module_indices)
             ^target_name: module_text(graph.module_table, import.target_module_identity)
-            if target_index != None { target_name = graph.modules[target_index].module_name }
+            if target_index != None { target_name = graph.modules[target_index].module_name.copy() }
             target_alias: import.declaration.alias
             if import.declaration.kind == {
                 .File(path, _) -> { target_name = sema_graph_name_text(graph, path) }
@@ -604,8 +604,8 @@ sema_name_part_facts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
 sema_name_join_facts: fn(graph: SemaRegistrationGraph, owner_names: [Int:String], parts: ^[NameFacts], structure_facts: [StructureFact]) -> NameFacts {
     ^facts: sema_name_facts_empty()
     loop graph_module_index in 0..<graph.modules.len() {
-        namespace: if sema_registration_package_is_namespace(graph.modules[graph_module_index].package_identity) { Val(graph.modules[graph_module_index].package_identity) } else { None }
-        facts.modules.push(NameModule{alias: graph.modules[graph_module_index].module_name, path: graph.modules[graph_module_index].module_path, package: graph.modules[graph_module_index].package_identity, namespace: namespace})
+        namespace: if sema_registration_package_is_namespace(graph.modules[graph_module_index].package_identity) { Val(graph.modules[graph_module_index].package_identity.copy()) } else { None }
+        facts.modules.push(NameModule{alias: graph.modules[graph_module_index].module_name.copy(), path: graph.modules[graph_module_index].module_path.copy(), package: graph.modules[graph_module_index].package_identity.copy(), namespace: namespace})
     }
     loop part in 0..<parts.len() {
         compiler_transfer_rows<NameDeclaration>(^facts.declarations, ^parts[part].declarations)
@@ -623,7 +623,7 @@ sema_name_join_facts: fn(graph: SemaRegistrationGraph, owner_names: [Int:String]
         declarations: sema_name_first_declarations(facts.declarations.move()),
         aliases: sema_name_first_aliases(facts.aliases.move()),
         references: sema_name_first_references(facts.references.move()),
-        structure_facts: structure_facts,
+        structure_facts: structure_facts.copy(),
         display_paths: facts.display_paths,
     }
 }
@@ -742,14 +742,14 @@ sema_name_structure_facts: fn(graph: SemaRegistrationGraph) -> [StructureFact] {
             }
         }
         if decided >= 0 {
-            facts.push(graph.boundary_facts[decided])
+            facts.push(graph.boundary_facts[decided].copy())
             skip
         }
         facts.push(
             StructureFact{
                 kind: StructureFactKind.ImportEdge,
                 subject: "{source.source_file} -> {target.source_file}",
-                source: source.source_file,
+                source: source.source_file.copy(),
                 span: span,
                 status: "resolved",
                 detail: "resolved import edge",

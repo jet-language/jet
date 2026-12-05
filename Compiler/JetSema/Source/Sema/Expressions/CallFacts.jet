@@ -84,8 +84,8 @@ sema_expr_comptime_target: fn(program: SemaProgramTables, environment: SemaScope
     // are compile-time targets.
     row: sema_registration_callable_row_of(graph, symbol) ?? return None
     if row == {
-        .Function(module_index, index) -> Val(SemaExprComptimeTarget{module_identity: graph.modules[module_index].module_identity, declaration: graph.modules[module_index].functions[index].declaration, path: graph.modules[module_index].functions[index].symbol.name, kind: "function"})
-        .NominalMethod(module_index, owner, index) -> Val(SemaExprComptimeTarget{module_identity: graph.modules[module_index].module_identity, declaration: graph.modules[module_index].nominals[owner].methods[index].declaration, path: "{graph.modules[module_index].nominals[owner].symbol.name}.{graph.modules[module_index].nominals[owner].methods[index].symbol.name}", kind: "method"})
+        .Function(module_index, index) -> Val(SemaExprComptimeTarget{module_identity: graph.modules[module_index].module_identity, declaration: graph.modules[module_index].functions[index].declaration.copy(), path: graph.modules[module_index].functions[index].symbol.name.copy(), kind: "function"})
+        .NominalMethod(module_index, owner, index) -> Val(SemaExprComptimeTarget{module_identity: graph.modules[module_index].module_identity, declaration: graph.modules[module_index].nominals[owner].methods[index].declaration.copy(), path: "{graph.modules[module_index].nominals[owner].symbol.name}.{graph.modules[module_index].nominals[owner].methods[index].symbol.name}", kind: "method"})
         .Foreign(_, _) | .ImplMethod(_, _, _) -> None
     }
 }
@@ -98,7 +98,7 @@ sema_expr_comptime_local_target: fn(program: SemaProgramTables, environment: Sem
         return Val(target)
     }
     if declaration == {
-        .Func(func) -> return Val(SemaExprComptimeTarget{module_identity: check.scopes.module_identity, declaration: func, path: sema_name_text(program, check.context, func.name), kind: "function"})
+        .Func(func) -> return Val(SemaExprComptimeTarget{module_identity: check.scopes.module_identity, declaration: func.copy(), path: sema_name_text(program, check.context, func.name), kind: "function"})
         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     None
@@ -172,7 +172,7 @@ sema_expr_comptime_value: fn(value: TExpr, context: SemaCheckContext) -> TCompti
 sema_expr_comptime_args: fn(args: [TCallArg], receiver: TExpr?, context: SemaCheckContext) -> [TComptimeValue]? {
     ^output: [TComptimeValue]{}
     if receiver != None {
-        receiver_value: receiver
+        receiver_value: receiver.copy()
         output.push(sema_expr_comptime_value(receiver_value, context) ?? return None)
     }
     loop arg in args { output.push(sema_expr_comptime_value(arg.value, context) ?? return None) }
@@ -206,13 +206,13 @@ sema_expr_record_call_fact: fn(type_delta: [InternerDelta], program: SemaProgram
         SemaCallSiteFact{
             span: span,
             caller_key: sema_scope_function_owner_key(check.scopes),
-            callee: callee,
-            facts: SemaCallSiteFacts{effect_bound: checked.facts.effect_bound, local_lambda: checked.facts.local_lambda},
+            callee: callee.copy(),
+            facts: SemaCallSiteFacts{effect_bound: checked.facts.effect_bound.copy(), local_lambda: checked.facts.local_lambda.copy()},
             discarded: false,
             compile_time: check.scopes.comptime_execution_depth > 0,
             detail: sema_call_site_detail_of(
                 SemaCallSiteDetail{
-                    foreign_effect_root: foreign_effect_root,
+                    foreign_effect_root: foreign_effect_root.copy(),
                     foreign_opaque: sema_expr_call_foreign_opaque(program, callee),
                     unsafe_foreign_name: sema_expr_call_unsafe_foreign_name(program, callee, foreign_effect_root),
                     foreign_capability: sema_expr_call_foreign_capability(program, callee),
@@ -288,7 +288,7 @@ sema_expr_in_hole_header: fn(scopes: SemaScopeTable, span: Span) -> Bool {
 // never covers another while `FFI` still covers it; an inline `#FFI(C)` body
 // names no library and keeps `FFI`.
 sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: SymbolID?) -> String? {
-    symbol: callee ?? return None
+    symbol: callee.copy() ?? return None
     graph: program.registration_graph
     abi: sema_registration_callable_abi(graph, symbol) ?? return None
     if !abi.is_extern { return None }
@@ -312,7 +312,7 @@ sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: Symbo
 // `#Import c.<lib>: module` function): nothing bounds what the C code does, so
 // the call is open-world.
 sema_expr_call_foreign_opaque: fn(program: SemaProgramTables, callee: SymbolID?) -> Bool {
-    symbol: callee ?? return false
+    symbol: callee.copy() ?? return false
     graph: program.registration_graph
     abi: sema_registration_callable_abi(graph, symbol) ?? return false
     abi.is_extern && abi.is_c_abi && abi.foreign_effect_root == None && !sema_expr_call_core_binding(graph, symbol)
@@ -331,7 +331,7 @@ sema_expr_call_core_binding: fn(graph: SemaRegistrationGraph, symbol: SymbolID) 
 // Whether `callee` is an extern body (`#FFI(<lang>)` function or foreign
 // row) whose binding declares no `#Undo(inverse)`.
 sema_expr_call_foreign_without_undo: fn(program: SemaProgramTables, callee: SymbolID?) -> Bool {
-    symbol: callee ?? return false
+    symbol: callee.copy() ?? return false
     graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return false
     if row == {
@@ -346,7 +346,7 @@ sema_expr_call_foreign_without_undo: fn(program: SemaProgramTables, callee: Symb
 // resolves to a local or parameter, or to nothing (a function of that name,
 // or an import of it, is the rename).
 sema_expr_call_replacement_hidden: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, callee: SymbolID?, span: Span) -> Bool {
-    symbol: callee ?? return false
+    symbol: callee.copy() ?? return false
     graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return false
     if row == .Function(module_index, index) {
@@ -368,7 +368,7 @@ sema_expr_call_replacement_hidden: fn(program: SemaProgramTables, environment: S
 // callee.
 sema_expr_call_unsafe_foreign_name: fn(program: SemaProgramTables, callee: SymbolID?, foreign_effect_root: String?) -> String? {
     if foreign_effect_root == None { return None }
-    symbol: callee ?? return None
+    symbol: callee.copy() ?? return None
     graph: program.registration_graph
     declaration: sema_registration_callable_declaration(graph, symbol) ?? return None
     if declaration.inline_foreign != None && declaration.is_unsafe { return Val(sema_program_name_text(program, declaration.name)) }
@@ -380,7 +380,7 @@ sema_expr_call_unsafe_foreign_name: fn(program: SemaProgramTables, callee: Symbo
 // gives it away, so the call needs an audited region (E0702). A generated
 // binding is callable directly; None for any other callee.
 sema_expr_call_foreign_capability: fn(program: SemaProgramTables, callee: SymbolID?) -> SemaForeignCapability? {
-    symbol: callee ?? return None
+    symbol: callee.copy() ?? return None
     graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return None
     if row == .Foreign(module_index, index) {

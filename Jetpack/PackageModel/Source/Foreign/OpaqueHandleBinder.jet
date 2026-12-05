@@ -38,12 +38,12 @@ LinkClosure: struct {
             links.push(link.copy())
         }
         links.sort()
-        LinkClosure{primary: primary, transitive: links}
+        LinkClosure{primary: primary.copy(), transitive: links}
     }
 
     // The complete deterministic link list, primary first.
     libraries: fn(self) -> [String] {
-        ^out: [String]{self.primary}
+        ^out: [String]{self.primary.copy()}
         loop link in self.transitive { out.push(link.copy()) }
         out
     }
@@ -66,7 +66,7 @@ HandleOverlay: struct {
 
     with_close: fn(self, handle: String, symbol: String) -> HandleOverlay {
         ^out: self
-        out.close_functions[handle] = symbol
+        out.close_functions[handle] = symbol.copy()
         out
     }
 
@@ -223,7 +223,7 @@ OpaqueHandleDiscovery: struct {
                         unresolved.push({typedef_name: typedef_name.copy(), reason: "opaque handle `{typedef_name}` has ambiguous conventional close functions ({candidates.join(", ")}); provide an overlay close mapping"})
                         skip
                     }
-                    close = candidates[0]
+                    close = candidates[0].copy()
                 }
             }
             safety: overlay.thread_safety_for(typedef_name, jet_name, shape.struct_tag)
@@ -248,7 +248,7 @@ OpaqueHandleDiscovery: struct {
         loop alias in pkg_opaque_sorted_keys(self.opaque.keys().to_list()) {
             if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) { skip }
             index: self.handle_indices.get(alias) ?? skip
-            return Val(self.handles[index])
+            return Val(self.handles[index].copy())
         }
         None
     }
@@ -258,7 +258,7 @@ OpaqueHandleDiscovery: struct {
         loop alias in pkg_opaque_sorted_keys(self.opaque.keys().to_list()) {
             if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) { skip }
             loop entry in self.unresolved {
-                if entry.typedef_name == alias { return Val(entry.reason) }
+                if entry.typedef_name == alias { return Val(entry.reason.copy()) }
             }
         }
         None
@@ -301,7 +301,7 @@ pkg_opaque_conventional_close_name: fn(function: String, typedef_name: String, s
         parts: snake.split("_").to_list()
         ^prefix: ""
         loop index in 0..<parts.len() {
-            prefix = if index == 0 { parts[index] } else { "{prefix}_{parts[index]}" }
+            prefix = if index == 0 { parts[index].copy() } else { "{prefix}_{parts[index]}" }
             stems.push(prefix.copy())
         }
     }
@@ -368,7 +368,7 @@ pkg_opaque_parameter_type: fn(input: String) -> String {
     bytes: raw.bytes()
     ^position: bytes.len() - 1
     loop position >= 0 && pkg_bytes_is_word(Int{bytes[position]}) { position -= 1 }
-    if position < 0 { return raw }
+    if position < 0 { return raw.copy() }
     tail: pkg_bytes_text(bytes, position + 1, bytes.len())
     separator: Int{bytes[position]}
     separates: separator == 42 || separator == 32 || (separator >= 9 && separator <= 13)
@@ -376,7 +376,7 @@ pkg_opaque_parameter_type: fn(input: String) -> String {
         declared: pkg_bytes_text(bytes, 0, position + 1).trim()
         if declared != "" { return declared }
     }
-    raw
+    raw.copy()
 }
 
 // Resolve a typedef through alias chains to its opaque shape; `path` holds
@@ -385,7 +385,7 @@ pkg_opaque_resolve_alias: fn(name: String, aliases: [String:OpaqueAliasDecl], co
     if path.contains(name) { return None }
     decl: aliases.get(name) ?? return None
     if decl.base == {
-        .Opaque -> Val(OpaqueHandleShape{struct_tag: name, pointer_depth: decl.pointer_depth})
+        .Opaque -> Val(OpaqueHandleShape{struct_tag: name.copy(), pointer_depth: decl.pointer_depth})
         .Struct(struct_tag) -> if complete_tags.contains(struct_tag) { None } else { Val(OpaqueHandleShape{struct_tag: struct_tag, pointer_depth: decl.pointer_depth}) }
         .Other -> None
         .Alias(other) -> {
@@ -410,7 +410,7 @@ pkg_opaque_complete_struct_tags: fn(declarations: [String]) -> [String] {
         loop index in 0..<(tokens.len() - 2) {
             if tokens[index] != "struct" || !pkg_opaque_is_ident(tokens[index + 1]) { skip }
             if last_brace >= index + 2 && !complete.contains(tokens[index + 1]) {
-                complete.push(tokens[index + 1])
+                complete.push(tokens[index + 1].copy())
             }
         }
     }
@@ -427,7 +427,7 @@ pkg_opaque_parse_typedef: fn(declaration: String) -> {name: String, decl: Opaque
     loop alias_position >= 0 && !pkg_opaque_is_ident(tokens[alias_position]) { alias_position -= 1 }
     if alias_position <= 0 { return None }
     ^type_tokens: [String]{}
-    loop index in 1..<alias_position { type_tokens.push(tokens[index]) }
+    loop index in 1..<alias_position { type_tokens.push(tokens[index].copy()) }
     ^pointer_depth: 0
     loop token in type_tokens {
         if token == "*" { pointer_depth += 1 }
@@ -443,18 +443,18 @@ pkg_opaque_parse_typedef: fn(declaration: String) -> {name: String, decl: Opaque
     if {
         struct_position >= 0 -> {
             if struct_position + 1 < type_tokens.len() && pkg_opaque_is_ident(type_tokens[struct_position + 1]) {
-                base = OpaqueAliasBase.Struct(type_tokens[struct_position + 1])
+                base = OpaqueAliasBase.Struct(type_tokens[struct_position + 1].copy())
             }
         }
         pointer_depth > 0 && type_tokens.contains("void") && pkg_opaque_only_void_pointer(type_tokens) -> {
             base = OpaqueAliasBase.Opaque
         }
         type_tokens.len() == 1 && pkg_opaque_is_ident(type_tokens[0]) -> {
-            base = OpaqueAliasBase.Alias(type_tokens[0])
+            base = OpaqueAliasBase.Alias(type_tokens[0].copy())
         }
         else -> {}
     }
-    Val({decl: OpaqueAliasDecl{base: base, pointer_depth: pointer_depth}, name: tokens[alias_position]})
+    Val({decl: OpaqueAliasDecl{base: base, pointer_depth: pointer_depth}, name: tokens[alias_position].copy()})
 }
 
 pkg_opaque_only_void_pointer: fn(tokens: [String]) -> Bool {
@@ -637,7 +637,7 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String {
     ^out: [String]{}
     ^continued: false
     loop position in 0..<count {
-        line: if position < segments.len() - 1 { pkg_opaque_without_trailing_cr(segments[position]) } else { segments[position] }
+        line: if position < segments.len() - 1 { pkg_opaque_without_trailing_cr(segments[position]) } else { segments[position].copy() }
         if continued || line.trim_start().starts_with("#") {
             continued = line.trim_end().ends_with("\\")
             skip

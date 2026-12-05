@@ -115,11 +115,11 @@ ir_param_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, write: 
     row: ir_value_type(^m, p, ty) ?? return None
     if write && m.types[row].kind != .Aggregate {
         slot: ir_new_slot(^b, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, name))
-        b.bindings.push(IRBinding{name: name, slot: slot, indirect: row, write: true})
+        b.bindings.push(IRBinding{name: name.copy(), slot: slot, indirect: row, write: true})
         return Val(slot)
     }
     slot: ir_new_slot(^b, row, IRSlotKind.Param, ir_intern_name(^m, name))
-    b.bindings.push(IRBinding{name: name, slot: slot, owned: owned && m.types[row].drop.id != U32{0}, write: write})
+    b.bindings.push(IRBinding{name: name.copy(), slot: slot, owned: owned && m.types[row].drop.id != U32{0}, write: write})
     Val(slot)
 }
 
@@ -181,7 +181,7 @@ ir_cell_params: fn(m: ^IRModule, b: ^IRBuilder) {
 // `body` can reach is a closure or a raw address (most functions).
 ir_mutable_captures: fn(p: IRProgram, b: IRBuilder, body: [Int]) -> [String] {
     ^names: [String]{}
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if !ir_nodes_have_cells(b.made.nodes) && !ir_nodes_have_cells(tree.nodes) { return names }
     loop statement in body {
         kind: ir_body_stmt(p, b, statement)
@@ -229,7 +229,7 @@ ir_nodes_have_cells: fn(nodes: [BodyNode]) -> Bool {
 // write borrow.
 ir_window_cells: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, captured: [String]) -> [String] {
     ^names: captured
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_window_cells_in(^m, p, b, tree.nodes, ^names)
     ir_window_cells_named(^m, p, b, tree.stmts, ^names)
     ir_window_cells_in(^m, p, b, b.made.nodes, ^names)
@@ -385,7 +385,7 @@ ir_stmt_collecting: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int
     if !ir_failure_follows(b, b.error) {
         message: b.error
         b.error = ""
-        b.failures.push(IRFailureRow{message: message, span: b.error_span})
+        b.failures.push(IRFailureRow{message: message.copy(), span: b.error_span})
     } else {
         b.error = ""
     }
@@ -491,7 +491,7 @@ ir_stmt_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int) {
         ir_stmt_body_in(^m, p, ^b, statement, stmt)
         return
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_stmt_body_in(^m, p, ^b, statement, tree.stmts[statement])
 }
 
@@ -558,7 +558,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             piece: let_ty == .StrView
             if local.place_borrow && !piece && !b.fresh[value] && !b.cells.contains(local.name) && ir_place_borrow_type(^m, p, ^b, value, span) {
                 symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-                b.bindings.push(IRBinding{name: local.name, slot: value, symbol: symbol})
+                b.bindings.push(IRBinding{name: local.name.copy(), slot: value, symbol: symbol})
                 return
             }
             // A compiler binder of a place another holder keeps (a switch's
@@ -569,7 +569,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             // of such a binder (place alias, E0211).
             if local.generated && !b.fresh[value] && ir_has_drop(m, b, value) && !ir_owned_binding(b, value) && !ir_lent(b, value) && ir_row_lacks_clone(^m, p, b.f.slot_type[value]) {
                 symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-                b.bindings.push(IRBinding{name: local.name, slot: value, symbol: symbol})
+                b.bindings.push(IRBinding{name: local.name.copy(), slot: value, symbol: symbol})
                 return
             }
             // An integer literal's constant is the binding's own value (a
@@ -825,7 +825,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             edge: ir_loop_edge(p, ^m, ^b)
             exit: ir_open(^b.f, IROp.Block, b.line)
             top: ir_open(^b.f, IROp.Loop, b.line)
-            b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+            b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
             ir_loop_check(^m, ^b)
             ir_stmts(^m, p, ^b, body)
             _: b.loops.pop()
@@ -849,7 +849,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 return
             }
             ir_exit_unless(m, ^b, test, exit)
-            b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+            b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
             ir_loop_check(^m, ^b)
             ir_stmts(^m, p, ^b, body)
             _: b.loops.pop()
@@ -916,7 +916,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             }
             ir_exit_unless(m, ^b, test, exit)
             step_block: ir_open(^b.f, IROp.Block, b.line)
-            b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+            b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
             ir_loop_check(^m, ^b)
             ir_stmts(^m, p, ^b, body)
             _: b.loops.pop()
@@ -1098,7 +1098,7 @@ ir_refutable_bind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pattern: BodyPa
     ir_else(^b.f, b.line)
     ir_stmts(^m, p, ^b, fallback)
     ir_end(^b.f, b.line)
-    b.pending = pending
+    b.pending = pending.copy()
     ir_bind_pending(^m, p, ^b)
 }
 
@@ -1277,7 +1277,7 @@ ir_text_piece_inputs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: In
 // Binds `local` to piece `slot`, which it does not own.
 ir_text_piece_bind: fn(b: ^IRBuilder, local: TLocal, slot: Int) {
     symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-    b.bindings.push(IRBinding{name: local.name, slot: slot, symbol: symbol})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: slot, symbol: symbol})
 }
 
 // Names `slot`, the value a walk's step loaded for the loop variable
@@ -1303,7 +1303,7 @@ ir_bind_local: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, valu
     // A `:` variable bound to a lent value only borrows it.
     if !local.mutable && ir_lent(b, value) { b.lent[slot] = true }
     symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-    b.bindings.push(IRBinding{name: local.name, slot: slot, owned: ir_has_drop(m, b, slot), symbol: symbol})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: slot, owned: ir_has_drop(m, b, slot), symbol: symbol})
     if b.cells.contains(local.name) && ir_kind_of(m, b, slot) != .Aggregate {
         _: ir_cell_binding(^m, ^b, local.name)
     }
@@ -1425,7 +1425,7 @@ ir_bind_pin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: 
             alias: ir_new_slot(^b, value_row, IRSlotKind.Local, alias_name)
             ir_emit(^b.f, IROp.Move, alias, value, -1, -1, b.line)
             symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-            b.bindings.push(IRBinding{name: local.name, slot: alias, symbol: symbol, write: true})
+            b.bindings.push(IRBinding{name: local.name.copy(), slot: alias, symbol: symbol, write: true})
             return
         }
         ir_bind_local(^m, p, ^b, local, value, span)
@@ -1433,7 +1433,7 @@ ir_bind_pin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: 
         return ir_close_arm(^m, p, ^b, bound, false, span)
     }
     symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-    b.bindings.push(IRBinding{name: local.name, slot: value, symbol: symbol, write: access != .Read})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: value, symbol: symbol, write: access != .Read})
 }
 
 // `w: place.in_place()` over a scalar place, or a handle or box element or member:
@@ -1451,7 +1451,7 @@ ir_scalar_window: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, p
         return ir_fail(^b, span, "write window into a {ir_type_name(m, p, ir_row_ty(m, p, row))} place outside a frame cell")
     }
     symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
-    b.bindings.push(IRBinding{name: local.name, slot: address, indirect: row, symbol: symbol, write: true})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: address, indirect: row, symbol: symbol, write: true})
 }
 
 // Whether `place` names storage inside another value, which ir_place_address
@@ -1670,7 +1670,7 @@ ir_bind_uninit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, ty:
     }
     symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
     fixed: ir_type_view(m, p, ir_untag(m, p, ty)) == .FixedList(_, _)
-    b.bindings.push(IRBinding{name: local.name, slot: slot, owned: fixed && ir_has_drop(m, b, slot), symbol: symbol})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: slot, owned: fixed && ir_has_drop(m, b, slot), symbol: symbol})
     if b.cells.contains(local.name) && m.types[row].kind != .Aggregate {
         _: ir_cell_binding(^m, ^b, local.name)
     }
@@ -2152,7 +2152,7 @@ ir_loop_frame: fn(b: IRBuilder, label: String?) -> IRLoopFrame? {
     ^index: b.loops.len() - 1
     loop index >= 0 {
         frame: b.loops[index]
-        if label == None || frame.label == label { return Val(frame) }
+        if label == None || frame.label == label { return Val(frame.copy()) }
         index -= 1
     }
     None
@@ -2221,7 +2221,7 @@ ir_range_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, loc
     counter_ty: b.f.slot_type[first]
     counter: ir_new_slot(^b, counter_ty, IRSlotKind.Local, ir_intern_name(^m, local.name))
     ir_emit(^b.f, IROp.Copy, counter, first, -1, -1, b.line)
-    b.bindings.push(IRBinding{name: local.name, slot: counter})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: counter})
     scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
@@ -2239,7 +2239,7 @@ ir_range_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, loc
     } else { ir_emit(^b.f, if descending { down } else { up }, test, counter, last, -1, b.line) }
     ir_exit_unless(m, ^b, test, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     ir_loop_check(^m, ^b)
     if vectorization == .Val(facts) {
         proof: b.f.loop_proofs.len()
@@ -2247,7 +2247,7 @@ ir_range_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, loc
         local_name: ir_name_of(^m, local.name)
         element_type_id: ir_intern_tid(^m, p, facts.element_type)
         element_name: ir_name_of(^m, ir_type_name(m, p, element_type_id))
-        b.f.loop_proofs.push(IRLoopProof{line: line, local: local_name, extent: facts.extent ?? -1, element: element_name, no_aliasing: facts.no_aliasing, no_early_exit: facts.no_early_exit, effect_free: facts.effect_free_body, independent: facts.no_cross_iteration_deps, recorded: facts.proven_indexes.len(), lowered: 0})
+        b.f.loop_proofs.push(IRLoopProof{line: line, local: local_name, extent: facts.extent.copy() ?? -1, element: element_name, no_aliasing: facts.no_aliasing, no_early_exit: facts.no_early_exit, effect_free: facts.effect_free_body, independent: facts.no_cross_iteration_deps, recorded: facts.proven_indexes.len(), lowered: 0})
         loop index in facts.proven_indexes { b.proven_index[index] = proof }
         ir_stmts(^m, p, ^b, body)
         loop index in facts.proven_indexes { b.proven_index[index] = -1 }
@@ -2302,7 +2302,7 @@ ir_range_value_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     counter_ty: b.f.slot_type[first]
     counter: ir_new_slot(^b, counter_ty, IRSlotKind.Local, ir_intern_name(^m, local.name))
     ir_emit(^b.f, IROp.Copy, counter, first, -1, -1, b.line)
-    b.bindings.push(IRBinding{name: local.name, slot: counter})
+    b.bindings.push(IRBinding{name: local.name.copy(), slot: counter})
     scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
@@ -2310,7 +2310,7 @@ ir_range_value_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     more: ir_bool_op(p, ^m, ^b, IROp.Lt, counter, bound)
     ir_exit_unless(m, ^b, more, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     ir_loop_check(^m, ^b)
     ir_stmts(^m, p, ^b, body)
     _: b.loops.pop()
@@ -2431,7 +2431,7 @@ ir_expr_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int) -> 
         node: ir_body_node(p, b, expression)
         return ir_expr_slot_in(^m, p, ^b, expression, node)
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_expr_slot_in(^m, p, ^b, expression, tree.nodes[body_node_index(tree, expression)])
 }
 
@@ -3053,7 +3053,7 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         }
         .Try(value, conversion, _) -> return ir_try(^m, p, ^b, value, conversion, None, span)
         .TryWithContext(inner, note, conversion, file, line, function) -> {
-            return ir_try(^m, p, ^b, inner, conversion, Val(IRTrySite{note: note, file: file, line: line, function: function}), span)
+            return ir_try(^m, p, ^b, inner, conversion, Val(IRTrySite{note: note.copy(), file: file.copy(), line: line, function: function.copy()}), span)
         }
         .OrFallback(value, fallback, ambient) -> return ir_or_fallback(^m, p, ^b, expression_ty, value, fallback, ambient, span)
         .ConstRef(symbol) -> {
@@ -3323,7 +3323,7 @@ ir_division_zero_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, site: Int, 
         text: (ir_source_line_text(p, file, site) ?? "").trim_end()
         col: ir_source_column(p, file, divisor_span.start) ?? 0
         if text != "" && col > 0 {
-            source_line = text
+            source_line = text.copy()
             column = col
             rest: text.bytes().len() - (col - 1)
             width: divisor_span.end - divisor_span.start
@@ -3898,7 +3898,7 @@ ir_plugin_invoke_words: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
             }
         }
         items.push(IRRouteCarrier{kind: kind})
-        labels.push(field.name)
+        labels.push(field.name.copy())
     }
     // Each scalar item is one carrier row, its own tree.
     roots: ir_route_carrier_roots(items)
@@ -3958,7 +3958,7 @@ ir_handle_op_name: fn(operation: BodyHandleOp) -> String {
     separators: [String]{"(", "{{", " "}
     loop separator in separators {
         parts: text.split(separator).to_list()
-        text = parts[0]
+        text = parts[0].copy()
     }
     text
 }
@@ -4291,7 +4291,7 @@ ir_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner:
         if method.trait_owner != None {
             return ir_fail_slot(^b, span, "trait-qualified Prelude static call {path}.{method.name}")
         }
-        member: method.operator_identity ?? method.name
+        member: method.operator_identity.copy() ?? method.name.copy()
         if path == "core.data.plot" && member == "column" {
             return ir_fail_slot(^b, span, "Prelude static call core.data.plot.column")
         }
@@ -4398,7 +4398,7 @@ ir_loop_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, label: 
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     top: ir_open(^b.f, IROp.Loop, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), value: result, edge: edge, scope_stop: scope_stop})
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), value: result, edge: edge, scope_stop: scope_stop})
     ir_loop_check(^m, ^b)
     ir_stmts(^m, p, ^b, body)
     _: b.loops.pop()
@@ -5504,7 +5504,7 @@ ir_place_needs_address: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, place: Int)
         node: ir_body_node(p, b, place)
         return ir_place_needs_address_in(^m, p, b, node)
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_place_needs_address_in(^m, p, b, tree.nodes[body_node_index(tree, place)])
 }
 
@@ -5548,7 +5548,7 @@ ir_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, back
         node: ir_body_node(p, b, place)
         return ir_place_address_in(^m, p, ^b, place, node, ^backs, span)
     }
-    tree: ir_builder_body(p, b.row)[0].tree
+    tree: ir_builder_body(p, b.row)[0].tree.copy()
     ir_place_address_in(^m, p, ^b, place, tree.nodes[body_node_index(tree, place)], ^backs, span)
 }
 
@@ -6208,7 +6208,7 @@ ir_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, sha
             row: ir_enum_def(m, p, subject_type) ?? return ir_fail_slot(^b, span, "variant pattern on a non-enum subject")
             leaves: ir_group_leaves(p, row, variant)
             if leaves.len() > 0 {
-                alternatives: [loop leaf in leaves { BodyPatternShape.Variant{variant: leaf, bindings: bindings, leading_dot: leading_dot, span: variant_span} }]
+                alternatives: [loop leaf in leaves { BodyPatternShape.Variant{variant: leaf, bindings: bindings.copy(), leading_dot: leading_dot, span: variant_span} }]
                 return ir_pattern_test(^m, p, ^b, subject, BodyPatternShape.Or{alternatives: alternatives, span: variant_span}, span)
             }
             index: ir_variant_index(p, row, variant) ?? return ir_fail_slot(^b, span, "variant pattern {variant} not in its enum")
@@ -6229,7 +6229,7 @@ ir_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, sha
                         .Bind(name, _) -> {
                             if name != "_" {
                                 slot: ir_new_slot(^b, member.ty, IRSlotKind.Local, ir_intern_name(^m, name))
-                                b.pending.push(IRPending{name: name, slot: slot, subject: subject, offset: member.offset, selector: index, boxed: member.boxed})
+                                b.pending.push(IRPending{name: name.copy(), slot: slot, subject: subject, offset: member.offset, selector: index, boxed: member.boxed})
                             }
                         }
                         .Range(_, _) | .Nested(_) | .Value(_) -> {
@@ -6326,7 +6326,7 @@ ir_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, sha
                         member: ir_member_of(^m, p, b, subject, name) ?? return ir_fail_slot(^b, span, "struct pattern field {name}")
                         if local != "_" && local != "" && m.types[member.ty].kind != .Unit {
                             slot: ir_new_slot(^b, member.ty, IRSlotKind.Local, ir_intern_name(^m, local))
-                            b.pending.push(IRPending{name: local, slot: slot, subject: subject, offset: member.offset, boxed: member.boxed})
+                            b.pending.push(IRPending{name: local.copy(), slot: slot, subject: subject, offset: member.offset, boxed: member.boxed})
                         }
                     }
                     .Value(name, value, _) -> {
@@ -6344,7 +6344,7 @@ ir_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, sha
                         before: ir_own_states(b, b.bindings.len())
                         ir_open_if(^b.f, result, b.line)
                         payload: ir_member_read(^m, ^b, subject, member)
-                        test: ir_binding_test(^m, p, ^b, payload, BodyPatternBinding.Nested{pattern: nested}, span)
+                        test: ir_binding_test(^m, p, ^b, payload, BodyPatternBinding.Nested{pattern: nested.copy()}, span)
                         if ir_failed(b) { return -1 }
                         ir_emit(^b.f, IROp.Copy, result, test, -1, -1, b.line)
                         ir_end_tested(p, ^m, ^b, before)
@@ -6403,7 +6403,7 @@ ir_list_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int
         if item == .Bind(name, _) {
             if name != "_" && m.types[element_row].kind != .Unit {
                 slot: ir_new_slot(^b, element_row, IRSlotKind.Local, ir_intern_name(^m, name))
-                b.pending.push(IRPending{name: name, slot: slot, subject: address, offset: 0})
+                b.pending.push(IRPending{name: name.copy(), slot: slot, subject: address, offset: 0})
             }
             skip
         }
@@ -6425,7 +6425,7 @@ ir_list_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int
             // The rest of an inline `[T#N]` is a List window over it.
             rest_row: ir_fixed_list_row(^m, p, list_row) ?? list_row
             slot: ir_new_slot(^b, rest_row, IRSlotKind.Local, ir_intern_name(^m, name))
-            b.pending.push(IRPending{name: name, slot: slot, subject: window, offset: 0})
+            b.pending.push(IRPending{name: name.copy(), slot: slot, subject: window, offset: 0})
         }
     }
     result
@@ -6504,7 +6504,7 @@ ir_map_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int,
                     if name != "_" {
                         slot: ir_new_slot(^b, option_row, IRSlotKind.Local, ir_intern_name(^m, name))
                         ir_emit(^b.f, IROp.Move, slot, window, -1, -1, b.line)
-                        b.pending.push(IRPending{name: name, slot: slot, subject: window, offset: 0, loaded: true})
+                        b.pending.push(IRPending{name: name.copy(), slot: slot, subject: window, offset: 0, loaded: true})
                     }
                 }
                 .Range(_, _) | .Nested(_) | .Value(_) -> {
@@ -6526,7 +6526,7 @@ ir_map_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int,
             .Bind(name, _) -> {
                 if name != "_" && m.types[value_member.ty].kind != .Unit {
                     slot: ir_new_slot(^b, value_member.ty, IRSlotKind.Local, ir_intern_name(^m, name))
-                    b.pending.push(IRPending{name: name, slot: slot, subject: address, offset: value_member.offset, boxed: value_member.boxed})
+                    b.pending.push(IRPending{name: name.copy(), slot: slot, subject: address, offset: value_member.offset, boxed: value_member.boxed})
                 }
             }
             .Range(_, _) | .Nested(_) | .Value(_) -> {
@@ -6582,7 +6582,7 @@ ir_binary_pattern_cells: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [T
                     }
                     cell = ir_out_slot(p, ^m, ^b, 1)
                     slot: ir_new_slot(^b, row, IRSlotKind.Local, ir_intern_name(^m, name))
-                    pending.push(IRPending{name: name, slot: slot, subject: cell, offset: 0})
+                    pending.push(IRPending{name: name.copy(), slot: slot, subject: cell, offset: 0})
                 }
             }
             .Rest(name, ty, _) -> {
@@ -6592,7 +6592,7 @@ ir_binary_pattern_cells: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [T
                     slot: ir_new_slot(^b, row, IRSlotKind.Local, ir_intern_name(^m, name))
                     // The runtime writes a List header box; the binding is
                     // the List it holds.
-                    pending.push(IRPending{name: name, slot: slot, subject: cell, offset: 0, boxed: true})
+                    pending.push(IRPending{name: name.copy(), slot: slot, subject: cell, offset: 0, boxed: true})
                 }
             }
         }
@@ -6888,7 +6888,7 @@ ir_take_text_parts: fn(m: ^IRModule, p: IRProgram, names: NameTable, parts: [Str
 // field's capture is the narrowest unsigned carrier holding its width.
 ir_take_binary_parts: fn(m: ^IRModule, p: IRProgram, names: NameTable, parts: [BinMatchPart]) -> [TBinaryPatternPart] {
     [loop part in parts { if part == {
-        .Lit(bytes) -> TBinaryPatternPart.Literal{value: bytes}
+        .Lit(bytes) -> TBinaryPatternPart.Literal{value: bytes.copy()}
         .Hole(name, spec, hole_span) -> if spec == {
             .Rest -> TBinaryPatternPart.Rest{name: ast_name_text(names, name), ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_U8}), span: hole_span}
             .Bits(width, endian) -> {
@@ -7106,7 +7106,7 @@ ir_carrier_shape_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int,
 // payload at `offset` of the box `value` (on its `selector` side, IRPending)
 // must match `inner` too.
 ir_refine_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, test: Int, value: Int, offset: Int, selector: Int, payload: TypeID, inner: BodyNestedPattern?, span: Span) {
-    nested: inner ?? return
+    nested: inner.copy() ?? return
     row: ir_value_type(^m, p, payload) ?? return ir_fail(^b, span, "payload type {ir_type_name(m, p, payload)}")
     before: ir_own_states(b, b.bindings.len())
     ir_open_if(^b.f, test, b.line)
@@ -7129,7 +7129,7 @@ ir_pend: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, binding: String, subject:
         return
     }
     slot: ir_new_slot(^b, row, IRSlotKind.Local, ir_intern_name(^m, binding))
-    b.pending.push(IRPending{name: binding, slot: slot, subject: subject, offset: offset, selector: selector})
+    b.pending.push(IRPending{name: binding.copy(), slot: slot, subject: subject, offset: offset, selector: selector})
 }
 
 // An enum value: a payload-free enum's variant index, else a new box with the
@@ -7150,7 +7150,7 @@ ir_enum_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner: 
     slot_args: ir_row_args(m, p, slot_type)
     members: ir_variant_members(^m, p, row, slot_args, index) ?? return ir_fail_slot(^b, span, "payload of {variant}")
     if payload == .Unit && members.len() == 0 && !ir_dyn_declaration(p.types[row]) {
-        shared: ir_static_read(^m, p, ^b, ty, "variant:{index}", TComptimeValue.Enum{type_name: owner, variant: variant, args: [TComptimeEnumArg]{}})
+        shared: ir_static_read(^m, p, ^b, ty, "variant:{index}", TComptimeValue.Enum{type_name: owner.copy(), variant: variant.copy(), args: [TComptimeEnumArg]{}})
         if shared >= 0 { return shared }
     }
     size: ir_enum_variant_box_size(^m, p, row, slot_args, index) ?? return ir_fail_slot(^b, span, "layout of {owner}")
@@ -7261,8 +7261,8 @@ ir_dyn_object_encode: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, 
     b.bindings.push(IRBinding{name: output_local.name, slot: output})
     key_local: checked_user_local("encode_key_{output}", span, TYPE_ID_STRING)
     item_local: checked_user_local("encode_value_{output}", span, element)
-    key_expr: ir_node(^m, p, ^b, TYPE_ID_STRING, NodeKind.Local{local: key_local}, span)
-    item_expr: ir_node(^m, p, ^b, element, NodeKind.Local{local: item_local}, span)
+    key_expr: ir_node(^m, p, ^b, TYPE_ID_STRING, NodeKind.Local{local: key_local.copy()}, span)
+    item_expr: ir_node(^m, p, ^b, element, NodeKind.Local{local: item_local.copy()}, span)
     encoded: ir_node(^m, p, ^b, ty, NodeKind.HandleMethod{receiver: item_expr, operation: BodyHandleOp.SerdeEncode{stored: false}, args: [Int]{}}, span)
     pair: ir_node(^m, p, ^b, pair_ty, NodeKind.Tuple{values: [Int]{key_expr, encoded}}, span)
     output_expr: ir_node(^m, p, ^b, output_ty, NodeKind.Local{local: output_local}, span)
@@ -7496,7 +7496,7 @@ ir_result_ctor: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
 // `Err(...)` is where its failure starts: the journey's origin.
 ir_return: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int?, span: Span) {
     if b.mask >= 0 { return ir_masked_return(^m, p, ^b, value, span) }
-    returned: value ?? return ir_return_fallthrough(^m, p, ^b)
+    returned: value.copy() ?? return ir_return_fallthrough(^m, p, ^b)
     if b.f.result < 0 {
         ^payload: returned
         if ir_body_node(p, b, returned).kind == .Ok(inner) { payload = inner }
@@ -8124,7 +8124,7 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
                 _: ir_binder_holds(^m, p, ^b, local, error, span)
                 // The error is the Err side (selector 0) of the closing carrier.
                 if closing { ir_close_note(^m, p, ^b, error, subject, IRPartStep{selector: 0, offset: 8}) }
-                b.bindings.push(IRBinding{name: local.name, slot: error})
+                b.bindings.push(IRBinding{name: local.name.copy(), slot: error})
             }
         }
     }
@@ -8208,7 +8208,7 @@ ir_or_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, carrier: 
         if error >= 0 {
             _: ir_binder_holds(^m, p, ^b, local, error, span)
             if closing { ir_close_note(^m, p, ^b, error, failure, IRPartStep{selector: 0, offset: 8}) }
-            b.bindings.push(IRBinding{name: local.name, slot: error})
+            b.bindings.push(IRBinding{name: local.name.copy(), slot: error})
         }
     }
     ir_fallback_route(^m, p, ^b, fallback, result, span)
@@ -8348,7 +8348,7 @@ ir_optional_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base
     unwrapped: ir_option_payload(m, ^b, subject, inner_row)
     if unwrapped >= 0 {
         _: ir_binder_holds(^m, p, ^b, binding, unwrapped, span)
-        b.bindings.push(IRBinding{name: binding.name, slot: unwrapped})
+        b.bindings.push(IRBinding{name: binding.name.copy(), slot: unwrapped})
     }
     called: ir_expr(^m, p, ^b, call)
     if ir_failed(b) { return -1 }
@@ -8682,7 +8682,7 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     step_block: ir_open(^b.f, IROp.Block, b.line)
     // A step of a walk that takes the Map's entries owns the one it binds:
     // the body may move its parts out, and the step's scope ends the rest.
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     if takes_parts { ir_defer_open_pass_scope(^m, p, ^b, body) }
     ir_loop_check(^m, ^b)
     address: if takes_parts { ir_map_walk_entry(p, ^m, ^b, walked, data, length, index, stride) } else { ir_element_address(p, ^m, ^b, data, index, stride) }
@@ -8691,23 +8691,23 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
             position: ir_new_slot(^b, ir_type_row(^m, TYPE_ID_INT) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
             ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
             _: ir_binder_holds(^m, p, ^b, variable, position, span)
-            b.bindings.push(IRBinding{name: variable.name, slot: position})
+            b.bindings.push(IRBinding{name: variable.name.copy(), slot: position})
             if m.types[row].kind != .Unit {
                 symbol: if second.symbol_id == .Val(id) { id } else { symbol_none() }
                 if m.types[row].kind == .Aggregate {
                     item_ptr: ir_load_at(m, ^b, address, 0, row)
-                    b.bindings.push(IRBinding{name: second.name, slot: item_ptr, indirect: -1, symbol: symbol, write: true})
+                    b.bindings.push(IRBinding{name: second.name.copy(), slot: item_ptr, indirect: -1, symbol: symbol, write: true})
                 } else {
-                    b.bindings.push(IRBinding{name: second.name, slot: address, indirect: row, symbol: symbol, write: true})
+                    b.bindings.push(IRBinding{name: second.name.copy(), slot: address, indirect: row, symbol: symbol, write: true})
                 }
             }
         } else if m.types[row].kind != .Unit {
             symbol: if variable.symbol_id == .Val(id) { id } else { symbol_none() }
             if m.types[row].kind == .Aggregate {
                 item_ptr: ir_load_at(m, ^b, address, 0, row)
-                b.bindings.push(IRBinding{name: variable.name, slot: item_ptr, indirect: -1, symbol: symbol, write: true})
+                b.bindings.push(IRBinding{name: variable.name.copy(), slot: item_ptr, indirect: -1, symbol: symbol, write: true})
             } else {
-                b.bindings.push(IRBinding{name: variable.name, slot: address, indirect: row, symbol: symbol, write: true})
+                b.bindings.push(IRBinding{name: variable.name.copy(), slot: address, indirect: row, symbol: symbol, write: true})
             }
         }
     } else {
@@ -8723,29 +8723,29 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
             if key >= 0 {
                 _: ir_binder_holds(^m, p, ^b, variable, key, span)
                 ir_walk_item_named(^m, ^b, key, variable)
-                b.bindings.push(IRBinding{name: variable.name, slot: key, owned: takes_parts && ir_has_drop(m, b, key)})
+                b.bindings.push(IRBinding{name: variable.name.copy(), slot: key, owned: takes_parts && ir_has_drop(m, b, key)})
                 if takes_parts { ir_close_arm(^m, p, ^b, key, false, span) }
             }
             if value >= 0 {
                 _: ir_binder_holds(^m, p, ^b, second, value, span)
                 ir_walk_item_named(^m, ^b, value, second)
-                b.bindings.push(IRBinding{name: second.name, slot: value, owned: takes_parts && ir_has_drop(m, b, value)})
+                b.bindings.push(IRBinding{name: second.name.copy(), slot: value, owned: takes_parts && ir_has_drop(m, b, value)})
                 if takes_parts { ir_close_arm(^m, p, ^b, value, false, span) }
             }
         } else if variable_two == .Val(second) {
             position: ir_new_slot(^b, ir_type_row(^m, TYPE_ID_INT) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
             ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
             _: ir_binder_holds(^m, p, ^b, variable, position, span)
-            b.bindings.push(IRBinding{name: variable.name, slot: position})
+            b.bindings.push(IRBinding{name: variable.name.copy(), slot: position})
             if item >= 0 {
                 _: ir_binder_holds(^m, p, ^b, second, item, span)
                 ir_walk_item_named(^m, ^b, item, second)
-                b.bindings.push(IRBinding{name: second.name, slot: item})
+                b.bindings.push(IRBinding{name: second.name.copy(), slot: item})
             }
         } else if item >= 0 {
             _: ir_binder_holds(^m, p, ^b, variable, item, span)
             ir_walk_item_named(^m, ^b, item, variable)
-            b.bindings.push(IRBinding{name: variable.name, slot: item})
+            b.bindings.push(IRBinding{name: variable.name.copy(), slot: item})
         }
     }
     ir_walk_stride_enter(p, ^m, ^b, countdown, walk_stride)
@@ -8873,7 +8873,7 @@ ir_iterable_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, 
     present: ir_option_is_some(p, ^m, ^b, option)
     ir_exit_unless(m, ^b, present, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     ir_defer_open_pass_scope(^m, p, ^b, body)
     ir_loop_check(^m, ^b)
     item: ir_box_take(^m, p, ^b, option, 0, item_row)
@@ -8881,7 +8881,7 @@ ir_iterable_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, 
         b.fresh[item] = false
         _: ir_binder_holds(^m, p, ^b, variable, item, span)
         ir_walk_item_named(^m, ^b, item, variable)
-        b.bindings.push(IRBinding{name: variable.name, slot: item, owned: ir_has_drop(m, b, item)})
+        b.bindings.push(IRBinding{name: variable.name.copy(), slot: item, owned: ir_has_drop(m, b, item)})
     }
     ir_walk_stride_enter(p, ^m, ^b, countdown, stride)
     ir_stmts(^m, p, ^b, body)
@@ -8976,7 +8976,7 @@ ir_encoding_reader_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: St
     present: ir_option_is_some(p, ^m, ^b, option)
     ir_exit_unless(m, ^b, present, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     ir_defer_open_pass_scope(^m, p, ^b, body)
     ir_loop_check(^m, ^b)
     item: ir_box_take(^m, p, ^b, option, 0, item_row)
@@ -8984,7 +8984,7 @@ ir_encoding_reader_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: St
         b.fresh[item] = false
         _: ir_binder_holds(^m, p, ^b, variable, item, span)
         ir_walk_item_named(^m, ^b, item, variable)
-        b.bindings.push(IRBinding{name: variable.name, slot: item, owned: ir_has_drop(m, b, item)})
+        b.bindings.push(IRBinding{name: variable.name.copy(), slot: item, owned: ir_has_drop(m, b, item)})
     }
     ir_walk_stride_enter(p, ^m, ^b, countdown, stride)
     ir_stmts(^m, p, ^b, body)
@@ -9562,13 +9562,13 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
         // closes (its holder would close the emptied place) stay as they are.
         held_place: if by_ref { !shares_cell && !lent && (binding.held_capture || (binding.owned && !binding.write && binding.indirect < 0)) } else { !body_owned && !borrowed && owned_row < 0 }
         held: !task_body && held_place && m.types[value_row].kind == .Aggregate && ir_close_method(m, p, value_row) < 0 && !ir_close_parts_reach(^m, p, value_row)
-        captures.push(IRCaptureSlot{name: capture.local.name, offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close, held: held})
+        captures.push(IRCaptureSlot{name: capture.local.name.copy(), offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close, held: held})
         offset += size
     }
     boxed: ir_closure_box(^m, p, ^b, row, offset, captures)
     loop (index, capture) in lambda.captures {
         slot: captures[index]
-        source: if ir_lookup_binding(b, capture.source) != None { capture.source } else { capture.local.name }
+        source: if ir_lookup_binding(b, capture.source) != None { capture.source.copy() } else { capture.local.name.copy() }
         binding: ir_lookup_binding(b, source) ?? return -1
         if slot.by_ref {
             // A String is its 24 bytes in place (layout A), never one word:
@@ -9642,7 +9642,7 @@ ir_lambda_function: fn(m: ^IRModule, b: ^IRBuilder, lambda: BodyLambda, captures
     source_file: ir_name(m, b.f.source_file)
     function: ir_hashed_function(^m, name, key, prefix, source_file, b.line)
     m.functions.push(function)
-    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: captures, source_file: source_file, line: b.line, instance: b.instance, row: b.row, made: b.made, next_node: b.next_node, task_body: task_body, once_body: once_body})
+    m.lambdas.push(IRLambdaJob{lambda: lambda.copy(), captures: captures.copy(), source_file: source_file, line: b.line, instance: b.instance.copy(), row: b.row.copy(), made: b.made.copy(), next_node: b.next_node, task_body: task_body, once_body: once_body})
     m.queue.push(IRQueued{row: -1, id: id, args: [TypeID]{}, lambda: m.lambdas.len() - 1})
     id
 }
@@ -9703,7 +9703,7 @@ ir_cell_binding: fn(m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
     cell: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, cell, if size < 8 { 8 } else { size }, 8, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, cell, 0, slot, b.line)
-    b.bindings[index] = IRBinding{name: name, slot: cell, indirect: row, owned: b.bindings[index].owned, symbol: b.bindings[index].symbol, live: b.bindings[index].live}
+    b.bindings[index] = IRBinding{name: name.copy(), slot: cell, indirect: row, owned: b.bindings[index].owned, symbol: b.bindings[index].symbol, live: b.bindings[index].live}
     cell
 }
 
@@ -9713,9 +9713,9 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
     b.failure_stops = job.task_body || job.narrows
     span: lambda.source_span
     env: ir_new_slot(^b, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "closure"))
-    conventions: lambda.host_param_conventions ?? [AccessConvention]{}
+    conventions: lambda.host_param_conventions.copy() ?? [AccessConvention]{}
     loop (index, written) in lambda.param_types {
-        name: if index < lambda.source_params.len() { lambda.source_params[index] } else { "_{index}" }
+        name: if index < lambda.source_params.len() { lambda.source_params[index].copy() } else { "_{index}" }
         ty: ir_fact(^m, p, ^b, written, span)
         if ir_failed(b) {
             return
@@ -9749,7 +9749,7 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             // taken parameter: its scope end closes and drops what the body
             // did not move on.
             value: ir_load_at(m, ^b, env, capture.offset, capture.row)
-            b.bindings.push(IRBinding{name: capture.name, slot: value, owned: ir_has_drop(m, b, value)})
+            b.bindings.push(IRBinding{name: capture.name.copy(), slot: value, owned: ir_has_drop(m, b, value)})
             // A Sender the spawner handed over (ir_hand_senders) becomes
             // the task's in the runtime's sender ledger. It is bound first,
             // so a stop the take's poll delivers drops it with the body.
@@ -9762,7 +9762,7 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             // captures): the box holds the owner's value without cloning it,
             // and the body reads it as a borrowed parameter.
             value: ir_load_at(m, ^b, env, capture.offset, capture.row)
-            b.bindings.push(IRBinding{name: capture.name, slot: value, owned: false})
+            b.bindings.push(IRBinding{name: capture.name.copy(), slot: value, owned: false})
         } else if capture.by_ref {
             pointer_row: ir_pointer_row(^m)
             text: ir_text_row(m, capture.row)
@@ -9778,7 +9778,7 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             // A captured aggregate is the outer variable's storage: a whole
             // assignment in the body writes through it, and a move out of an
             // owned variable's takes it from there (IRCaptureSlot.held).
-            b.bindings.push(IRBinding{name: capture.name, slot: place, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
+            b.bindings.push(IRBinding{name: capture.name.copy(), slot: place, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
         } else {
             pointer_row: ir_pointer_row(^m)
             address: ir_temp(m, ^b, if aggregate { capture.row } else { pointer_row })
@@ -9786,7 +9786,7 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             // The box owns this copy: a whole assignment in the body writes
             // through to it, so the next call sees the new value, and a move
             // out of it takes it from the box (IRCaptureSlot.held).
-            b.bindings.push(IRBinding{name: capture.name, slot: address, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
+            b.bindings.push(IRBinding{name: capture.name.copy(), slot: address, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
         }
     }
     if lambda.executable == {
@@ -10095,7 +10095,7 @@ ir_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TC
         if !is_carrier {
             loop member in members {
                 if ir_type_view(m, p, ir_untag(m, p, member)) == .Option(inner_ty) && ir_comptime_matches_type(m, p, inner_ty, value) {
-                    wrapped: TComptimeValue.Present{value: value}
+                    wrapped: TComptimeValue.Present{value: value.copy()}
                     member_slot: ir_comptime(^m, p, ^b, member, wrapped, span)
                     if ir_failed(b) { return -1 }
                     return ir_union_box(^m, p, ^b, member_slot, member, ty, span)
@@ -10298,13 +10298,13 @@ ir_comptime_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: 
 ir_comptime_key_value: fn(key: TComptimeKey) -> TComptimeValue {
     if key == {
         .Int(value) -> TComptimeValue.Int{value: value}
-        .BigInt(decimal) -> TComptimeValue.BigInt{decimal: decimal}
-        .String(value) -> TComptimeValue.String{value: value}
+        .BigInt(decimal) -> TComptimeValue.BigInt{decimal: decimal.copy()}
+        .String(value) -> TComptimeValue.String{value: value.copy()}
         .Bool(value) -> TComptimeValue.Bool{value: value}
         .Char(value) -> TComptimeValue.Char{value: value}
-        .Tuple(fields) -> TComptimeValue.Struct{type_name: "Tuple", fields: [loop field in fields { TComptimeField{name: field.name, value: ir_comptime_key_value(field.key)} }]}
-        .Struct(name, fields) -> TComptimeValue.Struct{type_name: name, fields: [loop field in fields { TComptimeField{name: field.name, value: ir_comptime_key_value(field.key)} }]}
-        .Enum(name, variant) -> TComptimeValue.Enum{type_name: name, variant: variant, args: [TComptimeEnumArg]{}}
+        .Tuple(fields) -> TComptimeValue.Struct{type_name: "Tuple", fields: [loop field in fields { TComptimeField{name: field.name.copy(), value: ir_comptime_key_value(field.key)} }]}
+        .Struct(name, fields) -> TComptimeValue.Struct{type_name: name.copy(), fields: [loop field in fields { TComptimeField{name: field.name.copy(), value: ir_comptime_key_value(field.key)} }]}
+        .Enum(name, variant) -> TComptimeValue.Enum{type_name: name.copy(), variant: variant.copy(), args: [TComptimeEnumArg]{}}
     }
 }
 
@@ -10544,7 +10544,7 @@ ir_comptime_enum: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, slot
         if variants[index].payload == {
             .Unit -> {}
             .Single(inner) -> {
-                names.push(variants[index].name)
+                names.push(variants[index].name.copy())
                 types.push(inner)
             }
             .Named(fields) -> {
@@ -10615,7 +10615,7 @@ ir_comptime_name: fn(value: TComptimeValue) -> String {
     separators: [String]{"(", "{{", " "}
     loop separator in separators {
         parts: text.split(separator).to_list()
-        text = parts[0]
+        text = parts[0].copy()
     }
     text
 }
@@ -10661,7 +10661,7 @@ ir_line_report: fn(m: IRModule, p: IRProgram, b: IRBuilder) -> TPanicLoc {
 // entry can reach (E0956), so control reaching one is a compiler defect: it
 // stops through jet_rt_unreachable (exit 101), as any other `Never` does.
 ir_comptime_input_unreachable: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, builtin: String) -> Int {
-    name: if builtin == "fetch" { "net.fetch" } else { builtin }
+    name: if builtin == "fetch" { "net.fetch" } else { builtin.copy() }
     message: ir_static_text(p, ^m, ^b, "`{name}` ran in the program, but sema proved no runtime entry reaches it")
     _: ir_runtime(^m, ^b, "jet_rt_unreachable", message, -1)
     ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)

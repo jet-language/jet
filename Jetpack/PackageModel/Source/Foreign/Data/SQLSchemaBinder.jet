@@ -24,7 +24,7 @@ pkg_data_bind_sql: fn(input: String, root_name: String?) -> SchemaBuilder DataBi
     single_table: tables.len() == 1
     ^builder: SchemaBuilder.new()
     loop table in tables {
-        preferred: if single_table { root_name ?? table.name } else { table.name }
+        preferred: if single_table { root_name.copy() ?? table.name } else { table.name }
         record: builder.begin_record(preferred)
         builder.set_fields(record.index, table.fields)
     }
@@ -188,7 +188,7 @@ pkg_data_sql_tokens: fn(statement: String) -> [String] DataBindError! {
                             break
                         }
                     } else {
-                        value.push(chars[index])
+                        value.push(chars[index].copy())
                         index += 1
                     }
                 }
@@ -251,7 +251,7 @@ SQLCursor: struct {
 
     peek: fn(self) -> String? {
         if self.index < 0 || self.index >= self.tokens.len() { return None }
-        Val(self.tokens[self.index])
+        Val(self.tokens[self.index].copy())
     }
 
     // Whether the current token is exactly `symbol`.
@@ -506,7 +506,7 @@ SQLCursor: struct {
                 }
                 "DEFERRABLE" -> self.index += 1
                 "NOT" -> {
-                    following: SQLCursor{tokens: self.tokens, index: self.index + 1}
+                    following: SQLCursor{tokens: self.tokens.copy(), index: self.index + 1}
                     if !following.at_word("DEFERRABLE") { break }
                     self.index += 2
                 }
@@ -663,7 +663,7 @@ pkg_data_sql_unique_stop_word: fn(value: String) -> Bool {
 // One table constraint declaration. Returns the lower-cased columns it makes
 // required and whether it declared the table's PRIMARY KEY.
 pkg_data_sql_table_constraint: fn(segment: [String], primary_seen: Bool) -> {required: [String], primary: Bool} DataBindError! {
-    ^cursor: SQLCursor{tokens: segment, index: 0}
+    ^cursor: SQLCursor{tokens: segment.copy(), index: 0}
     if cursor.at_word("CONSTRAINT") {
         cursor.index += 1
         _: cursor.take_name("constraint name")!
@@ -729,7 +729,7 @@ pkg_data_sql_table_constraint: fn(segment: [String], primary_seen: Bool) -> {req
 // One `CREATE [TEMP|TEMPORARY] TABLE [IF NOT EXISTS] [schema.]name (...)`.
 pkg_data_parse_sql_table: fn(statement: String) -> SQLTable DataBindError! {
     tokens: pkg_data_sql_tokens(statement)!
-    ^cursor: SQLCursor{tokens: tokens, index: 0}
+    ^cursor: SQLCursor{tokens: tokens.copy(), index: 0}
     if !cursor.at_word("CREATE") {
         return Err(DataBindError{message: "SQL input contains a non-CREATE TABLE statement"})
     }
@@ -740,8 +740,8 @@ pkg_data_parse_sql_table: fn(statement: String) -> SQLTable DataBindError! {
     }
     cursor.index += 1
     if cursor.at_word("IF") {
-        after_not: SQLCursor{tokens: tokens, index: cursor.index + 1}
-        after_exists: SQLCursor{tokens: tokens, index: cursor.index + 2}
+        after_not: SQLCursor{tokens: tokens.copy(), index: cursor.index + 1}
+        after_exists: SQLCursor{tokens: tokens.copy(), index: cursor.index + 2}
         if !after_not.at_word("NOT") || !after_exists.at_word("EXISTS") {
             return Err(DataBindError{message: "SQL has incomplete IF NOT EXISTS"})
         }

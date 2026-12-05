@@ -117,7 +117,7 @@ sema_item_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
         .Tag(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub))
         .Const(value) -> {
             id: symbol_none()
-            Val(Symbol{id: id, kind: SymbolKind.Constant, name: ast_name_text(ast_names, value.name), module_identity: module_identity, owner: None, span: value.name_span, ty: value.ty, visibility: 0})
+            Val(Symbol{id: id, kind: SymbolKind.Constant, name: ast_name_text(ast_names, value.name), module_identity: module_identity, owner: None, span: value.name_span, ty: value.ty.copy(), visibility: 0})
         }
         .UnitFamily(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.family), value.family_span, value.is_pub, value.is_package_pub))
         .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
@@ -150,7 +150,7 @@ sema_register_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
     key: symbol_key_text(symbol.kind, module_name, "", symbol.name)
     symbol.id = symbol_intern(^symbols, key)
     if sema_scope_add_module_symbol(^scopes, symbol, key) {
-        declarations.push(SemaScopeDeclaration{symbol_id: symbol.id, item: item})
+        declarations.push(SemaScopeDeclaration{symbol_id: symbol.id, item: item.copy()})
         return true
     }
     diagnostics.push(sema_defined_twice(symbol.name, "module declarations share one name space", symbol.span))
@@ -168,7 +168,7 @@ sema_named_type_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], m
     if is_package_pub { visibility = 1 }
     if is_pub { visibility = 2 }
     id: symbol_none()
-    Symbol{id: id, kind: SymbolKind.Type, name: name, module_identity: module_identity, owner: None, span: span, ty: Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: name}))), visibility: visibility}
+    Symbol{id: id, kind: SymbolKind.Type, name: name.copy(), module_identity: module_identity, owner: None, span: span, ty: Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()}))), visibility: visibility}
 }
 
 sema_failure_carrier: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TFailureCarrier {
@@ -261,7 +261,7 @@ sema_function_unknown_bound: fn(graph: SemaRegistrationGraph, module_identity: M
     ^fix: "declare or import the trait `{bound}`, or correct the bound's spelling"
     if sema_registration_module_index(graph, module_identity) == .Val(row) {
         span = sema_function_bound_word_span(graph, row, name_span, bound) ?? name_span
-        traits: [loop symbol in graph.modules[row].symbols if symbol.kind == SymbolKind.Trait { symbol.name }]
+        traits: [loop symbol in graph.modules[row].symbols if symbol.kind == SymbolKind.Trait { symbol.name.copy() }]
         if sema_taint_closest(bound, traits) == .Val(closest) {
             fix = "did you mean `{closest}`?"
         }
@@ -323,7 +323,7 @@ sema_function_normalize_owner_type: fn(type_delta: ^[InternerDelta], graph: Sema
             // equals `owner_type`, the caller's owner type (a read parameter), which the caller
             // keeps.
             if nominal.generic_params.len() == 0 { return types_make(graph.interner, ^type_delta, TypeView.Named{name: owner_name}) }
-            args: [loop parameter in nominal.generic_params { types_make(graph.interner, ^type_delta, TypeView.Named{name: parameter.name}) }]
+            args: [loop parameter in nominal.generic_params { types_make(graph.interner, ^type_delta, TypeView.Named{name: parameter.name.copy()}) }]
             return types_make(graph.interner, ^type_delta, TypeView.Apply{name: owner_name, args: args})
         }
         // copy: the normalized owner type is a new owned Type. For other kinds it equals
@@ -362,7 +362,7 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
     ^index: 0
     loop index < nominal.generic_params.len() {
         parameter: nominal.generic_params[index]
-        if types_view(graph.interner, type_delta, owner_args[index]) != TypeView.Named{name: parameter.name} {
+        if types_view(graph.interner, type_delta, owner_args[index]) != TypeView.Named{name: parameter.name.copy()} {
             index += 1
             skip
         }
@@ -384,7 +384,7 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
             }
             bounds.push(sema_resolved_id(graph, symbol))
         }
-        params.push(TGenericParam{name: parameter.name, bounds: bounds, number: parameter.number})
+        params.push(TGenericParam{name: parameter.name.copy(), bounds: bounds, number: parameter.number})
         index += 1
     }
     return SemaGenericParamsResult{params: params, complete: complete}
@@ -468,7 +468,7 @@ sema_function_check_unregistered: fn(func: Func, owner_key: String, function_kin
     if function_kind != TFuncKind.TopLevel { return None }
     func_name_text: sema_scope_name_text(program, scopes, func.name)
     registered: sema_scope_resolve(scopes, func_name_text) ?? return Val(sema_function_check_unavailable(owner_key, "the module scope has no registered function `{func_name_text}`"))
-    registered_key: if symbol_is_none(registered.id) || symbol_is_local(registered.id) { owner_key } else { sema_program_symbol_key(program, registered.id) }
+    registered_key: if symbol_is_none(registered.id) || symbol_is_local(registered.id) { owner_key.copy() } else { sema_program_symbol_key(program, registered.id) }
     if registered_key != owner_key || registered.span.start != func.name_span.start {
         return Val(sema_function_check_unavailable(owner_key, "the registered function `{func_name_text}` is `{registered_key}` at offset {registered.span.start}, not `{owner_key}` at offset {func.name_span.start}"))
     }
@@ -487,7 +487,7 @@ SemaFunctionCheckGenerics: struct {
 
 sema_function_check_generics: fn(type_delta: ^[InternerDelta], func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
     ^diagnostics: [Diagnostic]{}
-    enclosing_names: [loop param in environment.generic_params { param.name }]
+    enclosing_names: [loop param in environment.generic_params { param.name.copy() }]
     own_result: sema_function_generic_params(^type_delta, func, program.registration_graph, environment.module_identity, ^diagnostics)
     merged: sema_function_merge_generic_params(environment.generic_params, own_result.params)
     SemaFunctionCheckGenerics{own: own_result.params, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
@@ -707,15 +707,15 @@ sema_function_pass_rebind_kind: fn(table: Interner, caller_delta: [InternerDelta
     if kind == {
         .Method(self_convention, owner_type) -> {
             if Int{owner_type.id} >= table.types.kind.len() {
-                return TFuncKind.Method{self_convention: self_convention, owner_type: types_intern_syntax(table, ^body_delta, types_syntax(table, caller_delta, owner_type))}
+                return TFuncKind.Method{self_convention: self_convention.copy(), owner_type: types_intern_syntax(table, ^body_delta, types_syntax(table, caller_delta, owner_type))}
             }
-            TFuncKind.Method{self_convention: self_convention, owner_type: owner_type}
+            TFuncKind.Method{self_convention: self_convention.copy(), owner_type: owner_type}
         }
         .TraitMethod(is_unsafe, self_convention, owner_type, trait_name, serde_codec) -> {
             if Int{owner_type.id} >= table.types.kind.len() {
-                return TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention, owner_type: types_intern_syntax(table, ^body_delta, types_syntax(table, caller_delta, owner_type)), trait_name: trait_name, serde_codec: serde_codec}
+                return TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention.copy(), owner_type: types_intern_syntax(table, ^body_delta, types_syntax(table, caller_delta, owner_type)), trait_name: trait_name, serde_codec: serde_codec.copy()}
             }
-            TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention, owner_type: owner_type, trait_name: trait_name, serde_codec: serde_codec}
+            TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention.copy(), owner_type: owner_type, trait_name: trait_name, serde_codec: serde_codec.copy()}
         }
         .TopLevel -> TFuncKind.TopLevel
     }
@@ -758,7 +758,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     sema_body_check_set_program_marks(^check, program)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap_scopes(^check, ^scopes)
-    check.state.fixed_length_write_params = updated.fixed_length_write_params
+    check.state.fixed_length_write_params = updated.fixed_length_write_params.copy()
     check.state.denies_panic = sema_ownership_effects_deny_panic(func.declared_effects)
     roots_row: sema_scope_caller_row(updated, program.registration_graph)
     if roots_row >= 0 {
@@ -783,9 +783,9 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     check.scopes.comptime_execution_depth = 0
     if func.is_comptime { check.scopes.comptime_execution_depth = 1 }
     check.context.host_hooks = host_hooks
-    check.context.number_retypes_known = number_known
-    check.context.generic_params = generic_params
-    check.state.copy_generics = generic_params
+    check.context.number_retypes_known = number_known.copy()
+    check.context.generic_params = generic_params.copy()
+    check.state.copy_generics = generic_params.copy()
     check.context.failure_contract_source = sema_failure_contract_source(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() })
     if func.return_type == .Val(.Result(success, _)) {
         // copy: `success` is a payload of `func`, which keeps the original; the repair fact owns this one
@@ -981,7 +981,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             // two contexts trade arenas for the default's check and trade back.
             function_arena: check.context.arena
             check.context.arena = default_context.arena
-            default_context.arena = function_arena
+            default_context.arena = function_arena.copy()
             // Checked on the live ownership state inside a fork and rolled back.
             default_fork: sema_ownership_fork(^check.state)
             // A `#caller` default checks as the location literal each call
@@ -998,7 +998,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             }
             default_arena: check.context.arena
             check.context.arena = default_context.arena
-            default_context.arena = default_arena
+            default_context.arena = default_arena.copy()
             sema_ownership_fork_rollback(^check.state, default_fork)
             sema_ownership_fork_close(^check.state, default_fork)
             if {
@@ -1024,9 +1024,9 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             kind: SymbolKind.Parameter,
             name: sema_name_text(program, check.context, func.params[param_index].name),
             module_identity: updated.module_identity,
-            owner: Val(owner_key),
+            owner: Val(owner_key.copy()),
             span: func.params[param_index].name_span,
-            ty: Val(parameter_ty),
+            ty: Val(parameter_ty.copy()),
             visibility: 0,
         }
         ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty)
@@ -1088,7 +1088,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     }
     check.scopes.position_free = marker_position_free
     if func.return_type == .Val(declared_return) {
-        ^resolved_return: declared_return
+        ^resolved_return: declared_return.copy()
         declared_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declared_return)
         resolved_return = types_syntax(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, updated, program, declared_return_id, module_identity, generic_params))
         resolved_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_return)
@@ -1220,7 +1220,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     // ran its own body keeps its name.
     loop index in 0..<check.context.name_references.len() {
         if check.context.name_references[index].body == "" {
-            check.context.name_references[index].body = owner_key
+            check.context.name_references[index].body = owner_key.copy()
         }
     }
     name_references.extend(check.context.name_references.move())
@@ -1270,7 +1270,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^unsafe_gate: TUnsafeGate?{None}
     if func.is_unsafe && unsafe_gate_valid && func.unsafe_reason != name_empty() {
         reason: sema_name_text(program, check.context, func.unsafe_reason)
-        unsafe_span: func.unsafe_span ?? func.span
+        unsafe_span: func.unsafe_span.copy() ?? func.span
         line: sema_source_line_at(updated.source_segments, unsafe_span) ?? source_line_value
         unsafe_gate = Val(TUnsafeGate{file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
     }
@@ -1299,15 +1299,15 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     effect_scope_regions: if has_initial_own { [BodyEffectScopeRegion]{} } else { sema_authority_scope_regions(program.registration_graph.interner.names, tables, func.body, sema_name_text(program, check.context, func.name)) }
     built: TFunc{
         name: sema_name_text(program, check.context, func.name),
-        module_name: module_name,
+        module_name: module_name.copy(),
         module_identity: module_identity,
-        key: owner_key,
+        key: owner_key.copy(),
         source_file: source_file,
         source_span: func.span,
         failure_carrier: sema_failure_carrier(program.registration_graph.interner, ^type_delta, effective_return),
         effects: effects,
         web_bucket: None,
-        web_marker: func.web_marker,
+        web_marker: func.web_marker.copy(),
         endpoint: endpoint,
         system_run: system_run,
         role: role,
@@ -1317,7 +1317,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         web_param_reconstructions: [TWebParamReconstruction]{},
         ret: effective_return,
         return_view_provenance: return_view_provenance,
-        generic_params: function_generic_params,
+        generic_params: function_generic_params.copy(),
         is_main: false,
         line: source_line_value,
         synthetic: func.compiler_generated,

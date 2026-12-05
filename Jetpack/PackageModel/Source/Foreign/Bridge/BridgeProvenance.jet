@@ -37,7 +37,7 @@ ForeignProvenance: struct {
     value: fn(self, name: String) -> String? {
         values: self.fields.get(name) ?? return None
         if values.len() == 0 { return None }
-        Val(values[0])
+        Val(values[0].copy())
     }
 }
 
@@ -66,7 +66,7 @@ pkg_bridge_append_line: fn(text: ^String, name: String, value: String) ForeignBr
 
 pkg_bridge_field_value: fn(fields: [{name: String, value: String}], name: String) -> String? {
     loop field in fields {
-        if field.name == name { return Val(field.value) }
+        if field.name == name { return Val(field.value.copy()) }
     }
     None
 }
@@ -228,7 +228,7 @@ pkg_bridge_read_provenance: fn(path: String) -[FS]> ForeignProvenance ForeignBri
     if parsed.schema != FOREIGN_BRIDGE_PROVENANCE_SCHEMA {
         return Err(pkg_bridge_error("unsupported bridge provenance schema `{parsed.schema}`"))
     }
-    Ok(ForeignProvenance{schema: parsed.schema, identity: identity, fields: parsed.fields})
+    Ok(ForeignProvenance{schema: parsed.schema, identity: identity.copy(), fields: parsed.fields})
 }
 
 // Read the canonical boundary component embedded in a binder sidecar.
@@ -242,7 +242,7 @@ pkg_bridge_read_boundary_provenance: fn(path: String) -[FS]> ForeignProvenance F
     if digest_rows.len() == 0 {
         return Err(pkg_bridge_error("foreign boundary provenance has no digest: {path}"))
     }
-    Ok(ForeignProvenance{schema: FOREIGN_BOUNDARY_SCHEMA, identity: digest_rows[0], fields: parsed.fields})
+    Ok(ForeignProvenance{schema: FOREIGN_BOUNDARY_SCHEMA, identity: digest_rows[0].copy(), fields: parsed.fields})
 }
 
 // Resolve each named native library to the first exact local archive found
@@ -269,7 +269,7 @@ pkg_bridge_local_archive_inputs: fn(library_dirs: [String], libraries: [String])
             .Ok(value) -> Val(value)
             .Err(_) -> None
         }
-        inputs.push(ArchiveInput{library: library, path: canonical, bytes: bytes})
+        inputs.push(ArchiveInput{library: library.copy(), path: canonical, bytes: bytes})
     }
     inputs
 }
@@ -315,12 +315,12 @@ pkg_bridge_tool_identity: fn(tool: String) -[FS, Env, Exec, Time.Wait]> String {
     found: pkg_bridge_tool_path(tool) ?? return "missing"
     path: bridge_core_files.canonicalize(found) !! found
     ^version: "unavailable"
-    if bridge_core_process.cmd([String]{path, "--version"}).run() == .Ok(receipt) {
+    if bridge_core_process.cmd([String]{path.copy(), "--version"}).run() == .Ok(receipt) {
         if receipt.success {
             ^rows: [String]{}
             loop line in pkg_bridge_text_lines("{receipt.output}{receipt.errors}") {
                 trimmed: line.trim()
-                if trimmed != "" { rows.push(trimmed.copy()) }
+                if trimmed.copy() != "" { rows.push(trimmed.copy()) }
             }
             joined: rows.join(" | ")
             if joined != "" { version = joined }

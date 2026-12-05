@@ -22,7 +22,7 @@ OverlayPolicy: struct {
 
     overlay: fn(self, name: String) -> OverlaySet? {
         loop overlay in self.overlays {
-            if overlay.name == name { return Val(overlay) }
+            if overlay.name == name { return Val(overlay.copy()) }
         }
         None
     }
@@ -47,7 +47,7 @@ OverlayPolicy: struct {
     // set, patches append in overlay order, and every contender remains in
     // `provenance`.
     resolve_package_override_checked: fn(self, package: String) -> ResolvedPackageOverride? OverlayError! {
-        ^resolved: ResolvedPackageOverride{package: package, source: None, version: None, flags: [String]{}, priority: 0, env: [OverrideEnv]{}, patches: [String]{}, allow_unfree: false, field_priorities: [String:Int]{}, provenance: [OverrideProvenance]{}}
+        ^resolved: ResolvedPackageOverride{package: package.copy(), source: None, version: None, flags: [String]{}, priority: 0, env: [OverrideEnv]{}, patches: [String]{}, allow_unfree: false, field_priorities: [String:Int]{}, provenance: [OverrideProvenance]{}}
         ^winners: [String:OverrideWinner]{}
         ^flags: [String]{}
         ^found: false
@@ -60,7 +60,7 @@ OverlayPolicy: struct {
             loop field in scalar_fields {
                 value: candidate.scalar(field) ?? skip
                 priority: candidate.field_priority(field.name())
-                resolved.provenance.push(OverrideProvenance{overlay: overlay.name, order: order, field: field.name(), value: value.copy(), priority: priority})
+                resolved.provenance.push(OverrideProvenance{overlay: overlay.name.copy(), order: order, field: field.name(), value: value.copy(), priority: priority})
                 if pkg_overlay_scalar_wins(winners, field.name(), priority, order, resolved.scalar(field), value.copy(), package, self.overlays)! {
                     resolved.set_scalar(field, value)
                     winners[field.name()] = OverrideWinner{priority: priority, order: order}
@@ -70,14 +70,14 @@ OverlayPolicy: struct {
             loop flag in candidate.flags {
                 priority: candidate.field_priority("flags")
                 field: "flags.{flag}"
-                resolved.provenance.push(OverrideProvenance{overlay: overlay.name, order: order, field: field.copy(), value: "true", priority: priority})
+                resolved.provenance.push(OverrideProvenance{overlay: overlay.name.copy(), order: order, field: field.copy(), value: "true", priority: priority})
                 flags.push(flag)
                 resolved.raise_priority(field, priority)
             }
             loop fact in candidate.env {
                 field: "env.{fact.key}"
                 priority: candidate.field_priority(field)
-                resolved.provenance.push(OverrideProvenance{overlay: overlay.name, order: order, field: field.copy(), value: fact.value, priority: priority})
+                resolved.provenance.push(OverrideProvenance{overlay: overlay.name.copy(), order: order, field: field.copy(), value: fact.value, priority: priority})
                 if pkg_overlay_keyed_wins(winners, field, priority) {
                     resolved.set_env(fact.key, fact.value)
                     winners[field.copy()] = OverrideWinner{priority: priority, order: order}
@@ -86,13 +86,13 @@ OverlayPolicy: struct {
             }
             loop patch in candidate.patches {
                 priority: candidate.field_priority("patches")
-                resolved.provenance.push(OverrideProvenance{overlay: overlay.name, order: order, field: "patches", value: patch.copy(), priority: priority})
+                resolved.provenance.push(OverrideProvenance{overlay: overlay.name.copy(), order: order, field: "patches", value: patch.copy(), priority: priority})
                 resolved.patches.push(patch.copy())
                 resolved.raise_priority("patches.{patch}", priority)
             }
             if candidate.allow_unfree {
                 priority: candidate.field_priority("allowUnfree")
-                resolved.provenance.push(OverrideProvenance{overlay: overlay.name, order: order, field: "allowUnfree", value: "true", priority: priority})
+                resolved.provenance.push(OverrideProvenance{overlay: overlay.name.copy(), order: order, field: "allowUnfree", value: "true", priority: priority})
                 resolved.allow_unfree = true
                 resolved.field_priorities["allowUnfree"] = priority
             }
@@ -127,7 +127,7 @@ OverlaySet: struct {
 
     find_package: fn(self, package: String) -> PackageOverride? {
         loop candidate in self.packages {
-            if candidate.package == package { return Val(candidate) }
+            if candidate.package == package { return Val(candidate.copy()) }
         }
         None
     }
@@ -139,7 +139,7 @@ OverlaySet: struct {
     merge_package: fn(^self, incoming: PackageOverride) OverlayError! {
         loop position in 0..<self.packages.len() {
             if self.packages[position].package == incoming.package {
-                ^existing: self.packages[position]
+                ^existing: self.packages[position].copy()
                 existing.absorb(incoming)!
                 self.packages[position] = existing
                 return
@@ -195,7 +195,7 @@ PackageOverride: struct {
     allow_unfree: Bool,
 
     new: fn(package: String) -> PackageOverride {
-        PackageOverride{package: package, source: None, version: None, flags: [String]{}, priority: 0, field_priorities: [String:Int]{}, env: [OverrideEnv]{}, patches: [String]{}, allow_unfree: false}
+        PackageOverride{package: package.copy(), source: None, version: None, flags: [String]{}, priority: 0, field_priorities: [String:Int]{}, env: [OverrideEnv]{}, patches: [String]{}, allow_unfree: false}
     }
 
     field_priority: fn(self, field: String) -> Int {
@@ -204,8 +204,8 @@ PackageOverride: struct {
 
     scalar: fn(self, field: OverrideScalarField) -> String? {
         if field == {
-            .Source -> self.source
-            .Version -> self.version
+            .Source -> self.source.copy()
+            .Version -> self.version.copy()
         }
     }
 
@@ -234,11 +234,11 @@ PackageOverride: struct {
     set_env: fn(^self, key: String, value: String) {
         loop position in 0..<self.env.len() {
             if self.env[position].key == key {
-                self.env[position].value = value
+                self.env[position].value = value.copy()
                 return
             }
         }
-        self.env.push(OverrideEnv{key: key, value: value})
+        self.env.push(OverrideEnv{key: key.copy(), value: value.copy()})
     }
 
     // Merge a later declaration for the same package into this one.
@@ -266,7 +266,7 @@ PackageOverride: struct {
                     }
                 }
                 .None -> {
-                    self.env.push(OverrideEnv{key: fact.key, value: fact.value})
+                    self.env.push(OverrideEnv{key: fact.key.copy(), value: fact.value.copy()})
                     self.field_priorities[field] = incoming_priority
                 }
             }
@@ -295,7 +295,7 @@ PackageOverride: struct {
                 self.set_scalar(field, incoming_value)
                 self.field_priorities[field.name()] = incoming_priority
             }
-            incoming_priority == existing_priority -> return Err(OverlayError.Conflict{package: self.package, field: field.name(), priority: incoming_priority, left_overlay: "same overlay", right_overlay: "same overlay", left: current, right: incoming_value})
+            incoming_priority == existing_priority -> return Err(OverlayError.Conflict{package: self.package.copy(), field: field.name(), priority: incoming_priority, left_overlay: "same overlay", right_overlay: "same overlay", left: current, right: incoming_value})
             else -> {}
         }
     }
@@ -309,8 +309,8 @@ PackageOverride: struct {
             .None -> "provider:unchanged"
         }
         env: pkg_overlay_sorted_env(self.env)
-        version: self.version ?? "version:unchanged"
-        source: self.source ?? "source:unchanged"
+        version: self.version.copy() ?? "version:unchanged"
+        source: self.source.copy() ?? "source:unchanged"
         "workspace.overlay.{overlay.name}:{self.package}:{provider}:{version}@{self.priority}:{source}:{self.flags.join("+")}:{pkg_overlay_env_text(env)}:{pkg_overlay_debug_list(self.patches)}:{pkg_overlay_debug_priorities(self.field_priorities)}"
     }
 }
@@ -329,8 +329,8 @@ ResolvedPackageOverride: struct {
 
     scalar: fn(self, field: OverrideScalarField) -> String? {
         if field == {
-            .Source -> self.source
-            .Version -> self.version
+            .Source -> self.source.copy()
+            .Version -> self.version.copy()
         }
     }
 
@@ -351,11 +351,11 @@ ResolvedPackageOverride: struct {
     set_env: fn(^self, key: String, value: String) {
         loop position in 0..<self.env.len() {
             if self.env[position].key == key {
-                self.env[position].value = value
+                self.env[position].value = value.copy()
                 return
             }
         }
-        self.env.push(OverrideEnv{key: key, value: value})
+        self.env.push(OverrideEnv{key: key.copy(), value: value.copy()})
     }
 
     // Stable identity for the complete resolved overlay fact. The semantic
@@ -365,8 +365,8 @@ ResolvedPackageOverride: struct {
         loop fact in self.provenance {
             provenance.push("{fact.overlay}#{fact.order}:{fact.field}={fact.value}@{fact.priority}")
         }
-        source: self.source ?? "source:unchanged"
-        version: self.version ?? "version:unchanged"
+        source: self.source.copy() ?? "source:unchanged"
+        version: self.version.copy() ?? "version:unchanged"
         "workspace.overlay.resolved:{self.package}:{source}:{version}:{self.flags.join("+")}:{pkg_overlay_env_text(self.env)}:{self.patches.join("+")}:{self.allow_unfree}:{self.priority}:{pkg_overlay_debug_priorities(self.field_priorities)}:{provenance.join("+")}:{self.provenance.len()}"
     }
 }
@@ -423,25 +423,25 @@ pkg_overlay_scalar_wins: fn(winners: [String:OverrideWinner], field: String, pri
     }
     Err(
         OverlayError.Conflict{
-            package: package,
-            field: field,
+            package: package.copy(),
+            field: field.copy(),
             priority: priority,
             left_overlay: pkg_overlay_name_at(overlays, previous.order),
             right_overlay: pkg_overlay_name_at(overlays, order),
-            left: current ?? "<missing>",
-            right: incoming,
+            left: current.copy() ?? "<missing>",
+            right: incoming.copy(),
         },
     )
 }
 
 pkg_overlay_name_at: fn(overlays: [OverlaySet], order: Int) -> String {
     if order < 0 || order >= overlays.len() { return "<unknown>" }
-    overlays[order].name
+    overlays[order].name.copy()
 }
 
 pkg_overlay_env_lookup: fn(env: [OverrideEnv], key: String) -> String? {
     loop fact in env {
-        if fact.key == key { return Val(fact.value) }
+        if fact.key == key { return Val(fact.value.copy()) }
     }
     None
 }

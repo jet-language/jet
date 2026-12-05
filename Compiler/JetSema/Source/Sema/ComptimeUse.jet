@@ -658,9 +658,9 @@ sema_comptime_use_reference: fn(name: String, span: Span, scan: ^SemaComptimeUse
     found: if end == bytes.len() { name_find(scan.import_locals, name) } else { name_find_bytes(scan.import_locals, bytes, 0, end) }
     found_id: found ?? return
     id: name_index(found_id)
-    root: if end == bytes.len() { name } else { name_text(scan.import_locals, found_id) }
+    root: if end == bytes.len() { name.copy() } else { name_text(scan.import_locals, found_id) }
     root_span: if end == bytes.len() || span.end - span.start < end { span } else { Span{start: span.start, end: span.start + end} }
-    scan.pending.push(SemaComptimeUseReference{id: id, name: root, span: root_span, wrap: scan.wrap})
+    scan.pending.push(SemaComptimeUseReference{id: id, name: root, span: root_span, wrap: scan.wrap.copy()})
 }
 
 sema_comptime_use_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], scan: ^SemaComptimeUseScan) {
@@ -700,7 +700,7 @@ sema_comptime_use_binding: fn(type_table: Interner, type_delta: ^[InternerDelta]
     outer: scan.wrap
     if outer == None && !binding.mutable { scan.wrap = Val(ast_expr_span(tables, binding.init)) }
     sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, binding.init, ^scan)
-    scan.wrap = outer
+    scan.wrap = outer.copy()
 }
 
 sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, scan: ^SemaComptimeUseScan) {
@@ -759,7 +759,7 @@ sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             condition: while_view.cond
             body: while_view.body
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, condition, ^scan)
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
@@ -780,7 +780,7 @@ sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                     if step == .Val(value) { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
                 }
             }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -792,7 +792,7 @@ sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 sema_comptime_use_arm_cond(type_table, ^type_delta, ast_names, tables, arm.cond, ^scan)
                 sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, arm.body, ^scan)
             }
-            if else_body == .Val(body) { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan) }
+            if else_body == .Val(body) { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan) }
         }
         // The head is decided while building; the chosen body ships.
         .ComptimeSwitch -> {
@@ -800,84 +800,84 @@ sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             loop arm in arms { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, arm.body, ^scan) }
-            if else_body == .Val(body) { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan) }
+            if else_body == .Val(body) { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan) }
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, then_body, ^scan)
-            if else_body == .Val(body) { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan) }
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, then_body.copy(), ^scan)
+            if else_body == .Val(body) { sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan) }
         }
         .ComptimeBlock -> {}
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             body: loop_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, statement)
             body: reactive_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Shield -> {
             shield_view: ast_stmt_shield(tables, statement)
             body: shield_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             body: defer_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, statement)
             body: switched_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Region -> {
             region_view: ast_stmt_region(tables, statement)
             body: region_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, statement)
             body: policy_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Live -> {
             live_view: ast_stmt_live(tables, statement)
             body: live_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Transact -> {
             transact_view: ast_stmt_transact(tables, statement)
             body: transact_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, statement)
             body: layout_view.body
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, statement)
             reason: unsafe_view.audit_expr
             body: unsafe_view.body
             if reason == .Val(value) { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Impure -> {
             impure_view: ast_stmt_impure(tables, statement)
             reason: impure_view.reason_expr
             body: impure_view.body
             if reason == .Val(value) { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
@@ -888,7 +888,7 @@ sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             sema_comptime_use_binding(type_table, ^type_delta, ast_names, tables, init, ^scan)
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, condition, ^scan)
             if step == .Val(value) { sema_comptime_use_stmt(type_table, ^type_delta, ast_names, tables, value, ^scan) }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
@@ -896,28 +896,28 @@ sema_comptime_use_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             body: task_group_view.body
             if args.limit == .Val(value) { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
             if args.stack == .Val(value) { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .ContextBlock -> {
             context_block_view: ast_stmt_context_block(tables, statement)
             fields: context_block_view.fields
             body: context_block_view.body
             loop field in fields { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, field.value, ^scan) }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .AssumeDet -> {
             assume_det_view: ast_stmt_assume_det(tables, statement)
             reason: assume_det_view.reason_expr
             body: assume_det_view.body
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, reason, ^scan)
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             args: scope_member_view.args
             body: scope_member_view.body
             loop argument in args { sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, argument, ^scan) }
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, body.copy(), ^scan)
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
@@ -1146,7 +1146,7 @@ sema_comptime_use_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, receiver, ^scan)
             sema_comptime_use_type_args(type_table, ^type_delta, owner_type_args, method_span, ^scan)
             sema_comptime_use_type_args(type_table, ^type_delta, type_args, method_span, ^scan)
-            sema_comptime_use_args(type_table, ^type_delta, ast_names, tables, args, ^scan)
+            sema_comptime_use_args(type_table, ^type_delta, ast_names, tables, args.copy(), ^scan)
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expression)
@@ -1156,14 +1156,14 @@ sema_comptime_use_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             args: opt_method_call_view.args
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, receiver, ^scan)
             sema_comptime_use_type_args(type_table, ^type_delta, type_args, method_span, ^scan)
-            sema_comptime_use_args(type_table, ^type_delta, ast_names, tables, args, ^scan)
+            sema_comptime_use_args(type_table, ^type_delta, ast_names, tables, args.copy(), ^scan)
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, expression)
             callee: call_value_view.callee
             args: call_value_view.args
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, callee, ^scan)
-            sema_comptime_use_args(type_table, ^type_delta, ast_names, tables, args, ^scan)
+            sema_comptime_use_args(type_table, ^type_delta, ast_names, tables, args.copy(), ^scan)
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expression)
@@ -1240,9 +1240,9 @@ sema_comptime_use_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             else_body: if_view.else_body
             else_value: if_view.else_value
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, condition, ^scan)
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, then_body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, then_body.copy(), ^scan)
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, then_value, ^scan)
-            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, else_body, ^scan)
+            sema_comptime_use_body(type_table, ^type_delta, ast_names, tables, else_body.copy(), ^scan)
             sema_comptime_use_expr(type_table, ^type_delta, ast_names, tables, else_value, ^scan)
         }
         .TupleLit -> {

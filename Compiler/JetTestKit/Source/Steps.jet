@@ -43,8 +43,8 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             blocks = blocks.slice(0, blocks.len() - 1)
             if kind == "for" || kind == "repeat" {
                 scope: capture_scopes[capture_scopes.len() - 1]
-                plan.steps[scope.start].aggregate_names = scope.aggregates
-                captures = scope.names
+                plan.steps[scope.start].aggregate_names = scope.aggregates.copy()
+                captures = scope.names.copy()
                 loop name in scope.aggregates {
                     if !kit_expect_named(captures, name) { captures.push(name.copy()) }
                 }
@@ -72,8 +72,8 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             kind: words[0]
             blocks.push(if is_for { "for" } else { "repeat" })
-            capture_scopes.push(KitCaptureScope{start: plan.steps.len(), names: captures, aggregates: []})
-            plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: kind})
+            capture_scopes.push(KitCaptureScope{start: plan.steps.len(), names: captures.copy(), aggregates: []})
+            plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: kind.copy()})
             modifier_adjacent = false
             skip
         }
@@ -120,7 +120,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: invalid recv or unavailable session"
                 return plan
             }
-            plan.steps.push(KitStep{argv: words.slice(2, words.len()), stdin: "", exit: "0", assertions: [], action: "recv", label: words[1], instruction: line})
+            plan.steps.push(KitStep{argv: words.slice(2, words.len()), stdin: "", exit: "0", assertions: [], action: "recv", label: words[1].copy(), instruction: line})
             modifier_adjacent = false
             skip
         }
@@ -232,7 +232,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     plan.error = "line {line_number}: invalid first-existing requirement"
                     return plan
                 }
-                captures.push(words[1])
+                captures.push(words[1].copy())
             }
             // A probe keeps its reason: its stdout assertion needs one, as a step's does.
             plan.requires.push(if value.starts_with("probe ") { original } else { value })
@@ -259,7 +259,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             assignment: "{kit_steps_byte_slice(value, 0, equals)}={decoded}"
             if !process_seen { plan.environment.push(assignment) } else {
                 owner_conditions: plan.steps[plan.steps.len() - 1].conditions
-                selected: if conditions == owner_conditions { [String]{} } else { conditions }
+                selected: if conditions == owner_conditions { [String]{} } else { conditions.copy() }
                 plan.steps[plan.steps.len() - 1].environment.push(KitEnvVar{name: kit_steps_byte_slice(value, 0, equals), value: Val(decoded), conditions: selected})
             }
             skip
@@ -297,7 +297,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     plan.error = "line {line_number}: undefined normalization capture token"
                     return plan
                 }
-                rule: KitReplacement{from: words[1].text, to: words[2].text, literal_from: quoted}
+                rule: KitReplacement{from: words[1].text.copy(), to: words[2].text.copy(), literal_from: quoted}
                 if !process_seen { plan.replacements.push(rule) } else {
                     plan.steps[plan.steps.len() - 1].replacements.push(rule)
                 }
@@ -384,9 +384,9 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                         plan.error = "line {line_number}: literal write needs a quoted string"
                         return plan
                     }
-                    paths = [paths[0], paths[2]]
+                    paths = [paths[0].copy(), paths[2].copy()]
                     literal = true
-                } else if paths.len() == 3 && paths[1] == "path" { paths = [paths[0], paths[2]] } else if paths.len() == 2 {
+                } else if paths.len() == 3 && paths[1] == "path" { paths = [paths[0].copy(), paths[2].copy()] } else if paths.len() == 2 {
                     first: value.bytes()[tokens[1].start]
                     if first == (U8{34}) || first == (U8{39}) {
                         plan.error = "line {line_number}: literal write uses '= \"<bytes>\"'"
@@ -447,11 +447,11 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: stream capture without step"
                 return plan
             }
-            if !kit_expect_named(captures, words[0]) { captures.push(words[0]) }
+            if !kit_expect_named(captures, words[0]) { captures.push(words[0].copy()) }
             if accumulating {
                 loop index in 0..<capture_scopes.len() {
                     if !kit_expect_named(capture_scopes[index].aggregates, words[0]) {
-                        capture_scopes[index].aggregates.push(words[0])
+                        capture_scopes[index].aggregates.push(words[0].copy())
                     }
                 }
             }
@@ -496,7 +496,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             words: kit_steps_words(value) ?? []
-            label: if words.len() > 0 { words[0] } else { "" }
+            label: if words.len() > 0 { words[0].copy() } else { "" }
             if !kit_expect_named(pending, label) || kit_expect_named(joined, label) {
                 plan.error = "line {line_number}: wait/close needs an unjoined child label"
                 return plan
@@ -536,12 +536,12 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
             }
-            plan.steps.push(KitStep{argv: [tokens[0].text], stdin: "", exit: "0", assertions: [], label: label, action: if sending { "send" } else { "signal" }, literal_input: literal, session_mode: if verbatim { "raw" } else { "" }})
+            plan.steps.push(KitStep{argv: [tokens[0].text.copy()], stdin: "", exit: "0", assertions: [], label: label, action: if sending { "send" } else { "signal" }, literal_input: literal, session_mode: if verbatim { "raw" } else { "" }})
             skip
         }
         if key.starts_with("session ") {
             header: kit_steps_words(key) ?? []
-            mode: if header.len() == 2 { "content-length" } else if header.len() == 3 { header[2] } else { "" }
+            mode: if header.len() == 2 { "content-length" } else if header.len() == 3 { header[2].copy() } else { "" }
             argv: kit_steps_words(value) ?? []
             if header.len() < 2 || header.len() > 3 || header[1] == "" || header[1].contains(" ") || header[1].contains("\t") || !kit_expect_named(["content-length", "line", "raw"], mode) || argv.len() == 0 || kit_expect_named(pending, header[1]) {
                 plan.error = "line {line_number}: invalid session header"
@@ -553,8 +553,8 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
             }
-            pending.push(header[1])
-            plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], label: header[1], action: "session", session_mode: mode})
+            pending.push(header[1].copy())
+            plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], label: header[1].copy(), action: "session", session_mode: mode})
             skip
         }
         if key == "step" || key.starts_with("step ") || key.starts_with("spawn ") {
@@ -630,7 +630,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: invalid output file wiring"
                 return plan
             }
-            target: if value == "null" { "null" } else { words[1] }
+            target: if value == "null" { "null" } else { words[1].copy() }
             if key == "stdout" { plan.steps[i].stdout_target = target } else {
                 plan.steps[i].stderr_target = target
             }
@@ -677,7 +677,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: cwd escapes work directory"
                 return plan
             }
-            plan.steps[i].cwd = path[0]
+            plan.steps[i].cwd = path[0].copy()
             skip
         }
         if key == "unset" {
@@ -797,7 +797,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: invalid elapsed factor or label"
                 return plan
             }
-            plan.steps[i].assertions.push(KitAssertion{stream: "elapsed", path: relation[0], mode: "ratio", value: relation[4], ratio: factor})
+            plan.steps[i].assertions.push(KitAssertion{stream: "elapsed", path: relation[0].copy(), mode: "ratio", value: relation[4].copy(), ratio: factor})
             skip
         }
         if key.starts_with("process ") {
@@ -838,7 +838,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
                 if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
-                plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "==", value: words[1]})
+                plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "==", value: words[1].copy()})
                 skip
             }
             if value.starts_with("in ") {
@@ -888,7 +888,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             return plan
         }
         target: kit_steps_count_label(assertion.value)
-        reference: if assertion.mode == "lines" { target } else { assertion.value }
+        reference: if assertion.mode == "lines" { target.copy() } else { assertion.value }
         if ((assertion.mode == "==" && assertion.stream != "file") || assertion.mode == "first-line==" || (assertion.mode == "lines" && target != "")) && !kit_steps_known_relation(plan, reference, i) {
             plan.error = "line {line_number}: relation needs a known prior step label"
             return plan
@@ -1021,9 +1021,9 @@ kit_steps_step_environment: fn(step: KitStep, env: KitEnv, work: String, scratch
             .Val(text) -> Val(kit_steps_argv_env(kit_steps_expand(text, env, work, scratch, built), env, scratch, result))
             .None -> None
         }
-        result.push(KitEnvVar{name: variable.name, value: value})
+        result.push(KitEnvVar{name: variable.name.copy(), value: value})
     }
-    loop name in step.unset { result.push(KitEnvVar{name: name, value: None}) }
+    loop name in step.unset { result.push(KitEnvVar{name: name.copy(), value: None}) }
     result
 }
 
@@ -1051,20 +1051,20 @@ kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String,
         } else { argv.push(kit_steps_argv_env(expanded, policy, scratch, environment)) }
     }
     if argv.len() == 0 { return Err("empty expanded argv") }
-    if argv[0] == "jet" { argv[0] = env.jet }
+    if argv[0] == "jet" { argv[0] = env.jet.copy() }
     if argv[0] == "jetpack" {
         if env.jetpack == "" { return Err("jetpack binary required") }
-        argv[0] = env.jetpack
+        argv[0] = env.jetpack.copy()
     }
     if argv[0] == "built" {
         if built == "" { return Err("built step has no artifact") }
-        argv[0] = built
+        argv[0] = built.copy()
     }
     // The stdin file's exact bytes: a case may feed input that is not UTF-8.
     stdin: if step.stdin == "" || step.stdin == "null" { [U8]{} } else { files.read_bytes(kit_steps_snapshot_path(snapshots, fixture, step.stdin)) !! return Err("stdin snapshot: {err:Debug}") }
-    cwd: if step.cwd == "" { work } else { kit_steps_work_path(step.cwd, env, work, scratch, built) ?? return Err("cwd escapes work directory") }
+    cwd: if step.cwd == "" { work.copy() } else { kit_steps_work_path(step.cwd, env, work, scratch, built) ?? return Err("cwd escapes work directory") }
     if step.isolate == "no-nix" {
-        bootstrap: if step.action == "spawn" { files.join(scratch, "child-{step.label}") } else { scratch }
+        bootstrap: if step.action == "spawn" { files.join(scratch, "child-{step.label}") } else { scratch.copy() }
         argv = kit_no_nix_argv(policy, argv, bootstrap, step.isolate_network) !! return Err("{err:Debug}")
     }
     if step.isolate == "netns" {
@@ -1301,7 +1301,7 @@ kit_steps_exit_status: fn(expected: String, code: Int) -> KitVerdict {
 // file stem.
 kit_steps_artifact: fn(entry: String, source: String, artifact: String) -> String {
     directory: files.dirname(files.join(source, entry))
-    ^root: directory
+    ^root: directory.copy()
     ^packaged: false
     ^ancestor: directory
     loop {
@@ -1408,7 +1408,7 @@ kit_steps_build_entry_executable: fn(text: String) -> String? {
 }
 
 kit_steps_context: fn(plan: KitPlan, id: String, env: KitEnv, work: String, scratch: String, snapshots: String, bless: KitBless) -> KitStepCtx {
-    KitStepCtx{plan: plan, id: id, env: env, work: work, scratch: scratch, snapshots: snapshots, bless: bless, golden: None}
+    KitStepCtx{plan: plan.copy(), id: id.copy(), env: env.copy(), work: work.copy(), scratch: scratch.copy(), snapshots: snapshots.copy(), bless: bless.copy(), golden: None}
 }
 
 // The entry file a `jet build` step run in `cwd` names, or "" for a bare
@@ -1428,9 +1428,9 @@ kit_steps_build_entry: fn(step: KitStep, cwd: String) -> String {
             skip
         }
         if !argument.starts_with("-") {
-            if argument.ends_with(".jet") { return argument }
-            path: if argument.starts_with("/") { argument } else { files.join(cwd, argument) }
-            if first == "" && files.exists(path) { first = argument }
+            if argument.ends_with(".jet") { return argument.copy() }
+            path: if argument.starts_with("/") { argument.copy() } else { files.join(cwd, argument) }
+            if first == "" && files.exists(path) { first = argument.copy() }
         }
         i += 1
     }
@@ -1441,7 +1441,7 @@ kit_steps_build_entry: fn(step: KitStep, cwd: String) -> String {
 // its artifacts to, relative to the step's directory; "" for the default.
 kit_steps_build_output_dir: fn(step: KitStep) -> String {
     loop (i, argument) in step.argv {
-        if argument == "--output-dir" && i + 1 < step.argv.len() { return step.argv[i + 1] }
+        if argument == "--output-dir" && i + 1 < step.argv.len() { return step.argv[i + 1].copy() }
     }
     ""
 }
@@ -1672,7 +1672,7 @@ kit_steps_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previous: K
     overlay: kit_steps_environment(context.plan, policy, context.work, context.scratch, state.built)
     state.last = kit_steps_invoke_step(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay)
     if step.argv.len() > 1 && step.argv[0] == "jet" && step.argv[1] == "build" && !kit_steps_help_request(step) && !kit_steps_library_build(step) && !kit_steps_verify_build(step) && state.last.code == 0 && kit_exec_process_failure(state.last) == None {
-        ^cwd: if step.cwd == "" { context.work } else { files.join(context.work, kit_steps_expand(step.cwd, context.env, context.work, context.scratch, state.built)) }
+        ^cwd: if step.cwd == "" { context.work.copy() } else { files.join(context.work, kit_steps_expand(step.cwd, context.env, context.work, context.scratch, state.built)) }
         // `jet build -p NAME` builds the workspace member named NAME, whose
         // artifacts land under that member's root.
         member: kit_steps_build_member(step)
@@ -1702,7 +1702,7 @@ kit_steps_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previous: K
         }
         state.built_once = true
         if !files.exists(state.built) {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("ERROR", "CLI build artifact missing: {state.built}")}
+            return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("ERROR", "CLI build artifact missing: {state.built}")}
         }
     }
     KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}

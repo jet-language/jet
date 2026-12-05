@@ -157,7 +157,7 @@ plug_fail: fn(message: String) -> WasmError { WasmError.new(message, -1) }
 // The flat instance of `c`.
 plug_flatten: fn(c: WasmComponent) -> PlugFlat WasmError! {
     ^flat: PlugFlat{
-        c: c,
+        c: c.copy(),
         funcs: [PlugFunc]{},
         instances: [PlugInstance]{},
         memories: [WasmLimits]{},
@@ -200,9 +200,9 @@ plug_instantiate: fn(flat: ^PlugFlat, index: Int) WasmError! {
         globals: [Int]{},
         data_base: flat.datas.len(),
         elem_base: flat.elems.len(),
-        names: ci.export_names,
-        sorts: ci.export_sorts,
-        targets: ci.export_indexes,
+        names: ci.export_names.copy(),
+        sorts: ci.export_sorts.copy(),
+        targets: ci.export_indexes.copy(),
     }
     if ci.source >= 0 {
         if ci.source >= flat.c.modules.len() {
@@ -218,7 +218,7 @@ plug_instantiate: fn(flat: ^PlugFlat, index: Int) WasmError! {
             if arg < 0 {
                 return Err(plug_fail("module instantiation is missing the `{entry.module_name}` argument"))
             }
-            expected: if entry.kind == WASM_EXTERN_FUNC { Val(wm.types[entry.type_index]) } else { None }
+            expected: if entry.kind == WASM_EXTERN_FUNC { Val(wm.types[entry.type_index].copy()) } else { None }
             target: plug_instance_export(^flat, arg, entry.name, entry.kind, expected)!
             if entry.kind == {
                 WASM_EXTERN_FUNC -> inst.funcs.push(target)
@@ -235,12 +235,12 @@ plug_instantiate: fn(flat: ^PlugFlat, index: Int) WasmError! {
             if name == "" {
                 loop entry in wm.exports {
                     if name == "" && entry.kind == WASM_EXTERN_FUNC && entry.index == function {
-                        name = entry.name
+                        name = entry.name.copy()
                     }
                 }
             }
             inst.funcs.push(flat.funcs.len())
-            flat.funcs.push(PlugFunc{source: ci.source, instance: index, index: function, ty: ty, name: name, module_name: wm.name, import: -1})
+            flat.funcs.push(PlugFunc{source: ci.source, instance: index, index: function, ty: ty.copy(), name: name, module_name: wm.name.copy(), import: -1})
         }
         loop table in wm.tables {
             inst.tables.push(flat.tables.len())
@@ -259,7 +259,7 @@ plug_instantiate: fn(flat: ^PlugFlat, index: Int) WasmError! {
             active: data.mode == WASM_SEGMENT_ACTIVE
             offset: if active { plug_const_value(flat, inst, data.offset) } else { 0 }
             memory: if active { inst.memories[data.memory] } else { 0 }
-            flat.datas.push(PlugData{active: active, memory: memory, offset: offset, bytes: data.bytes})
+            flat.datas.push(PlugData{active: active, memory: memory, offset: offset, bytes: data.bytes.copy()})
         }
         loop elem in wm.elems {
             active: elem.mode == WASM_SEGMENT_ACTIVE
@@ -307,10 +307,10 @@ plug_instance_export: fn(flat: ^PlugFlat, instance: Int, name: String, kind: Int
     loop entry in flat.c.modules[source].exports {
         if entry.name == name && entry.kind == kind {
             space: if kind == {
-                WASM_EXTERN_FUNC -> flat.instances[instance].funcs
-                WASM_EXTERN_TABLE -> flat.instances[instance].tables
-                WASM_EXTERN_MEMORY -> flat.instances[instance].memories
-                else -> flat.instances[instance].globals
+                WASM_EXTERN_FUNC -> flat.instances[instance].funcs.copy()
+                WASM_EXTERN_TABLE -> flat.instances[instance].tables.copy()
+                WASM_EXTERN_MEMORY -> flat.instances[instance].memories.copy()
+                else -> flat.instances[instance].globals.copy()
             }
             return Ok(space[entry.index])
         }
@@ -332,20 +332,20 @@ plug_core_item: fn(flat: ^PlugFlat, kind: Int, index: Int, expected: WasmFuncTyp
 
 plug_item: fn(c: WasmComponent, kind: Int, index: Int) -> WasmCoreItem? {
     items: if kind == {
-        WASM_EXTERN_FUNC -> c.core_funcs
-        WASM_EXTERN_TABLE -> c.core_tables
-        WASM_EXTERN_MEMORY -> c.core_memories
-        else -> c.core_globals
+        WASM_EXTERN_FUNC -> c.core_funcs.copy()
+        WASM_EXTERN_TABLE -> c.core_tables.copy()
+        WASM_EXTERN_MEMORY -> c.core_memories.copy()
+        else -> c.core_globals.copy()
     }
     if index < 0 || index >= items.len() { return None }
-    Val(items[index])
+    Val(items[index].copy())
 }
 
 // The stub of lowered core function `index` (made once, typed by the first
 // import it satisfies).
 plug_lower: fn(flat: ^PlugFlat, index: Int, item: WasmCoreItem, expected: WasmFuncType?) -> Int WasmError! {
     if flat.lowered.get(index) == .Val(known) { return Ok(known) }
-    ty: expected ?? return Err(plug_fail("a lowered function is used outside a function import"))
+    ty: expected.copy() ?? return Err(plug_fail("a lowered function is used outside a function import"))
     // The canonical ABI lowers a host function to one core result at most.
     if ty.results.len() > 1 {
         return Err(plug_fail("a lowered function import has more than one core result"))
@@ -379,7 +379,7 @@ plug_import_name: fn(c: WasmComponent, target: Int) -> String {
     if target < 0 || target >= c.funcs.len() { return "" }
     item: c.funcs[target]
     if item.origin == WASM_ORIGIN_IMPORT && item.target >= 0 && item.target < c.imports.len() {
-        return c.imports[item.target].name
+        return c.imports[item.target].name.copy()
     }
     if item.origin == WASM_ORIGIN_ALIAS && item.instance >= 0 && item.instance < c.instances.len() {
         instance: c.instances[item.instance]
@@ -387,7 +387,7 @@ plug_import_name: fn(c: WasmComponent, target: Int) -> String {
             return "{c.imports[instance.target].name}/{item.name}"
         }
     }
-    item.name
+    item.name.copy()
 }
 
 // The value code of Component value type `ty`.
@@ -413,7 +413,7 @@ plug_flat_types: fn(code: Int) -> [Int] {
 
 // Lifted export `name` (Component function `index`).
 plug_lift: fn(flat: ^PlugFlat, name: String, index: Int) WasmError! {
-    ^export: PlugExport{name: name, fid: -1, params: [Int]{}, result: PLUG_VALUE_NONE, fields: [Int]{}, memory: -1, realloc: -1, post: -1, unsupported: true}
+    ^export: PlugExport{name: name.copy(), fid: -1, params: [Int]{}, result: PLUG_VALUE_NONE, fields: [Int]{}, memory: -1, realloc: -1, post: -1, unsupported: true}
     item: flat.c.funcs[index]
     if item.origin == WASM_ORIGIN_LIFT {
         if flat.c.func_type(index) == .Val(func) {
@@ -467,7 +467,7 @@ plug_lift_fits: fn(export: PlugExport, ty: WasmFuncType) -> Bool {
     if export.result == PLUG_VALUE_UNSUPPORTED || flat != ty.params { return false }
     if export.result == PLUG_VALUE_NONE { return ty.results.len() == 0 }
     ^results: [Int]{}
-    codes: if export.result == PLUG_VALUE_TUPLE { export.fields } else { [Int]{export.result} }
+    codes: if export.result == PLUG_VALUE_TUPLE { export.fields.copy() } else { [Int]{export.result} }
     loop code in codes {
         loop core in plug_flat_types(code) { results.push(core) }
     }

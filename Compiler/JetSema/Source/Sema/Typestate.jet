@@ -64,7 +64,7 @@ sema_state_table_empty: fn(table: SemaStateTable) -> Bool { name_count(table.key
 // The states key `id`'s result names, if it names any.
 sema_state_table_result: fn(table: SemaStateTable, id: Int) -> String? {
     if table.results[id] == "" { return None }
-    Val(table.results[id])
+    Val(table.results[id].copy())
 }
 
 // A state type on one argument of a call: `arg` is the argument's position
@@ -133,7 +133,7 @@ sema_state_put: fn(facts: ^SemaFlowFacts, id: Int, known: String, met: [String])
         sema_flow_drop(^facts, id)
         return
     }
-    sema_flow_put(^facts, id, SemaFlowFact{held: true, one: known, many: met})
+    sema_flow_put(^facts, id, SemaFlowFact{held: true, one: known.copy(), many: met.copy()})
 }
 
 sema_state_put_known: fn(facts: ^SemaFlowFacts, id: Int, state: String) {
@@ -405,8 +405,8 @@ sema_state_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sem
 // The states a local whose fact is `fact` may be in: one, several where
 // paths met in different states, or none when it is untracked.
 sema_state_possible: fn(fact: SemaFlowFact) -> [String] {
-    if fact.one != "" { return [String]{fact.one} }
-    fact.many
+    if fact.one != "" { return [String]{fact.one.copy()} }
+    fact.many.copy()
 }
 
 sema_state_set: fn(walk: ^SemaStateWalk, name: String, state: String) {
@@ -436,8 +436,8 @@ sema_state_join: fn(binding: Int, left: SemaFlowFact, right: SemaFlowFact, split
     other: sema_state_possible(right)
     if other.len() == 0 { return SemaFlowFact{} }
     if one.len() == 1 && other.len() == 1 {
-        if one[0] == other[0] { return SemaFlowFact{held: true, one: one[0]} }
-        splits.push(SemaFlowSplit{binding: binding, one: one[0], other: other[0]})
+        if one[0] == other[0] { return SemaFlowFact{held: true, one: one[0].copy()} }
+        splits.push(SemaFlowSplit{binding: binding, one: one[0].copy(), other: other[0].copy()})
     }
     ^possible: one.copy()
     loop state in other {
@@ -532,7 +532,7 @@ sema_state_arms_merge: fn(walk: ^SemaStateWalk, before: ^^SemaFlowFacts, paths: 
 sema_state_subject_cases: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner, tree: BodyTree, subject: ExprNode) -> [String] {
     if sema_state_table_empty(walk.table) || sema_state_local(interner.names, tables, subject) == None { return [String]{} }
     owner: sema_state_node_type(walk, interner, tree, sema_state_expr_id(tables, subject)) ?? return [String]{}
-    walk.table.cases[sema_state_table_find(walk.table, owner)]
+    walk.table.cases[sema_state_table_find(walk.table, owner)].copy()
 }
 
 // A narrowed local leaves its branch in the states it had before it.
@@ -587,7 +587,7 @@ sema_state_case: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner, 
         variant = ast_name_text(interner.names, name)
         if type_name != name_empty() {
             parts: ast_name_text(interner.names, type_name).split(".").to_list()
-            owner = Val(parts[parts.len() - 1])
+            owner = Val(parts[parts.len() - 1].copy())
         } else { owner = sema_state_node_type(walk, interner, tree, id) }
     } else if ast_expr_kind(tables, value) == .Field {
         field_view: ast_expr_field(tables, value)
@@ -698,7 +698,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             body: while_view.body
             span: while_view.span
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, cond)
-            sema_state_loop(^type_delta, tables, ^walk, interner, tree, body, span)
+            sema_state_loop(^type_delta, tables, ^walk, interner, tree, body.copy(), span)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
@@ -716,7 +716,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
                     if step == .Val(value) { sema_state_expr(^type_delta, tables, ^walk, interner, tree, value) }
                 }
             }
-            sema_state_loop(^type_delta, tables, ^walk, interner, tree, body, span)
+            sema_state_loop(^type_delta, tables, ^walk, interner, tree, body.copy(), span)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -724,7 +724,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             arms: switch_view.arms
             else_body: switch_view.else_body
             span: switch_view.span
-            sema_state_switch(^type_delta, tables, ^walk, interner, tree, subject, arms, ast_list_owned(else_body), span)
+            sema_state_switch(^type_delta, tables, ^walk, interner, tree, subject, arms.copy(), ast_list_owned(else_body), span)
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
@@ -732,7 +732,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             span: comptime_switch_view.span
-            sema_state_switch(^type_delta, tables, ^walk, interner, tree, subject, arms, ast_list_owned(else_body), span)
+            sema_state_switch(^type_delta, tables, ^walk, interner, tree, subject, arms.copy(), ast_list_owned(else_body), span)
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
@@ -744,7 +744,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, init.init)
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, cond)
             entered: sema_flow_loop_enter(^walk.flow)
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
             if step == .Val(advance) { sema_state_statement(^type_delta, tables, ^walk, interner, tree, advance) }
             sema_state_after_loop(^walk, entered, span)
         }
@@ -752,87 +752,87 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             loop_view: ast_stmt_loop(tables, statement)
             body: loop_view.body
             span: loop_view.span
-            sema_state_loop(^type_delta, tables, ^walk, interner, tree, body, span)
+            sema_state_loop(^type_delta, tables, ^walk, interner, tree, body.copy(), span)
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, statement)
             body: unsafe_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Impure -> {
             impure_view: ast_stmt_impure(tables, statement)
             body: impure_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, statement)
             body: reactive_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Shield -> {
             shield_view: ast_stmt_shield(tables, statement)
             body: shield_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             body: defer_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, statement)
             body: switched_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Region -> {
             region_view: ast_stmt_region(tables, statement)
             body: region_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, statement)
             body: policy_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
             body: task_group_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, statement)
             body: layout_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Transact -> {
             transact_view: ast_stmt_transact(tables, statement)
             body: transact_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .AssumeDet -> {
             assume_det_view: ast_stmt_assume_det(tables, statement)
             body: assume_det_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             body: scope_member_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Live -> {
             live_view: ast_stmt_live(tables, statement)
             body: live_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             body: comptime_block_view.body
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
@@ -843,8 +843,8 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, cond)
             before: walk.flow.current.copy()
             ^paths: [SemaFlowFacts]{}
-            sema_state_path(^type_delta, tables, ^walk, interner, tree, before, then_body, ^paths)
-            if else_body == .Val(body) { sema_state_path(^type_delta, tables, ^walk, interner, tree, before, body, ^paths) }
+            sema_state_path(^type_delta, tables, ^walk, interner, tree, before, then_body.copy(), ^paths)
+            if else_body == .Val(body) { sema_state_path(^type_delta, tables, ^walk, interner, tree, before, body.copy(), ^paths) }
             sema_state_arms_merge(^walk, before, paths, else_body != None, false, span)
         }
         .ContextBlock -> {
@@ -852,7 +852,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             fields: context_block_view.fields
             body: context_block_view.body
             loop field in fields { sema_state_expr(^type_delta, tables, ^walk, interner, tree, field.value) }
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, body.copy())
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> {
             sema_flow_leave_loop(^walk.flow)
@@ -1013,7 +1013,7 @@ sema_state_check_needs: fn(tables: ASTTables, walk: ^SemaStateWalk, interner: In
 // The methods of `owner` that move a receiver in `state` to another state,
 // by name, each in backticks.
 sema_state_moves_from: fn(walk: SemaStateWalk, owner: String, state: String) -> [String] {
-    keys: [loop key in walk.table.typed_keys if key.starts_with("{owner}.") { key }]
+    keys: [loop key in walk.table.typed_keys if key.starts_with("{owner}.") { key.copy() }]
     ^moves: [String]{}
     loop key in keys {
         id: sema_state_table_find(walk.table, key)
@@ -1185,7 +1185,7 @@ sema_state_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sema
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, value)
             operands: compare_chain_view.operands
-            sema_state_exprs(^type_delta, tables, ^walk, interner, tree, operands)
+            sema_state_exprs(^type_delta, tables, ^walk, interner, tree, operands.copy())
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, value)
@@ -1223,7 +1223,7 @@ sema_state_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sema
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, value)
             elements: list_lit_view.elements
-            sema_state_exprs(^type_delta, tables, ^walk, interner, tree, elements)
+            sema_state_exprs(^type_delta, tables, ^walk, interner, tree, elements.copy())
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, value)
@@ -1304,12 +1304,12 @@ sema_state_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sema
                 id: sema_state_local_id(^walk, local)
                 sema_state_put_known(^walk.flow.current, id, arm_state)
             }
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, then_body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, then_body.copy())
             if !walk.flow.ended { sema_state_expr(^type_delta, tables, ^walk, interner, tree, then_value) }
             if narrowed != None { sema_state_end_narrowing(^walk, before, local) }
             sema_flow_reach(walk.flow, ^paths)
             sema_flow_restore(^walk.flow, before)
-            sema_state_block(^type_delta, tables, ^walk, interner, tree, else_body)
+            sema_state_block(^type_delta, tables, ^walk, interner, tree, else_body.copy())
             if !walk.flow.ended { sema_state_expr(^type_delta, tables, ^walk, interner, tree, else_value) }
             sema_flow_reach(walk.flow, ^paths)
             sema_state_merge(^walk, paths, span)

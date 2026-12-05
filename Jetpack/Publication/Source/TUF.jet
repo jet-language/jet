@@ -340,7 +340,7 @@ publication_tuf_parse_log: fn(text: String) -> [PublicationLogRecord] IOError! {
         }
         wire: publication_tuf_decode_text(fields[2])!
         entry: publication_index_parse_line(wire) ?? return Err(publication_tuf_invalid("registry transparency log entry is malformed"))
-        records.push(PublicationLogRecord{sequence: sequence, operation: fields[1], entry: entry, previous: fields[3], leaf: fields[4]})
+        records.push(PublicationLogRecord{sequence: sequence, operation: fields[1].copy(), entry: entry, previous: fields[3].copy(), leaf: fields[4].copy()})
     }
     publication_tuf_validate_log(records)!
     Ok(records)
@@ -352,14 +352,14 @@ publication_tuf_next_log_record: fn(records: [PublicationLogRecord], operation: 
     if records.len() != 0 {
         last: records[records.len() - 1]
         sequence = last.sequence + 1
-        previous = last.leaf
+        previous = last.leaf.copy()
     }
     // u64 addition overflow is a refused sequence, never unbounded wire.
     if sequence > 18446744073709551615 {
         return Err(publication_tuf_invalid("registry transparency log sequence is invalid"))
     }
     canonical: publication_tuf_log_record_unsigned(sequence, operation, entry, previous)
-    Ok(PublicationLogRecord{sequence: sequence, operation: operation, entry: entry, previous: previous, leaf: "sha256-{publication_tuf_crypto.sha256(canonical.bytes()).hex()}"})
+    Ok(PublicationLogRecord{sequence: sequence, operation: operation.copy(), entry: entry.copy(), previous: previous, leaf: "sha256-{publication_tuf_crypto.sha256(canonical.bytes()).hex()}"})
 }
 
 publication_tuf_validate_log: fn(records: [PublicationLogRecord]) IOError! {
@@ -392,13 +392,13 @@ publication_tuf_validate_log: fn(records: [PublicationLogRecord]) IOError! {
                 }
                 // Remember the terminal yank so a second identical yank cannot
                 // reuse this immutable identity.
-                identities[identity] = record.entry
+                identities[identity] = record.entry.copy()
             }
             None -> {
                 if record.operation == "yank" {
                     return Err(publication_tuf_invalid("registry transparency log yanks an unpublished package version"))
                 }
-                identities[identity] = record.entry
+                identities[identity] = record.entry.copy()
             }
         }
         canonical: publication_tuf_log_record_unsigned(record.sequence, record.operation, record.entry, record.previous)
@@ -406,7 +406,7 @@ publication_tuf_validate_log: fn(records: [PublicationLogRecord]) IOError! {
         if record.leaf != expected {
             return Err(publication_tuf_invalid("registry transparency log leaf hash is invalid"))
         }
-        previous = record.leaf
+        previous = record.leaf.copy()
     }
 }
 
@@ -427,7 +427,7 @@ publication_tuf_write_checkpoint: fn(repo: String, registry_name: String, root_k
     ^sequence: 0
     if records.len() != 0 {
         last: records[records.len() - 1]
-        root = last.leaf
+        root = last.leaf.copy()
         sequence = last.sequence
     }
     paths: publication_key_paths(registry_name)
@@ -467,7 +467,7 @@ publication_tuf_verify_checkpoint: fn(repo: String, root_key: String, checkpoint
     ^expected_sequence: 0
     if records.len() != 0 {
         last: records[records.len() - 1]
-        expected_root = last.leaf
+        expected_root = last.leaf.copy()
         expected_sequence = last.sequence
     }
     if checkpoint.root != expected_root || checkpoint.sequence != expected_sequence {
@@ -525,7 +525,7 @@ publication_tuf_check_accepted_checkpoint: fn(sequence: Int, root: String, check
         if sequence > records.len() {
             return Err(publication_tuf_invalid("registry checkpoint ancestor is not in its log"))
         }
-        ancestor = records[sequence - 1].leaf
+        ancestor = records[sequence - 1].leaf.copy()
     }
     if root != ancestor {
         return Err(publication_tuf_invalid("registry checkpoint forked from the accepted log"))
@@ -621,7 +621,7 @@ publication_tuf_validate_entries: fn(name: String, entries: ^[PublicationIndexEn
                 return Err(publication_tuf_invalid("registry sparse metadata contains a duplicate version"))
             }
         }
-        prior = Val(entry.version)
+        prior = Val(entry.version.copy())
     }
 }
 
@@ -652,7 +652,7 @@ publication_tuf_read_bounded: fn(root: String, path: String, limit: Int, oversiz
 publication_tuf_snapshot_file: fn(repo: String, path: String) -[FS, Env]> PublicationMetadataFileSnapshot IOError! {
     metadata: files.stat(path) !! {
         if err == {
-            .NotFound(_) -> return Ok(PublicationMetadataFileSnapshot{path: path, bytes: None})
+            .NotFound(_) -> return Ok(PublicationMetadataFileSnapshot{path: path.copy(), bytes: None})
             .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(err)
         }
     }
@@ -661,7 +661,7 @@ publication_tuf_snapshot_file: fn(repo: String, path: String) -[FS, Env]> Public
     }
     ^authority: foundation_open_file_authority(repo, files.relative(path, repo))!
     bytes: authority.read_bounded(metadata.size)!
-    Ok(PublicationMetadataFileSnapshot{path: path, bytes: Val(bytes)})
+    Ok(PublicationMetadataFileSnapshot{path: path.copy(), bytes: Val(bytes)})
 }
 
 publication_tuf_restore_snapshots: fn(repo: String, snapshots: [PublicationMetadataFileSnapshot]) -[FS, Env, Time]> IOError! {
@@ -748,7 +748,7 @@ publication_tuf_one_field: fn(fields: [String:[String]], key: String) -> String 
     if values.len() != 1 {
         return Err(publication_tuf_invalid("registry sparse metadata is missing `{key}`"))
     }
-    Ok(values[0])
+    Ok(values[0].copy())
 }
 
 publication_tuf_required_field: fn(fields: [String:String], key: String) -> String IOError! {

@@ -209,10 +209,10 @@ sema_core_string_insert_sorted: fn(values: ^[String], value: String) {
     values.push("")
     ^cursor: values.len() - 1
     loop cursor > index {
-        values[cursor] = values[cursor - 1]
+        values[cursor] = values[cursor - 1].copy()
         cursor -= 1
     }
-    values[index] = value
+    values[index] = value.copy()
 }
 
 sema_core_type_uses_default_int: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
@@ -532,7 +532,7 @@ sema_core_import_is_core: fn(module_name: String) -> Bool {
 
 sema_core_import_find: fn(imports: [SemaCoreImport], alias: String) -> SemaCoreImport? {
     loop row in imports {
-        if row.alias == alias { return Val(row) }
+        if row.alias == alias { return Val(row.copy()) }
     }
     None
 }
@@ -558,7 +558,7 @@ sema_core_note_usage: fn(used: ^[String], spans: ^[SemaCoreUsageSpan], usage: St
                 return
             }
         }
-        spans.push(SemaCoreUsageSpan{usage: usage, span: span})
+        spans.push(SemaCoreUsageSpan{usage: usage.copy(), span: span})
     }
 }
 
@@ -729,7 +729,7 @@ sema_expand_core_reachable_closure: fn(roots: [String]) -> SemaCoreReachableClos
             sema_core_string_add(^used, "__core_source.{module_name}")
             if helper != "" { sema_core_string_add(^used, "__core_source.{usage}") }
         }
-        intrinsic: if module_name == "core.archive" { "archive.abi" } else { module_name }
+        intrinsic: if module_name == "core.archive" { "archive.abi" } else { module_name.copy() }
         sema_core_string_add(^used, "__core_intrinsic.{intrinsic}")
         if helper != "" { sema_core_string_add(^used, "__core_intrinsic.{intrinsic}.{helper}") }
     }
@@ -779,7 +779,7 @@ sema_core_is_http_nominal: fn(name: String) -> Bool {
 }
 
 sema_core_is_crypto_nominal: fn(name: String) -> Bool {
-    leaf: if name.cut_last(".") == .Val(parts) { parts.after } else { name }
+    leaf: if name.cut_last(".") == .Val(parts) { parts.after } else { name.copy() }
     if leaf == {
         "Secret" | "SigningKey" | "VerifyKey" | "X25519SecretKey" | "X25519PublicKey" | "SharedSecret" | "Signature" | "Sealed" | "WrappedKey" | "Digest256" | "Digest512" | "PasswordHash" -> true
         else -> false
@@ -1286,11 +1286,11 @@ sema_core_collect_method_call: fn(type_table: Interner, type_delta: ^[InternerDe
             ^plain_row: SemaCoreImport?{None}
             loop candidate in imports {
                 if dotted_row == None && candidate.alias.count_bytes() == dotted_len && candidate.alias.starts_with(recv_name) && candidate.alias.ends_with(ast_name_text(ast_names, method)) && candidate.alias == ("{recv_name}.{ast_name_text(ast_names, method)}") {
-                    dotted_row = Val(candidate)
+                    dotted_row = Val(candidate.copy())
                     break
                 }
                 if plain_row == None && candidate.alias == recv_name {
-                    plain_row = Val(candidate)
+                    plain_row = Val(candidate.copy())
                 }
             }
             matched_row: if dotted_row != None { dotted_row } else { plain_row }
@@ -1621,7 +1621,7 @@ sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             body: typed_lit_view.body
             span: typed_lit_view.span
             if !type_is_none(if head == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) {
-                ty: head
+                ty: head.copy()
                 ty_id5: if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
                 sema_core_collect_type(type_table, type_delta, ty_id5, registered, ^used, ^spans, Val(span))
                 if types_view(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) == {
@@ -1714,9 +1714,9 @@ sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             else_body: if_view.else_body
             else_value: if_view.else_value
             sema_core_collect_expr(type_table, ^type_delta, ast_names, cond, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_stmts(type_table, ^type_delta, ast_names, then_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, ast_names, then_body.copy(), tables, imports, registered, ^used, ^spans, ^callbacks)
             sema_core_collect_expr(type_table, ^type_delta, ast_names, then_value, tables, imports, registered, ^used, ^spans, ^callbacks)
-            sema_core_collect_stmts(type_table, ^type_delta, ast_names, else_body, tables, imports, registered, ^used, ^spans, ^callbacks)
+            sema_core_collect_stmts(type_table, ^type_delta, ast_names, else_body.copy(), tables, imports, registered, ^used, ^spans, ^callbacks)
             sema_core_collect_expr(type_table, ^type_delta, ast_names, else_value, tables, imports, registered, ^used, ^spans, ^callbacks)
         }
         .ComptimeName -> {
@@ -1724,7 +1724,7 @@ sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             span: comptime_name_view.span
             value: comptime_name_view.value
             if value != None {
-                ct: value
+                ct: value.copy()
                 if ct == {
                     .Struct(type_name, _) -> {
                         if type_name == "Measurement" {
@@ -1834,7 +1834,7 @@ sema_core_collect_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                     sema_core_collect_stmts(type_table, ^type_delta, ast_names, arm.body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 if v.else_body == .Val(eb) {
-                    sema_core_collect_stmts(type_table, ^type_delta, ast_names, eb, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, ast_names, eb.copy(), tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .ComptimeSwitch -> {
@@ -1848,7 +1848,7 @@ sema_core_collect_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                     sema_core_collect_stmts(type_table, ^type_delta, ast_names, arm.body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
                 if v.else_body == .Val(eb) {
-                    sema_core_collect_stmts(type_table, ^type_delta, ast_names, eb, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, ast_names, eb.copy(), tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .CountedLoop -> {
@@ -1912,7 +1912,7 @@ sema_core_collect_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 sema_core_collect_expr(type_table, ^type_delta, ast_names, v.cond, tables, imports, registered, ^used, ^spans, ^callbacks)
                 sema_core_collect_stmts_view(type_table, ^type_delta, ast_names, v.then_body, tables, imports, registered, ^used, ^spans, ^callbacks)
                 if v.else_body == .Val(eb) {
-                    sema_core_collect_stmts(type_table, ^type_delta, ast_names, eb, tables, imports, registered, ^used, ^spans, ^callbacks)
+                    sema_core_collect_stmts(type_table, ^type_delta, ast_names, eb.copy(), tables, imports, registered, ^used, ^spans, ^callbacks)
                 }
             }
             .ComptimeBlock -> {
@@ -1970,7 +1970,7 @@ SemaCoreModuleContext: struct {
 sema_core_module_context: fn(graph: SemaRegistrationGraph, registration_module: SemaRegistrationModule, call_facts: [SemaCallSiteFact]) -> SemaCoreModuleContext {
     ^registered: sema_core_registration_type_names(registration_module)
     sema_core_generated_context_markers(graph, registration_module, ^registered)
-    owner: if module_is_core(registration_module.module_identity) { registration_module.module_name } else { "" }
+    owner: if module_is_core(registration_module.module_identity) { registration_module.module_name.copy() } else { "" }
     // An import row names its target by module identity (a Core module's is
     // `<corelib>/…`, as `use sys: core.sys` or `use core.sys.[get]` registers
     // it); a Core usage is keyed by the module's name.
@@ -1989,7 +1989,7 @@ sema_core_module_context: fn(graph: SemaRegistrationGraph, registration_module: 
             imports[index].module_name = graph.modules[target_index].module_name.copy()
         }
         if has_code_module || sema_core_import_is_core(imports[index].module_name) || imports[index].alias == "eprint" {
-            filtered.push(imports[index])
+            filtered.push(imports[index].copy())
         }
     }
     SemaCoreModuleContext{
@@ -2079,18 +2079,18 @@ sema_core_registration_imports_into: fn(ast_names: NameTable, registration_modul
             }
             .Unqualified(module_alias, module_alias_span, _, _, span) -> {
                 if target == "" { target = ast_name_text(ast_names, module_alias.copy()) }
-                if sema_core_import_offer(^imports, only, SemaCoreImport{alias: ast_name_text(ast_names, module_alias), module_name: target, item: None, span: module_alias_span}) {
+                if sema_core_import_offer(^imports, only, SemaCoreImport{alias: ast_name_text(ast_names, module_alias), module_name: target.copy(), item: None, span: module_alias_span}) {
                     return
                 }
                 loop binding in registration.bindings {
                     // A Core submodule member (`use core.mem`) binds a namespace.
                     if binding.declaration_position == None && binding.symbol.kind == SymbolKind.Import {
-                        if sema_core_import_offer(^imports, only, SemaCoreImport{alias: binding.local, module_name: module_text(table, binding.target_module_identity), item: None, span: binding.symbol.span}) {
+                        if sema_core_import_offer(^imports, only, SemaCoreImport{alias: binding.local.copy(), module_name: module_text(table, binding.target_module_identity), item: None, span: binding.symbol.span}) {
                             return
                         }
                         skip
                     }
-                    if sema_core_import_offer(^imports, only, SemaCoreImport{alias: binding.local, module_name: target, item: Val(binding.original), span: binding.symbol.span}) {
+                    if sema_core_import_offer(^imports, only, SemaCoreImport{alias: binding.local.copy(), module_name: target.copy(), item: Val(binding.original.copy()), span: binding.symbol.span}) {
                         return
                     }
                 }
@@ -2151,7 +2151,7 @@ sema_core_combine_module_usage: fn(modules: [SemaCoreModuleUsageResult]) -> Sema
         }
     }
     layer: jet_ring_prelude_closure_layer(used)
-    SemaCoreUsageResult{used_core: used, usage_spans: spans, ffi_callback_keys: callbacks, closure: used, inferred_layer: layer, modules: modules}
+    SemaCoreUsageResult{used_core: used.copy(), usage_spans: spans, ffi_callback_keys: callbacks, closure: used, inferred_layer: layer, modules: modules.copy()}
 }
 
 // The Core usage the program's own modules reach. A loaded Core module's body

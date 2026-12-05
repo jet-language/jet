@@ -129,7 +129,7 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
         duration: kit_steps_duration_ns(words[cursor + 1].text) ?? return None
         if key == "timeout" || key == "within" {
             if deadline != "" { return None }
-            deadline = key
+            deadline = key.copy()
             form.deadline = duration
             form.cost = key == "within"
         } else if key == "every" {
@@ -203,7 +203,7 @@ kit_steps_recv_unit: fn(buffer: [U8], unit: String, ended: Bool) -> KitRecvUnit 
 // PASS when every predicate holds for `text`; FAIL when one does not yet.
 kit_steps_recv_holds: fn(predicates: [KitAssertion], text: String, context: KitStepCtx, state: KitStepState) -> KitVerdict {
     ^probe: state
-    probe.last = KitRun{stdout: text, stderr: "", code: 0, signal: None, timed_out: false, error: ""}
+    probe.last = KitRun{stdout: text.copy(), stderr: "", code: 0, signal: None, timed_out: false, error: ""}
     probe.json_stdout = None
     probe.json_stderr = None
     loop assertion in predicates {
@@ -252,7 +252,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
     check.bless.all = false
     check.bless.ids = []
     started: time.instant()
-    ^buffer: pending.buffer
+    ^buffer: pending.buffer.copy()
     ^taken: pending.taken
     ^ended: pending.ended
     ^output: ""
@@ -335,13 +335,13 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             loop byte in chunk { buffer.push(byte) }
         }
     }
-    state.children[index].buffer = buffer
+    state.children[index].buffer = buffer.copy()
     state.children[index].taken = taken
     state.children[index].ended = ended
     if read_error != "" { return kit_steps_action_error(state, "recv read: {read_error}") }
     elapsed: started.elapsed().ns
     // A raw session's bytes may stop inside a character or not be UTF-8; show them with U+FFFD, never as nothing.
-    seen: if unit == "raw" { String.from_bytes_lossy(buffer) } else { output }
+    seen: if unit == "raw" { String.from_bytes_lossy(buffer) } else { output.copy() }
     if !matched {
         if failure == "deadline" && form.optional {
             state.last = KitRun{stdout: seen, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
@@ -349,7 +349,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
         }
         if failure.starts_with("recv predicate:") { return kit_steps_action_error(state, failure) }
         detail: if failure == "deadline" { overrun } else { failure }
-        return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "{detail}; stdout seen: {kit_steps_recv_tail(seen)}")}
+        return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "{detail}; stdout seen: {kit_steps_recv_tail(seen)}")}
     }
     state.last = KitRun{stdout: output, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
     KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
@@ -373,7 +373,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         child: kit_exec_spawn(spec, prepared.env.timeout) !! return kit_steps_action_error(state, "session spawn: {err:Debug}")
         if step.stdin == "null" { child.stdin.close() }
         input_error: if step.stdin == "null" { "" } else { kit_exec_feed(child, prepared.stdin, "session stdin") }
-        state.children.push(KitPendingChild{label: step.label, child: child, started: started, step: step, joined: false, input_error: input_error})
+        state.children.push(KitPendingChild{label: step.label.copy(), child: child, started: started, step: step.copy(), joined: false, input_error: input_error.copy()})
         if input_error != "" { return kit_steps_action_error(state, input_error) }
         return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
@@ -381,7 +381,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         if state.children[index].label != step.label || state.children[index].joined { skip }
         pending: state.children[index]
         if step.action == "send" {
-            payload: if step.literal_input { step.argv[0] } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err:Debug}") }
+            payload: if step.literal_input { step.argv[0].copy() } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err:Debug}") }
             if kit_steps_build_target_text(payload) {
                 return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build-target")}
             }
@@ -459,7 +459,7 @@ kit_steps_parallel: fn(steps: [KitStep], context: KitStepCtx, state: KitStepStat
     loop message in reports {
         if message != "" { errors.push(message) }
     }
-    KitStepResult{state: state, verdict: if errors.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("ERROR", errors.join("; ")) }}
+    KitStepResult{state: state.copy(), verdict: if errors.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("ERROR", errors.join("; ")) }}
 }
 
 // Keep the report infallible; transport failures remain ordinary ERROR details.

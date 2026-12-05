@@ -151,12 +151,12 @@ pkg_com_bind: fn(input: ComTypeLibraryInput, lib: String, cache: String) -[FS, E
     pkg_binder_create_dir_all(cache, "could not create COM binding cache")!
     build: files.join(cache, ".com-build-{lib}-{sys.pid()}-{pkg_com_unique_suffix()}")
     pkg_binder_create_dir_all(build, "could not create COM build directory")!
-    scratch: ComBuildDirectory{path: build}
+    scratch: ComBuildDirectory{path: build.copy()}
     #Defer { close(scratch) }
     inspect_c: files.join(build, "inspect.c")
     inspect_exe: files.join(build, "inspect.exe")
     pkg_binder_write(inspect_c, COM_DISCOVERY_C, "could not write COM type-library inspector")!
-    pkg_com_run([String]{cc, "-std=c11", "-municode", inspect_c, "-loleaut32", "-lole32", "-o", inspect_exe}, "cc")!
+    pkg_com_run([String]{cc.copy(), "-std=c11", "-municode", inspect_c, "-loleaut32", "-lole32", "-o", inspect_exe.copy()}, "cc")!
     ^command: [String]{inspect_exe}
     if input == {
         .File(_) -> {
@@ -176,11 +176,11 @@ pkg_com_bind: fn(input: ComTypeLibraryInput, lib: String, cache: String) -[FS, E
     bridge: files.join(build, "jet_com_{lib}.c")
     object: files.join(build, "jet_com_{lib}.o")
     pkg_binder_write(bridge, pkg_com_render_c(lib, schema), "could not write COM automation bridge")!
-    pkg_com_run([String]{cc, "-std=c11", "-c", bridge, "-o", object}, "cc")!
+    pkg_com_run([String]{cc, "-std=c11", "-c", bridge, "-o", object.copy()}, "cc")!
     archive: files.join(cache, "libjet_com_{lib}.a")
     staged_archive: files.join(cache, ".libjet_com_{lib}.a.tmp.{sys.pid()}-{pkg_com_unique_suffix()}")
     pkg_binder_remove_file_quiet(staged_archive)
-    pkg_com_run([String]{ar, "rcs", staged_archive, object}, "ar")!
+    pkg_com_run([String]{ar, "rcs", staged_archive.copy(), object}, "ar")!
     pkg_com_publish_archive(staged_archive, archive)!
     source: pkg_com_render_jet(lib, schema)
     metadata_digest: pkg_sha256_hex(metadata)
@@ -215,7 +215,7 @@ pkg_com_bind: fn(input: ComTypeLibraryInput, lib: String, cache: String) -[FS, E
             fields.push({name: "type-library-sha256", value: pkg_bridge_sha_file(path)!})
         }
         .Registered(guid, major, minor, lcid) -> {
-            fields.push({name: "registry-guid", value: guid})
+            fields.push({name: "registry-guid", value: guid.copy()})
             fields.push({name: "registry-major", value: "{major}"})
             fields.push({name: "registry-minor", value: "{minor}"})
             fields.push({name: "registry-lcid", value: "{lcid}"})
@@ -359,7 +359,7 @@ pkg_com_provenance_single: fn(provenance: ForeignProvenance, name: String) -> St
     if values.len() != 1 {
         return Err(ForeignBindError.Source("COM binding provenance has duplicate `{name}` fields"))
     }
-    Ok(values[0])
+    Ok(values[0].copy())
 }
 
 // A lowercase SHA-256 hex digest.
@@ -398,7 +398,7 @@ pkg_com_parse_signed: fn(text: String, min_value: Int, max_value: Int) -> Int? {
 pkg_com_input_record: fn(input: ComTypeLibraryInput, file: String?) -[FS]> String ForeignBindError! {
     if input == {
         .File(_) -> {
-            path: file ?? return Err(ForeignBindError.IO("file-backed COM input was not resolved"))
+            path: file.copy() ?? return Err(ForeignBindError.IO("file-backed COM input was not resolved"))
             digest: pkg_bridge_sha_file(path)!
             Ok("file|{path}|{digest}")
         }
@@ -465,14 +465,14 @@ pkg_com_parse_schema: fn(bytes: [U8]) -> ComSchema ForeignBindError! {
                 if name != None || guid != None {
                     return Err(ForeignBindError.Source("the COM inspector returned duplicate library metadata"))
                 }
-                name = Val(fields[1])
-                guid = Val(fields[2])
+                name = Val(fields[1].copy())
+                guid = Val(fields[2].copy())
             }
             record_tag == "CLASS" && fields.len() == 3 -> {
                 if class != None {
                     return Err(ForeignBindError.Source("the COM inspector returned duplicate coclass metadata"))
                 }
-                class = Val(fields[1])
+                class = Val(fields[1].copy())
                 root = Val(pkg_com_project(fields[2])!)
             }
             record_tag == "METHOD" && fields.len() >= 6 -> {
@@ -552,11 +552,11 @@ pkg_com_member_taken: fn(methods: [ComMethod], interface: String, jet: String) -
 // The root interface, every method's interface, and every object type in
 // results and parameters, first-seen order.
 pkg_com_interfaces: fn(schema: ComSchema) -> [String] {
-    ^out: [String]{schema.root_interface}
+    ^out: [String]{schema.root_interface.copy()}
     loop method in schema.methods {
-        if !out.contains(method.interface) { out.push(method.interface) }
-        ^kinds: [ComKind]{method.result}
-        loop param in method.params { kinds.push(param.kind) }
+        if !out.contains(method.interface) { out.push(method.interface.copy()) }
+        ^kinds: [ComKind]{method.result.copy()}
+        loop param in method.params { kinds.push(param.kind.copy()) }
         loop kind in kinds {
             if kind == {
                 .Object(name) -> {
@@ -617,7 +617,7 @@ pkg_com_abi_call_arg: fn(param: ComParam) -> String {
     if param.kind == {
         .Data -> "(json.to_string({param.name}) ?? return Err(ComError.TypeMismatch))"
         .Object(_) -> "{param.name}.value"
-        .Unit | .Int | .Float | .Bool | .Text -> param.name
+        .Unit | .Int | .Float | .Bool | .Text -> param.name.copy()
     }
 }
 
@@ -700,7 +700,7 @@ pkg_com_is_hex: fn(code: Int) -> Bool {
 pkg_com_run_capture: fn(argv: [String], tool: String) -[Exec, Time.Wait]> [U8] ForeignBindError! {
     output: pkg_binder_capture(argv, None, tool, COM_TOOL_ACTION)!
     if !output.success {
-        return Err(ForeignBindError.ToolFailed{tool: tool, action: COM_TOOL_ACTION, detail: COM_OPERATION_FAILED})
+        return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: COM_TOOL_ACTION, detail: COM_OPERATION_FAILED})
     }
     Ok(output.stdout)
 }

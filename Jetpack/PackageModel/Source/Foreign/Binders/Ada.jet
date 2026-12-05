@@ -104,10 +104,10 @@ pkg_ada_bind: fn(spec_path: String, spec: String, lib: String, cache: String) -[
     bridge: files.join(build, "jet_ada_{lib}.c")
     bridge_obj: files.join(build, "jet_ada_{lib}.o")
     pkg_binder_write(bridge, pkg_ada_render_c(lib, routines), "could not write Ada bridge")!
-    pkg_ada_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge, "-o", bridge_obj}, None, "cc")!
+    pkg_ada_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge, "-o", bridge_obj.copy()}, None, "cc")!
     archive: files.join(cache, "libjet_ada_{lib}.a")
     pkg_binder_remove_file_quiet(archive)
-    pkg_ada_run([String]{"ar", "rcs", archive, files.join(build, "{stem}.o"), files.join(build, "b~{stem}.o"), bridge_obj}, None, "ar")!
+    pkg_ada_run([String]{"ar", "rcs", archive.copy(), files.join(build, "{stem}.o"), files.join(build, "b~{stem}.o"), bridge_obj}, None, "ar")!
     runtime_dir: pkg_ada_gnat_runtime_dir()!
     ^identity: [U8]{}
     pkg_binder_append_field(^identity, ADA_BIND_SCHEMA.bytes())
@@ -269,7 +269,7 @@ pkg_ada_render_jet: fn(lib: String, routines: [AdaRoutine]) -> String {
             }
         }
         ^args: [String]{}
-        loop param in routine.params { args.push(param.name) }
+        loop param in routine.params { args.push(param.name.copy()) }
         out = "{out}    return Ok(abi.{routine.name}({args.join(", ")}))\n}}\n\n"
     }
     out
@@ -296,7 +296,7 @@ pkg_ada_render_c: fn(lib: String, routines: [AdaRoutine]) -> String {
     ^out: "#include <stdint.h>\n#include <pthread.h>\n#include <stdlib.h>\nextern void {abi}init(void);\nextern void {abi}final(void);\nstatic pthread_once_t once=PTHREAD_ONCE_INIT;\nstatic void finish(void){{{abi}final();}}\nstatic void init(void){{{abi}init();atexit(finish);}}\n"
     loop routine in routines {
         ^args: [String]{}
-        loop param in routine.params { args.push(param.name) }
+        loop param in routine.params { args.push(param.name.copy()) }
         params: pkg_ada_params_c(routine.params)
         out = "{out}extern {routine.result.c()} {routine.symbol}{params};\n{routine.result.c()} {abi}_{routine.name}{params}{{pthread_once(&once,init);return {routine.symbol}({args.join(",")});}}\n"
     }
@@ -329,7 +329,7 @@ pkg_ada_run: fn(argv: [String], cwd: String?, tool: String) -[Exec, Time.Wait]> 
     if (Int{output[0]}) == 0 {
         return
     }
-    return Err(ForeignBindError.ToolFailed{tool: tool, action: ADA_TOOL_ACTION, detail: pkg_ada_launder(output[1..<output.len()])})
+    return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: ADA_TOOL_ACTION, detail: pkg_ada_launder(output[1..<output.len()])})
 }
 
 // The status byte (0 on success) followed by stdout then stderr.
@@ -348,7 +348,7 @@ pkg_ada_launder: fn(bytes: [U8]) -> String {
     }
     loop line in lines {
         trimmed: line.trim()
-        if trimmed == "" { skip }
+        if trimmed.copy() == "" { skip }
         return pkg_binder_take_chars(pkg_binder_after_last(trimmed.copy(), ": "), 160)
     }
     BINDER_TOOL_FAILURE_DETAIL

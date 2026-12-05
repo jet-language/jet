@@ -133,7 +133,7 @@ NativeOverlayAdapter: struct {
 
     new: fn(session_id: String) -> NativeOverlayAdapter {
         NativeOverlayAdapter{
-            session_id: session_id,
+            session_id: session_id.copy(),
             revision: None,
             sequence: None,
             release_build: false,
@@ -208,7 +208,7 @@ NativeOverlayAdapter: struct {
             self.history_truncated = false
             if !retain_typed_panels { self.typed_panels = [String:NativeOverlayPanelFact]{} }
         }
-        ^events: projection.panels
+        ^events: projection.panels.copy()
         events.sort_by(fn(left, right) { (left.sequence() <=> right.sequence()).then(left.timestamp_ms <=> right.timestamp_ms).then(left.source() <=> right.source()).then(left.kind() <=> right.kind()).then(left.entity() <=> right.entity()) })
         ^previous_sequence: Int?{None}
         loop event in events {
@@ -228,10 +228,10 @@ NativeOverlayAdapter: struct {
         loop event in events { self.event_facts.push(event) }
         if self.event_facts.len() > MAX_NATIVE_OVERLAY_EVENTS {
             first: self.event_facts.len() - MAX_NATIVE_OVERLAY_EVENTS
-            self.event_facts = [loop index in first..<self.event_facts.len() { self.event_facts[index] }]
+            self.event_facts = [loop index in first..<self.event_facts.len() { self.event_facts[index].copy() }]
             self.history_truncated = true
         }
-        self.revision = Val(projection.revision)
+        self.revision = Val(projection.revision.copy())
         self.sequence = if projection.sequence != 0 { Val(projection.sequence) } else { None }
         ^unavailable: [NativeOverlayUnavailableFact]{}
         if effective_reset { unavailable.push(make_unavailable("session", .Reset)) }
@@ -259,12 +259,12 @@ NativeOverlayAdapter: struct {
                     if self.typed_panels.get(selected.panel_id) == None && selected.panel_id != NATIVE_OVERLAY_EVENT_LOG_PANEL_ID {
                         unavailable.push(make_unavailable(selected.panel_id, .SelectionPanelUnavailable))
                     }
-                    selection = Val(NativeOverlaySelectionRequest{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id, revision: projection.revision, sequence: sequence, panel_id: selected.panel_id, item_key: selected.item_key})
+                    selection = Val(NativeOverlaySelectionRequest{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id.copy(), revision: projection.revision.copy(), sequence: sequence, panel_id: selected.panel_id.copy(), item_key: selected.item_key.copy()})
                 }
                 else -> { unavailable.push(make_unavailable(selected.panel_id, .NoCursor)) }
             }
         }
-        identity: NativeOverlayIdentity{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id, revision: projection.revision, cursor: self.cursor()}
+        identity: NativeOverlayIdentity{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id.copy(), revision: projection.revision.copy(), cursor: self.cursor()}
         update: NativeOverlayUpdate{identity: identity, event: event, reset: effective_reset, truncation: projection.truncation, selection: selection, unavailable: unavailable}
         self.last_update = Val(update)
         update
@@ -272,7 +272,7 @@ NativeOverlayAdapter: struct {
 
     sync_session: fn(^self, session: ResidentDevSession) -> NativeOverlayUpdate NativeOverlayAdapterError! {
         if session.id() != self.session_id {
-            return Err(NativeOverlayAdapterError.SessionMismatch{expected: self.session_id, received: session.id()})
+            return Err(NativeOverlayAdapterError.SessionMismatch{expected: self.session_id.copy(), received: session.id()})
         }
         self.apply_projection(session.devtools_events_since(self.sequence))!
     }
@@ -280,15 +280,15 @@ NativeOverlayAdapter: struct {
     action_request: fn(self, panel_id: String, node_id: String) -> NativeOverlayActionRequest NativeOverlayAdapterError! {
         context: self.current_context()!
         node: self.find_node(panel_id, node_id)!
-        action: node.action ?? return Err(NativeOverlayAdapterError.ActionUnavailable{node_id: node_id})
+        action: node.action ?? return Err(NativeOverlayAdapterError.ActionUnavailable{node_id: node_id.copy()})
         NativeOverlayActionRequest{
             protocol: JET_DEVTOOLS_PROTOCOL,
-            session_id: self.session_id,
+            session_id: self.session_id.copy(),
             revision: context.revision,
             sequence: context.sequence,
-            panel_id: panel_id,
-            node_id: node_id,
-            action_id: action.action_id,
+            panel_id: panel_id.copy(),
+            node_id: node_id.copy(),
+            action_id: action.action_id.copy(),
             required_grant: action.required_grant,
         }
     }
@@ -296,9 +296,9 @@ NativeOverlayAdapter: struct {
     validate_action_request: fn(self, request: NativeOverlayActionRequest) NativeOverlayAdapterError! {
         self.validate_request_identity(request.protocol, request.session_id, request.revision, request.sequence)!
         node: self.find_node(request.panel_id, request.node_id)!
-        action: node.action ?? return Err(NativeOverlayAdapterError.ActionUnavailable{node_id: request.node_id})
+        action: node.action ?? return Err(NativeOverlayAdapterError.ActionUnavailable{node_id: request.node_id.copy()})
         if action.action_id != request.action_id || action.required_grant != request.required_grant {
-            return Err(NativeOverlayAdapterError.ActionMismatch{action_id: request.action_id})
+            return Err(NativeOverlayAdapterError.ActionMismatch{action_id: request.action_id.copy()})
         }
     }
 
@@ -306,25 +306,25 @@ NativeOverlayAdapter: struct {
         validate_text(panel_id, "selection panel id", false)!
         validate_text(item_key, "selection item key", true)!
         context: self.current_context()!
-        NativeOverlaySelectionRequest{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id, revision: context.revision, sequence: context.sequence, panel_id: panel_id, item_key: item_key}
+        NativeOverlaySelectionRequest{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id.copy(), revision: context.revision, sequence: context.sequence, panel_id: panel_id.copy(), item_key: item_key.copy()}
     }
 
     current_context: fn(self) -> NativeOverlayContext NativeOverlayAdapterError! {
         revision: self.revision ?? return Err(NativeOverlayAdapterError.MissingProjection)
         sequence: self.sequence ?? return Err(NativeOverlayAdapterError.MissingProjection)
-        NativeOverlayContext{revision: revision, sequence: sequence}
+        NativeOverlayContext{revision: revision.copy(), sequence: sequence}
     }
 
     validate_request_identity: fn(self, protocol: String, session_id: String, revision: String, sequence: Int) NativeOverlayAdapterError! {
         if protocol != JET_DEVTOOLS_PROTOCOL {
-            return Err(NativeOverlayAdapterError.InvalidProtocol{expected: JET_DEVTOOLS_PROTOCOL, received: protocol})
+            return Err(NativeOverlayAdapterError.InvalidProtocol{expected: JET_DEVTOOLS_PROTOCOL, received: protocol.copy()})
         }
         if session_id != self.session_id {
-            return Err(NativeOverlayAdapterError.SessionMismatch{expected: self.session_id, received: session_id})
+            return Err(NativeOverlayAdapterError.SessionMismatch{expected: self.session_id.copy(), received: session_id.copy()})
         }
         context: self.current_context()!
         if revision != context.revision {
-            return Err(NativeOverlayAdapterError.StaleRevision{expected: context.revision, received: revision})
+            return Err(NativeOverlayAdapterError.StaleRevision{expected: context.revision, received: revision.copy()})
         }
         if sequence != context.sequence {
             return Err(NativeOverlayAdapterError.StaleSequence{expected: context.sequence, received: sequence})
@@ -335,7 +335,7 @@ NativeOverlayAdapter: struct {
         current_sequence: self.sequence ?? return Ok()
         if self.revision == .Val(current_revision) {
             if projection.revision != current_revision && projection.sequence <= current_sequence {
-                return Err(NativeOverlayAdapterError.StaleRevision{expected: current_revision, received: projection.revision})
+                return Err(NativeOverlayAdapterError.StaleRevision{expected: current_revision.copy(), received: projection.revision.copy()})
             }
         }
         if projection.sequence < current_sequence {
@@ -347,8 +347,8 @@ NativeOverlayAdapter: struct {
     }
 
     find_node: fn(self, panel_id: String, node_id: String) -> NativeOverlayNode NativeOverlayAdapterError! {
-        panel: self.typed_panels.get(panel_id) ?? return Err(NativeOverlayAdapterError.UnknownPanel{panel_id: panel_id})
-        find_overlay_node(panel.nodes, node_id) ?? return Err(NativeOverlayAdapterError.UnknownNode{node_id: node_id})
+        panel: self.typed_panels.get(panel_id) ?? return Err(NativeOverlayAdapterError.UnknownPanel{panel_id: panel_id.copy()})
+        find_overlay_node(panel.nodes, node_id) ?? return Err(NativeOverlayAdapterError.UnknownNode{node_id: node_id.copy()})
     }
 
     render_panels: fn(self, sequence: Int) -> NativeOverlayRenderedPanels NativeOverlayAdapterError! {
@@ -367,7 +367,7 @@ NativeOverlayAdapter: struct {
             max_events: available /% EVENT_LOG_NODES_PER_EVENT
             skip: if self.event_facts.len() > max_events { self.event_facts.len() - max_events } else { 0 }
             if skip != 0 { dropped_for_nodes = true }
-            facts: [loop index in skip..<self.event_facts.len() { self.event_facts[index] }]
+            facts: [loop index in skip..<self.event_facts.len() { self.event_facts[index].copy() }]
             if facts.len() > 0 { panels.push(event_log_panel(facts, sequence)!) }
         }
         if panels.len() > MAX_OVERLAY_PANELS {
@@ -406,10 +406,10 @@ event_log_panel: fn(events: [JetDevtoolsEvent], sequence: Int) -> NativeOverlayP
 
 validate_projection_identity: fn(projection: DevtoolsProjection, session_id: String) NativeOverlayAdapterError! {
     if projection.protocol != JET_DEVTOOLS_PROTOCOL {
-        return Err(NativeOverlayAdapterError.InvalidProtocol{expected: JET_DEVTOOLS_PROTOCOL, received: projection.protocol})
+        return Err(NativeOverlayAdapterError.InvalidProtocol{expected: JET_DEVTOOLS_PROTOCOL, received: projection.protocol.copy()})
     }
     if projection.session_id != session_id {
-        return Err(NativeOverlayAdapterError.SessionMismatch{expected: session_id, received: projection.session_id})
+        return Err(NativeOverlayAdapterError.SessionMismatch{expected: session_id.copy(), received: projection.session_id.copy()})
     }
     validate_text(projection.session_id, "session id", false)!
 }
@@ -442,13 +442,13 @@ typed_panel_map: fn(panels: [NativeOverlayPanelFact]) -> [String:NativeOverlayPa
     ^count: 0
     loop panel in panels {
         if panel.panel_id == NATIVE_OVERLAY_EVENT_LOG_PANEL_ID {
-            return Err(NativeOverlayAdapterError.ReservedPanel{panel_id: panel.panel_id})
+            return Err(NativeOverlayAdapterError.ReservedPanel{panel_id: panel.panel_id.copy()})
         }
         if output.get(panel.panel_id) != None {
-            return Err(NativeOverlayAdapterError.DuplicatePanel{panel_id: panel.panel_id})
+            return Err(NativeOverlayAdapterError.DuplicatePanel{panel_id: panel.panel_id.copy()})
         }
         validate_panel(panel, ^count)!
-        output[panel.panel_id] = panel
+        output[panel.panel_id] = panel.copy()
     }
     output
 }
@@ -493,11 +493,11 @@ validate_node: fn(node: NativeOverlayNode, depth: Int, count: ^Int, ids: ^[Strin
 
 validate_text: fn(value: String, field: String, allow_empty: Bool) NativeOverlayAdapterError! {
     if (!allow_empty && value == "") || value.bytes().len() > MAX_OVERLAY_TEXT_BYTES {
-        return Err(NativeOverlayAdapterError.InvalidText{field: field})
+        return Err(NativeOverlayAdapterError.InvalidText{field: field.copy()})
     }
     loop byte in value.bytes() {
         if byte < 32 || byte == 127 {
-            return Err(NativeOverlayAdapterError.InvalidText{field: field})
+            return Err(NativeOverlayAdapterError.InvalidText{field: field.copy()})
         }
     }
 }
@@ -516,12 +516,12 @@ node_count: fn(node: NativeOverlayNode) -> Int {
 
 find_overlay_node: fn(nodes: [NativeOverlayNode], node_id: String) -> NativeOverlayNode? {
     loop node in nodes {
-        if node.id == node_id { return Val(node) }
+        if node.id == node_id { return Val(node.copy()) }
         if find_overlay_node(node.children, node_id) == .Val(found) { return Val(found) }
     }
     None
 }
 
 make_unavailable: fn(subject: String, reason: NativeOverlayUnavailableReason) -> NativeOverlayUnavailableFact {
-    NativeOverlayUnavailableFact{subject: subject, reason: reason}
+    NativeOverlayUnavailableFact{subject: subject.copy(), reason: reason}
 }

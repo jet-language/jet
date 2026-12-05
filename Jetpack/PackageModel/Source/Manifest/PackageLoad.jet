@@ -78,7 +78,7 @@ pkg_manifest_load_with_hardlink_policy: fn(dir: String, allow_hardlinks: Bool) -
 // A resolver failure seen through the Package parse carrier.
 pkg_authority_package_error: fn(error: AuthorityError) -> PackageParseError {
     if error == {
-        .NestedMembers(root, member) -> PackageParseError.NestedMembers{root: root, member: member}
+        .NestedMembers(root, member) -> PackageParseError.NestedMembers{root: root.copy(), member: member.copy()}
         .Missing(_, _) | .ManifestParse(_, _) | .IO(_, _, _) | .Symlink(_) | .WrongKind(_, _, _) | .Escapes(_) | .WorkspaceAmbiguous(_) | .WorkspaceNoModule | .Invalid(_, _) | .NotText(_, _) | .Changed(_) | .Unsupported(_) -> PackageParseError.Composition(error.message())
     }
 }
@@ -150,11 +150,11 @@ impl PackageFacts {
             return Err(pkg_authority_package_error(error))
         }
         ^parsed: [ConfigFacts]{}
-        ^resolved_config_paths: self.resolved_config_paths
+        ^resolved_config_paths: self.resolved_config_paths.copy()
         loop relative in self.configs {
             if self.inline_configs.has_key(relative) { skip }
             if relative.starts_with("/") || pkg_path_has_parent_component(relative) {
-                return Err(PackageParseError.InvalidValue{field: "configs", value: relative})
+                return Err(PackageParseError.InvalidValue{field: "configs", value: relative.copy()})
             }
             checked: pkg_checked_config_file(resolver, pkg_authority_relative_join(directory.relative, relative))!
             relative_path: (if directory.relative == "" { checked.relative } else { checked.relative.removeprefix("{directory.relative}/") }).replace("\\", "/")
@@ -199,7 +199,7 @@ impl PackageFacts {
     checked_members_in: fn(self, resolver: AuthorityResolver, directory: CheckedDirectory) -[FS, Env]> [CheckedPackage] AuthorityError! {
         root_relative: resolver.relative_identity(directory)!
         if self.validate_members() == .Err(error) {
-            return Err(AuthorityError.Invalid{path: self.origin, detail: error.message()})
+            return Err(AuthorityError.Invalid{path: self.origin.copy(), detail: error.message()})
         }
         ^physical: [String]{}
         ^names: [String]{}
@@ -212,19 +212,19 @@ impl PackageFacts {
             }
             loop candidate in candidates.move() {
                 if candidate.manifest.facts.members.len() > 0 {
-                    return Err(AuthorityError.NestedMembers{root: self.origin, member: candidate.manifest.file.path})
+                    return Err(AuthorityError.NestedMembers{root: self.origin.copy(), member: candidate.manifest.file.path})
                 }
                 package: resolver.complete_checked_package(candidate)!
                 canonical: resolver.relative_identity(package.member.directory)!
                 manifest_path: package.member.manifest.file.path
                 if canonical == root_relative {
-                    return Err(AuthorityError.Invalid{path: manifest_path, detail: "member reference `{relative}` resolves to its Package root"})
+                    return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: "member reference `{relative}` resolves to its Package root"})
                 }
                 if physical.contains(canonical) {
-                    return Err(AuthorityError.Invalid{path: manifest_path, detail: "member reference `{relative}` has the same physical identity as another member"})
+                    return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: "member reference `{relative}` has the same physical identity as another member"})
                 }
                 if names.contains(package.facts.name) {
-                    return Err(AuthorityError.Invalid{path: manifest_path, detail: "member Package name `{package.facts.name}` is declared more than once"})
+                    return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: "member Package name `{package.facts.name}` is declared more than once"})
                 }
                 physical.push(canonical)
                 names.push(package.facts.name)
@@ -246,7 +246,7 @@ impl PackageFacts {
         if self.checked_members_in(resolver, directory) == {
             .Ok(packages) -> {
                 ^names: [String]{}
-                loop package in packages { names.push(package.facts.name) }
+                loop package in packages { names.push(package.facts.name.copy()) }
                 Ok(names)
             }
             .Err(error) -> Err(pkg_authority_package_error(error))
@@ -428,7 +428,7 @@ impl PackageFacts {
             if matches.len() != 1 { return Ok(None) }
             found: matches.pop() ?? return Ok(None)
             file: found.file.move() ?? return Ok(None)
-            return Ok(Val(CheckedPackageEntry{file: file.move(), callable: parts[0]}))
+            return Ok(Val(CheckedPackageEntry{file: file.move(), callable: parts[0].copy()}))
         }
         ^listed: self.source_files_checked(resolver)!
         ^selected: String?{None}
@@ -442,7 +442,7 @@ impl PackageFacts {
                         if function.is_pub { matched.push(source.path) }
                     }
                 }
-                if matched.len() == 1 { selected = Val(matched[0]) }
+                if matched.len() == 1 { selected = Val(matched[0].copy()) }
             }
         }
         loop file in listed { resolver.revalidate_file(file)! }
@@ -459,7 +459,7 @@ impl PackageFacts {
         }
         if position < 0 { return Ok(None) }
         file: listed.remove(position, .Slot) ?? return Ok(None)
-        Ok(Val(CheckedPackageEntry{file: file.move(), callable: parts[1]}))
+        Ok(Val(CheckedPackageEntry{file: file.move(), callable: parts[1].copy()}))
     }
 
     discover_function_entries_checked: fn(self, resolver: AuthorityResolver, wanted: String, exclude_imported: Bool, include_manifest: Bool) -[FS, Env]> [PackageFunctionEntry] AuthorityError! {
@@ -514,7 +514,7 @@ impl PackageFacts {
             position += 1
             if lines.len() == 0 { skip }
             path: file.path
-            entries.push(PackageFunctionEntry{path: path, line: lines[0], file: Val(file.move())})
+            entries.push(PackageFunctionEntry{path: path.copy(), line: lines[0], file: Val(file.move())})
             ^rest: 1
             loop rest < lines.len() {
                 entries.push(PackageFunctionEntry{path: path.copy(), line: lines[rest], file: None})
@@ -546,7 +546,7 @@ impl PackageFacts {
     }
 
     is_config_file: fn(self, relative: String) -> Bool {
-        ^names: self.resolved_config_paths
+        ^names: self.resolved_config_paths.copy()
         loop name in self.configs { names.push(name.copy()) }
         // A leading dot alone is not an extension (`files.suffix` uses the same
         // rule).

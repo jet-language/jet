@@ -88,13 +88,13 @@ sema_coverage_shape_keys: fn(shape: TPatternShape, keys: ^[String], ranges: ^[Se
 sema_coverage_nested_part: fn(shape: TPatternShape) -> {key: String, field: Int, inner: TPatternShape}? {
     if shape == {
         .Present(_, _, inner, _) -> {
-            if inner == .Val(nested) { return Val({inner: nested.shape, field: 0, key: "Val"}) }
+            if inner == .Val(nested) { return Val({inner: nested.shape.copy(), field: 0, key: "Val"}) }
         }
         .Ok(_, _, inner, _) -> {
-            if inner == .Val(nested) { return Val({inner: nested.shape, field: 0, key: "Ok"}) }
+            if inner == .Val(nested) { return Val({inner: nested.shape.copy(), field: 0, key: "Ok"}) }
         }
         .Err(_, _, inner, _) -> {
-            if inner == .Val(nested) { return Val({inner: nested.shape, field: 0, key: "Err"}) }
+            if inner == .Val(nested) { return Val({inner: nested.shape.copy(), field: 0, key: "Err"}) }
         }
         .Variant(variant, bindings, _, _) -> {
             ^nested_field: -1
@@ -110,7 +110,7 @@ sema_coverage_nested_part: fn(shape: TPatternShape) -> {key: String, field: Int,
             }
             if nested_field >= 0 {
                 if bindings[nested_field] == .Nested(nested) {
-                    return Val({inner: nested.shape, field: nested_field, key: variant})
+                    return Val({inner: nested.shape.copy(), field: nested_field, key: variant.copy()})
                 }
             }
         }
@@ -248,7 +248,7 @@ sema_coverage_field_covers: fn(type_delta: ^[InternerDelta], subject_ty: TypeID,
     if !sema_coverage_is_closed(program.registration_graph.interner, type_delta, payload_ty) || sema_coverage_is_open_enum(^type_delta, payload_ty, program, environment, check) {
         return false
     }
-    inner: [loop entry in group if entry.field == field { entry.inner }]
+    inner: [loop entry in group if entry.field == field { entry.inner.copy() }]
     if types_view(program.registration_graph.interner, type_delta, payload_ty) == .List(_) || types_view(program.registration_graph.interner, type_delta, payload_ty) == .FixedList(_, _) || types_view(program.registration_graph.interner, type_delta, payload_ty) == .Map(_, _, _) {
         rows: [loop shape in inner { SemaPatternCoverageRow{cells: [SemaPatternCoverageCell]{SemaPatternCoverageCell.Shape{shape: shape}}} }]
         return sema_pattern_matrix_complete(^type_delta, rows, [TypeID]{payload_ty}, program, environment, check)
@@ -282,7 +282,7 @@ sema_coverage_table: fn(conditions: [TExpr]) -> SemaCoverageTable? {
         if condition.kind == {
             .PatternMatches(tested, pattern) -> {
                 if tested.span != subject.span { return None }
-                shapes.push(pattern.shape)
+                shapes.push(pattern.shape.copy())
             }
             .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
         }
@@ -416,7 +416,7 @@ sema_coverage_missing: fn(type_delta: ^[InternerDelta], subject_ty: TypeID, keys
             key_set: sema_coverage_key_set(keys)
             loop row in nominal.variants {
                 if !sema_coverage_leaf_covered(key_set, row.symbol.name) {
-                    missing.push(row.symbol.name)
+                    missing.push(row.symbol.name.copy())
                 }
             }
         }
@@ -758,7 +758,7 @@ sema_coverage_shape_span: fn(shape: TPatternShape) -> Span {
 // A pattern arm lowered to an IfLet condition reads, for coverage, as the
 // pattern test it was checked from.
 sema_coverage_if_let_value: fn(type_table: Interner, type_delta: [InternerDelta], pattern: TPattern, subject: TExpr) -> TExpr {
-    sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.PatternMatches{subject: subject, pattern: pattern}, subject.span)
+    sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.PatternMatches{subject: subject.copy(), pattern: pattern.copy()}, subject.span)
 }
 
 // The value form arrives as a nested `if` chain sharing one span and ending in
@@ -815,7 +815,7 @@ sema_coverage_is_noelse_chain: fn(tables: ASTTables, own: ASTTables, else_body: 
             next_body: if_view.else_body
             next_value: if_view.else_value
             next_span: if_view.span
-            next_span == span && sema_coverage_is_noelse_chain(tables, own, next_body, next_value, span)
+            next_span == span && sema_coverage_is_noelse_chain(tables, own, next_body.copy(), next_value, span)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
@@ -851,7 +851,7 @@ sema_coverage_noelse_statement_conditions: fn(type_table: Interner, type_delta: 
                         nested: else_stmts ?? return None
                         if nested.len() != 1 { return None }
                         current_source = else_value
-                        current_lowered = nested[0]
+                        current_lowered = nested[0].copy()
                     }
                     .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return None
                 }
@@ -865,7 +865,7 @@ sema_coverage_noelse_statement_conditions: fn(type_table: Interner, type_delta: 
 // levels all carry `span`.
 sema_coverage_else_arm: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> ElseArmSpan? {
     loop arm in environment.else_arms {
-        if arm.table.start == span.start && arm.table.end == span.end { return Val(arm) }
+        if arm.table.start == span.start && arm.table.end == span.end { return Val(arm.copy()) }
     }
     None
 }
@@ -874,7 +874,7 @@ sema_coverage_else_arm: fn(program: SemaProgramTables, environment: SemaScopeEnv
 // parser records under the dispatch's leading `#`.
 sema_coverage_else_arm_at: fn(environment: SemaScopeEnvironment, start: Int) -> ElseArmSpan? {
     loop arm in environment.else_arms {
-        if arm.table.start == start { return Val(arm) }
+        if arm.table.start == start { return Val(arm.copy()) }
     }
     None
 }
@@ -959,7 +959,7 @@ sema_coverage_shape_tests_open_enum: fn(type_delta: ^[InternerDelta], subject_ty
             graph: program.registration_graph
             if sema_pattern_nominal_row(^type_delta, graph, environment.module_identity, plain) == .Val(owner) {
                 nominal: graph.modules[owner.module_index].nominals[owner.row]
-                generic_names: [loop parameter in nominal.generic_params { parameter.name }]
+                generic_names: [loop parameter in nominal.generic_params { parameter.name.copy() }]
                 args: sema_pattern_subject_args(program.registration_graph.interner, type_delta, plain)
                 loop field in fields {
                     if field == .Nested(name, nested, _) {
@@ -1082,7 +1082,7 @@ sema_coverage_else_statement_heads: fn(type_table: Interner, type_delta: [Intern
                         nested: else_stmts ?? return Val(heads)
                         if nested.len() != 1 { return Val(heads) }
                         current_source = else_value
-                        current_lowered = nested[0]
+                        current_lowered = nested[0].copy()
                     }
                     .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return Val(heads)
                 }
@@ -1191,7 +1191,7 @@ sema_coverage_spelled_missing: fn(type_table: Interner, type_delta: [InternerDel
 // non-pattern arm stays open and keeps its `else`.
 sema_coverage_check_closed_else: fn(type_delta: ^[InternerDelta], heads: [SemaCoverageElseHead]?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     arm: sema_coverage_else_arm(program, environment, check, span) ?? return
-    table: heads ?? return
+    table: heads.copy() ?? return
     if table.len() == 0 {
         return
     }
@@ -1259,7 +1259,7 @@ sema_coverage_check_closed_else: fn(type_delta: ^[InternerDelta], heads: [SemaCo
 // named case another member's name takes (sema_type_union_case_conflicts).
 // A table over it then adds no E0307 or E0641 of its own.
 sema_coverage_union_refused: fn(type_delta: [InternerDelta], members: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    generic_names: [loop param in environment.generic_params { param.name }]
+    generic_names: [loop param in environment.generic_params { param.name.copy() }]
     loop member in members {
         if sema_union_member_open(program.registration_graph.interner, type_delta, member, generic_names) { return true }
     }
@@ -1294,7 +1294,7 @@ sema_coverage_report_closed_else: fn(arm: ElseArmSpan, shown: String, fixed_case
     // A one-line table holds one arm and its `else`, so the edit lays the
     // table out one arm per line; a layout the parser could not read keeps
     // the fix as text.
-    layout: arm.layout ?? {
+    layout: arm.layout.copy() ?? {
         diagnostics.push(diagnostic)
         return
     }
@@ -1320,7 +1320,7 @@ SemaPatternCoverageConstructor: struct {
 sema_pattern_matrix_slot: fn(slot: TPatternBinding) -> SemaPatternCoverageCell {
     if slot == {
         .Bind(_, _) | .Wildcard -> SemaPatternCoverageCell.Any
-        .Nested(inner) -> SemaPatternCoverageCell.Shape{shape: inner.shape}
+        .Nested(inner) -> SemaPatternCoverageCell.Shape{shape: inner.shape.copy()}
         .Range(_, _) | .Value(_) -> SemaPatternCoverageCell.Refutable
     }
 }
@@ -1330,8 +1330,8 @@ sema_pattern_matrix_expand: fn(rows: [SemaPatternCoverageRow]) -> [SemaPatternCo
     loop row in rows {
         if row.cells.len() > 0 && row.cells[0] == .Shape(shape) && shape == .Or(alternatives, _) {
             loop alternative in alternatives {
-                ^cells: row.cells
-                cells[0] = SemaPatternCoverageCell.Shape{shape: alternative}
+                ^cells: row.cells.copy()
+                cells[0] = SemaPatternCoverageCell.Shape{shape: alternative.copy()}
                 loop subrow in sema_pattern_matrix_expand([SemaPatternCoverageRow]{SemaPatternCoverageRow{cells: cells}}) {
                     expanded.push(subrow)
                 }
@@ -1523,7 +1523,7 @@ sema_pattern_matrix_complete: fn(type_delta: ^[InternerDelta], written_rows: [Se
         nominal: graph.modules[owner.module_index].nominals[owner.row]
         if nominal.kind == SemaRegistrationNominalKind.Struct {
             ^field_types: [TypeID]{}
-            generic_names: [loop parameter in nominal.generic_params { parameter.name }]
+            generic_names: [loop parameter in nominal.generic_params { parameter.name.copy() }]
             args: sema_pattern_subject_args(program.registration_graph.interner, type_delta, ty)
             loop field in nominal.fields {
                 field_types.push(sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, field.ty, generic_names, args))
@@ -1543,7 +1543,7 @@ sema_pattern_matrix_complete: fn(type_delta: ^[InternerDelta], written_rows: [Se
                                 }
                                 .Nested(name, nested, _) -> {
                                     if name == declared.symbol.name {
-                                        cells[index] = SemaPatternCoverageCell.Shape{shape: nested.shape}
+                                        cells[index] = SemaPatternCoverageCell.Shape{shape: nested.shape.copy()}
                                     }
                                 }
                             }

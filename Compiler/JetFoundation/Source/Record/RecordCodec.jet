@@ -189,7 +189,7 @@ record_value_is_null: fn(value: RecordValue) -> Bool { value == .Null }
 
 record_value_as_str: fn(value: RecordValue) -> RecordStringResult {
     if value == {
-        .Str(text) -> RecordStringResult{value: Val(text), problem: None}
+        .Str(text) -> RecordStringResult{value: Val(text.copy()), problem: None}
         .Null | .Bool(_) | .Int(_) | .Bytes(_) | .List(_) | .Map(_) | .Digest(_) -> RecordStringResult{value: None, problem: Val(record_value_shape("string", value))}
     }
 }
@@ -226,21 +226,21 @@ record_value_as_bool: fn(value: RecordValue) -> RecordBoolResult {
 
 record_value_as_list: fn(value: RecordValue) -> RecordListResult {
     if value == {
-        .List(values) -> RecordListResult{value: Val(values), problem: None}
+        .List(values) -> RecordListResult{value: Val(values.copy()), problem: None}
         .Null | .Bool(_) | .Int(_) | .Str(_) | .Bytes(_) | .Map(_) | .Digest(_) -> RecordListResult{value: None, problem: Val(record_value_shape("list", value))}
     }
 }
 
 record_value_as_map: fn(value: RecordValue) -> RecordMapResult {
     if value == {
-        .Map(fields) -> RecordMapResult{value: Val(fields), problem: None}
+        .Map(fields) -> RecordMapResult{value: Val(fields.copy()), problem: None}
         .Null | .Bool(_) | .Int(_) | .Str(_) | .Bytes(_) | .List(_) | .Digest(_) -> RecordMapResult{value: None, problem: Val(record_value_shape("map", value))}
     }
 }
 
 record_value_as_digest: fn(value: RecordValue) -> RecordDigestResult {
     if value == {
-        .Digest(digest) -> RecordDigestResult{value: Val(digest), problem: None}
+        .Digest(digest) -> RecordDigestResult{value: Val(digest.copy()), problem: None}
         .Null | .Bool(_) | .Int(_) | .Str(_) | .Bytes(_) | .List(_) | .Map(_) -> RecordDigestResult{value: None, problem: Val(record_value_shape("digest", value))}
     }
 }
@@ -250,7 +250,7 @@ record_value_field: fn(value: RecordValue, name: String) -> RecordValueResult {
     decoded: record_value_as_map(value)
     fields: decoded.value ?? return RecordValueResult{value: None, problem: decoded.problem}
     loop field in fields {
-        if field.name == name { return RecordValueResult{value: Val(field.value), problem: None} }
+        if field.name == name { return RecordValueResult{value: Val(field.value.copy()), problem: None} }
     }
     RecordValueResult{value: None, problem: Val("record is malformed: field `{name}` is missing")}
 }
@@ -269,14 +269,14 @@ record_value_str_list: fn(value: RecordValue) -> RecordStringsResult {
 
 record_value_optional_str: fn(value: String?) -> RecordValue {
     if value == {
-        .Val(text) -> RecordValue.Str{value: text}
+        .Val(text) -> RecordValue.Str{value: text.copy()}
         .None -> RecordValue.Null
     }
 }
 
 record_value_list_of_str: fn(values: [String]) -> RecordValue {
     ^items: [RecordValue]{}
-    loop text in values { items.push(RecordValue.Str{value: text}) }
+    loop text in values { items.push(RecordValue.Str{value: text.copy()}) }
     RecordValue.List{values: items}
 }
 
@@ -329,13 +329,13 @@ record_canonical_value: fn(value: RecordValue, problems: ^[String]) -> RecordVal
             if number < 0 - RECORD_MAX_I64 - 1 || number > RECORD_MAX_I64 {
                 problems.push("record integer {number} is outside i64")
             }
-            value
+            value.copy()
         }
         .Digest(digest) -> {
             if digest.len() != RECORD_CHECKSUM_BYTES {
                 problems.push("record digest has {digest.len()} bytes, expected 32")
             }
-            value
+            value.copy()
         }
         .List(values) -> {
             ^canonical: [RecordValue]{}
@@ -350,7 +350,7 @@ record_canonical_value: fn(value: RecordValue, problems: ^[String]) -> RecordVal
             ^seen_names: name_column_table(fields.len())
             ^seen: name_column(fields.len())
             loop field in fields {
-                canonical.push(RecordField{name: field.name, value: record_canonical_value(field.value, ^problems)})
+                canonical.push(RecordField{name: field.name.copy(), value: record_canonical_value(field.value, ^problems)})
                 names.push(field.name.bytes())
                 if {
                     name_column_get(seen_names, seen, field.name) != None -> {
@@ -359,10 +359,10 @@ record_canonical_value: fn(value: RecordValue, problems: ^[String]) -> RecordVal
                     else -> { name_column_set(^seen_names, ^seen, field.name, 0) }
                 }
             }
-            sorted: [loop index in record_sorted_order(names) { canonical[index] }]
+            sorted: [loop index in record_sorted_order(names) { canonical[index].copy() }]
             RecordValue.Map{fields: sorted}
         }
-        .Null | .Bool(_) | .Str(_) | .Bytes(_) -> value
+        .Null | .Bool(_) | .Str(_) | .Bytes(_) -> value.copy()
     }
 }
 
@@ -533,7 +533,7 @@ record_encode: fn(schema: String, sections: [RecordSection]) -> RecordEncodeResu
         seen[section.id] = true
     }
     order: record_section_order(ids)
-    if problems.len() > 0 { return RecordEncodeResult{bytes: None, problem: Val(problems[0])} }
+    if problems.len() > 0 { return RecordEncodeResult{bytes: None, problem: Val(problems[0].copy())} }
     ^table: RecordStringTable{rows: Rows<RecordStringRow>{}}
     loop index in order {
         loop element in canonical[index].elements { record_intern_value(^table, element) }
@@ -659,7 +659,7 @@ record_read_str: fn(bytes: [U8], cursor: ^RecordCursor) -> String {
 }
 
 record_reader_failure: fn(problem: String) -> RecordReaderResult {
-    RecordReaderResult{reader: None, problem: Val(problem)}
+    RecordReaderResult{reader: None, problem: Val(problem.copy())}
 }
 
 // Verify the checksum and framing and index every section. Element payloads are
@@ -743,7 +743,7 @@ record_index: fn(bytes: [U8]) -> RecordReaderResult {
     }
     if cursor.problem != None { return record_reader_failure(cursor.problem ?? "") }
     RecordReaderResult{
-        reader: Val(RecordReader{schema: schema, digest: checksum, bytes: bytes, strings: strings, ids: ids, section_positions: section_positions, firsts: firsts, bounds: bounds}),
+        reader: Val(RecordReader{schema: schema, digest: checksum, bytes: bytes.copy(), strings: strings, ids: ids, section_positions: section_positions, firsts: firsts, bounds: bounds}),
         problem: None,
     }
 }
@@ -785,7 +785,7 @@ record_read_string_ref: fn(reader: RecordReader, cursor: ^RecordCursor) -> Strin
         record_malformed(^cursor, "string index {index} is out of range")
         return ""
     }
-    reader.strings[index]
+    reader.strings[index].copy()
 }
 
 record_read_value: fn(reader: RecordReader, cursor: ^RecordCursor, depth: Int) -> RecordValue {
@@ -909,7 +909,7 @@ record_decode: fn(bytes: [U8]) -> RecordDecodeResult {
         }
         sections.push(RecordSection{id: reader.ids[section], elements: elements})
     }
-    RecordDecodeResult{record: Val(Record{schema: reader.schema, sections: sections, digest: reader.digest}), problem: None}
+    RecordDecodeResult{record: Val(Record{schema: reader.schema.copy(), sections: sections, digest: reader.digest.copy()}), problem: None}
 }
 
 // The content digest a record would have, without keeping the bytes.

@@ -13,7 +13,7 @@ SemaGateContext: struct {
 
 sema_gate_ledger_collect: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule], names: NameLedger, gates: GateSet, external: [GateEntry], dsl_string_types: NameTable) -> GateLedger {
     inspection: sema_unsafe_inspect(type_table, ^type_delta, ast_names, modules, gates)
-    context: SemaGateContext{dsl_string_types: dsl_string_types, unsafe_gates: inspection.gates.move()}
+    context: SemaGateContext{dsl_string_types: dsl_string_types.copy(), unsafe_gates: inspection.gates.move()}
     ^ledger: GateLedger{}
     loop gate in context.unsafe_gates {
         ^discharged: true
@@ -62,7 +62,7 @@ sema_gate_ledger_collect: fn(type_table: Interner, type_delta: ^[InternerDelta],
 }
 
 sema_gate_invocation: fn(ledger: ^GateLedger, kind: GateKind, scope: String) {
-    gate_ledger_push(^ledger, GateEntry{kind: kind, domain: "security", scope: scope, source: "command line", span: None, subject: "invocation flags", reason: None, status: Val("recorded"), detail: "written invocation choice", provenance: ["command line"], operations: []})
+    gate_ledger_push(^ledger, GateEntry{kind: kind, domain: "security", scope: scope.copy(), source: "command line", span: None, subject: "invocation flags", reason: None, status: Val("recorded"), detail: "written invocation choice", provenance: ["command line"], operations: []})
 }
 
 sema_gate_append_structure: fn(ledger: ^GateLedger, names: NameLedger) {
@@ -251,7 +251,7 @@ sema_gate_template: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
             .Stmt(statement) -> {
                 sema_gate_statements(type_table, ^type_delta, ast_names, source, tables, [statement], ^ledger, context)
             }
-            .Item(item) -> { sema_gate_items(type_table, ^type_delta, ast_names, source, tables, [item], ^ledger, context) }
+            .Item(item) -> { sema_gate_items(type_table, ^type_delta, ast_names, source, tables, [item.copy()], ^ledger, context) }
             .Loop(_, _, expression, nested, _) -> {
                 sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                 sema_gate_template(type_table, ^type_delta, ast_names, source, tables, nested, ^ledger, context)
@@ -322,7 +322,7 @@ SemaGateVisitor: struct {
 }
 
 sema_gate_statements: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, body: [StmtNode], ledger: ^GateLedger, context: SemaGateContext) {
-    ^visitor: SemaGateVisitor{source: source, ledger: GateLedger{rows: []}}
+    ^visitor: SemaGateVisitor{source: source.copy(), ledger: GateLedger{rows: []}}
     loop statement in body {
         ast_visit_statement(tables, tables, statement, fn(^visitor, expression: ExprNode) { visitor.visit(ast_names, tables, expression, context) }, false)
     }
@@ -335,7 +335,7 @@ sema_gate_statements: fn(type_table: Interner, type_delta: ^[InternerDelta], ast
 }
 
 sema_gate_expression: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source: String, tables: ASTTables, expression: ExprNode, ledger: ^GateLedger, context: SemaGateContext) {
-    ^visitor: SemaGateVisitor{source: source, ledger: GateLedger{rows: []}}
+    ^visitor: SemaGateVisitor{source: source.copy(), ledger: GateLedger{rows: []}}
     ast_visit_expr(tables, tables, expression, fn(^visitor, value: ExprNode) { visitor.visit(ast_names, tables, value, context) })
     visitor.ledger.rows.reverse()
     loop visitor.ledger.rows.len() > 0 {
@@ -366,7 +366,7 @@ sema_gate_expression_value: fn(ast_names: NameTable, tables: ASTTables, source: 
             span: method_call_view.method_span
             args: method_call_view.args
             if {
-                sema_gate_rounded_conversion(ast_names, ast_name_text(ast_names, method), args) -> {
+                sema_gate_rounded_conversion(ast_names, ast_name_text(ast_names, method), args.copy()) -> {
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ast_name_text(ast_names, method), None, "unit conversion rounded with an explicit mode", "recorded"))
                 }
                 ast_name_text(ast_names, method) == "drop" -> {
@@ -457,7 +457,7 @@ sema_gate_checked_raw_named: fn(source: String, span: Span, label: String, expli
                 skip
             }
         }
-        enclosing = Val(gate)
+        enclosing = Val(gate.copy())
     }
     enclosing_reason: if enclosing == .Val(enclosing_gate) { enclosing_gate.reason } else { String?{None} }
     reason: if explicit_reason == .Val(text) { Val(text) } else { enclosing_reason }
@@ -490,7 +490,7 @@ sema_gate_marker_expr: fn(marker: Marker, position: Int) -> ExprNode? {
 }
 
 sema_gate_literal_text: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode?) -> String? {
-    value: expression ?? return None
+    value: expression.copy() ?? return None
     if ast_expr_kind(tables, value) != .Str { return None }
     str_view: ast_expr_str(tables, value)
     ^text: ""
@@ -596,11 +596,11 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
         }
         if selected < 0 || selected >= modules.len() { skip }
         row: modules[selected]
-        ^declarations: row.declarations
+        ^declarations: row.declarations.copy()
         loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
         policy: policy_gate_forbidding(key, declarations) ?? skip
         site: if entry.span == .Val(span) { "{entry.source}:{span.start}..{span.end}" } else { "{entry.source} ({entry.subject})" }
-        result.push(GateDiagnostic{source: row.source, diagnostic: sema_gate_denied(key, site, entry.span, policy.source)})
+        result.push(GateDiagnostic{source: row.source.copy(), diagnostic: sema_gate_denied(key, site, entry.span, policy.source)})
     }
     result
 }

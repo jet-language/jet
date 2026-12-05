@@ -426,7 +426,7 @@ sema_rule_table: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode,
             if sema_rule_binding_is(written, owner, key) { heard = true }
         }
         if !heard {
-            check.context.rule_tables.heard.push(SemaRuleBinding{owner: owner, binding: key})
+            check.context.rule_tables.heard.push(SemaRuleBinding{owner: owner.copy(), binding: key.copy()})
         }
         ^joined: -1
         loop (index, written) in check.context.rule_tables.joined {
@@ -454,7 +454,7 @@ sema_rule_table_join: fn(ast_names: NameTable, tables: ASTTables, binding: Bindi
         method_span: ast_over_expr_method_call(tables, check.tables_own, binding.init).method_span
         loop (call, at) in check.context.rule_tables.calls_at {
             if at == method_span.start {
-                check.context.rule_tables.joined.push(SemaRuleBinding{owner: sema_scope_function_owner_key(check.scopes), binding: check.scopes.bindings[index].key})
+                check.context.rule_tables.joined.push(SemaRuleBinding{owner: sema_scope_function_owner_key(check.scopes), binding: check.scopes.bindings[index].key.copy()})
                 check.context.rule_tables.joined_tables.push("{check.context.rule_tables.call_tables[call]}")
                 return
             }
@@ -478,7 +478,7 @@ sema_rule_table_assigned: fn(root: String, at: Span, check: ^SemaBodyCheck) {
                     return
                 }
             }
-            check.context.rule_tables.assigned.push(SemaRuleBinding{owner: owner, binding: key})
+            check.context.rule_tables.assigned.push(SemaRuleBinding{owner: owner, binding: key.copy()})
             check.context.rule_tables.assigned_at.push(at.start)
             return
         }
@@ -536,8 +536,8 @@ sema_call_rule_stage: fn(type_delta: ^[InternerDelta], program: SemaProgramTable
         ^check.context,
         SemaComptimeBodySource{
             module_identity: environment.module_identity,
-            function_key: owner,
-            site_owner: if site_owner == owner { None } else { Val(site_owner) },
+            function_key: owner.copy(),
+            site_owner: if site_owner == owner { None } else { Val(site_owner.copy()) },
             source_file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, site_span),
             key: "{environment.module_identity.id}.{destination_key}",
             destination_key: destination_key,
@@ -548,7 +548,7 @@ sema_call_rule_stage: fn(type_delta: ^[InternerDelta], program: SemaProgramTable
             span: rule.span,
             site_span: site_span,
             prepared: [SemaComptimePreparedLocal]{},
-            rule: Val(SemaComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker, value: rule.value, call: call.move(), lowers: rule.lowers}),
+            rule: Val(SemaComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker.copy(), value: rule.value.copy(), call: call.move(), lowers: rule.lowers}),
         },
     )
 }
@@ -597,7 +597,7 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
     }
     ^heard: SemaCallRuleHeard{
         words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0, check.scopes.loop_depth},
-        texts: [String]{caller, callee_identity, "{environment.module_name}", file, "{name}"},
+        texts: [String]{caller, callee_identity, "{environment.module_name}", file.copy(), "{name}"},
         types: [TComptimeValue]{},
         values: [TComptimeValue]{},
         functions: [TComptimeValue]{},
@@ -823,7 +823,7 @@ sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, l
     module_index: sema_registration_module_index(graph, environment.module_identity) ?? return None
     registered_module: graph.modules[module_index]
     ^probed: [Type]{}
-    ^result: lambda.result
+    ^result: lambda.result.copy()
     if !type_is_none(ty) && types_view(program.registration_graph.interner, type_delta, ty) == .Fn(params, ret, _, _, _, _) {
         probed = [loop each_type in params { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
         if result == None { result = if type_is_none(ret) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, ret)) } }
@@ -836,8 +836,8 @@ sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, l
         name_span: parameter.name_span,
         public_label: None,
         zone: ParamZone.Either,
-        ty: parameter.ty ?? probed.get(position) ?? Type.Named{name: "_"},
-        ty_span: parameter.ty_span ?? parameter.name_span,
+        ty: parameter.ty.copy() ?? probed.get(position) ?? Type.Named{name: "_"},
+        ty_span: parameter.ty_span.copy() ?? parameter.name_span,
         default: None,
         variadic: false,
         variadic_bound_list: None,
@@ -1322,7 +1322,7 @@ sema_rule_known_case: fn(type_delta: ^[InternerDelta], tables: ASTTables, varian
             args.push(TComptimeEnumArg{name: None, value: sema_rule_known_row(^type_delta, tables, argument.value, program, environment, check) ?? return None})
         }
     }
-    Val(TComptimeValue.Enum{type_name: "", variant: variant, args: args})
+    Val(TComptimeValue.Enum{type_name: "", variant: variant.copy(), args: args})
 }
 
 // How deep an argument value nests before its Dyn is left None.
@@ -1385,7 +1385,7 @@ sema_rule_value_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
     // The built-in Path handle has no Encode; it is heard as its text.
     if ty == TYPE_ID_STRING || (sema_builtin_handle_owner(graph.interner, type_delta, ty) ?? "") == "Path" {
         if value == .String(text) {
-            return Val(sema_rule_dyn("Text", TComptimeValue.String{value: text}))
+            return Val(sema_rule_dyn("Text", TComptimeValue.String{value: text.copy()}))
         }
         return None
     }
@@ -1416,7 +1416,7 @@ sema_rule_value_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
         if value == .Struct(_, fields) {
             loop field in fields {
                 if field.name == "identity" && field.value == .String(identity) {
-                    return Val(sema_rule_dyn("Text", TComptimeValue.String{value: identity}))
+                    return Val(sema_rule_dyn("Text", TComptimeValue.String{value: identity.copy()}))
                 }
             }
         }
@@ -1506,12 +1506,12 @@ sema_rule_value_enum_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
 
 // The Dyn case `variant` holding `payload`.
 sema_rule_dyn: fn(variant: String, payload: TComptimeValue) -> TComptimeValue {
-    TComptimeValue.Enum{type_name: "Dyn", variant: variant, args: [TComptimeEnumArg]{TComptimeEnumArg{name: None, value: payload}}}
+    TComptimeValue.Enum{type_name: "Dyn", variant: variant.copy(), args: [TComptimeEnumArg]{TComptimeEnumArg{name: None, value: payload.copy()}}}
 }
 
 // One `{key, value}` entry of a Dyn Object.
 sema_rule_dyn_entry: fn(key: String, tree: TComptimeValue) -> TComptimeValue {
-    TComptimeValue.Struct{type_name: "", fields: [TComptimeField]{TComptimeField{name: "key", value: TComptimeValue.String{value: key}}, TComptimeField{name: "value", value: tree}}}
+    TComptimeValue.Struct{type_name: "", fields: [TComptimeField]{TComptimeField{name: "key", value: TComptimeValue.String{value: key.copy()}}, TComptimeField{name: "value", value: tree.copy()}}}
 }
 
 // A rule's landed answer, a `CompilerRejection?`. A rejection's finding is
@@ -1612,7 +1612,7 @@ sema_call_rule_batches: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
             batches.push(SemaCallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[SEMA_CALL_RULE_PAIRED_WORD] == 1, sites: [SemaCallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers})
         }
         batches[row].rows.push(index)
-        batches[row].sites.push(SemaCallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key, destination_key: pending[index].destination_key, place: sema_comptime_body_source_place(pending[index])})
+        batches[row].sites.push(SemaCallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key.copy(), destination_key: pending[index].destination_key.copy(), place: sema_comptime_body_source_place(pending[index])})
     }
     loop batch in batches {
         ^columns: SemaCallRuleColumns{rules: [TComptimeValue]{}, words: [U8]{}, names: name_column_table(batch.rows.len()), types: [TComptimeValue]{}, values: [TComptimeValue]{}, functions: [TComptimeValue]{}, written: [TComptimeValue]{}, exprs: [TComptimeValue]{}}
@@ -1781,7 +1781,7 @@ sema_call_rule_batch_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
     written_part_list_ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_COMPILER_WRITTEN_PART)
     SemaComptimeItemSource{
         module_identity: batch.module_identity,
-        key: batch.key,
+        key: batch.key.copy(),
         destination_key: if batch.lowers { "rules.{batch.marker}.lower.{pass}" } else { "rules.{batch.marker}.{pass}" },
         name: if batch.lowers { "{batch.marker}.lower" } else { "{batch.marker}.check" },
         source_file: file,
@@ -1952,7 +1952,7 @@ sema_call_rule_batch_land: fn(type_table: Interner, type_delta: ^[InternerDelta]
         index -= 1
         answer: if whole { answers.pop() ?? TComptimeValue.Unit } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers)}} }
         if answer == .Present(_) || answer == .Struct(_, _) { rejected = true }
-        values.push(SemaComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key, destination_key: batch.sites[index].destination_key, kind: SemaComptimeItemKind.BodyExpression, value: answer, ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers), place: Val(batch.sites[index].place)})
+        values.push(SemaComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key.copy(), destination_key: batch.sites[index].destination_key.copy(), kind: SemaComptimeItemKind.BodyExpression, value: answer, ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers), place: Val(batch.sites[index].place.copy())})
     }
     rejected
 }

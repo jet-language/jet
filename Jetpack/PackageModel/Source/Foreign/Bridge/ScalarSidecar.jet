@@ -29,7 +29,7 @@ pkg_bridge_unsupported_scalar: fn(scalar: ForeignScalar) -> String {
 // provenance sidecar. Input bytes matter: a path alone cannot notice a
 // changed foreign implementation behind the same filename.
 pkg_bridge_scalar_bridge_identity: fn(descriptor: BinderDescriptor, lib: String, abi: String, runtime: String, source: String, worker: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_bridge_scalar_bridge_identity_with_sources(descriptor, lib, abi, runtime, [BridgeSource]{BridgeSource{role: "source", path: source}}, worker, functions)!
+    pkg_bridge_scalar_bridge_identity_with_sources(descriptor, lib, abi, runtime, [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}, worker, functions)!
 }
 
 // Build a scalar bridge identity from every exact foreign source file in the
@@ -87,7 +87,7 @@ pkg_bridge_compile_scalar_sidecar: fn(cache: String, abi: String, runtime: Strin
 // the stable projection consumed by the generated binding cache; the build
 // artifact itself lives below `.bridges/<identity>`.
 pkg_bridge_compile_scalar_sidecar_with_identity: fn(cache: String, identity: String, abi: String, runtime: String, worker: String, source: String, descriptor: BinderDescriptor, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_bridge_compile_scalar_sidecar_with_identity_and_sources(cache, identity, abi, runtime, worker, source, descriptor, [BridgeSource]{BridgeSource{role: "source", path: source}}, functions)!
+    pkg_bridge_compile_scalar_sidecar_with_identity_and_sources(cache, identity, abi, runtime, worker, source, descriptor, [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}, functions)!
 }
 
 pkg_bridge_spawn_error: fn(tool: String, error: IOError) -> String {
@@ -120,13 +120,13 @@ pkg_bridge_compile_scalar_sidecar_with_identity_and_sources: fn(cache: String, i
     staged_archive: files.join(store, ".{abi}.a.tmp.{sys.pid()}")
     rendered: pkg_bridge_render_scalar_c(abi, runtime, worker, source, descriptor, functions)!
     files.write_bytes(c_path, rendered.bytes()) !! return Err(pkg_bridge_error("could not write foreign bridge: {err:Debug}"))
-    compile: process.cmd([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c_path, "-o", object}).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("cc", err)))
+    compile: process.cmd([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c_path.copy(), "-o", object.copy()}).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("cc", err)))
     if !compile.success {
         files.remove(c_path) !! ()
         files.remove(object) !! ()
         return Err(pkg_bridge_error("cc rejected the foreign bridge: {compile.errors.trim()}"))
     }
-    archived: process.cmd([String]{"ar", "rcs", staged_archive, object}).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("ar", err)))
+    archived: process.cmd([String]{"ar", "rcs", staged_archive.copy(), object.copy()}).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("ar", err)))
     files.remove(c_path) !! ()
     files.remove(object) !! ()
     if !archived.success {
@@ -144,13 +144,13 @@ pkg_bridge_compile_scalar_sidecar_with_identity_and_sources: fn(cache: String, i
 
 // Publish a queryable descriptor/provenance record for a scalar adapter.
 pkg_bridge_write_scalar_provenance: fn(cache: String, lib: String, descriptor: BinderDescriptor, runtime: String, source: String, worker: String, archive: String) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_bridge_write_scalar_provenance_with_sources(cache, lib, descriptor, runtime, source, [BridgeSource]{BridgeSource{role: "source", path: source}}, worker, archive, [ScalarBridgeFunction]{})!
+    pkg_bridge_write_scalar_provenance_with_sources(cache, lib, descriptor, runtime, source, [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}, worker, archive, [ScalarBridgeFunction]{})!
 }
 
 // Publish scalar provenance with the exact function list used to build the
 // bridge, so the sidecar identity cannot drift from the cache key.
 pkg_bridge_write_scalar_provenance_with_functions: fn(cache: String, lib: String, descriptor: BinderDescriptor, runtime: String, source: String, worker: String, archive: String, functions: [ScalarBridgeFunction]) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_bridge_write_scalar_provenance_with_sources(cache, lib, descriptor, runtime, source, [BridgeSource]{BridgeSource{role: "source", path: source}}, worker, archive, functions)!
+    pkg_bridge_write_scalar_provenance_with_sources(cache, lib, descriptor, runtime, source, [BridgeSource]{BridgeSource{role: "source", path: source.copy()}}, worker, archive, functions)!
 }
 
 // Publish scalar provenance from the exact source roles used by the bridge.
@@ -187,7 +187,7 @@ pkg_bridge_write_scalar_provenance_with_sources: fn(cache: String, lib: String, 
     }
     provenance: files.join(cache, "{lib}.provenance")
     ^fields: [{name: String, value: String}]{
-        {name: "language", value: language},
+        {name: "language", value: language.copy()},
         {name: "abi", value: abi},
         {name: "runtime", value: runtime},
         {name: "transport", value: "supervised-scalar-sidecar"},
@@ -207,13 +207,13 @@ pkg_bridge_write_scalar_provenance_with_sources: fn(cache: String, lib: String, 
     }
     loop field in boundary.provenance_fields() { fields.push(field) }
     loop entry in sources {
-        fields.push({name: entry.role, value: entry.path})
+        fields.push({name: entry.role.copy(), value: entry.path.copy()})
         fields.push({name: "{entry.role}-sha256", value: pkg_bridge_sha_file(entry.path)!})
     }
     fields.push({name: "worker", value: worker})
     fields.push({name: "worker-sha256", value: worker_digest})
     loop function in functions {
-        fields.push({name: "function", value: function.name})
+        fields.push({name: "function", value: function.name.copy()})
         fields.push({name: "function-params", value: pkg_foreign_scalar_list_debug(function.params)})
         fields.push({name: "function-result", value: function.result.debug_name()})
     }
@@ -374,8 +374,8 @@ pkg_bridge_validate_scalar_bridge: fn(abi: String, descriptor: BinderDescriptor,
         if names.contains(function.name) {
             return Err(pkg_bridge_error("duplicate foreign function `{function.name}`"))
         }
-        names.push(function.name)
-        ^scalars: function.params
+        names.push(function.name.copy())
+        ^scalars: function.params.copy()
         scalars.push(function.result)
         loop scalar in scalars {
             if scalar == {
@@ -417,9 +417,9 @@ pkg_bridge_scalar_archive_valid: fn(archive: String) -[FS]> Bool {
     if file_name == "" { return false }
     expected_text: files.read(files.join(store, "{file_name}.sha256")) !! return false
     expected: expected_text.trim()
-    if !pkg_bridge_is_lower_hex64(expected) { return false }
+    if !pkg_bridge_is_lower_hex64(expected.copy()) { return false }
     bytes: files.read_bytes(archive) !! return false
-    pkg_sha256_hex(bytes) == expected
+    pkg_sha256_hex(bytes) == expected.copy()
 }
 
 // POSIX single-quote shell quoting.

@@ -60,8 +60,8 @@ jet_cli_find_split_once: fn(text: String, separator: String) -> [String]? {
     if !text.contains(separator) { return None }
     parts: text.split(separator).to_list()
     ^rest: [String]{}
-    loop index in 1..<parts.len() { rest.push(parts[index]) }
-    Val([String]{parts[0], rest.join(separator)})
+    loop index in 1..<parts.len() { rest.push(parts[index].copy()) }
+    Val([String]{parts[0].copy(), rest.join(separator)})
 }
 
 // The first (or last) byte offset of `byte` in `text`, or -1.
@@ -87,7 +87,7 @@ jet_cli_find_compact: fn(ty: String) -> String {
     loop byte in ty.bytes() {
         if !jet_cli_doc_is_space(byte) { kept.push(byte) }
     }
-    String.from_bytes(kept) !! ty
+    String.from_bytes(kept) !! ty.copy()
 }
 
 // `split_top_level`: split on `separator` outside, [], <>.
@@ -139,8 +139,8 @@ jet_cli_find_parameter_type: fn(part: String) -> String? {
         text = jet_cli_find_text(text, 1, text.bytes().len())
     }
     halves: jet_cli_find_split_once(text, ":") ?? return None
-    ^ty: halves[1]
-    if jet_cli_find_split_once(ty, " {{") == .Val(head) { ty = head[0] }
+    ^ty: halves[1].copy()
+    if jet_cli_find_split_once(ty, " {{") == .Val(head) { ty = head[0].copy() }
     ty = ty.trim()
     if ty == "" { return None }
     Val(jet_cli_find_compact(ty))
@@ -152,14 +152,14 @@ jet_cli_find_parameter_type: fn(part: String) -> String? {
 // parentheses are not part of the call shape.
 jet_cli_find_signature_shape: fn(rendered: String) -> JetCLIFindShape? {
     ^signature: rendered
-    if jet_cli_find_split_once(rendered, "\n") == .Val(lines) { signature = lines[0] }
+    if jet_cli_find_split_once(rendered, "\n") == .Val(lines) { signature = lines[0].copy() }
     open: jet_cli_find_byte(signature, 40, false)
     close: jet_cli_find_byte(signature, 41, true)
     if open < 0 || close < 0 || close < open { return None }
     ^inputs: [String]{}
     loop part in jet_cli_find_split_top(jet_cli_find_text(signature, open + 1, close), 44) {
         trimmed: part.trim()
-        if trimmed == "" || trimmed == "/" || trimmed == "*" { skip }
+        if trimmed.copy() == "" || trimmed.copy() == "/" || trimmed.copy() == "*" { skip }
         ty: jet_cli_find_parameter_type(part) ?? return None
         inputs.push(ty)
     }
@@ -171,7 +171,7 @@ jet_cli_find_signature_shape: fn(rendered: String) -> JetCLIFindShape? {
     }
     if jet_cli_find_split_once(tail, " -[") == .Val(halves) { tail = halves[0].trim() }
     words: jet_cli_find_words(tail)
-    output: if words.len() == 0 { "()" } else { words[0] }
+    output: if words.len() == 0 { "()" } else { words[0].copy() }
     Val(JetCLIFindShape{inputs: inputs, output: jet_cli_find_compact(output)})
 }
 
@@ -191,11 +191,11 @@ jet_cli_find_literal_type: fn(raw: String) -> String? {
     value: raw.trim()
     quoted: (value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))
     if quoted { return Val("String") }
-    if value == "true" || value == "false" { return Val("Bool") }
-    if jet_cli_find_parses_int(value) { return Val("Int") }
-    if jet_cli_find_parses_float(value) { return Val("Float") }
+    if value.copy() == "true" || value.copy() == "false" { return Val("Bool") }
+    if jet_cli_find_parses_int(value.copy()) { return Val("Int") }
+    if jet_cli_find_parses_float(value.copy()) { return Val("Float") }
     if value.starts_with("[") && value.ends_with("]") {
-        inner: jet_cli_find_text(value, 1, value.bytes().len() - 1)
+        inner: jet_cli_find_text(value.copy(), 1, value.bytes().len() - 1)
         if inner.trim() == "" { return Val("[T]") }
         ^types: [String]{}
         loop item in jet_cli_find_split_top(inner, 44) {
@@ -208,11 +208,11 @@ jet_cli_find_literal_type: fn(raw: String) -> String? {
         }
         return Val("[{first}]")
     }
-    if jet_cli_find_split_once(value, "{{") == .Val(halves) {
+    if jet_cli_find_split_once(value.copy(), "{{") == .Val(halves) {
         ty: jet_cli_find_compact(halves[0])
         if ty != "" { return Val(ty) }
     }
-    if value == "" { return None }
+    if value.copy() == "" { return None }
     Val("T")
 }
 
@@ -322,23 +322,23 @@ jet_cli_find_shape_matches: fn(wanted: JetCLIFindShape, candidate: JetCLIFindSha
 // `effect_fact`: the effect summary of a source symbol.
 jet_cli_find_effect_fact: fn(symbol: SemSymbol, effects: [SemEffect]) -> SemEffect? {
     if symbol.provenance == .Builtin(_) { return None }
-    key: if symbol.owner == .Val(owner) { "{owner}.{symbol.name}" } else { symbol.name }
+    key: if symbol.owner == .Val(owner) { "{owner}.{symbol.name}" } else { symbol.name.copy() }
     loop fact in effects {
-        if fact.function == key { return Val(fact) }
+        if fact.function == key { return Val(fact.copy()) }
     }
     loop fact in effects {
-        if fact.function == symbol.name { return Val(fact) }
+        if fact.function == symbol.name { return Val(fact.copy()) }
     }
     loop fact in effects {
-        if fact.function.ends_with(".{key}") { return Val(fact) }
+        if fact.function.ends_with(".{key}") { return Val(fact.copy()) }
     }
     loop fact in effects {
-        if fact.function.ends_with("__{symbol.name}") { return Val(fact) }
+        if fact.function.ends_with("__{symbol.name}") { return Val(fact.copy()) }
     }
     None
 }
 
-jet_cli_find_root: fn(name: String) -> String { name.split(".").to_list()[0] }
+jet_cli_find_root: fn(name: String) -> String { name.split(".").to_list()[0].copy() }
 
 // Does `actual` hold the wanted effect (exactly, as a leaf, as its root,
 // or by root)?
@@ -428,7 +428,7 @@ jet_cli_find_matches: fn(symbols: [SemSymbol], effects: [SemEffect], mode: JetCL
             }
         }
         if why == "" { skip }
-        matches.push(JetCLIFindMatch{name: symbol.qualified_name, signature: symbol.signature, why: why})
+        matches.push(JetCLIFindMatch{name: symbol.qualified_name.copy(), signature: symbol.signature.copy(), why: why})
     }
     matches.sort_by(fn(left: JetCLIFindMatch, right: JetCLIFindMatch) { (left.name <=> right.name).then(left.signature <=> right.signature) })
     matches
@@ -473,8 +473,8 @@ jet_cli_find: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan
             if index + 1 >= args.len() || args[index + 1].starts_with("--") {
                 return jet_cli_find_usage("`{arg}` needs a value", "run `jet find --help` for the query forms", color)
             }
-            if arg == "--effect" { effect_name = Val(args[index + 1]) }
-            if arg == "--example" { example_raw = Val(args[index + 1]) }
+            if arg == "--effect" { effect_name = Val(args[index + 1].copy()) }
+            if arg == "--example" { example_raw = Val(args[index + 1].copy()) }
             index += 2
             skip
         }
@@ -482,7 +482,7 @@ jet_cli_find: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan
             if index + 1 >= args.len() || args[index + 1].starts_with("-") {
                 return jet_cli_find_usage("`-p` needs a workspace member", "run `jet find --help` for the query forms", color)
             }
-            member = Val(args[index + 1])
+            member = Val(args[index + 1].copy())
             index += 2
             skip
         }
@@ -511,13 +511,13 @@ jet_cli_find: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan
     if effect_name == None && example_raw == None && text == "" {
         return jet_cli_find_usage("`jet find` needs a query or an effect filter", "use `jet find \"String -> Path\"` or `jet find --effect IO`", color)
     }
-    ^mode: JetCLIFindMode.Text{query: text}
-    if effect_name == .Val(name) { mode = JetCLIFindMode.Effect{name: name, text: text} }
+    ^mode: JetCLIFindMode.Text{query: text.copy()}
+    if effect_name == .Val(name) { mode = JetCLIFindMode.Effect{name: name, text: text.copy()} }
     if example_raw == .Val(raw) {
         if raw.contains("=>") {
             return jet_cli_find_usage("find examples use `->`", "write the input/output example with `->`", color)
         }
-        mode = JetCLIFindMode.Example{raw: raw, shape: jet_cli_find_example_shape(raw)}
+        mode = JetCLIFindMode.Example{raw: raw.copy(), shape: jet_cli_find_example_shape(raw)}
     }
     if effect_name == None && example_raw == None {
         if text.contains("=>") {
@@ -552,7 +552,7 @@ jet_cli_find: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan
 // search its symbols, or search the language catalog when there is none. Check
 // errors are `render_check_failure`'s.
 jet_cli_compile_find: fn(file: String?, query: String, mode: JetCLIFindMode, json: Bool) -> JetDriverVerbOutput Err! {
-    path: file ?? return JetDriverVerbOutput{stdout: jet_cli_find_render(mode, query, jet_cli_find_matches(semindex_symbol_index(semindex_language_symbols()), [SemEffect]{}, mode), json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    path: file.copy() ?? return JetDriverVerbOutput{stdout: jet_cli_find_render(mode, query, jet_cli_find_matches(semindex_symbol_index(semindex_language_symbols()), [SemEffect]{}, mode), json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     compiled: jet_cli_compile_file(path, false, None, JetDriverCompileMode.Doc)!
     if compiled == {

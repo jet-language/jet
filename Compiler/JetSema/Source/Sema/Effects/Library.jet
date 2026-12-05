@@ -193,7 +193,7 @@ SemaEffectTraitMeta: struct {
 // Returns the `#Effect` marker on `definition`, if any.
 sema_effect_trait_marker: fn(ast_names: NameTable, definition: TraitDef) -> Marker? {
     loop marker in definition.markers {
-        if ast_name_text(ast_names, marker.name) == MARKER_EFFECT && !marker.negated { return Val(marker) }
+        if ast_name_text(ast_names, marker.name) == MARKER_EFFECT && !marker.negated { return Val(marker.copy()) }
     }
     None
 }
@@ -330,7 +330,7 @@ sema_library_effect_declared: fn(ast_names: NameTable, items: [Item], name: Stri
 // name that is no kernel effect lists nothing (E0757, E0119).
 sema_library_effect_kernel_list: fn(cap: ModuleCap?) -> [String] {
     ^kernel: [String]{}
-    written: cap ?? return kernel
+    written: cap.copy() ?? return kernel
     loop entry in written.entries {
         if entry.name.starts_with("!") { skip }
         effect_name: sema_effect_parse_name(entry.name) ?? skip
@@ -371,7 +371,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                         explicit_access = declared.access != None
                     }
                     fields: [loop field in definition.fields { SemaLibraryEffectField{name: sema_graph_name_text(graph, field.name), ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)} }]
-                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), has_explicit_access: explicit_access, irreversible: sema_library_effect_declared_irreversible(items, sema_graph_name_text(graph, definition.name))})
+                    effects.push(SemaLibraryEffect{package_identity: package_identity.copy(), module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), has_explicit_access: explicit_access, irreversible: sema_library_effect_declared_irreversible(items, sema_graph_name_text(graph, definition.name))})
                 }
             }
             .Enum(definition) -> {
@@ -381,7 +381,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                     cases: [loop variant in definition.variants { variant.name }]
                     case_accesses: [loop variant in definition.variants { sema_library_effect_declared_access(items, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, variant.name)}") }]
                     case_irreversible: [loop variant in definition.variants { sema_library_effect_declared_irreversible(items, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, variant.name)}") }]
-                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [loop _n in cases { sema_graph_name_text(graph, _n) }], kernel: sema_library_effect_kernel_list(definition.cap), access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), case_accesses: case_accesses, case_irreversible: case_irreversible, has_explicit_access: explicit_access, irreversible: sema_library_effect_declared_irreversible(items, sema_graph_name_text(graph, definition.name))})
+                    effects.push(SemaLibraryEffect{package_identity: package_identity.copy(), module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [loop _n in cases { sema_graph_name_text(graph, _n) }], kernel: sema_library_effect_kernel_list(definition.cap), access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), case_accesses: case_accesses, case_irreversible: case_irreversible, has_explicit_access: explicit_access, irreversible: sema_library_effect_declared_irreversible(items, sema_graph_name_text(graph, definition.name))})
                 }
             }
             .Trait(definition) -> {
@@ -434,7 +434,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> EffectAccess? {
     base: effect_value_base(name)
     loop declared in effects {
-        token: if declared.canonical_token != "" { declared.canonical_token } else { "{declared.package_identity}/{declared.name}" }
+        token: if declared.canonical_token != "" { declared.canonical_token.copy() } else { "{declared.package_identity}/{declared.name}" }
         if base == token || base == declared.name { return Val(declared.access) }
         loop (index, case_name) in declared.cases {
             case_token: "{token}.{case_name}"
@@ -452,7 +452,7 @@ sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> Ef
 // that root, which other packages name through the package's alias
 // (`python.FFI`).
 sema_library_effect_names_its_root: fn(parent: SemaEffectNamedSpan?, name: String) -> Bool {
-    written: parent ?? return false
+    written: parent.copy() ?? return false
     written.name == name && EFFECT_VOCABULARY_ROOTS.contains(name)
 }
 
@@ -500,7 +500,7 @@ SemaLibraryEffectParent: struct {
 }
 
 sema_library_effect_parent_problem: fn(problem: Diagnostic) -> SemaLibraryEffectParent {
-    SemaLibraryEffectParent{limit: [String]{}, ancestors: [String]{}, problem: Val(problem), blocked: false}
+    SemaLibraryEffectParent{limit: [String]{}, ancestors: [String]{}, problem: Val(problem.copy()), blocked: false}
 }
 
 // Resolve the parent of effect `index`, its parents first: its ancestors,
@@ -551,7 +551,7 @@ sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistr
         if !provider_root && !sema_library_effect_open_parent(written.name) {
             return sema_library_effect_parent_problem(sema_library_effect_parent_family(name, written))
         }
-        return SemaLibraryEffectParent{limit: [String]{written.name}, ancestors: [String]{written.name}, access: effect_vocabulary_access(written.name), problem: None, blocked: false}
+        return SemaLibraryEffectParent{limit: [String]{written.name.copy()}, ancestors: [String]{written.name.copy()}, access: effect_vocabulary_access(written.name), problem: None, blocked: false}
     }
     view: sema_library_effect_view(graph.interner.names, effects, graph.modules[module_index])
     found: sema_library_effect_find(view, written.name) ?? return sema_library_effect_parent_problem(sema_error("E0758", written.span, "the parent `{written.name}` of `{name}` is no effect", "a package effect is a kind of an open Prelude effect such as `Log`, or of a package effect this module can name", "write `parent: Log`, the name of a package effect, or `alias.Name` for one from an imported package"))
@@ -588,7 +588,7 @@ sema_library_effect_check_parents: fn(effects: [SemaLibraryEffect], module_index
 
 sema_library_effect_push_name: fn(names: ^[SemaLibraryEffectName], written: String, token: String, declared: SemaLibraryEffect) {
     // copy: each name keeps its own kernel and ancestors.
-    names.push(SemaLibraryEffectName{written: written, kernel: declared.kernel.copy(), token: token, ancestors: declared.ancestors.copy(), fields: declared.fields.copy(), access: declared.access, irreversible: declared.irreversible, is_trait: declared.is_trait, swappable: declared.swappable, has_write_receiver: declared.has_write_receiver})
+    names.push(SemaLibraryEffectName{written: written.copy(), kernel: declared.kernel.copy(), token: token.copy(), ancestors: declared.ancestors.copy(), fields: declared.fields.copy(), access: declared.access, irreversible: declared.irreversible, is_trait: declared.is_trait, swappable: declared.swappable, has_write_receiver: declared.has_write_receiver})
 }
 
 sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: String, declared: SemaLibraryEffect) {
@@ -599,7 +599,7 @@ sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: Strin
 // `alias.Name`, or a member import's local name (`use pkg.[Name]`,
 // `use pkg.[Name as Other]`).
 sema_library_effect_add_names_as: fn(names: ^[SemaLibraryEffectName], prefix: String, local: String, declared: SemaLibraryEffect) {
-    token: if declared.canonical_token != "" { declared.canonical_token } else { "{declared.package_identity}/{declared.name}" }
+    token: if declared.canonical_token != "" { declared.canonical_token.copy() } else { "{declared.package_identity}/{declared.name}" }
     sema_library_effect_push_name(^names, "{prefix}{local}", token, declared)
     if declared.leaf != "" && declared.parent == .Val(parent_span) {
         sema_library_effect_push_name(^names, "{prefix}{parent_span.name}.{declared.leaf}", token, declared)
@@ -734,7 +734,7 @@ sema_library_effect_value_problem: fn(type_table: Interner, type_delta: [Interne
     }
     declared: loop name in view {
         if name.written == base {
-            break name
+            break name.copy()
         }
     } ?? return None
     if declared.fields.len() == 0 {
@@ -783,7 +783,7 @@ sema_library_effect_reach_diagnostic: fn(node: SemaEffectNode, over: [String]) -
     ^sorted: over.copy()
     sorted.sort()
     over_list: sema_effect_show(sorted)
-    rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
+    rare: node.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     written: [loop row in rare.library_rows { row.written }]
     effects: sema_effect_show(written)
     ^listed: [String]{}
@@ -791,9 +791,9 @@ sema_library_effect_reach_diagnostic: fn(node: SemaEffectNode, over: [String]) -
         loop name in row.kernel { sema_effect_set_add(^listed, name) }
     }
     stands: if listed.len() == 0 { "no kernel effect" } else { "`{sema_effect_show(listed)}`" }
-    span: node.row_span ?? node.name_span
+    span: node.row_span.copy() ?? node.name_span
     diagnostic: sema_error("E0756", span, "`{node.name}` uses `{over_list}`, which `{effects}` doesn't list", "a row that names the library effect `{effects}` may do what the `#FX(…)` above it lists, here {stands}; `{over_list}` is not among them", "add `{over_list}` to the `#FX(…)` above `{effects}`, add it to `{node.name}`'s row, or stop using it in `{node.name}`")
-    diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None)
+    diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None)
 }
 
 // `e0757`: a `!` entry in the `#FX(…)` above a library effect.
@@ -820,7 +820,7 @@ sema_library_effect_check_lists: fn(ast_names: NameTable, items: [Item], diagnos
 }
 
 sema_library_effect_check_list: fn(ast_names: NameTable, items: [Item], name: String, cap: ModuleCap?, diagnostics: ^[Diagnostic]) {
-    written: cap ?? return
+    written: cap.copy() ?? return
     if !sema_library_effect_declared(ast_names, items, name) {
         return
     }
@@ -962,7 +962,7 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs:
         loop caller in callers[incoming.node] {
             if sema_effect_edge_discharges(nodes[caller], callee_key, callee_type_params, incoming.name, ancestry) { skip }
             if sema_effect_set_add(^reached[caller], incoming.name) {
-                pending.push(SemaEffectPending{node: caller, name: incoming.name})
+                pending.push(SemaEffectPending{node: caller, name: incoming.name.copy()})
             }
         }
     }
@@ -1007,7 +1007,7 @@ sema_library_effect_fold_providers: fn(solved: ^[[String]], reach: SemaLibraryEf
 sema_library_effect_check_traits: fn(node: SemaEffectNode, reach: SemaLibraryEffectReach, reached: [String], diagnostics: ^[Diagnostic]) {
     if !node.has_declared_row && !node.is_pure { return }
     if reached.len() == 0 { return }
-    rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
+    rare: node.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     loop token in reached {
         if name_find(reach.trait_tokens, token) == None { skip }
         if sema_library_effect_provided_roots(reach, token).len() > 0 { skip }
@@ -1033,9 +1033,9 @@ sema_library_effect_check_traits: fn(node: SemaEffectNode, reach: SemaLibraryEff
         if covered { skip }
         parts: token.split("/").to_list()
         leaf: parts[parts.len() - 1]
-        span: node.row_span ?? node.name_span
+        span: node.row_span.copy() ?? node.name_span
         diagnostic: sema_error("E0740", span, "`{node.name}` uses the effect `{leaf}`, which its signature doesn't allow", "a function whose signature does not name `{leaf}` cannot invoke `{leaf}` or call a function that uses it unless a `#Context({leaf}: ...)` block discharges it", "add `{leaf}` to `{node.name}`'s effect row, wrap the call in `#Context({leaf}: ...)`, or remove the call that uses `{leaf}`")
-        diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None))
+        diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None))
         return
     }
 }
@@ -1052,7 +1052,7 @@ priv sema_library_effect_denial_diagnostic: fn(node_name: String, span: Span, hi
 }
 
 sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], solved: [String], diagnostics: ^[Diagnostic]) {
-    rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
+    rare: node.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     loop denial in rare.library_denials {
         denied: denial.name
         loop token in reached {
@@ -1077,9 +1077,9 @@ sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], s
         if already_reached { skip }
         loop entry in reached {
             if entry.contains("/") || !sema_effect_denies(denied, entry) { skip }
-            span: node.prohibition_span ?? node.name_span
+            span: node.prohibition_span.copy() ?? node.name_span
             diagnostic: sema_error("E0749", span, "`{node.name}` reaches a function whose row names a kind of `{entry}`, which it prohibits with `-[!{denied}]>`", "a package effect with `parent: {entry}` is a kind of `{entry}`, so denying `{entry}` denies every kind of it, through every callee the function can reach", "remove the call that introduces the kind of `{entry}`, or drop the `-[!{denied}]>` prohibition")
-            diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None))
+            diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None))
             break
         }
     }
@@ -1126,7 +1126,7 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
             }
         } ?? false
         if written_root { skip }
-        kinds: [loop row in rare.library_rows { row.written }]
+        kinds: [loop row in rare.library_rows { row.written.copy() }]
         shown: sema_effect_show(kinds)
         parts: effect_value_base(token).split("/").to_list()
         leaf: parts[parts.len() - 1]
@@ -1138,9 +1138,9 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
             }
         } ?? false
         other: if clash { "another package's `{leaf}`" } else { "`{leaf}`" }
-        span: node.row_span ?? node.name_span
+        span: node.row_span.copy() ?? node.name_span
         diagnostic: sema_error("E0759", span, "`{node.name}` reaches {other}, a kind of `{root}` that `{shown}` doesn't allow", "a row that names a kind of `{root}` allows only that kind and the kinds of it, so `{shown}` doesn't cover another package's or another declaration's kind of `{root}`", "name {other} in `{node.name}`'s row, name `{root}` itself, or stop calling the function that introduces it")
-        diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None))
+        diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None))
         return
     }
 }
@@ -1161,11 +1161,11 @@ sema_library_effect_check_values: fn(node: SemaEffectNode, reached: [String], di
             skip
         }
         hit: "{written_base}{token.slice(base.len(), token.len())}"
-        shown: sema_effect_show([loop row in rare.library_rows if effect_value_is_valued(row.token) { row.written }])
+        shown: sema_effect_show([loop row in rare.library_rows if effect_value_is_valued(row.token) { row.written.copy() }])
         reach: if hit == written_base { "every value of `{written_base}`" } else { "another value of `{written_base}`" }
-        span: node.row_span ?? node.name_span
+        span: node.row_span.copy() ?? node.name_span
         diagnostic: sema_error("E0740", span, "`{node.name}` uses the effect `{hit}`, which its signature doesn't allow", "the signature names `{shown}`, and a value of an effect covers only itself, so it doesn't cover {reach}", "add `{hit}` to `{node.name}`'s row, write `{written_base}` to allow every value, or stop calling the function that uses `{hit}`")
-        diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None))
+        diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None))
         return
     }
 }

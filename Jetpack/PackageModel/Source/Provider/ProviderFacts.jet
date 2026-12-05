@@ -51,7 +51,7 @@ ProviderFactValue: enum {
             .Bool(flag) -> ProviderFactValue.Bool(flag)
             .Int(number) -> ProviderFactValue.Number("{number}")
             .Float(number) -> ProviderFactValue.Number("{number}")
-            .Text(text) -> ProviderFactValue.Text(text)
+            .Text(text) -> ProviderFactValue.Text(text.copy())
             .Array(items) -> {
                 ^values: [ProviderFactValue]{}
                 loop item in items { values.push(ProviderFactValue.from_json_tree(item)) }
@@ -158,15 +158,15 @@ ProviderFacts: struct {
         split: pkg_provider_split_reference_selector(reference)
         authority: pkg_provider_split_reference_authority(split.root)
         explicit_provider: provider_name.trim()
-        provider: if explicit_provider == "" { authority.provider } else { provider_name }
+        provider: if explicit_provider.copy() == "" { authority.provider } else { provider_name.copy() }
         selector_raw: if split.selector == {
             .Val(selector) -> "#{selector}"
             .None -> ""
         }
         details: ProviderSelectorDetails.parse(selector_raw)
         ^facts: ProviderFacts{
-            provider: provider,
-            reference: reference,
+            provider: provider.copy(),
+            reference: reference.copy(),
             target: authority.target,
             selector: details.selector,
             resolved_source: "",
@@ -187,7 +187,7 @@ ProviderFacts: struct {
         if selector_text != "" {
             facts.add_fact("provider.selector", ProviderFactValue.Text(selector_text), "ref")
         }
-        if explicit_provider != "" && authority.provider.trim() != "" && explicit_provider != authority.provider {
+        if explicit_provider.copy() != "" && authority.provider.trim() != "" && explicit_provider.copy() != authority.provider {
             // Named sources such as `@default` are source authorities, not
             // provider names; two recognized external providers contradict.
             facts.add_fact("provider.authority", ProviderFactValue.Text(authority.provider), "ref")
@@ -232,7 +232,7 @@ ProviderFacts: struct {
         if self.facts.get(key) == {
             .Val(existing) -> {
                 if existing != value {
-                    self.conflicts.push(ProviderConflict{key: key, left: existing.to_json(), right: value.to_json(), source: source})
+                    self.conflicts.push(ProviderConflict{key: key.copy(), left: existing.to_json(), right: value.to_json(), source: source.copy()})
                     return
                 }
                 known: self.provenance.get(key) ?? return
@@ -243,28 +243,28 @@ ProviderFacts: struct {
             }
             .None -> {}
         }
-        self.facts[key] = value
-        self.provenance[key] = source
+        self.facts[key] = value.copy()
+        self.provenance[key] = source.copy()
     }
 
     add_loss: fn(^self, key: String, reason: String, source: String) {
-        self.losses.push(ProviderLoss{key: key, reason: reason, source: source})
+        self.losses.push(ProviderLoss{key: key.copy(), reason: reason.copy(), source: source.copy()})
     }
 
     add_conflict: fn(^self, key: String, left: String, right: String, source: String) {
-        self.conflicts.push(ProviderConflict{key: key, left: left, right: right, source: source})
+        self.conflicts.push(ProviderConflict{key: key.copy(), left: left.copy(), right: right.copy(), source: source.copy()})
     }
 
     set_profile: fn(^self, profile: String, provenance: String) {
-        self.profile = profile
-        self.profile_provenance = provenance
-        self.add_fact("profile.name", ProviderFactValue.Text(profile), "profile.source")
-        self.add_fact("profile.provenance", ProviderFactValue.Text(provenance), "profile.source")
+        self.profile = profile.copy()
+        self.profile_provenance = provenance.copy()
+        self.add_fact("profile.name", ProviderFactValue.Text(profile.copy()), "profile.source")
+        self.add_fact("profile.provenance", ProviderFactValue.Text(provenance.copy()), "profile.source")
     }
 
     set_resolved_source: fn(^self, source: String) {
-        self.resolved_source = source
-        self.add_fact("provider.resolved_source", ProviderFactValue.Text(source), "resolver")
+        self.resolved_source = source.copy()
+        self.add_fact("provider.resolved_source", ProviderFactValue.Text(source.copy()), "resolver")
     }
 
     // Retain the exact selector a named source authority resolved while the
@@ -281,7 +281,7 @@ ProviderFacts: struct {
             self.add_loss("provider.resolved_selector", "duplicate resolved selector fact `{duplicate}` cannot be normalized losslessly", source)
         }
         resolved: details.selector
-        self.add_fact("provider.resolved_selector", ProviderFactValue.Text(selector), source)
+        self.add_fact("provider.resolved_selector", ProviderFactValue.Text(selector.copy()), source)
         if !resolved.is_exact() {
             self.add_loss("provider.resolved_selector", "resolved provider selector is not an exact version, revision, or digest", source)
             return
@@ -311,8 +311,8 @@ ProviderFacts: struct {
             }
             return
         }
-        self.native_format = format
-        self.native_document = document
+        self.native_format = format.copy()
+        self.native_document = document.copy()
     }
 
     is_lossless: fn(self) -> Bool { self.losses.len() == 0 && self.conflicts.len() == 0 }
@@ -402,9 +402,9 @@ ProviderFacts: struct {
             }
         }
         identities: [{expected: String, key: String}]{
-            {expected: self.provider, key: "provider.name"},
-            {expected: self.target, key: "provider.target"},
-            {expected: self.selector.raw, key: "provider.selector"},
+            {expected: self.provider.copy(), key: "provider.name"},
+            {expected: self.target.copy(), key: "provider.target"},
+            {expected: self.selector.raw.copy(), key: "provider.selector"},
         }
         loop identity in identities {
             if identity.expected != "" && self.text_fact(identity.key) != Val(identity.expected) {
@@ -415,9 +415,9 @@ ProviderFacts: struct {
             return Err(ProviderFactsError{message: "provider selector fact is present without a selector"})
         }
         fields: [{expected: String, key: String}]{
-            {expected: self.resolved_source, key: "provider.resolved_source"},
-            {expected: self.profile, key: "profile.name"},
-            {expected: self.profile_provenance, key: "profile.provenance"},
+            {expected: self.resolved_source.copy(), key: "provider.resolved_source"},
+            {expected: self.profile.copy(), key: "profile.name"},
+            {expected: self.profile_provenance.copy(), key: "profile.provenance"},
         }
         loop field in fields {
             if field.expected != "" && self.text_fact(field.key) != Val(field.expected) {
@@ -441,7 +441,7 @@ ProviderFacts: struct {
     // The requested selector when exact, else the selector a declared source
     // authority resolved. The raw and resolved selectors stay separate facts.
     effective_selector: fn(self) -> ProviderSelector {
-        if self.selector.is_exact() { return self.selector }
+        if self.selector.is_exact() { return self.selector.copy() }
         raw: self.text_fact("provider.resolved_selector") ?? return self.selector
         ProviderSelector.parse(raw)
     }
@@ -565,7 +565,7 @@ pkg_provider_check_details: fn(details: ProviderSelectorDetails, owner: String) 
 
 // The text at `key`; `missing` names an absent key.
 pkg_provider_required_text: fn(object: [String:Dyn], key: String, missing: String) -> String ProviderFactsError! {
-    value: object.get(key) ?? return Err(ProviderFactsError{message: missing})
+    value: object.get(key) ?? return Err(ProviderFactsError{message: missing.copy()})
     text: pkg_json_text(value) ?? return Err(ProviderFactsError{message: PKG_JSON_NOT_STRING})
     Ok(text)
 }

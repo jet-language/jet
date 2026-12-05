@@ -304,7 +304,7 @@ CanvasDebugSessions: struct {
         }
         image: session.image
         self.sessions[id] = session
-        Ok(CanvasDebugRun{id: id, tier: on, image: image, transcript: transcript, snapshot: snapshot, tasks: tasks, running: true, disconnected: false, trail: trail, panels: panels})
+        Ok(CanvasDebugRun{id: id, tier: on, image: image.copy(), transcript: transcript, snapshot: snapshot, tasks: tasks, running: true, disconnected: false, trail: trail, panels: panels})
     }
 
     // Take the session `id` out to run `count` more commands in it. One
@@ -339,7 +339,7 @@ CanvasDebugSessions: struct {
         ^oldest_created: -1
         loop entry in self.sessions {
             if oldest_created < 0 || entry.value.created < oldest_created {
-                oldest = entry.key
+                oldest = entry.key.copy()
                 oldest_created = entry.value.created
             }
         }
@@ -377,18 +377,18 @@ CanvasDebugSessions: struct {
     // End every session: the host has stopped.
     release_all: fn(^self) {
         ^ids: [String]{}
-        loop entry in self.sessions { ids.push(entry.key) }
+        loop entry in self.sessions { ids.push(entry.key.copy()) }
         loop id in ids { self.release(id) }
     }
 }
 
 // No sessions yet, each to be built by `jet`.
 canvas_debug_sessions: fn(jet: String) -> CanvasDebugSessions {
-    CanvasDebugSessions{jet: jet, next_id: 1, sessions: [String:CanvasDebugSession]{}}
+    CanvasDebugSessions{jet: jet.copy(), next_id: 1, sessions: [String:CanvasDebugSession]{}}
 }
 
 canvas_debug_error: fn(kind: String, message: String) -> CanvasDebugError {
-    CanvasDebugError{kind: kind, message: message}
+    CanvasDebugError{kind: kind.copy(), message: message.copy()}
 }
 
 // E2203 (the native debugger could not run) as a debug error, in the
@@ -453,8 +453,8 @@ canvas_debug_open: fn(host: CanvasDebugHost, jet: String, file: String, source_i
     trail_depth: live.jet_depth() !! -1
     Ok(
         CanvasDebugSession{
-            source_id: source_id,
-            revision: revision,
+            source_id: source_id.copy(),
+            revision: revision.copy(),
             created: serial,
             dir: dir,
             image: image,
@@ -504,8 +504,8 @@ canvas_debug_open_dump: fn(file: String, source_id: String, revision: String, na
     transcript: "Dump of process {opened.pid}, {events.len()} flight events\n{shown}"
     Ok(
         CanvasDebugSession{
-            source_id: source_id,
-            revision: revision,
+            source_id: source_id.copy(),
+            revision: revision.copy(),
             created: serial,
             dir: "",
             image: "",
@@ -546,7 +546,7 @@ canvas_debug_follow: fn(session: ^CanvasDebugSession, input: String) NativeDebug
     left: session.stop.frame
     moved: canvas_debug_step(^session, input) !! return Err(err)
     if moved == "" { return Ok() }
-    reached: if session.stop.kind == NativeStopKind.Paused { session.stop.frame } else { None }
+    reached: if session.stop.kind == NativeStopKind.Paused { session.stop.frame.copy() } else { None }
     frame: reached ?? {
         session.trail = [Int]{}
         session.trail_depth = -1
@@ -620,7 +620,7 @@ canvas_debug_payload: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, st
     }
     current_revision: source_revision(src)
     if request.stop {
-        id: session_id ?? return Err(canvas_debug_error("bad_request", "missing `session_id`"))
+        id: session_id.copy() ?? return Err(canvas_debug_error("bad_request", "missing `session_id`"))
         stopped: debugs.stop(id, revision, current_revision, tier) !! return Err(err)
         return Ok(CanvasDebugAnswer{document: canvas_debug_stopped(src, id, stopped, source_id), id: "", running: false, image: "", snapshot: None})
     }
@@ -687,7 +687,7 @@ canvas_debug_payload: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, st
     running: ran.running
     image: ran.image
     snapshot: ran.snapshot
-    Ok(CanvasDebugAnswer{document: canvas_debug_document(state, src, source_id, ran, breakpoints, stale, watches, stale_watches), id: id, running: running, image: image, snapshot: snapshot})
+    Ok(CanvasDebugAnswer{document: canvas_debug_document(state, src, source_id, ran, breakpoints, stale, watches, stale_watches), id: id.copy(), running: running, image: image.copy(), snapshot: snapshot.copy()})
 }
 
 // The name of the tier `session` runs on, as requests and answers spell
@@ -710,13 +710,13 @@ canvas_debug_tier: fn(request: CanvasDebugRequest) -> CanvasDebugTier CanvasDebu
     if request.recording != None && request.dump != None {
         return Err(canvas_debug_error("bad_request", "a Canvas debug request opens a `recording` or a `dump`, not both"))
     }
-    ^implied: CANVAS_DEBUG_TIER
+    ^implied: CANVAS_DEBUG_TIER.copy()
     if request.recording != None { implied = CANVAS_DEBUG_RECORDED }
     if request.dump != None { implied = CANVAS_DEBUG_DUMP }
     if implied != CANVAS_DEBUG_TIER && request.session_id != None {
         return Err(canvas_debug_error("bad_request", "`recording` and `dump` open a new Canvas debug session; a request naming `session_id` continues its own"))
     }
-    target: request.recording ?? request.dump ?? ""
+    target: request.recording.copy() ?? request.dump.copy() ?? ""
     name: request.tier ?? return Ok(CanvasDebugTier{name: implied, named: false, target: target})
     if name != CANVAS_DEBUG_TIER && name != CANVAS_DEBUG_RECORDED && name != CANVAS_DEBUG_DUMP {
         return Err(canvas_debug_error("bad_request", "Canvas debug tier must be native, native-recorded or native-dump"))
@@ -731,7 +731,7 @@ canvas_debug_tier: fn(request: CanvasDebugRequest) -> CanvasDebugTier CanvasDebu
         }
         return Err(canvas_debug_error("bad_request", refused))
     }
-    Ok(CanvasDebugTier{name: name, named: true, target: target})
+    Ok(CanvasDebugTier{name: name.copy(), named: true, target: target})
 }
 
 // The request's commands, breakpoints and watches within their bounds, and
@@ -1003,7 +1003,7 @@ canvas_debug_boundary: fn(bytes: [U8], offset: Int) -> Bool {
 
 // `text` within `max_bytes`, cut at a UTF-8 boundary and marked when cut.
 canvas_debug_bounded: fn(text: String, max_bytes: Int) -> CanvasDebugList {
-    if text.len() <= max_bytes { return CanvasDebugList{json: text, truncated: false} }
+    if text.len() <= max_bytes { return CanvasDebugList{json: text.copy(), truncated: false} }
     marker: " [truncated]"
     bytes: text.bytes()
     ^end: if max_bytes > marker.len() { max_bytes - marker.len() } else { 0 }
@@ -1038,9 +1038,9 @@ canvas_debug_document: fn(state: Shared<CanvasHostState>, src: String, source_id
     ^active_span: Span{start: 0, end: 0}
     ^line_json: "null"
     ^place: CanvasDebugPlace{graph_id: "", node_id: "", wire_ids: [String]{}, wires_truncated: false}
-    ^locals: empty
-    ^watch_values: empty
-    ^call_stack: empty
+    ^locals: empty.copy()
+    ^watch_values: empty.copy()
+    ^call_stack: empty.copy()
     ^source: empty
     ^first_line: 0
     if ran.snapshot == .Val(snapshot) {
@@ -1086,13 +1086,13 @@ canvas_debug_document: fn(state: Shared<CanvasHostState>, src: String, source_id
         else -> "finished"
     }
     runtime_state: if {
-        !ran.running -> phase
+        !ran.running -> phase.copy()
         ran.snapshot != None -> "live"
         else -> "unavailable"
     }
     ^wires: [String]{}
     loop wire in place.wire_ids { wires.push(foundation_json_quote(wire)) }
-    active_wire: if place.wire_ids.len() > 0 { place.wire_ids[place.wire_ids.len() - 1] } else { "" }
+    active_wire: if place.wire_ids.len() > 0 { place.wire_ids[place.wire_ids.len() - 1].copy() } else { "" }
     ^marks: [String]{}
     loop line in breakpoints {
         marks.push("{{\"line\":{line},\"source_span\":{canvas_debug_span_json(canvas_debug_line_span(src, line))},\"state\":\"valid\"}}")
@@ -1225,7 +1225,7 @@ canvas_debug_panels: fn(session: ^CanvasDebugSession, folded: [String], reads: [
 // frame is keyed by its canonical frame address and inlined run, which
 // another task's frames and the task's other frames don't share.
 canvas_debug_registers: fn(session: ^CanvasDebugSession, at: NativePanelFrame?) -> String {
-    frame: at ?? {
+    frame: at.copy() ?? {
         session.seen_frame = ""
         return ""
     }

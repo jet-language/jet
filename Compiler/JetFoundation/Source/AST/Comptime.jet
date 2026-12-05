@@ -93,7 +93,7 @@ FailureContract: enum {
 
 // The contract a written return type declares.
 failure_contract_from_return_type: fn(return_type: Type?) -> FailureContract {
-    declared: return_type ?? return FailureContract.ProvenUnreachable{success: Type.Named{name: "Unit"}}
+    declared: return_type.copy() ?? return FailureContract.ProvenUnreachable{success: Type.Named{name: "Unit"}}
     if declared == {
         .Never -> return FailureContract.DeclaredNever
         .Result(ok, err) -> {
@@ -150,10 +150,10 @@ failure_contract_of_declaration: fn(name: String, return_type: Type?, return_typ
 failure_contract_effective_type: fn(contract: FailureContract) -> Type {
     if contract == {
         .DeclaredNever -> Type.Never
-        .Default(success, error) | .Explicit(success, error) | .Inferred(success, error) -> Type.Result{ok: success, err: error}
-        .Optional(success) -> Type.Option{inner: success}
-        .Converted(success, _, target) -> Type.Result{ok: success, err: target}
-        .ProvenUnreachable(success) | .InferredNever(success) -> Type.Result{ok: success, err: Type.Never}
+        .Default(success, error) | .Explicit(success, error) | .Inferred(success, error) -> Type.Result{ok: success.copy(), err: error.copy()}
+        .Optional(success) -> Type.Option{inner: success.copy()}
+        .Converted(success, _, target) -> Type.Result{ok: success.copy(), err: target.copy()}
+        .ProvenUnreachable(success) | .InferredNever(success) -> Type.Result{ok: success.copy(), err: Type.Never}
     }
 }
 
@@ -163,7 +163,7 @@ failure_contract_effective_type: fn(contract: FailureContract) -> Type {
 // the solved set.
 failure_contract_written: fn(contract: FailureContract) -> FailureContract {
     if contract == {
-        .InferredNever(success) | .Inferred(success, _) -> FailureContract.Default{success: success, error: Type.Named{name: "Err"}}
+        .InferredNever(success) | .Inferred(success, _) -> FailureContract.Default{success: success.copy(), error: Type.Named{name: "Err"}}
         // copy: `contract` is a read parameter; the caller keeps it and the result owns this one
         .Default(_, _) | .Optional(_) | .DeclaredNever | .Explicit(_, _) | .Converted(_, _, _) | .ProvenUnreachable(_) -> contract.copy()
     }
@@ -232,10 +232,10 @@ ast_comptime_key_type: fn(key: CtKey) -> Type {
         .Bool(_) -> Type.Bool
         .Char(_) -> Type.Char
         .Tuple(fields) -> {
-            types: [loop field in fields { TypeTupleField{name: field.name, ty: ast_comptime_key_type(field.value)} }]
+            types: [loop field in fields { TypeTupleField{name: field.name.copy(), ty: ast_comptime_key_type(field.value)} }]
             Type.Tuple{fields: types}
         }
-        .Struct(name, _) | .Enum(name, _) -> Type.Named{name: name}
+        .Struct(name, _) | .Enum(name, _) -> Type.Named{name: name.copy()}
     }
 }
 
@@ -255,10 +255,10 @@ ast_comptime_value_type: fn(value: CtValue) -> Type {
             entries.len() == 0 -> Type.Map{key: Type.String, key_span: None, value: Type.Int}
             else -> Type.Map{key: ast_comptime_key_type(entries[0].key), key_span: None, value: ast_comptime_value_type(entries[0].value)}
         }
-        .Struct(name, _) | .Enum(name, _, _) -> Type.Named{name: name}
+        .Struct(name, _) | .Enum(name, _, _) -> Type.Named{name: name.copy()}
         .Present(inner) -> Type.Option{inner: ast_comptime_value_type(inner)}
         .Failed(report) -> if report == {
-            .Clean(ty) -> Type.Option{inner: ty}
+            .Clean(ty) -> Type.Option{inner: ty.copy()}
             .Told(error) -> Type.Result{ok: Type.Int, err: ast_comptime_value_type(error)}
         }
         .Unit -> Type.Named{name: "Unit"}
@@ -519,9 +519,9 @@ ast_comptime_walk_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, ca
             else_body: if_view.else_body
             else_value: if_view.else_value
             ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
-            ast_comptime_walk_stmts(tables, own, then_body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, then_body.copy(), calls, ^sites)
             ast_comptime_walk_expr(tables, own, then_value, calls, ^sites)
-            ast_comptime_walk_stmts(tables, own, else_body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, else_body.copy(), calls, ^sites)
             ast_comptime_walk_expr(tables, own, else_value, calls, ^sites)
         }
         .TupleLit -> {
@@ -695,7 +695,7 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             cond: while_view.cond
             body: while_view.body
             ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, statement)
@@ -712,7 +712,7 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
                     if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
                 }
             }
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
@@ -724,7 +724,7 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
                 ast_comptime_walk_expr(tables, own, arm.cond, calls, ^sites)
                 ast_comptime_walk_stmts(tables, own, arm.body, calls, ^sites)
             }
-            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, statement)
@@ -736,7 +736,7 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
                 ast_comptime_walk_expr(tables, own, arm.cond, calls, ^sites)
                 ast_comptime_walk_stmts(tables, own, arm.body, calls, ^sites)
             }
-            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
@@ -747,14 +747,14 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             ast_comptime_walk_expr(tables, own, init.init, calls, ^sites)
             ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
             if step == .Val(value) { ast_comptime_walk_stmt(tables, own, value, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Unsafe -> {
             unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
             audit: unsafe_view.audit_expr
             body: unsafe_view.body
             if audit == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
@@ -762,88 +762,88 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
             ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
-            ast_comptime_walk_stmts(tables, own, then_body, calls, ^sites)
-            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, then_body.copy(), calls, ^sites)
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
         .ContextBlock -> {
             context_block_view: ast_over_stmt_context_block(tables, own, statement)
             fields: context_block_view.fields
             body: context_block_view.body
             loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
             args: scope_member_view.args
             body: scope_member_view.body
             loop arg in args { ast_comptime_walk_expr(tables, own, arg, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
             body: comptime_block_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Switched -> {
             switched_view: ast_over_stmt_switched(tables, own, statement)
             marker: switched_view.marker
             body: switched_view.body
-            if marker.name != NAME_OFF { ast_comptime_walk_stmts(tables, own, body, calls, ^sites) }
+            if marker.name != NAME_OFF { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Reactive -> {
             reactive_view: ast_over_stmt_reactive(tables, own, statement)
             body: reactive_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Shield -> {
             shield_view: ast_over_stmt_shield(tables, own, statement)
             body: shield_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Region -> {
             region_view: ast_over_stmt_region(tables, own, statement)
             body: region_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Policy -> {
             policy_view: ast_over_stmt_policy(tables, own, statement)
             body: policy_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .TaskGroup -> {
             task_group_view: ast_over_stmt_task_group(tables, own, statement)
             body: task_group_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Layout -> {
             layout_view: ast_over_stmt_layout(tables, own, statement)
             body: layout_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
             body: authority_scope_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Live -> {
             live_view: ast_over_stmt_live(tables, own, statement)
             body: live_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, own, statement)
             body: transact_view.body
-            ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         // `#Impure` and `#AssumeDet` bodies are suppressed under PLAIN.
         .Break | .Continue | .BreakLabel | .ContinueLabel | .Impure | .AssumeDet -> {}
@@ -859,7 +859,7 @@ ast_comptime_key_from_value: fn(value: CtValue) -> CtKey? {
             number: Int.parse(decimal) !! return None
             Val(ast_comptime_integer_key(number))
         }
-        .Str(text) -> Val(CtKey.Str{value: text})
+        .Str(text) -> Val(CtKey.Str{value: text.copy()})
         .Bool(flag) -> Val(CtKey.Bool{value: flag})
         .Char(code) -> Val(CtKey.Char{value: code})
         .Struct(type_name, fields) -> {
@@ -867,16 +867,16 @@ ast_comptime_key_from_value: fn(value: CtValue) -> CtKey? {
             loop field in fields {
                 if ast_comptime_memo_storage_name(field.name) { skip }
                 key: ast_comptime_key_from_value(field.value) ?? return None
-                keys.push(NamedCtKey{name: field.name, value: key})
+                keys.push(NamedCtKey{name: field.name.copy(), value: key})
             }
             if type_name == "tuple" || type_name.starts_with("JetTup_") || type_name.starts_with("(") {
                 return Val(CtKey.Tuple{fields: keys})
             }
-            Val(CtKey.Struct{type_name: type_name, fields: keys})
+            Val(CtKey.Struct{type_name: type_name.copy(), fields: keys})
         }
         .Enum(type_name, variant, args) -> {
             if type_name == "" || args.len() != 0 { return None }
-            Val(CtKey.Enum{type_name: type_name, variant: variant})
+            Val(CtKey.Enum{type_name: type_name.copy(), variant: variant.copy()})
         }
         .Float(_) | .Bytes(_) | .List(_) | .Map(_) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> None
     }
@@ -893,18 +893,18 @@ ast_comptime_integer_key: fn(number: Int) -> CtKey {
 ast_comptime_key_to_value: fn(key: CtKey) -> CtValue {
     if key == {
         .Int(number) -> CtValue.Int{value: number}
-        .BigInt(decimal) -> CtValue.BigInt{value: decimal}
-        .Str(text) -> CtValue.Str{value: text}
+        .BigInt(decimal) -> CtValue.BigInt{value: decimal.copy()}
+        .Str(text) -> CtValue.Str{value: text.copy()}
         .Bool(flag) -> CtValue.Bool{value: flag}
         .Char(code) -> CtValue.Char{value: code}
         .Tuple(fields) -> CtValue.Struct{type_name: "tuple", fields: ast_comptime_key_field_values(fields)}
-        .Struct(type_name, fields) -> CtValue.Struct{type_name: type_name, fields: ast_comptime_key_field_values(fields)}
-        .Enum(type_name, variant) -> CtValue.Enum{type_name: type_name, variant: variant, args: [CtEnumArg]{}}
+        .Struct(type_name, fields) -> CtValue.Struct{type_name: type_name.copy(), fields: ast_comptime_key_field_values(fields)}
+        .Enum(type_name, variant) -> CtValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: [CtEnumArg]{}}
     }
 }
 
 ast_comptime_key_field_values: fn(fields: [NamedCtKey]) -> [NamedCtValue] {
-    values: [loop field in fields { NamedCtValue{name: field.name, value: ast_comptime_key_to_value(field.value)} }]
+    values: [loop field in fields { NamedCtValue{name: field.name.copy(), value: ast_comptime_key_to_value(field.value)} }]
     values
 }
 
@@ -1076,7 +1076,7 @@ ast_comptime_value_debug: fn(value: CtValue) -> String {
             if labeled {
                 ^parts: [String]{}
                 loop arg in args {
-                    label: arg.label ?? ""
+                    label: arg.label.copy() ?? ""
                     parts.push("{label}: {ast_comptime_value_debug(arg.value)}")
                 }
                 return "{mangled} {{ {parts.join(", ")} }}"
@@ -1129,7 +1129,7 @@ ast_comptime_debug_escape: fn(text: String, in_char: Bool) -> String {
             out.push(escaped)
         }
     }
-    String.from_bytes(out) !! text
+    String.from_bytes(out) !! text.copy()
 }
 
 // Generated-name-prefix names: `generated_name` prefixes a plain name once,
@@ -1167,7 +1167,7 @@ ast_comptime_generated_path: fn(name: String) -> String {
             }
         }
     }
-    String.from_bytes(out) !! name
+    String.from_bytes(out) !! name.copy()
 }
 
 // The path `generated_path` encoded as the identifier suffix `suffix` (the

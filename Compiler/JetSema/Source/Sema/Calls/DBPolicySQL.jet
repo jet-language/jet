@@ -196,7 +196,7 @@ sema_policy_sym_and: fn(left: Int, right: Int) -> SemaPolicySym {
 sema_policy_env_get: fn(env: [SemaPolicyBinding], name: String) -> SemaPolicySym {
     ^at: env.len() - 1
     loop at >= 0 {
-        if env[at].name == name { return env[at].value }
+        if env[at].name == name { return env[at].value.copy() }
         at -= 1
     }
     sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
@@ -206,12 +206,12 @@ sema_policy_env_set: fn(env: ^[SemaPolicyBinding], name: String, value: SemaPoli
     ^at: env.len() - 1
     loop at >= 0 {
         if env[at].name == name {
-            env[at].value = value
+            env[at].value = value.copy()
             return
         }
         at -= 1
     }
-    env.push(SemaPolicyBinding{name: "{name}", value: value})
+    env.push(SemaPolicyBinding{name: "{name}", value: value.copy()})
 }
 
 sema_policy_fail: fn(state: ^SemaPolicyEvalState, reason: String) {
@@ -230,7 +230,7 @@ sema_db_policy_find_func: fn(name: String, module_hint: String, program: SemaPro
         loop mod_idx in 0..<graph.modules.len() {
             if graph.modules[mod_idx].module_name != current_name { skip }
             loop item in graph.modules[mod_idx].program.items {
-                if item == .Func(func) && sema_name_text(program, check.context, func.name) == name { return Val(func) }
+                if item == .Func(func) && sema_name_text(program, check.context, func.name) == name { return Val(func.copy()) }
             }
         }
     }
@@ -240,7 +240,7 @@ sema_db_policy_find_func: fn(name: String, module_hint: String, program: SemaPro
             skip
         }
         loop item in graph.modules[mod_idx].program.items {
-            if item == .Func(func) && sema_name_text(program, check.context, func.name) == name { return Val(func) }
+            if item == .Func(func) && sema_name_text(program, check.context, func.name) == name { return Val(func.copy()) }
         }
     }
     None
@@ -334,7 +334,7 @@ sema_policy_eval_key_lookup: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         type_name: struct_lit_view.type_name
         fields: struct_lit_view.fields
         record_name = "{sema_name_text(program, check.context, type_name)}"
-        record_fields = fields
+        record_fields = fields.copy()
         is_record = true
     } else if ast_over_expr_kind(tables, check.tables_own, key_expr) == .TypedLit {
         typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, key_expr)
@@ -342,7 +342,7 @@ sema_policy_eval_key_lookup: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         body: typed_lit_view.body
         if !type_is_none(if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) && types_view(program.registration_graph.interner, type_delta, if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) == .Named(type_name) && body == .Fields(fields) {
                         record_name = "{type_name}"
-            record_fields = fields
+            record_fields = fields.copy()
             is_record = true
         }
     }
@@ -821,10 +821,10 @@ sema_policy_eval_lookup_switch: fn(type_delta: ^[InternerDelta], tables: ASTTabl
                 bindings: variant_view.bindings
                 if vname == NAME_OK {
                     ok_arm = i
-                    ok_bind = sema_policy_pat_first_bind(program.registration_graph.interner.names, bindings)
+                    ok_bind = sema_policy_pat_first_bind(program.registration_graph.interner.names, bindings.copy())
                 } else if vname == NAME_VAL {
                     val_arm = i
-                    val_bind = sema_policy_pat_first_bind(program.registration_graph.interner.names, bindings)
+                    val_bind = sema_policy_pat_first_bind(program.registration_graph.interner.names, bindings.copy())
                 } else if vname == NAME_KW_NONE { none_arm = i } else if vname == NAME_ERR { err_arm = i }
             }
         }
@@ -944,7 +944,7 @@ sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmt
                     return SemaPolicyBlockResult{returned: false, value: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)}
                 }
                 if !matched && else_body == .Val(body) {
-                    res: sema_policy_eval_stmts(^type_delta, tables, body, ^env, ^state, depth, program, environment, ^check)
+                    res: sema_policy_eval_stmts(^type_delta, tables, body.copy(), ^env, ^state, depth, program, environment, ^check)
                     if res.returned { return res }
                     last = res.value
                 }
@@ -1015,7 +1015,7 @@ sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_
         lambda_view: ast_over_expr_lambda(tables, check.tables_own, policy_arg)
         lambda: lambda_view.lambda
         loop param in lambda.params { params.push("{sema_name_text(program, check.context, param.name)}") }
-        if lambda.body == .Block(stmts) { body = stmts } else if lambda.body == .Expr(expr) {
+        if lambda.body == .Block(stmts) { body = stmts.copy() } else if lambda.body == .Expr(expr) {
             body = [StmtNode]{ast_add_stmt_expr(^check.tables_own, ExprNode{id: expr.id})}
         }
     } else {

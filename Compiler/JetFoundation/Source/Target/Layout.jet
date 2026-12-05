@@ -212,11 +212,11 @@ jet_target_layout_support_exact: fn(triple: String, address_bound: Int) -> Layou
 jet_target_layout_support_with_abi: fn(support: LayoutSupportFacts, abi: String) -> LayoutSupportFacts {
     LayoutSupportFacts{
         proven: support.proven,
-        alignments: support.alignments,
-        max_size: support.max_size,
-        max_address: support.max_address,
-        abi: Val(abi),
-        provenance: support.provenance,
+        alignments: support.alignments.copy(),
+        max_size: support.max_size.copy(),
+        max_address: support.max_address.copy(),
+        abi: Val(abi.copy()),
+        provenance: support.provenance.copy(),
     }
 }
 
@@ -258,20 +258,20 @@ jet_target_layout_from_triple_and_version: fn(triple: String, package_version: S
     foreign: jet_target_layout_support_with_abi(support, "C")
     layout_facts: LayoutCapabilityFacts{
         fact_version: JET_TARGET_LAYOUT_FACT_VERSION,
-        target_profile: triple,
+        target_profile: triple.copy(),
         execution_modes: [String]{"aot"},
         backend: "jet-codegen",
-        toolchain: package_version,
+        toolchain: package_version.copy(),
         linker: "target-profile",
         allocator_provider: "target-profile",
-        type_representation: support,
-        stack_placement: support,
-        global_placement: support,
+        type_representation: support.copy(),
+        stack_placement: support.copy(),
+        global_placement: support.copy(),
         heap_allocator: support,
         foreign_by_value_abi: foreign,
     }
     JetTargetLayout{
-        triple: triple,
+        triple: triple.copy(),
         pointer_size: pointer_size,
         pointer_alignment: pointer_size,
         facts: layout_facts,
@@ -287,10 +287,10 @@ jet_target_layout_from_triple: fn(triple: String, package_version: String) -> Je
 jet_target_layout_from_machine: fn(machine: TargetMachine) -> JetTargetLayout {
     pointer_size: jet_target_layout_pointer_size(machine.triple)
     JetTargetLayout{
-        triple: machine.triple,
+        triple: machine.triple.copy(),
         pointer_size: pointer_size,
         pointer_alignment: pointer_size,
-        facts: machine.layout,
+        facts: machine.layout.copy(),
     }
 }
 
@@ -316,7 +316,7 @@ jet_target_layout_frame_bool: fn(bytes: ^[U8], value: Bool) {
 }
 
 jet_target_layout_frame_optional_int: fn(bytes: ^[U8], value: Int?) {
-    actual: value ?? 0
+    actual: value.copy() ?? 0
     jet_target_layout_frame(^bytes, jet_target_layout_u64_bytes(actual))
 }
 
@@ -327,7 +327,7 @@ jet_target_layout_frame_support: fn(bytes: ^[U8], support: LayoutSupportFacts) {
     }
     jet_target_layout_frame_optional_int(^bytes, support.max_size)
     jet_target_layout_frame_optional_int(^bytes, support.max_address)
-    abi: support.abi ?? ""
+    abi: support.abi.copy() ?? ""
     jet_target_layout_frame_string(^bytes, abi)
     jet_target_layout_frame_string(^bytes, support.provenance)
 }
@@ -360,18 +360,18 @@ jet_target_layout_check_alignment: fn(target: JetTargetLayout, requested: Int, n
         return JetLayoutAlignmentResult.Rejected{error: JetLayoutAlignmentError.PortableBaseline{requested: requested, baseline: JET_LAYOUT_PORTABLE_ALIGNMENT_BASELINE_MAX}}
     }
     if !target.facts.type_representation.proven {
-        return JetLayoutAlignmentResult.Rejected{error: JetLayoutAlignmentError.MissingTypeFacts{profile: target.facts.target_profile}}
+        return JetLayoutAlignmentResult.Rejected{error: JetLayoutAlignmentError.MissingTypeFacts{profile: target.facts.target_profile.copy()}}
     }
     effective: if natural > requested { natural } else { requested }
     if !jet_target_layout_supports_alignment(target.facts.type_representation, effective) {
-        return JetLayoutAlignmentResult.Rejected{error: JetLayoutAlignmentError.Unsupported{requested: requested, effective: effective, profile: target.facts.target_profile}}
+        return JetLayoutAlignmentResult.Rejected{error: JetLayoutAlignmentError.Unsupported{requested: requested, effective: effective, profile: target.facts.target_profile.copy()}}
     }
     JetLayoutAlignmentResult.Accepted{
         value: LayoutAlignmentFact{
             requested_alignment: requested,
             effective_alignment: effective,
             target_mode: target_mode,
-            target_profile: target.facts.target_profile,
+            target_profile: target.facts.target_profile.copy(),
             fact_identity: jet_target_layout_cache_identity(target.facts),
         },
     }
@@ -398,11 +398,11 @@ jet_target_layout_engine_with_registry: fn(names: NameTable, items: [Item], qual
         key: jet_target_layout_resolution_key(name_resolutions[position].owner_qualified_name, name_resolutions[position].source_name)
         name_column_set_first(^resolution_keys, ^resolution_positions, key, position)
     }
-    TargetLayoutEngine{names: names, target: target, items: items, qualified_items: qualified_items, name_resolutions: name_resolutions, item_keys: item_keys, item_positions: item_positions, qualified_keys: qualified_keys, qualified_positions: qualified_positions, resolution_keys: resolution_keys, resolution_positions: resolution_positions}
+    TargetLayoutEngine{names: names.copy(), target: target.copy(), items: items.copy(), qualified_items: qualified_items.copy(), name_resolutions: name_resolutions.copy(), item_keys: item_keys, item_positions: item_positions, qualified_keys: qualified_keys, qualified_positions: qualified_positions, resolution_keys: resolution_keys, resolution_positions: resolution_positions}
 }
 
 jet_target_layout_engine_target: fn(engine: TargetLayoutEngine) -> JetTargetLayout {
-    engine.target
+    engine.target.copy()
 }
 
 // `module_text` is the declaring module identity's text ("" for none).
@@ -468,7 +468,7 @@ jet_layout_integer_backing_spelling_of_name: fn(name: Name) -> String? {
 jet_target_layout_enum_c_tag: fn(tables: ASTTables, definition: EnumDef) -> CEnumTag? {
     marker: loop candidate in definition.type_markers {
         if candidate.name == NAME_LAYOUT {
-            break candidate
+            break candidate.copy()
         }
     } ?? return None
     layout_expr: jet_target_layout_marker_expression(marker, 0) ?? return None
@@ -486,7 +486,7 @@ jet_target_layout_enum_c_tag: fn(tables: ASTTables, definition: EnumDef) -> CEnu
 jet_target_layout_enum_backing: fn(tables: ASTTables, definition: EnumDef) -> String? {
     marker: loop candidate in definition.type_markers {
         if candidate.name == NAME_LAYOUT {
-            break candidate
+            break candidate.copy()
         }
     } ?? return None
     if marker.args.len() != 1 { return None }
@@ -566,7 +566,7 @@ jet_target_layout_struct_facts_inner_named: fn(type_table: Interner, type_delta:
     loop field in definition.fields {
         if field.computed != None { skip }
         names.push(ast_name_text(engine.names, field.name))
-        types.push(field.ty)
+        types.push(field.ty.copy())
     }
     types_id: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
     facts: jet_target_layout_aggregate(type_table, ^type_delta, engine, names, types_id, owner_qualified_name, ^query)
@@ -641,7 +641,7 @@ jet_target_layout_native_struct_facts: fn(type_table: Interner, type_delta: ^[In
     loop field in definition.fields {
         if field.computed != None { skip }
         names.push(ast_name_text(engine.names, field.name))
-        types.push(field.ty)
+        types.push(field.ty.copy())
     }
     if !jet_target_layout_enter(^query, identity) { return jet_target_layout_unknown(names) }
     ^layouts: [ByteLayout]{}
@@ -662,7 +662,7 @@ jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayo
     aligns: [loop layout in layouts { layout.alignment }]
     placed: jet_target_layout_place(sizes, aligns, 0, reorder) ?? return jet_target_layout_unknown(names)
     size: jet_target_layout_aggregate_size(placed.end) ?? return jet_target_layout_unknown(names)
-    fields: [loop index in 0..<names.len() { FieldLayoutFacts{name: names[index], offset: Val(placed.offsets[index]), size: Val(layouts[index].size), alignment: Val(layouts[index].alignment), stride: Val(layouts[index].stride)} }]
+    fields: [loop index in 0..<names.len() { FieldLayoutFacts{name: names[index].copy(), offset: Val(placed.offsets[index]), size: Val(layouts[index].size), alignment: Val(layouts[index].alignment), stride: Val(layouts[index].stride)} }]
     LayoutFacts{bytes: Val(ByteLayout{size: size, alignment: 8, stride: size}), fields: fields}
 }
 
@@ -720,7 +720,7 @@ jet_target_layout_native_type: fn(type_table: Interner, type_delta: ^[InternerDe
 // members in their written order, never reordered (JetIR BuildTypes.jet
 // ir_tuple_members_in), placed as a struct's are.
 jet_target_layout_native_record: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, fields: [TypeIDTupleField], owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    names: [loop field in fields { field.name }]
+    names: [loop field in fields { field.name.copy() }]
     ^layouts: [ByteLayout]{}
     loop field in fields {
         layouts.push(jet_target_layout_native_type(type_table, ^type_delta, engine, field.ty, owner_qualified_name, ^query) ?? return jet_target_layout_unknown(names))
@@ -801,7 +801,7 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
                 ^types: [Type]{}
                 loop field in fields {
                     names.push(ast_name_text(engine.names, field.name))
-                    types.push(field.ty)
+                    types.push(field.ty.copy())
                 }
                 types_id: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
                 payload: jet_target_layout_aggregate(type_table, ^type_delta, engine, names, types_id, owner_qualified_name, ^query).bytes
@@ -948,7 +948,7 @@ jet_target_layout_aggregate: fn(type_table: Interner, type_delta: ^[InternerDelt
                     current: aggregate_alignment ?? 1
                     aggregate_alignment = Val(if current > value.alignment { current } else { value.alignment })
                 }
-                facts.push(FieldLayoutFacts{name: name, offset: offset, size: Val(value.size), alignment: Val(value.alignment), stride: Val(value.stride)})
+                facts.push(FieldLayoutFacts{name: name.copy(), offset: offset, size: Val(value.size), alignment: Val(value.alignment), stride: Val(value.stride)})
             }
             None -> {
                 cursor = None
@@ -967,14 +967,14 @@ jet_target_layout_enum_bytes: fn(all_known: Bool, size: Int, alignment: Int) -> 
 }
 
 jet_target_layout_field_offset: fn(cursor: Int?, layout: ByteLayout?) -> Int? {
-    current: cursor ?? return None
-    value: layout ?? return None
+    current: cursor.copy() ?? return None
+    value: layout.copy() ?? return None
     jet_layout_align_up(current, value.alignment)
 }
 
 jet_target_layout_aggregate_bytes: fn(cursor: Int?, aggregate_alignment: Int?) -> ByteLayout? {
-    current: cursor ?? return None
-    alignment: aggregate_alignment ?? return None
+    current: cursor.copy() ?? return None
+    alignment: aggregate_alignment.copy() ?? return None
     size: jet_layout_align_up(current, alignment) ?? return None
     Val(ByteLayout{size: size, alignment: alignment, stride: size})
 }
@@ -1077,14 +1077,14 @@ jet_layout_one_bit_shift: fn(value: Int) -> Int? {
 jet_target_layout_resolved_name: fn(engine: TargetLayoutEngine, owner_qualified_name: String, source_name: String) -> String {
     key: jet_target_layout_resolution_key(owner_qualified_name, source_name)
     position: name_column_get(engine.resolution_keys, engine.resolution_positions, key) ?? return source_name.copy()
-    engine.name_resolutions[position].qualified_name
+    engine.name_resolutions[position].qualified_name.copy()
 }
 
 jet_target_layout_named_item: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, item: Item, identity: String, registry_key: String, args: [TypeID], query: ^JetTargetLayoutQuery) -> ByteLayout? {
-    key: type_identity_key(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Apply{name: registry_key, args: args})))
+    key: type_identity_key(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Apply{name: registry_key.copy(), args: args.copy()})))
     if !jet_target_layout_active(query, identity) {
         if name_column_get(query.completed_keys, query.completed_positions, key) == .Val(position) {
-            return query.completed[position]
+            return query.completed[position].copy()
         }
     }
     cycle_hits: query.cycle_hits
@@ -1196,12 +1196,12 @@ jet_target_layout_enum_tag_size: fn(enum_tag: CEnumTag) -> Int {
 
 jet_target_layout_aligned_struct_facts: fn(facts: LayoutFacts, alignment: Int) -> LayoutFacts {
     if alignment <= 0 || !jet_layout_is_power_of_two(alignment) {
-        return LayoutFacts{bytes: None, fields: facts.fields}
+        return LayoutFacts{bytes: None, fields: facts.fields.copy()}
     }
     bytes: facts.bytes ?? return facts
-    size: jet_layout_align_up(bytes.size, alignment) ?? return LayoutFacts{bytes: None, fields: facts.fields}
+    size: jet_layout_align_up(bytes.size, alignment) ?? return LayoutFacts{bytes: None, fields: facts.fields.copy()}
     effective: if bytes.alignment > alignment { bytes.alignment } else { alignment }
-    LayoutFacts{bytes: Val(ByteLayout{size: size, alignment: effective, stride: size}), fields: facts.fields}
+    LayoutFacts{bytes: Val(ByteLayout{size: size, alignment: effective, stride: size}), fields: facts.fields.copy()}
 }
 
 jet_target_layout_struct_layout_is_physical: fn(layout: StructLayout) -> Bool {
@@ -1211,7 +1211,7 @@ jet_target_layout_struct_layout_is_physical: fn(layout: StructLayout) -> Bool {
 }
 
 jet_target_layout_unknown_field: fn(name: String) -> FieldLayoutFacts {
-    FieldLayoutFacts{name: name, offset: None, size: None, alignment: None, stride: None}
+    FieldLayoutFacts{name: name.copy(), offset: None, size: None, alignment: None, stride: None}
 }
 
 jet_target_layout_unknown: fn(names: [String]) -> LayoutFacts {
@@ -1263,7 +1263,7 @@ jet_target_layout_ascii_lower: fn(text: String) -> String {
         code: Int{bytes[index]}
         if code >= 65 && code <= 90 { bytes[index] = U8{code + 32} }
     }
-    String.from_bytes(bytes) !! text
+    String.from_bytes(bytes) !! text.copy()
 }
 
 jet_layout_is_power_of_two: fn(value: Int) -> Bool {

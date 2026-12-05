@@ -93,7 +93,7 @@ sema_call_param_optional: fn(param: SemaCallParam) -> Bool {
 
 sema_call_fn_param_label: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int, fallback_name: Bool) -> String {
     if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() && rows[index].label != "" { return rows[index].label }
+        if index >= 0 && index < rows.len() && rows[index].label != "" { return rows[index].label.copy() }
         // An explicitly present contract with an empty label is the
         // unlabeled function-value ABI. Do not fall through to metadata's
         // local declaration name and accidentally make it public. A declared
@@ -102,17 +102,17 @@ sema_call_fn_param_label: fn(contract: [CallContractRow]?, metadata: FunctionCal
         if !either || !fallback_name { return "" }
     }
     if fallback_name && metadata == .Val(row) {
-        if index >= 0 && index < row.names.len() { return row.names[index] }
+        if index >= 0 && index < row.names.len() { return row.names[index].copy() }
     }
     ""
 }
 
 sema_call_fn_param_name: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int) -> String {
     if metadata == .Val(row) {
-        if index >= 0 && index < row.names.len() { return row.names[index] }
+        if index >= 0 && index < row.names.len() { return row.names[index].copy() }
     }
     if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() { return rows[index].label }
+        if index >= 0 && index < rows.len() { return rows[index].label.copy() }
     }
     ""
 }
@@ -125,17 +125,17 @@ sema_call_fn_param_zone: fn(contract: [CallContractRow]?, index: Int) -> ParamZo
 }
 
 sema_call_fn_param_default: fn(metadata: FunctionCallMetadata?, index: Int) -> FunctionDefaultRef? {
-    row: metadata ?? return None
-    if index < 0 || index >= row.defaults.len() { None } else { row.defaults[index] }
+    row: metadata.copy() ?? return None
+    if index < 0 || index >= row.defaults.len() { None } else { row.defaults[index].copy() }
 }
 
 sema_call_fn_param_variadic: fn(metadata: FunctionCallMetadata?, index: Int) -> Bool {
-    row: metadata ?? return false
+    row: metadata.copy() ?? return false
     if index < 0 || index >= row.variadic.len() { false } else { row.variadic[index] }
 }
 
 sema_call_fn_param_convention: fn(metadata: FunctionCallMetadata?, index: Int) -> AccessConvention {
-    row: metadata ?? return AccessConvention.Read
+    row: metadata.copy() ?? return AccessConvention.Read
     if index < 0 || index >= row.conventions.len() { AccessConvention.Read } else { row.conventions[index] }
 }
 
@@ -197,7 +197,7 @@ sema_call_diag_unknown_label: fn(callee: String, label: String, params: [SemaCal
                     break true
                 }
             } ?? false
-            if !already { accepted.push(parameter.label) }
+            if !already { accepted.push(parameter.label.copy()) }
         }
     }
     fix: if accepted.len() > 0 { "`{callee}` accepts `{accepted.join("`, `")}`" } else { "`{callee}` takes no labeled arguments" }
@@ -367,13 +367,13 @@ sema_call_append_rewritten_written: fn(taken: ^[CallArg?], rewritten: ^[CallArg]
 }
 
 sema_call_append_rewritten_default: fn(rewritten: ^[CallArg], sources: ^[SemaCallArgSource], default_arg: CallArg?, parameter: Int) {
-    default_value: default_arg ?? return
+    default_value: default_arg.copy() ?? return
     rewritten.push(default_value)
     sources.push(SemaCallArgSource.Default{parameter: parameter})
 }
 
 sema_call_append_rewritten_default_ref: fn(default_refs: ^[FunctionDefaultRef], sources: ^[SemaCallArgSource], default_ref: FunctionDefaultRef?, parameter: Int) {
-    value: default_ref ?? return
+    value: default_ref.copy() ?? return
     default_refs.push(value)
     sources.push(SemaCallArgSource.Default{parameter: parameter})
 }
@@ -383,7 +383,7 @@ sema_call_mark_written: fn(arg: CallArg, source_index: Int, parameter: Int, para
     value.flags.source_index = Val(source_index)
     value.flags.binder_slot = Val(parameter)
     value.flags.binder_site = Val(call_span.start)
-    value.flags.binder_label = Val(param.label)
+    value.flags.binder_label = Val(param.label.copy())
     value
 }
 
@@ -409,7 +409,7 @@ sema_call_rewrite_args: fn(type_table: Interner, type_delta: [InternerDelta], as
     // moved at most once. This preserves its original source index even when
     // labels reorder the declaration slots.
     ^taken: [CallArg?]{}
-    loop arg in args { taken.push(Val(arg)) }
+    loop arg in args { taken.push(Val(arg.copy())) }
     ^rewritten: [CallArg]{}
     ^sources: [SemaCallArgSource]{}
     ^default_refs: [FunctionDefaultRef]{}
@@ -445,7 +445,7 @@ sema_call_rewrite_args: fn(type_table: Interner, type_delta: [InternerDelta], as
     }
     loop args.len() > 0 { ^_: args.pop() }
     loop arg in rewritten { args.push(arg) }
-    SemaCallBinding{slots: [Int]{}, sources: sources, default_refs: default_refs, source_ordered: sema_call_source_ordered(sources), rewrote: false}
+    SemaCallBinding{slots: [Int]{}, sources: sources.copy(), default_refs: default_refs, source_ordered: sema_call_source_ordered(sources), rewrote: false}
 }
 
 sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, params: [SemaCallParam], args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
@@ -602,13 +602,13 @@ sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_n
             }
         }
         refs: sema_call_default_refs(params, sources)
-        return Val(SemaCallBinding{slots: source_slots, sources: sources, default_refs: refs, source_ordered: sema_call_source_ordered(sources), rewrote: false})
+        return Val(SemaCallBinding{slots: source_slots.copy(), sources: sources.copy(), default_refs: refs, source_ordered: sema_call_source_ordered(sources), rewrote: false})
     }
 
     // Rewrite only after all shape diagnostics have passed. This guarantees
     // that a failed bind leaves the caller's source AST untouched.
     ^binding: sema_call_rewrite_args(type_table, type_delta, ast_names, ^context, params, ^args, slots, call_span)
-    binding.slots = source_slots
+    binding.slots = source_slots.copy()
     binding.rewrote = false
     if binding.sources.len() != args.len() { binding.rewrote = true }
     if args.len() != source_slots.len() { binding.rewrote = true }

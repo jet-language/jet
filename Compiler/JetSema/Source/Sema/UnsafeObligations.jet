@@ -158,7 +158,7 @@ sema_unsafe_method_operation: fn(type_table: Interner, type_delta: ^[InternerDel
     loop row in SEMA_UNSAFE_RAW_OPERATIONS {
         if row.form == SEMA_RAW_CALL || method != row.name { skip }
         if row.form == SEMA_RAW_MEM && !sema_unsafe_mem_receiver(ast_names, tables, receiver) { skip }
-        out.push(SemaUnsafeOperation{kind: if row.kind == "" { method } else { row.kind }, span: span, required: row.required, address: sema_unsafe_operation_roots(type_table, ^type_delta, ast_names, tables, method, receiver, args)})
+        out.push(SemaUnsafeOperation{kind: if row.kind == "" { method.copy() } else { row.kind }, span: span, required: row.required, address: sema_unsafe_operation_roots(type_table, ^type_delta, ast_names, tables, method, receiver, args)})
         return
     }
 }
@@ -177,7 +177,7 @@ sema_unsafe_call_operation: fn(type_table: Interner, type_delta: ^[InternerDelta
         loop index in 0..<row.pointers {
             if index < args.len() { sema_unsafe_address_roots(type_table, ^type_delta, ast_names, tables, args[index].expr, ^roots) }
         }
-        out.push(SemaUnsafeOperation{kind: if row.kind == "" { name } else { row.kind }, span: span, required: row.required, address: roots})
+        out.push(SemaUnsafeOperation{kind: if row.kind == "" { name.copy() } else { row.kind }, span: span, required: row.required, address: roots})
         return
     }
 }
@@ -200,7 +200,7 @@ sema_unsafe_syscall_name: fn(type_table: Interner, type_delta: ^[InternerDelta],
 sema_unsafe_inspect: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule], gates: GateSet) -> UnsafeInspection {
     ^result: UnsafeInspection{gates: [], diagnostics: []}
     loop row in modules {
-        ^declarations: row.declarations
+        ^declarations: row.declarations.copy()
         loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
         loop item in row.program.items {
             sema_unsafe_visit_item(type_table, ^type_delta, ast_names, item, row.source, declarations, row.program, gates, ^result)
@@ -213,7 +213,7 @@ sema_unsafe_inspect: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_
 }
 
 sema_unsafe_diagnostic: fn(result: ^UnsafeInspection, source: String, code: String, span: Span?, what: String, why: String, fix: String) {
-    result.diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error_optional(code, span, what, why, fix)})
+    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error_optional(code, span, what, why, fix)})
 }
 
 sema_unsafe_package_surface: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGateModule], result: ^UnsafeInspection) {
@@ -277,7 +277,7 @@ sema_unsafe_memory_refusal: fn(result: ^UnsafeInspection, source: String, path: 
     safe: if kind == "alloc_raw" || kind == "free_raw" { "hold the memory in a `[T]` list or an owner a kernel file hands out" } else { "read and write through a `[T]` list or a `View<T>` a kernel owner hands out" }
     field: if no_kernel { "name the package's kernel files in `package.jet`: `policy: {{ memory: .Kernel([\"{path}\"]) }}`" } else { "add `{path}` to `policy.memory` in `package.jet`" }
     site: if at == "" { "" } else { " at {at}" }
-    result.diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
+    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
 }
 
 // The only sources outside Core that may keep the memory sentry's account of
@@ -313,7 +313,7 @@ sema_unsafe_mapping_keepers: fn(row: SemaGateModule, result: ^UnsafeInspection) 
                 }
                 if kept { skip }
             }
-            result.diagnostics.push(UnsafeDiagnostic{source: row.source, diagnostic: sema_error_optional("E3113", Val(operation.span), "`{operation.kind}` keeps the memory sentry's account of a mapping outside the kernel's mapping primitives", "Only a mapping primitive knows the pages it just mapped or is about to unmap, so only it may tell the sentry they are live or gone.", "Map and unmap through the kernel's primitives (`Region.reserve`, or JetBackend's `os_map`, `os_map_with` and `os_unmap`) instead.")})
+            result.diagnostics.push(UnsafeDiagnostic{source: row.source.copy(), diagnostic: sema_error_optional("E3113", Val(operation.span), "`{operation.kind}` keeps the memory sentry's account of a mapping outside the kernel's mapping primitives", "Only a mapping primitive knows the pages it just mapped or is about to unmap, so only it may tell the sentry they are live or gone.", "Map and unmap through the kernel's primitives (`Region.reserve`, or JetBackend's `os_map`, `os_map_with` and `os_unmap`) instead.")})
         }
     }
 }
@@ -935,7 +935,7 @@ sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             // An allowed `--gate unsafe=allow` cannot widen an owning `.Forbid`.
             forbidding: policy_gate_forbidding(PolicyKey.Unsafe, chain)
             if policy_gate_allows(gates, PolicyKey.Unsafe) && forbidding == .Val(policy) {
-                result.diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_gate_denied(PolicyKey.Unsafe, "{source}:{span.start}..{span.end}", Val(span), policy.source)})
+                result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_gate_denied(PolicyKey.Unsafe, "{source}:{span.start}..{span.end}", Val(span), policy.source)})
             } else {
                 sema_unsafe_diagnostic(^result, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate unsafe=allow` or change the owning policy")
             }
@@ -970,7 +970,7 @@ sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             provenance.push("{policy_scope_name(declaration.scope)}:{declaration.source}:{declaration.span.start}..{declaration.span.end}={policy_value_display(declaration.value)}")
         }
     }
-    ^gate: UnsafeGateInspection{source: source, span: span, reason: reason, mode: sema_unsafe_mode(value), provenance: provenance, operations: []}
+    ^gate: UnsafeGateInspection{source: source.copy(), span: span, reason: reason.copy(), mode: sema_unsafe_mode(value), provenance: provenance, operations: []}
     sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, body, value == PolicyValue.Obligations || value == PolicyValue.Track, ^gate, source, ^result.diagnostics)
     result.gates.push(gate)
     sema_unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
@@ -1027,7 +1027,7 @@ sema_unsafe_scan_sequence: fn(type_table: Interner, type_delta: ^[InternerDelta]
     loop statement in body {
         if sema_unsafe_assertion(ast_names, tables, statement) == .Val(assertion) {
             if !sema_unsafe_any_obligation(pending) {
-                diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error("E3108", assertion.span, "this unsafe assertion has no preceding operation", "typed obligations attach only to the immediately preceding low-level operation statement", "move the assertion directly after the operation it proves")})
+                diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error("E3108", assertion.span, "this unsafe assertion has no preceding operation", "typed obligations attach only to the immediately preceding low-level operation statement", "move the assertion directly after the operation it proves")})
                 skip
             }
             ^asserted: [String]{}
@@ -1035,7 +1035,7 @@ sema_unsafe_scan_sequence: fn(type_table: Interner, type_delta: ^[InternerDelta]
                 if name == "valid_ptr" || name == "aligned" || name == "no_alias" {
                     if !asserted.contains(name) { asserted.push(name) }
                 } else {
-                    diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error("E3108", assertion.span, "`{name}` is not an unsafe obligation", "unsafe proofs use the closed typed set `valid_ptr`, `aligned`, and `no_alias`", "fix the obligation name")})
+                    diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error("E3108", assertion.span, "`{name}` is not an unsafe obligation", "unsafe proofs use the closed typed set `valid_ptr`, `aligned`, and `no_alias`", "fix the obligation name")})
                 }
             }
             asserted.sort()
@@ -1072,9 +1072,9 @@ sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], asserted: [String
         missing: [loop name in operation.required if !asserted.contains(name) { name.copy() }]
         discharged: !track || missing.len() == 0
         if !discharged {
-            diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error("E3107", operation.span, "`{operation.kind}` is missing unsafe obligations: {missing.join(", ")}", "the effective `.Obligations` policy requires a typed proof immediately after each low-level operation", "add `assert {operation.required.join(", ")}` immediately after this operation")})
+            diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error("E3107", operation.span, "`{operation.kind}` is missing unsafe obligations: {missing.join(", ")}", "the effective `.Obligations` policy requires a typed proof immediately after each low-level operation", "add `assert {operation.required.join(", ")}` immediately after this operation")})
         }
-        gate.operations.push(UnsafeOperationInspection{kind: operation.kind, span: operation.span, required: operation.required, asserted: asserted, discharged: discharged, address: operation.address})
+        gate.operations.push(UnsafeOperationInspection{kind: operation.kind, span: operation.span, required: operation.required, asserted: asserted.copy(), discharged: discharged, address: operation.address})
     }
 }
 

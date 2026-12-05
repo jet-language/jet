@@ -38,7 +38,7 @@ sema_lifecycle_marker: fn(ast_names: NameTable, tables: ASTTables, markers: [Mar
         if ast_name_text(ast_names, marker.name) != MARKER_DEPRECATED { skip }
         since: sema_lifecycle_marker_string(ast_names, tables, marker, "since", 0) ?? return None
         replacement: sema_lifecycle_marker_string(ast_names, tables, marker, "use", 1) ?? return None
-        return Val(CoreMarkerApplication{member: name, since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(ast_names, tables, marker, "removed_in", 2)})
+        return Val(CoreMarkerApplication{member: name.copy(), since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(ast_names, tables, marker, "removed_in", 2)})
     }
     None
 }
@@ -117,7 +117,7 @@ sema_lifecycle_inline_walk: fn(ast_names: NameTable, tables: ASTTables, expr: Ex
         .Str -> {
             str_view: ast_expr_str(tables, expr)
             parts: str_view.parts
-            sema_lifecycle_plain_text(parts)
+            sema_lifecycle_plain_text(parts.copy())
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
@@ -175,7 +175,7 @@ sema_lifecycle_inline_walk: fn(ast_names: NameTable, tables: ASTTables, expr: Ex
             if !sema_lifecycle_inline_walk(ast_names, tables, receiver, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(ast_names, tables, args, parameters, conditional, ^body) { return false }
+            if !sema_lifecycle_inline_walk_args(ast_names, tables, args.copy(), parameters, conditional, ^body) { return false }
             body.effects += 1
             true
         }
@@ -211,7 +211,7 @@ sema_lifecycle_inline_trivial: fn(tables: ASTTables, own: ASTTables, expr: ExprN
         .Str -> {
             str_view: ast_over_expr_str(tables, own, expr)
             parts: str_view.parts
-            sema_lifecycle_plain_text(parts)
+            sema_lifecycle_plain_text(parts.copy())
         }
         .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> false
     }
@@ -308,7 +308,7 @@ sema_lifecycle_inline_call: fn(raw: [U8], tables: ASTTables, own: ASTTables, cal
 //   left-out argument has a literal default, and nothing but spaces and
 //   commas stands among the call's arguments.
 sema_lifecycle_inline_edit: fn(tables: ASTTables, call: Call, callee: SymbolID?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
-    symbol: callee ?? return None
+    symbol: callee.copy() ?? return None
     graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return None
     if row == .Function(module_index, index) {
@@ -547,7 +547,7 @@ sema_lifecycle_record: fn(payload: CoreMarkerApplication, rename: Bool?, hidden:
     }
     ^detail: "since {payload.since}; use `{payload.replacement}`"
     if payload.removed_in == .Val(removed) { detail = "{detail}; removed in {removed}" }
-    result.facts.push(StructureFact{kind: StructureFactKind.Lifecycle, subject: payload.member, source: source, span: span, status: status, detail: detail, gate: None})
+    result.facts.push(StructureFact{kind: StructureFactKind.Lifecycle, subject: payload.member.copy(), source: source.copy(), span: span, status: status.copy(), detail: detail, gate: None})
     item: payload.member
     since: sema_lifecycle_version_phrase(payload.since)
     renamable: !inlined && !hidden && (rename ?? true)
@@ -593,9 +593,9 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
             ^markers: [Marker]{}
             if graph.modules[graph_module_index].nominals[nominal_index].source == .SourceAST(item) {
                 if item == {
-                    .Struct(value) -> { markers = value.type_markers }
-                    .Enum(value) -> { markers = value.type_markers }
-                    .Distinct(value) -> markers = value.type_markers
+                    .Struct(value) -> { markers = value.type_markers.copy() }
+                    .Enum(value) -> { markers = value.type_markers.copy() }
+                    .Distinct(value) -> markers = value.type_markers.copy()
                     .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
@@ -608,7 +608,7 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     loop (index, checked) in modules {
         if index >= graph.modules.len() { break }
         graph_module: graph.modules[index]
-        edition: if name_column_get(edition_names, edition_rows, graph_module.package_identity) == .Val(row) { policies[row].edition } else { "2026" }
+        edition: if name_column_get(edition_names, edition_rows, graph_module.package_identity) == .Val(row) { policies[row].edition.copy() } else { "2026" }
         start: result.diagnostics.len()
         // Only a site written in this module's sources is a use; references
         // inside compiler-generated members have no source location.

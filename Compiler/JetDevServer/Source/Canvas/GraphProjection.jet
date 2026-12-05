@@ -106,12 +106,12 @@ project_checked: fn(path: String, source_id: String, src: String, modules: [JetD
     entry: canvas_event_module(path, src, modules) ?? 0
     has_entry: entry < modules.len()
     game_facts: if has_entry { canvas_game_facts(source_id, src, modules[entry]) } else { [CanvasGameFact]{} }
-    entry_identity: if has_entry { modules[entry].module_identity } else { "" }
+    entry_identity: if has_entry { modules[entry].module_identity.copy() } else { "" }
     blueprint: canvas_blueprint_facts_json(path, src, modules, index, runtime_events, game_facts, name_ledger)
     reasoning: canvas_reasoning_json(path, index)
     checked: canvas_graph_projection(source_id, src, modules, entry_identity, index, name_ledger: name_ledger)
     projection: projection_with_facts(checked, ",\"blueprint\":{blueprint},\"reasoning\":{reasoning}")
-    QueryContext{projection: projection, index: index, callable_exports: canvas_callable_exports(modules, entry, name_ledger), game_facts: game_facts}
+    QueryContext{projection: projection, index: index.copy(), callable_exports: canvas_callable_exports(modules, entry, name_ledger), game_facts: game_facts}
 }
 
 // The graph document with `extra` members added to its `facts` object; that
@@ -125,7 +125,7 @@ projection_with_facts: fn(projection: ^^Projection, extra: String) -> Projection
 // The module of `modules` the name ledger numbers `name_index`.
 canvas_module_at_name_index: fn(modules: [JetDriverDocModule], name_index: Int) -> JetDriverDocModule? {
     loop doc_module in modules {
-        if doc_module.name_module_index == name_index { return Val(doc_module) }
+        if doc_module.name_module_index == name_index { return Val(doc_module.copy()) }
     }
     None
 }
@@ -136,7 +136,7 @@ canvas_callable_exports: fn(modules: [JetDriverDocModule], entry: Int, name_ledg
     ^exports: [CanvasCallableExport]{}
     if entry >= modules.len() { return exports }
     entry_module: modules[entry]
-    ledger: name_ledger ?? return exports
+    ledger: name_ledger.copy() ?? return exports
     entry_index: entry_module.name_module_index
     loop declaration in ledger.facts.declarations {
         if declaration.kind != "function" { skip }
@@ -155,10 +155,10 @@ canvas_callable_callee: fn(ledger: NameLedger, entry_index: Int, declaration: Na
     leaf: name_facts_leaf(source_path)
     loop alias in ledger.facts.aliases {
         if alias.module_index == entry_index && alias.target_module == .Val(target) && target == declaration.module_index && name_facts_leaf(alias.target) == leaf {
-            return alias.name
+            return alias.name.copy()
         }
     }
-    prefix_alias: if module_alias == "" { leaf } else { module_alias }
+    prefix_alias: if module_alias == "" { leaf } else { module_alias.copy() }
     loop alias in ledger.facts.aliases {
         if alias.module_index == entry_index && alias.target_module == .Val(target) && target == declaration.module_index && alias.target == prefix_alias {
             return "{alias.name}.{source_path}"
@@ -253,7 +253,7 @@ note_game_call: fn(ast_names: NameTable, tables: ASTTables, out: ^[CanvasGameFac
                 field = "component"
                 if {
                     type_args.len() > 0 || owner_type_args.len() > 0 -> {
-                        written: if type_args.len() > 0 { type_args[0] } else { owner_type_args[0] }
+                        written: if type_args.len() > 0 { type_args[0].copy() } else { owner_type_args[0].copy() }
                         value_source = type_name(written)
                         field_span = game_type_name_span(src, source_span, method_span, value_source)
                     }
@@ -274,7 +274,7 @@ note_game_call: fn(ast_names: NameTable, tables: ASTTables, out: ^[CanvasGameFac
         authored_instance_id: "{source_id}:game:{operation}:{source_span.start}-{source_span.end}"
         out.push(
             CanvasGameFact{
-                source_id: source_id,
+                source_id: source_id.copy(),
                 kind: if operation == "scene.component" { "component" } else { "asset" },
                 operation: operation,
                 field: field,
@@ -362,7 +362,7 @@ output_fact_json: fn(output: SemOutput) -> String {
 }
 
 collect_module_interfaces: fn(doc_module: JetDriverDocModule, out: ^[String], name_ledger: NameLedger?{None}) {
-    ledger: name_ledger ?? return
+    ledger: name_ledger.copy() ?? return
     collect_interface_facts(doc_module.ast_names, doc_module.items, ^out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, ledger)
 }
 
@@ -422,7 +422,7 @@ source_item_path: fn(ledger: NameLedger, module_index: Int, module_alias: String
     if name_ledger_display_path_at(ledger, module_index, span, internal_name, None, Val(module_index)) == .Val(path) {
         return strip_module_alias(path, module_alias)
     }
-    fallback: if scope == "" || internal_name.contains(".") { internal_name } else { "{scope}{internal_name}" }
+    fallback: if scope == "" || internal_name.contains(".") { internal_name.copy() } else { "{scope}{internal_name}" }
     strip_module_alias(fallback, module_alias)
 }
 
@@ -476,7 +476,7 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
     loop call in index.calls {
         if call.module_path != doc_module.path { skip }
         call_source_span: event_call_span(src, call.span) ?? call.span
-        call_source: if call_source_span.end <= src.count_bytes() { foundation_byte_text(src.bytes(), call_source_span.start, call_source_span.end) } else { call.callee }
+        call_source: if call_source_span.end <= src.count_bytes() { foundation_byte_text(src.bytes(), call_source_span.start, call_source_span.end) } else { call.callee.copy() }
         receiver: event_receiver(src, index, call.span, doc_module.path)
         ^kind: event_constructor_kind(src, call.span, call.callee, aliases)
         if kind == None && receiver == .Val(found) {
@@ -566,7 +566,7 @@ event_call_span: fn(src: String, callee_span: Span) -> Span? {
 definition_for_anchor: fn(index: SemIndex, target: SemAnchor) -> SemDef? {
     loop definition in index.definitions {
         if definition.def.module_path == target.module_path && definition.def.def_span == target.def_span {
-            return Val(definition.def)
+            return Val(definition.def.copy())
         }
     }
     None
@@ -583,7 +583,7 @@ event_receiver: fn(src: String, index: SemIndex, call_span: Span, module_path: S
             skip
         }
         if best == .Val(current) && current.span.end > reference.span.end { skip }
-        best = Val(reference)
+        best = Val(reference.copy())
     }
     found: best ?? return None
     target: found.target ?? return None
@@ -609,7 +609,7 @@ event_scope_argument: fn(index: SemIndex, call_span: Span, module_path: String) 
         definition: definition_for_anchor(index, target) ?? skip
         if definition.kind == .Local(_, .Val(ty)) && type_name(ty) == "EventScope" {
             if best == .Val(current) && current.span.start <= reference.span.start { skip }
-            best = Val(CanvasEventOperand{name: reference.name, ty: "EventScope", span: reference.span})
+            best = Val(CanvasEventOperand{name: reference.name.copy(), ty: "EventScope", span: reference.span})
         }
     }
     best

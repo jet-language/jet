@@ -216,7 +216,7 @@ sema_compiler_error_record: fn(name: String) -> Bool {
 sema_error_conversion_leaf: fn(name: String) -> String {
     owned: name.split(".").to_list()
     parts: owned[owned.len() - 1].split(".").to_list()
-    parts[parts.len() - 1]
+    parts[parts.len() - 1].copy()
 }
 
 sema_core_error_family_member: fn(name: String) -> Bool {
@@ -651,7 +651,7 @@ sema_failure_member_into_err: fn(type_delta: ^[InternerDelta], value: ExprNode, 
 // key is made from, so the Prelude demand walk injects that routine.
 sema_failure_into_err_check: fn(type_delta: ^[InternerDelta], receiver_value: TExpr, method: String, source: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     named: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_STRING, NodeKind.TypePath{ty: source}, span)
-    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"}), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{named}}}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"}), TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: [TExpr]{named}}}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -666,7 +666,7 @@ sema_failure_err_call: fn(ast_names: NameTable, tables: ^ASTTables, context: ^Se
 // type has no conversion into `Err`.
 sema_failure_set_unconverted: fn(type_table: Interner, type_delta: [InternerDelta], set: TypeID, member: TypeID, span: Span) -> Diagnostic {
     name: type_name(types_syntax(type_table, type_delta, member))
-    written: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, member)) == .Apply(head, _) { sema_error_conversion_leaf(head) } else { name }
+    written: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, member)) == .Apply(head, _) { sema_error_conversion_leaf(head) } else { name.copy() }
     sema_error("E2402", span, "This `{type_name(types_syntax(type_table, type_delta, set))}` failure is read as `Err`, but can't convert `{name}` into `Err` — no conversion exists", "a failure reads as `Err` through each of its types' `impl Err.From(…)`, declared or the Prelude's, and `{name}` has neither", "add `impl Err.From({written}) {{ … }}`, or match the failure by its cases before reading it as `Err`")
 }
 
@@ -779,7 +779,7 @@ sema_gone_failure_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, arms
                 next_gone += 1
             }
             else -> {
-                kept.push(SwitchArm{cond: arms[index].cond, body: arms[index].body, span: arms[index].span, through: arms[index].through})
+                kept.push(SwitchArm{cond: arms[index].cond, body: arms[index].body.copy(), span: arms[index].span, through: arms[index].through.copy()})
             }
         }
         index += 1
@@ -863,7 +863,7 @@ sema_error_conversion_path_exists: fn(edges: [SemaErrorConversionEdge], from_ty:
         loop edge in edges {
             if edge.source != current { skip }
             if edge.target == to_ty { return true }
-            pending.push(edge.target)
+            pending.push(edge.target.copy())
         }
         seen.push(current)
     }
@@ -912,10 +912,10 @@ sema_error_conversion_ambiguous_pair: fn(edges: [SemaErrorConversionEdge]) -> Se
         current: nodes[index]
         ^insertion: index - 1
         loop insertion >= 0 && nodes[insertion] > current {
-            nodes[insertion + 1] = nodes[insertion]
+            nodes[insertion + 1] = nodes[insertion].copy()
             insertion -= 1
         }
-        nodes[insertion + 1] = current
+        nodes[insertion + 1] = current.copy()
         index += 1
     }
     ^visiting: [Int]{}
@@ -923,7 +923,7 @@ sema_error_conversion_ambiguous_pair: fn(edges: [SemaErrorConversionEdge]) -> Se
         loop target_index in 0..<nodes.len() {
             if source_index == target_index { skip }
             if sema_error_conversion_path_count_nodes(edges, nodes, source_index, target_index, ^visiting) > 1 {
-                return Val(SemaErrorConversionEdge{source: nodes[source_index], target: nodes[target_index]})
+                return Val(SemaErrorConversionEdge{source: nodes[source_index].copy(), target: nodes[target_index].copy()})
             }
         }
     }
@@ -952,10 +952,10 @@ sema_error_conversion_local_types: fn(ast_names: NameTable, items: [Item]) -> [S
 sema_error_conversion_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, name: String, param_name: String, from_span: Span, to_ty: String, to_span: Span, source: TypeID, body: [StmtNode], body_span: Span) -> Func {
     ^function: ast_func(name_intern(^ast_names, name), from_span, Span{start: from_span.start, end: body_span.end})
     function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: name_intern(^ast_names, param_name), name_span: from_span, public_label: None, zone: ParamZone.Either, ty: types_syntax(type_table, type_delta, source), ty_span: from_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
-    named_id: types_make(type_table, ^type_delta, TypeView.Named{name: to_ty})
+    named_id: types_make(type_table, ^type_delta, TypeView.Named{name: to_ty.copy()})
     function.return_type = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Result{ok: named_id, err: TYPE_ID_NEVER})))
     function.return_type_span = Val(to_span)
-    function.body = body
+    function.body = body.copy()
     function
 }
 
@@ -1174,10 +1174,10 @@ sema_error_conversion_hook_route: fn(type_table: Interner, type_delta: ^[Interne
     // No `<`, or one leading the name, has no type arguments to drop.
     open: textparse.find(written, "<") ?? 0
     from_ty: if open > 0 { foundation_byte_text(written.bytes(), 0, open) } else { written }
-    source_span: trait_span ?? target_span
+    source_span: trait_span.copy() ?? target_span
     interned_name_1091_0: name_intern(^ast_names, from_ty)
     interned_name_1091_1: name_intern(^ast_names, target)
-    Val(SemaErrorConversionRoute{from_ty: interned_name_1091_0, from_span: source_span, to_ty: interned_name_1091_1, to_span: target_span, body: hook.body, body_span: hook.span, markers: markers})
+    Val(SemaErrorConversionRoute{from_ty: interned_name_1091_0, from_span: source_span, to_ty: interned_name_1091_1, to_span: target_span, body: hook.body.copy(), body_span: hook.span, markers: markers.copy()})
 }
 
 // The types this file declares that a conversion into converts no failure:
@@ -1213,7 +1213,7 @@ sema_error_conversion_plain_types: fn(ast_names: NameTable, items: [Item]) -> [S
 // declaration on, and the hook's own span starts before the parameter.
 sema_error_conversion_hook_body: fn(ast_names: ^NameTable, tables: ^ASTTables, route: SemaErrorConversionRoute, hook: Func) -> [StmtNode] {
     param: hook.params[0]
-    span: hook.return_type_span ?? param.name_span
+    span: hook.return_type_span.copy() ?? param.name_span
     argument: CallArg{convention: param.convention, expr: ast_add_expr_ident(^tables, param.name.move(), span, AST_NODE_GENERATED), span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     interned_name_1129_0: name_intern(^ast_names, sema_error_conversion_routine_name(ast_names, route))
     call: Call{name: interned_name_1129_0, name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}
@@ -1316,13 +1316,13 @@ sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, 
         hook: definition.methods[0]
         param: hook.params[0]
         to_ty_text: delta_name_text(program.registration_graph.interner, delta, definition.type_name)
-        target_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: to_ty_text})
+        target_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: to_ty_text.copy()})
         routine_name: sema_failure_conversion_function_name(program.registration_graph.interner, type_delta, source, target_id)
         ^function: ast_func(delta_name_intern(program.registration_graph.interner, ^delta, routine_name), definition.type_span, Span{start: definition.type_span.start, end: hook.span.end})
         function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: param.name, name_span: param.name_span, public_label: None, zone: ParamZone.Either, ty: types_syntax(program.registration_graph.interner, type_delta, source), ty_span: param.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
         function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty_text}, err: Type.Never})
-        function.return_type_span = Val(hook.return_type_span ?? definition.type_span)
-        function.body = hook.body
+        function.return_type_span = Val(hook.return_type_span.copy() ?? definition.type_span)
+        function.body = hook.body.copy()
         return Val({function: function, name: routine_name, tables: parsed.program.tables.move()})
     }
     None
@@ -1415,7 +1415,7 @@ sema_prelude_conversion_demand_add: fn(type_table: Interner, type_delta: [Intern
             return
         }
     }
-    state.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
+    state.demands.push(SemaPreludeConversionDemand{key: key.copy(), source: source, site: site})
 }
 
 // A failure read as `Err` carries the routine key its check made
@@ -1426,7 +1426,7 @@ sema_prelude_conversion_demand_push: fn(state: ^SemaPreludeDemandWalk, key: Stri
             return
         }
     }
-    state.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
+    state.demands.push(SemaPreludeConversionDemand{key: key.copy(), source: source, site: site})
 }
 
 // Keeps a demand some function's own walk found (sema_prelude_conversion_demands),
@@ -1466,7 +1466,7 @@ sema_prelude_function_demands: fn(type_table: Interner, type_delta: [InternerDel
     if !sema_prelude_tree_has_try(function.tree) {
         return
     }
-    ^walk: SemaPreludeDemandWalk{module_identity: module_identity, demands: [SemaPreludeConversionDemand]{}}
+    ^walk: SemaPreludeDemandWalk{module_identity: module_identity.copy(), demands: [SemaPreludeConversionDemand]{}}
     loop statement in function.body {
         body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(^walk, child: Int) { sema_prelude_conversion_walk_expr(type_table, type_delta, ^walk, function.tree, child) })
     }
@@ -1518,7 +1518,7 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         }
         key: symbol_key_text(SymbolKind.Function, module_identity, "", routine_name)
         sym_ty: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, conv_tables, conv_tables, conversion, false, key, environment.source_file, environment.source_origin, environment.source_segments)
-        symbol: Symbol{id: sema_symbol_find(program, key) ?? symbol_none(), kind: SymbolKind.Function, name: routine_name, module_identity: environment.module_identity, owner: None, span: conversion.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, sym_ty)), visibility: 0}
+        symbol: Symbol{id: sema_symbol_find(program, key) ?? symbol_none(), kind: SymbolKind.Function, name: routine_name.copy(), module_identity: environment.module_identity, owner: None, span: conversion.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, sym_ty)), visibility: 0}
         if !sema_scope_add_module_symbol(^scopes, symbol, key) {
             complete = false
             diagnostics.push(sema_defined_twice(symbol.name, "module declarations share one name space with the error conversion routines", demand.site))
@@ -1938,7 +1938,7 @@ priv sema_unknown_type_suggestion: fn(name: String, declared: [String]) -> Strin
         if distance == 0 || distance > 2 { skip }
         if {
             distance < best_distance -> {
-                best = own
+                best = own.copy()
                 best_distance = distance
                 ambiguous = false
             }
@@ -2022,7 +2022,7 @@ sema_failure_written_name_unknown: fn(type_delta: ^[InternerDelta], name: String
                 if !sema_type_written_name_unknown(^type_delta, graph, def_row, name, generic_names) { return false }
             } else {
                 if sema_type_graph_lookup_symbol_at(^type_delta, graph, def_row, name) != None { return false }
-                span: written_at ?? return false
+                span: written_at.copy() ?? return false
                 if !sema_failure_span_writes_name(graph, sema_scope_caller_row(environment, graph), span, name) { return false }
             }
         }
@@ -2260,7 +2260,7 @@ sema_stmt_check_drop: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: 
             method_span: method_call_view.method_span
             args: method_call_view.args
             if !sema_name_is(program, check.context, method, "drop") { return SemaDropStatement{handled: false, value: None} }
-            reason: sema_drop_reason_problem(tables, check.tables_own, args)
+            reason: sema_drop_reason_problem(tables, check.tables_own, args.copy())
             if reason == .Val(problem) {
                 check.diagnostics.push(sema_error("E0407", method_span, problem.what, problem.why, problem.fix))
             }
@@ -2292,7 +2292,7 @@ sema_drop_reason_problem: fn(tables: ASTTables, own: ASTTables, args: [CallArg])
         .Str -> {
             str_view: ast_over_expr_str(tables, own, args[0].expr)
             values: str_view.parts
-            parts = values
+            parts = values.copy()
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return Val(literal_problem)
     }
@@ -2323,7 +2323,7 @@ sema_stmt_never_return_rejected: fn(type_table: Interner, type_delta: [InternerD
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !never_success { return false }
-    returned: value ?? {
+    returned: value.copy() ?? {
         diagnostics.push(sema_error("E2424", span, "Function `{function_name}` promises `Never` but uses a bare `return`.", "A declared `Never` return cannot complete with an empty return; every path must diverge.", "Remove the bare `return`, or make this function return a value type."))
         return true
     }
@@ -2448,7 +2448,7 @@ sema_check_never_fallthrough: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
         if sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, statement) { return true }
     }
-    ^span: func.return_type_span ?? func.name_span
+    ^span: func.return_type_span.copy() ?? func.name_span
     if func.body.len() > 0 { span = sema_compiler_index_stmt_span(tables, own, func.body[func.body.len() - 1]) }
     diagnostics.push(sema_error("E2423", span, "Function `{sema_scope_name_text(program, scopes, func.name)}` promises `Never` but can reach the end.", "A declared `Never` return means every path must stop; this path falls through instead.", "End every path with `panic`, a `Never` call, or another diverging operation, or remove `Never`."))
     false

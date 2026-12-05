@@ -288,7 +288,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             result_type: if is_len { TYPE_ID_INT } else { TYPE_ID_BOOL }
             builtin_op: if is_len { TBuiltinOp.LenList } else { TBuiltinOp.IsEmpty }
-            value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value, operation: builtin_op, args: [TExpr]{}}, span)
+            value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: builtin_op, args: [TExpr]{}}, span)
             checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: checked}
         }
@@ -562,7 +562,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     value: if operation == {
         .Builtin(builtin) -> {
             ^builtin_receiver: receiver_value
-            ^builtin_args: typed
+            ^builtin_args: typed.copy()
             if sema_call_collections_runs_on_iter(builtin) {
                 builtin_receiver = sema_call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span)
                 if builtin == {
@@ -577,15 +577,15 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: builtin_receiver, operation: builtin, args: builtin_args}, span)
         }
-        .Closure(closure) -> sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value, operation: closure, args: typed}, span)
+        .Closure(closure) -> sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: closure, args: typed}, span)
         .ListShuffle -> {
-            lazy: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value, operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
+            lazy: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
             sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: lazy, operation: TBuiltinOp.IterShuffle, args: [TExpr]{}}, span)
         }
         .SetClosure(closure) -> {
             element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
             list_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
-            set_list: sema_tree_node(program.registration_graph.interner, type_delta, list_type, TExprKind.BuiltinMethod{receiver: receiver_value, operation: TBuiltinOp.SetToList, args: [TExpr]{}}, span)
+            set_list: sema_tree_node(program.registration_graph.interner, type_delta, list_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.SetToList, args: [TExpr]{}}, span)
             if {
                 closure == TClosureOp.FlatMap -> {
                     inner: if types_view(program.registration_graph.interner, type_delta, result_type) == {
@@ -601,14 +601,14 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
         .SetMinimum -> {
             element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
-            set_list: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value, operation: TBuiltinOp.SetToList, args: [TExpr]{}}, span)
+            set_list: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.SetToList, args: [TExpr]{}}, span)
             sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: set_list, operation: TBuiltinOp.Min{float: false}, args: [TExpr]{}}, span)
         }
         .IterToSet -> {
             // #4009: `Set.from` collects a list; drain the iterator through the
             // same `.to_list()` a user would write before building the set.
             element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
-            drained: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value, operation: TBuiltinOp.IterToList, args: [TExpr]{}}, span)
+            drained: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.IterToList, args: [TExpr]{}}, span)
             sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: drained, operation: TBuiltinOp.SetFrom, args: [TExpr]{}}, span)
         }
         // `set.bits()` crosses the Set's word through the Prelude Set route.
@@ -619,7 +619,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             path: "std.collections.HashSet"
             reference: TMethodRef{symbol: sema_symbol_id(program, ^check.context, SymbolKind.Function, "", path, "bits"), name: "bits", mangled: false, trait_owner: None, operator_identity: None}
-            argument: TCallArg{value: receiver_value, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
+            argument: TCallArg{value: receiver_value.copy(), template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
             sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: false, path: path, generics: [TPreludeArg]{TPreludeArg.Jet{ty: element}}}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: [TCallArg]{argument}}, span)
         }
     }
@@ -651,7 +651,7 @@ sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, call
         if ready && program.checked_types[row].specified {
             reported: check.diagnostics.len()
             loop variant in variants {
-                value: variant.discriminant ?? 0
+                value: variant.discriminant.copy() ?? 0
                 if jet_layout_one_bit_shift(value) == None {
                     check.diagnostics.push(sema_error("E1132", span, "case `{element_name}.{variant.name}` has value {value}, which is not one bit", "`bits()` and `from_bits` map each case of a `#Specified` enum to its own value, so each value must be a single bit", "give the case a power-of-two value, or remove `#Specified` so the cases take bits in declaration order"))
                 }
@@ -677,7 +677,7 @@ sema_call_collections_runs_on_iter: fn(operation: TBuiltinOp) -> Bool {
 sema_call_collections_list_as_iter: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr, span: Span) -> TExpr {
     element: sema_call_collections_list_element(type_table, type_delta, value.ty)
     if type_is_none(element) { return value.copy() }
-    sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{element}}), TExprKind.BuiltinMethod{receiver: value, operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
+    sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{element}}), TExprKind.BuiltinMethod{receiver: value.copy(), operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
 }
 
 // The type without user tags, then a List or FixedList element.
@@ -726,7 +726,7 @@ sema_call_collections_record_disjoint_views: fn(ast_names: NameTable, tables: AS
             place.typed_projections.push(SemaOwnershipProjection.Fresh{span: proof_spans[index]})
             place
         }]
-        SemaCallReturnViewFact{slot: slots[index], access: AccessConvention.Write, places: places, sources: [ViewSourcePath]{}, temporaries: [Span]{}}
+        SemaCallReturnViewFact{slot: slots[index].copy(), access: AccessConvention.Write, places: places, sources: [ViewSourcePath]{}, temporaries: [Span]{}}
     }]
     sema_ownership_note_call_views(^check.state, span, facts)
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: facts})

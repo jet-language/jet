@@ -507,7 +507,7 @@ PlugCx: struct {
     // A branch to the label `depth` blocks out, carrying its values.
     branch: fn(^self, depth: Int) {
         target: self.frames.len() - 1 - depth
-        slots: if self.frames[target].kind == PLUG_FRAME_LOOP { self.frames[target].param_slots } else { self.frames[target].result_slots }
+        slots: if self.frames[target].kind == PLUG_FRAME_LOOP { self.frames[target].param_slots.copy() } else { self.frames[target].result_slots.copy() }
         ^values: [Int]{}
         loop k in (self.stack.len() - slots.len())..<self.stack.len() { values.push(self.stack[k]) }
         self.transfer(values, slots)
@@ -580,9 +580,9 @@ PlugCx: struct {
                 kind: kind,
                 opener: opener,
                 height: self.stack.len(),
-                params: sig.params,
-                results: sig.results,
-                param_slots: params,
+                params: sig.params.copy(),
+                results: sig.results.copy(),
+                param_slots: params.copy(),
                 result_slots: results,
                 has_else: false,
             },
@@ -595,7 +595,7 @@ PlugCx: struct {
 plug_block_sig: fn(scope: PlugScope, block_type: Int) -> WasmFuncType {
     if block_type == WASM_BLOCK_EMPTY { return WasmFuncType{params: [Int]{}, results: [Int]{}} }
     if block_type < 0 { return WasmFuncType{params: [Int]{}, results: [Int]{block_type + 128}} }
-    scope.types[block_type]
+    scope.types[block_type].copy()
 }
 
 // Guest function `fid` (`ty`, body `code`) as an IR function.
@@ -604,7 +604,7 @@ plug_translate: fn(m: ^IRModule, kit: PlugKit, scope: PlugScope, fid: Int, ty: W
     ^cx: PlugCx{
         f: ir_hashed_function(^m, "plugin.wasm", "#plugin.wasm<{kit.artifact}>#{fid}", "jet_ir_plugin_", "", 0),
         rows: rows,
-        names: kit.names,
+        names: kit.names.copy(),
         fid: fid,
         inst: 0,
         out: -1,
@@ -638,7 +638,7 @@ plug_translate: fn(m: ^IRModule, kit: PlugKit, scope: PlugScope, fid: Int, ty: W
     limit: cx.word(PLUG_DEPTH_LIMIT)
     exhausted: cx.cmp(IROp.Gt, deeper, limit)
     cx.guard(exhausted, PLUG_TRAP_STACK)
-    cx.open(PLUG_FRAME_BODY, WasmFuncType{params: [Int]{}, results: ty.results}, -1)
+    cx.open(PLUG_FRAME_BODY, WasmFuncType{params: [Int]{}, results: ty.results.copy()}, -1)
     loop k in 0..<code.op.len() {
         cx.at = code.at[k]
         plug_op(^cx, kit, scope, code, k)!
@@ -1236,7 +1236,7 @@ plug_cx: fn(kit: PlugKit, f: ^^IRFunction, fid: Int) -> PlugCx {
     PlugCx{
         f: f.move(),
         rows: kit.rows,
-        names: kit.names,
+        names: kit.names.copy(),
         fid: fid,
         inst: 0,
         out: -1,

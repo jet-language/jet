@@ -131,7 +131,7 @@ jet_cli_lock_unescape: fn(raw: String) -> String {
 jet_cli_lock_string_array: fn(raw: String) -> [String]? {
     value: raw.trim()
     if !value.starts_with("[") || !value.ends_with("]") || value.len() < 2 { return None }
-    inner: value.slice(1..<value.len() - 1)
+    inner: value.copy().slice(1..<value.len() - 1)
     if inner.trim() == "" { return Val([String]{}) }
     ^values: [String]{}
     ^current: [U8]{}
@@ -268,14 +268,14 @@ jet_cli_lock_finish: fn(partial: JetCLILockPartial, packages: ^[JetCLILockPackag
         tree_hash = Val(jet_cli_lock_kv_field(jet_cli_lock_inline(locked), "tree-hash") ?? "")
     }
     ^envelope_provenance: String?{None}
-    if partial.envelope { envelope_provenance = Val(partial.envelope_provenance) }
+    if partial.envelope { envelope_provenance = Val(partial.envelope_provenance.copy()) }
     packages.push(
         JetCLILockPackage{
-            name: name,
-            version: version,
+            name: name.copy(),
+            version: version.copy(),
             root: root,
             source_hash: source_hash,
-            content_hash: partial.content_hash,
+            content_hash: partial.content_hash.copy(),
             tree_hash: tree_hash,
             envelope_provenance: envelope_provenance,
             effects: jet_cli_lock_canonical(partial.effects),
@@ -283,10 +283,10 @@ jet_cli_lock_finish: fn(partial: JetCLILockPartial, packages: ^[JetCLILockPackag
             required_effects: jet_cli_lock_canonical(partial.required_effects),
             granted_effects: jet_cli_lock_canonical(partial.granted_effects),
             denied_effects: jet_cli_lock_canonical(partial.denied_effects),
-            effect_authority: partial.effect_authority,
-            transparency: partial.transparency,
-            publisher: partial.publisher,
-            build: partial.build,
+            effect_authority: partial.effect_authority.copy(),
+            transparency: partial.transparency.copy(),
+            publisher: partial.publisher.copy(),
+            build: partial.build.copy(),
         },
     )
     JetCLILockStep.Ok
@@ -305,8 +305,7 @@ jet_cli_lock_canonical: fn(values: [String]) -> [String] {
 
 jet_cli_lock_u32: fn(text: String) -> Int? {
     bytes: text.bytes()
-    ^start: 0
-    if bytes.len() > 0 && bytes[0] == (U8{43}) { start = 1 }
+    start: if bytes.len() > 0 && bytes[0] == (U8{43}) { 1 } else { 0 }
     if start >= bytes.len() { return None }
     ^value: 0
     loop index in start..<bytes.len() {
@@ -332,7 +331,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad {
     loop raw_line in raw.split("\n").to_list() {
         if raw_line.len() > JET_CLI_LOCK_MAX_BYTES { return JetCLILockLoad.Missing }
         line: raw_line.trim()
-        if line == "" || line.starts_with("#") { skip }
+        if line.copy() == "" || line.starts_with("#") { skip }
         if line.starts_with("[") {
             if section == "package" {
                 if jet_cli_lock_finish(partial, ^packages) == {
@@ -347,7 +346,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad {
             if JET_CLI_LOCK_UNPORTED_SECTIONS.contains(line.copy()) {
                 return JetCLILockLoad.Unported{shape: "lock with a `{line}` record"}
             }
-            if line == {
+            if line.copy() == {
                 "[[comptime_inputs]]" -> section = "comptime_inputs"
                 "[[package]]" -> {
                     section = "package"
@@ -488,16 +487,16 @@ JetCLIProvenanceReport: struct {
 }
 
 jet_cli_provenance_present: fn(value: String?) -> String? {
-    text: value ?? return None
+    text: value.copy() ?? return None
     if text.trim() == "" { return None }
     Val(text)
 }
 
 jet_cli_provenance_report: fn(package: JetCLILockPackage) -> JetCLIProvenanceReport {
     absent: "not recorded"
-    ^locked_hash: package.content_hash
-    if locked_hash == None { locked_hash = package.tree_hash }
-    if locked_hash == None { locked_hash = package.source_hash }
+    ^locked_hash: package.content_hash.copy()
+    if locked_hash == None { locked_hash = package.tree_hash.copy() }
+    if locked_hash == None { locked_hash = package.source_hash.copy() }
     integrity: jet_cli_provenance_present(locked_hash) ?? absent
     integrity_status: if integrity == absent { "recorded" } else { "enforced" }
     transparency: jet_cli_provenance_present(package.transparency)
@@ -505,16 +504,16 @@ jet_cli_provenance_report: fn(package: JetCLILockPackage) -> JetCLIProvenanceRep
     ^build: jet_cli_provenance_present(package.build)
     if build == None { build = jet_cli_provenance_present(package.envelope_provenance) }
     JetCLIProvenanceReport{
-        name: package.name,
-        version: package.version,
+        name: package.name.copy(),
+        version: package.version.copy(),
         integrity: JetCLIProvenanceField{value: integrity, status: integrity_status},
-        transparency: if transparency == .Val(text) { JetCLIProvenanceField{value: text, status: "verified"} } else { JetCLIProvenanceField{value: absent, status: "recorded"} },
-        publisher: if publisher == .Val(text) { JetCLIProvenanceField{value: text, status: "verified"} } else { JetCLIProvenanceField{value: absent, status: "recorded"} },
+        transparency: if transparency == .Val(text) { JetCLIProvenanceField{value: text, status: "verified"} } else { JetCLIProvenanceField{value: absent.copy(), status: "recorded"} },
+        publisher: if publisher == .Val(text) { JetCLIProvenanceField{value: text, status: "verified"} } else { JetCLIProvenanceField{value: absent.copy(), status: "recorded"} },
         build: JetCLIProvenanceField{value: build ?? absent, status: "recorded"},
-        required_effects: if package.required_effects.len() == 0 { package.effects } else { package.required_effects },
-        granted_effects: if package.granted_effects.len() == 0 { package.effect_grants } else { package.granted_effects },
-        denied_effects: package.denied_effects,
-        authority: package.effect_authority ?? absent,
+        required_effects: if package.required_effects.len() == 0 { package.effects.copy() } else { package.required_effects.copy() },
+        granted_effects: if package.granted_effects.len() == 0 { package.effect_grants.copy() } else { package.granted_effects.copy() },
+        denied_effects: package.denied_effects.copy(),
+        authority: package.effect_authority.copy() ?? absent,
     }
 }
 
@@ -603,7 +602,7 @@ jet_cli_inspect_provenance: fn(args: [String], color: Bool, json: Bool, threads:
     }
     operands: jet_cli_operands(args)
     target: if operands.len() > 0 { Val(operands[0].copy()) } else { String?{None} }  // copy: the operand list keeps its word.
-    JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "provenance", file: entry, subject: target, json: json, color: color, threads: threads, notice: notices.join(""), project: true, root: root}}
+    JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "provenance", file: entry, subject: target, json: json, color: color, threads: threads.copy(), notice: notices.join(""), project: true, root: root}}
 }
 
 // The host half of `run_provenance`: `package_facts_for_entry` reads the

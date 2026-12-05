@@ -131,7 +131,7 @@ kit_no_nix_launcher: fn(env: KitEnv, bootstrap: String) -> String Err! {
     // CPU, and the wall-clock guard ten times that.
     build.cpu_limit = Val(600s)
     build.timeout = 6000s
-    result: kit_exec_invoke(build, [env.jet, "build", files.join(directory, "no_nix.jet"), "--output-dir", output], directory, bootstrap, "")
+    result: kit_exec_invoke(build, [env.jet.copy(), "build", files.join(directory, "no_nix.jet"), "--output-dir", output], directory, bootstrap, "")
     if kit_exec_process_failure(result) == .Val(failure) {
         return Err("no-nix launcher build: {failure.status} {failure.detail}")
     }
@@ -161,13 +161,13 @@ kit_no_nix_argv: fn(env: KitEnv, argv: [String], scratch: String, network: Strin
         image: kit_no_nix_patch(helpers[i], files.join(bootstrap, "helper-{i}")) !! return Err(err)
         images.push(image)
     }
-    subject: if files.is_file(argv[0]) { argv[0] } else { kit_no_nix_helper(argv[0]) ?? return Err("no-nix step executable not found: {argv[0]}") }
-    ^subjects: [String]{subject}
-    loop binary in [env.jet, env.jetpack] {
+    subject: if files.is_file(argv[0]) { argv[0].copy() } else { kit_no_nix_helper(argv[0]) ?? return Err("no-nix step executable not found: {argv[0]}") }
+    ^subjects: [String]{subject.copy()}
+    loop binary in [env.jet.copy(), env.jetpack.copy()] {
         if binary != "" && !kit_expect_named(subjects, binary) { subjects.push(binary) }
     }
     launcher: kit_no_nix_launcher(env, bootstrap) !! return Err(err)
-    ^result: [String]{launcher, "--outer", bootstrap, helpers[0], "--user", "--map-root-user", "--mount", "--propagation", "private"}
+    ^result: [String]{launcher.copy(), "--outer", bootstrap.copy(), helpers[0].copy(), "--user", "--map-root-user", "--mount", "--propagation", "private"}
     if network == "disabled" { result.push("--net") }
     result.push(^^launcher)
     result.push(bootstrap.copy())
@@ -183,7 +183,7 @@ kit_no_nix_argv: fn(env: KitEnv, argv: [String], scratch: String, network: Strin
     magic: files.read_at(subject, 0, 4) !! return Err("no-nix subject header: {err:Debug}")
     result.push(if kit_no_nix_matches(magic, 0, [U8]{127, 69, 76, 70}) { "elf" } else { "script" })
     result.push(subject)
-    loop i in 1..<argv.len() { result.push(argv[i]) }
+    loop i in 1..<argv.len() { result.push(argv[i].copy()) }
     Ok(result)
 }
 
@@ -217,7 +217,7 @@ kit_netns_argv: fn(env: KitEnv, argv: [String], scratch: String) -> [String] Err
     bootstrap: files.join(scratch, "netns")
     files.create_dir_all(bootstrap) !! return Err("netns bootstrap mkdir: {err:Debug}")
     launcher: kit_no_nix_launcher(env, bootstrap) !! return Err(err)
-    ^result: [String]{helpers[0], "--user", "--map-root-user", "--net", launcher, "--netns", helpers[1]}
+    ^result: [String]{helpers[0].copy(), "--user", "--map-root-user", "--net", launcher, "--netns", helpers[1].copy()}
     loop argument in argv { result.push(argument.copy()) }
     Ok(result)
 }

@@ -33,15 +33,15 @@ kit_test_run_limits: fn() -> KitLimits {
     passed: KitCaseResult{suite: "golden", case: "a", tier: "o0", status: "PASS", detail: "", exit: 0}
     failed: KitCaseResult{suite: "golden", case: "b", tier: "o0", status: "FAIL", detail: "", exit: 1}
     refused: KitCaseResult{suite: "golden", case: "c", tier: "o0", status: "REFUSED", detail: "missing public CLI", exit: -1}
-    assert_eq(kit_report_exit_code([passed]), 0)
-    assert_eq(kit_report_exit_code([passed, failed]), 1)
-    assert_eq(kit_report_exit_code([failed, refused]), 2)
+    assert_eq(kit_report_exit_code([passed.copy()]), 0)
+    assert_eq(kit_report_exit_code([passed, failed.copy()]), 1)
+    assert_eq(kit_report_exit_code([failed, refused.copy()]), 2)
     known: KitCaseResult{suite: "cases", case: "d", tier: "-", status: "KNOWN-FAILING", detail: "#4865", exit: 7}
     unexpected: KitCaseResult{suite: "golden", case: "d", tier: "o1", status: "UNEXPECTED-PASS", detail: "#4865", exit: 0}
-    assert_eq(kit_report_exit_code([known]), 0)
-    assert_eq(kit_report_exit_code([known, unexpected]), 1)
-    assert_eq(kit_report_exit_code([known, refused]), 2)
-    counts: kit_report_counts([known, unexpected], ["golden", "cases"])
+    assert_eq(kit_report_exit_code([known.copy()]), 0)
+    assert_eq(kit_report_exit_code([known.copy(), unexpected.copy()]), 1)
+    assert_eq(kit_report_exit_code([known.copy(), refused]), 2)
+    counts: kit_report_counts([known.copy(), unexpected.copy()], ["golden", "cases"])
     assert(counts.contains("\"KNOWN-FAILING\":1"))
     assert(counts.contains("\"UNEXPECTED-PASS\":1"))
     ^results: [KitCaseResult]{known, unexpected}
@@ -120,7 +120,7 @@ kit_test_core_scratch: fn(label: String) -> String {
     root: kit_test_core_scratch("selection")
     path: files.join(root, "cases.txt")
     ^options: kit_exec_defaults()
-    options.cases = path
+    options.cases = path.copy()
     kit_exec_write(path, "a\na\n")
     assert(kit_exec_select_ids(["a", "b"], options).error.contains("duplicate"))
     kit_exec_write(path, "not-known\n")
@@ -159,7 +159,7 @@ kit_test_core_scratch: fn(label: String) -> String {
 
 #Test("a step past its CPU limit is TIMEOUT (cpu) and a sleeping step past its wall-clock guard is TIMEOUT (wall)") {
     root: cases_test_root("cpu-limit")
-    busy: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, cpu_limit: Val(1s), memory_limit: 0}
+    busy: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, cpu_limit: Val(1s), memory_limit: 0}
     // The loop runs in a grandchild: only the process tree's count sees it.
     spinning: kit_exec_invoke(busy, ["/bin/sh", "-c", "sh -c 'while :; do :; done'; true"], root, root, "")
     assert(spinning.timed_out)
@@ -170,7 +170,7 @@ kit_test_core_scratch: fn(label: String) -> String {
     assert_eq(cpu.status, "TIMEOUT")
     assert(cpu.detail.starts_with("cpu limit 1.0s: used "), "detail: {cpu.detail}")
     assert(cpu.detail.contains("s CPU in "))
-    asleep: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 1s, cpu_limit: Val(30s), memory_limit: 0}
+    asleep: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 1s, cpu_limit: Val(30s), memory_limit: 0}
     sleeping: kit_exec_invoke(asleep, ["/bin/sh", "-c", "sleep 20"], root, root, "")
     assert(sleeping.timed_out)
     assert(sleeping.limit_hit != "cpu")
@@ -179,7 +179,7 @@ kit_test_core_scratch: fn(label: String) -> String {
     assert_eq(wall.status, "TIMEOUT")
     assert(wall.detail.starts_with("wall-clock guard 1.0s: used 0."), "detail: {wall.detail}")
     // A step's TIMEOUT names the step after the reason.
-    step: kit_steps_parse_case("step: sleep 20\n").steps[0]
+    step: kit_steps_parse_case("step: sleep 20\n").steps[0].copy()
     named: kit_steps_failure(step, sleeping) ?? panic("step timeout")
     assert_eq(named.status, "TIMEOUT")
     assert(named.detail.ends_with("; step `sleep 20`"), "detail: {named.detail}")
@@ -188,7 +188,7 @@ kit_test_core_scratch: fn(label: String) -> String {
 
 #Test("a child that exits without reading its input is judged on its exit and streams, 200 times") {
     root: cases_test_root("unread-input")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
     // A mebibyte is more than a pipe holds, so the child exits before the
     // write begins or while it waits for room; the pipe is closed either way.
     input: "x".repeat(1048576)
@@ -213,14 +213,14 @@ core_test_spawn_many: fn(env: KitEnv, root: String, count: Int) -> Int {
 
 #Test("a fresh copy of a program runs while other threads spawn children, 1000 times") {
     root: cases_test_root("fresh-copy")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
     // A child cloned while the copy's writer is open holds that writer until
     // its own execve; the copy's spawn must still run it.
     spawners: [task core_test_spawn_many(env, files.join(root, "a"), 2000), task core_test_spawn_many(env, files.join(root, "b"), 2000), task core_test_spawn_many(env, files.join(root, "c"), 2000)]
     fresh: files.join(root, "bin/sh")
     loop round in 0..<1000 {
         kit_exec_copy_file("/bin/sh", fresh)
-        run: kit_exec_invoke(env, [fresh, "-c", "exit 3"], root, root, "")
+        run: kit_exec_invoke(env, [fresh.copy(), "-c", "exit 3"], root, root, "")
         assert(run.error == "", "round {round}: {run.error}")
         assert_eq(run.code, 3)
         files.remove(fresh) !! panic("remove the copy: {err:Debug}")
@@ -238,7 +238,7 @@ core_test_spawn_many: fn(env: KitEnv, root: String, count: Int) -> Int {
 
 #Test("the resident guard kills a step above its VmRSS limit") {
     root: cases_test_root("resident-guard")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0, resident_limit: 67108864}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0, resident_limit: 67108864}
     run: kit_exec_invoke(env, ["/bin/sh", "-c", "x=$(head -c 268435456 /dev/zero | tr '\\0' a); sleep 20"], root, root, "")
     assert_eq(run.limit_hit, "memory")
     assert(run.elapsed_ns < 15000000000)
@@ -250,7 +250,7 @@ core_test_spawn_many: fn(env: KitEnv, root: String, count: Int) -> Int {
 
 #Test("the resident guard counts a row's files on a memory-backed scratch") {
     root: cases_test_root("scratch-guard")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0, resident_limit: 67108864, scratch_memory: true}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0, resident_limit: 67108864, scratch_memory: true}
     run: kit_exec_invoke(env, ["/bin/sh", "-c", "head -c 134217728 /dev/zero > fill; sleep 20"], root, root, "")
     assert_eq(run.limit_hit, "memory")
     assert(run.elapsed_ns < 15000000000)
@@ -259,7 +259,7 @@ core_test_spawn_many: fn(env: KitEnv, root: String, count: Int) -> Int {
 
 #Test("concurrent children each keep their resident guard and wall-clock timeout") {
     root: cases_test_root("pool-guard")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 3s, memory_limit: 0, resident_limit: 67108864}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 3s, memory_limit: 0, resident_limit: 67108864}
     grow: ["/bin/sh", "-c", "x=$(head -c 268435456 /dev/zero | tr '\\0' a); sleep 20"]
     stall: ["/bin/sh", "-c", "sleep 20"]
     started: time.instant()
@@ -286,7 +286,7 @@ core_test_spawn_many: fn(env: KitEnv, root: String, count: Int) -> Int {
 
 #Test("a step whose stray job holds its output or terminal ends at the wall-clock limit as TIMEOUT") {
     root: cases_test_root("lingering-holder")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 2s, memory_limit: 0}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 2s, memory_limit: 0}
     // Job control gives the sleep a process group of its own: the child's
     // group sweep misses it and it keeps the captured stdout (or the terminal) open.
     stray: ["/bin/sh", "-c", "set -m; sleep 60 2>/dev/null & exit 0"]
@@ -322,7 +322,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code)! }
 // it on the joining thread. Either way a pool twice as wide as the cores finishes.
 #Test("a pool wider than the cores finishes its guarded children") {
     root: cases_test_root("pool-width")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0, resident_limit: 67108864}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0, resident_limit: 67108864}
     cores: sys.cpu_count()
     jobs: kit_execute_jobs(2 * cores, 2 * cores, cores)
     assert_eq(jobs, 2 * cores)
@@ -348,7 +348,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code)! }
 
 #Test("a step's secret-named variable values read <redacted> in its output text, longest first") {
     root: cases_test_root("redact")
-    env: KitEnv{root: root, scratch: root, jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 30s, memory_limit: 0}
     overlay: [KitEnvVar]{
         KitEnvVar{name: "JET_KEYS_DIR", value: Val("{root}/keys")},
         KitEnvVar{name: "API_Token", value: Val("{root}/keys/jet")},
@@ -567,7 +567,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code)! }
     assert_eq(kit_execute_budget(0, 16 * gib), 16 * gib)
     assert_eq(kit_execute_budget(3 * gib, 16 * gib), 3 * gib)
     assert_eq(kit_execute_budget(0, 0), 0)
-    entries: ["a", "b", "c", "d"].map(fn(name) { KitSelected{entry: KitEntry{path: name, expected: name, project: "", suite: "cases", mode: ""}, suite: "cases"} })
+    entries: ["a", "b", "c", "d"].map(fn(name) { KitSelected{entry: KitEntry{path: name.copy(), expected: name.copy(), project: "", suite: "cases", mode: ""}, suite: "cases"} })
     ^history: [String:KitHistory]{}
     history[kit_history_key("cases", "b")] = KitHistory{wall_ms: 100, peak_kib: 10240}
     history[kit_history_key("cases", "c")] = KitHistory{wall_ms: 9000, peak_kib: 8 * 1048576}
@@ -610,7 +610,7 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code)! }
 }
 
 kit_test_selected: fn(suite: String, path: String) -> KitSelected {
-    KitSelected{entry: KitEntry{path: path, expected: path, project: "", suite: suite, mode: ""}, suite: suite}
+    KitSelected{entry: KitEntry{path: path.copy(), expected: path.copy(), project: "", suite: suite.copy(), mode: ""}, suite: suite.copy()}
 }
 
 #Test("pool rows keep corpus order, suite then path, whatever the pool's size") {
@@ -650,12 +650,12 @@ kit_test_selected: fn(suite: String, path: String) -> KitSelected {
     passed: KitCaseResult{suite: "cases", case: "Tests/Cases/a.case", tier: "-", status: "PASS", detail: "", exit: 0}
     failed: KitCaseResult{suite: "ui", case: "Tests/UI/b.jet", tier: "-", status: "FAIL", detail: "snapshot", exit: 1}
     ^reports: [String:String]{}
-    reports["ui"] = ui_report
-    only_ui: kit_execute_finish("jet", [failed], ["ui"], ["ui"], Val(reports), "")
+    reports["ui"] = ui_report.copy()
+    only_ui: kit_execute_finish("jet", [failed.copy()], ["ui"], ["ui"], Val(reports), "")
     assert_eq(only_ui.code, 1)
     assert(files.exists(ui_report))
     assert(!files.exists(cases_report), "a filtered run writes no other suite's report")
-    reports["cases"] = cases_report
+    reports["cases"] = cases_report.copy()
     both: kit_execute_finish("jet", [passed, failed], ["cases", "ui"], ["cases", "ui"], Val(reports), "")
     assert_eq(both.code, 1)
     ui_text: files.read(ui_report) !! panic("read ui report: {err:Debug}")

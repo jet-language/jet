@@ -55,7 +55,7 @@ core_module_toolchain_only: fn(module_name: String) -> Bool {
 // The tables are read parameters, so the search reads their rows in place.
 core_module_export_in: fn(rows: [CoreModuleExportNames], keys: [String], key_rows: [Int], module_name: String) -> CoreModuleExportNames? {
     row: ir_key_row(keys, key_rows, module_name) ?? return None
-    Val(rows[row])
+    Val(rows[row].copy())
 }
 
 core_module_export_has_name: fn(names: [String], name: String) -> Bool {
@@ -86,7 +86,7 @@ core_type_modules: fn(name: String) -> [String] {
 // The tables are read parameters, so the search reads their rows in place.
 core_type_modules_in: fn(keys: [String], key_rows: [Int], modules: [[String]], leaf: String) -> [String] {
     row: ir_key_row(keys, key_rows, leaf) ?? return [String]{}
-    modules[row]
+    modules[row].copy()
 }
 
 // The canonical head of the type a Core module exports as `leaf`
@@ -267,7 +267,7 @@ core_bare_source_module: fn(name: String) -> String? {
 // The tables are read parameters, so the search reads their rows in place.
 core_bare_source_module_in: fn(rows: [CoreBareSourceModule], keys: [String], key_rows: [Int], name: String) -> String? {
     row: ir_key_row(keys, key_rows, name) ?? return None
-    Val(rows[row].module_name)
+    Val(rows[row].module_name.copy())
 }
 
 // The Core-declared markers a program may spell bare (`#Name`, `#[Name]`),
@@ -387,7 +387,7 @@ intrinsic_row_names: fn(text: String, key: String) -> [String] {
         body: line.partition("{{").tail.partition("}}").head
         loop entry in body.split(",").to_list() {
             name: entry.trim()
-            if name != "" { names.push(name.copy()) }
+            if name.copy() != "" { names.push(name.copy()) }
         }
     }
     names
@@ -749,7 +749,7 @@ core_enum_variant_payload: fn(name: String, variant: String) -> [Type]? {
         if row.kind == .Enum(cases) {
             at: cases.index_of(variant) ?? return None
             if CORE_ENUM_CASE_PAYLOADS[index].len() == 0 { return Val([Type]{}) }
-            return Val(CORE_ENUM_CASE_PAYLOADS[index][at])
+            return Val(CORE_ENUM_CASE_PAYLOADS[index][at].copy())
         }
         return None
     }
@@ -884,7 +884,7 @@ core_record_field_is_core_only: fn(owner: String, field: String) -> Bool {
 // The table is a read parameter, so the scan reads its rows in place.
 core_record_field_in: fn(rows: [CoreRecordFieldRow], owner: String, field: String) -> Type? {
     loop row in rows {
-        if row.owner == owner && row.field == field { return Val(row.ty) }
+        if row.owner == owner && row.field == field { return Val(row.ty.copy()) }
     }
     None
 }
@@ -951,7 +951,7 @@ core_record_literal_is_core_only: fn(owner: String) -> Bool {
 
 core_record_literal_fields_in: fn(rows: [CoreRecordLiteralRow], owner: String) -> [TypeTupleField]? {
     loop row in rows {
-        if row.owner == owner { return Val(row.fields) }
+        if row.owner == owner { return Val(row.fields.copy()) }
     }
     None
 }
@@ -989,7 +989,7 @@ CORE_BARE_MARKER_KEYS: #run ir_key_index_keys(core_bare_source_names(CORE_BARE_M
 
 core_module_export_names: fn(rows: [CoreModuleExportNames]) -> [String] {
     ^names: [String]{}
-    loop row in rows { names.push(row.module_name) }
+    loop row in rows { names.push(row.module_name.copy()) }
     names
 }
 
@@ -999,7 +999,7 @@ core_type_export_leaves: fn(rows: [CoreModuleExportNames]) -> [String] {
     loop row in rows {
         loop at in 0..<row.type_exports.len() {
             if leaves.contains(row.type_exports[at]) { skip }
-            leaves.push(row.type_exports[at])
+            leaves.push(row.type_exports[at].copy())
         }
     }
     leaves
@@ -1022,7 +1022,7 @@ core_type_export_modules: fn(rows: [CoreModuleExportNames], leaves: [String]) ->
             slot: ir_key_row(keys, key_rows, row.type_exports[at]) ?? skip
             if joined[slot] == row_index { skip }
             joined[slot] = row_index
-            groups[slot].push(row.module_name)
+            groups[slot].push(row.module_name.copy())
         }
     }
     groups
@@ -1030,16 +1030,16 @@ core_type_export_modules: fn(rows: [CoreModuleExportNames], leaves: [String]) ->
 
 core_bare_source_names: fn(rows: [CoreBareSourceModule]) -> [String] {
     ^names: [String]{}
-    loop row in rows { names.push(row.name) }
+    loop row in rows { names.push(row.name.copy()) }
     names
 }
 
 core_module_export_rows: fn(declared: CoreDeclarations) -> [CoreModuleExportNames] {
     ^rows: [CoreModuleExportNames]{}
     loop (at, entry) in declared.modules {
-        types: [loop leaf in entry.types { leaf.name }]
+        types: [loop leaf in entry.types { leaf.name.copy() }]
         declarers: [loop leaf in entry.types { core_type_declarer(declared.modules, at, leaf.name) }]
-        rows.push(CoreModuleExportNames{module_name: entry.name, members: entry.members, type_exports: types, type_declarers: declarers})
+        rows.push(CoreModuleExportNames{module_name: entry.name.copy(), members: entry.members.copy(), type_exports: types, type_declarers: declarers})
     }
     rows
 }
@@ -1172,11 +1172,11 @@ CoreCallRecord: struct {
 
 core_call_source_member: fn(row: CoreCallRecord) -> String? {
     if row.source_role != None { return None }
-    Val(row.source_target ?? row.member)
+    Val(row.source_target.copy() ?? row.member.copy())
 }
 
 core_call_source_role: fn(row: CoreCallRecord) -> String? {
-    row.source_role
+    row.source_role.copy()
 }
 
 core_call_accepts_arity: fn(row: CoreCallRecord, count: Int) -> Bool {
@@ -1188,7 +1188,7 @@ core_call_accepts_arity: fn(row: CoreCallRecord, count: Int) -> Bool {
 // function reads its parameter `i` rather than taking it.
 core_call_role_receiver: fn(_receiver_type: String, member: String, role: String, borrowed: [Bool]) -> CoreCallRecord {
     arity: borrowed.len()
-    CoreCallRecord{module_name: "", member: member, signature: CoreCallSignature{arity: arity, max_arity: arity, borrow_mask: borrowed}, source_target: None, source_role: Val(role)}
+    CoreCallRecord{module_name: "", member: member.copy(), signature: CoreCallSignature{arity: arity, max_arity: arity, borrow_mask: borrowed.copy()}, source_target: None, source_role: Val(role.copy())}
 }
 
 // The source-owned record of the Core module call `module_name.member`, whose
@@ -1197,5 +1197,5 @@ core_call_role_receiver: fn(_receiver_type: String, member: String, role: String
 // rather than taking it.
 core_call_source_function: fn(module_name: String, member: String, role: String?, borrowed: [Bool]) -> CoreCallRecord {
     arity: borrowed.len()
-    CoreCallRecord{module_name: module_name, member: member, signature: CoreCallSignature{arity: arity, max_arity: arity, borrow_mask: borrowed}, source_target: None, source_role: role}
+    CoreCallRecord{module_name: module_name.copy(), member: member.copy(), signature: CoreCallSignature{arity: arity, max_arity: arity, borrow_mask: borrowed.copy()}, source_target: None, source_role: role.copy()}
 }

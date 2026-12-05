@@ -78,7 +78,7 @@ JetLibExport: struct {
 
     with_conventions: fn(name: String, scalar: JetLibScalar, conventions: [AccessConvention]) -> JetLibExport {
         assert(conventions.len() <= 4294967295, "a function cannot have more than u32 params")
-        JetLibExport{name: name, symbol: pkg_jetlib_c_symbol(name), scalar: scalar, params: U32{conventions.len()}, conventions: conventions}
+        JetLibExport{name: name.copy(), symbol: pkg_jetlib_c_symbol(name), scalar: scalar, params: U32{conventions.len()}, conventions: conventions.copy()}
     }
 }
 
@@ -128,16 +128,16 @@ JetLibStamp: struct {
 
     for_library_with_identity: fn(name: String, exports: [JetLibExport], declared_effects: [String], compiler_build: String, target_triple: String, linker_identity: String, identity: JetLibIdentity) -> JetLibStamp {
         JetLibStamp{
-            compiler_version: identity.compiler_version,
-            compiler_build: compiler_build,
-            library_name: name,
+            compiler_version: identity.compiler_version.copy(),
+            compiler_build: compiler_build.copy(),
+            library_name: name.copy(),
             entry: None,
-            target: identity.target,
-            target_triple: target_triple,
-            linker_identity: linker_identity,
+            target: identity.target.copy(),
+            target_triple: target_triple.copy(),
+            linker_identity: linker_identity.copy(),
             abi_identity: JETLIB_ABI_IDENTITY,
             abi_version: U32{JETLIB_ABI_VERSION},
-            exports: exports,
+            exports: exports.copy(),
             declared_effects: jetlib_effects_canonical(declared_effects),
             payload_digest: "",
         }
@@ -188,7 +188,7 @@ JetLibStamp: struct {
     // Decode, or decode a prefix. Ordered wire effects stay intact in prefix
     // decode; only package entrypoints project the canonical set.
     decode_bytes: fn(bytes: View<U8>) -> JetLibStamp Err! {
-        ^reader: JetLibReader{bytes: bytes, at: 0, loader: false}
+        ^reader: JetLibReader{bytes: bytes[0..<bytes.len()], at: 0, loader: false}
         ^stamp: JetLibStamp.decode_prefix(^reader) !! return Err(err)
         if reader.at != bytes.len() { return Err("unexpected payload after .jetlib stamp") }
         stamp.declared_effects = jetlib_effects_canonical(stamp.declared_effects)
@@ -344,14 +344,14 @@ JetLibReader: struct {
     // copied out of the input; only the payload keeps the input owner.
     take_field: fn(^self, what: String) -> [U8] Err! {
         if self.bytes.len() - self.at < 4 {
-            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.Length, field: what}, self.loader))
+            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.Length, field: what.copy()}, self.loader))
         }
         length: self.take_u32(what) !! return Err(err)
         if length > JETLIB_MAX_HEADER_FIELD_BYTES {
-            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.TooLarge, field: what}, self.loader))
+            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.TooLarge, field: what.copy()}, self.loader))
         }
         if self.bytes.len() - self.at < length {
-            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.Field, field: what}, self.loader))
+            return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.Field, field: what.copy()}, self.loader))
         }
         ^field: [U8]{}
         loop index in self.at..<self.at + length { field.push(self.bytes[index]) }
@@ -361,7 +361,7 @@ JetLibReader: struct {
 
     take_string: fn(^self, what: String) -> String Err! {
         raw: self.take_field(what) !! return Err(err)
-        text: String.from_bytes(raw) !! return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.UTF8, field: what}, self.loader))
+        text: String.from_bytes(raw) !! return Err(jetlib_parse_message(JetLibParseFailure{kind: JetLibParseKind.UTF8, field: what.copy()}, self.loader))
         Ok(text)
     }
 
@@ -461,7 +461,7 @@ pkg_jetlib_validate_payload_digest: fn(stamp: JetLibStamp, payload: [U8]) Err! {
 
 pkg_jetlib_display_name: fn(stamp: JetLibStamp) -> String {
     if stamp.library_name == "" { return "<unnamed>" }
-    stamp.library_name
+    stamp.library_name.copy()
 }
 
 pkg_jetlib_valid_payload_digest: fn(digest: String) -> Bool {
@@ -490,11 +490,11 @@ JetLibMetadataFailure: struct {
 }
 
 jetlib_metadata_failure: fn(reason: String, unsupported: Bool) -> JetLibMetadataFailure? {
-    Val(JetLibMetadataFailure{kind: if unsupported { JetLibMetadataKind.Unsupported } else { JetLibMetadataKind.Invalid }, reason: reason})
+    Val(JetLibMetadataFailure{kind: if unsupported { JetLibMetadataKind.Unsupported } else { JetLibMetadataKind.Invalid }, reason: reason.copy()})
 }
 
 pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader: Bool) -> JetLibMetadataFailure? {
-    name: if loader { stamp.library_name } else { pkg_jetlib_display_name(stamp) }
+    name: if loader { stamp.library_name.copy() } else { pkg_jetlib_display_name(stamp) }
     if stamp.abi_version != (U32{JETLIB_ABI_VERSION}) {
         return jetlib_metadata_failure("Jet.InvalidLibraryOutput: library `{name}` uses unsupported .jetlib ABI version {stamp.abi_version}; this loader accepts ABI version {JETLIB_ABI_VERSION}", true)
     }

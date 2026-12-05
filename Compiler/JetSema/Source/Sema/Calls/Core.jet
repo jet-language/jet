@@ -116,10 +116,10 @@ sema_call_core_import_target: fn(environment: SemaScopeEnvironment, program: Sem
     target_index: sema_registration_module_index_text(graph, imported.module_name)
     if target_index != None {
         index: target_index
-        module_name = graph.modules[index].module_name
+        module_name = graph.modules[index].module_name.copy()
     }
     if !sema_core_import_is_core(module_name) { return None }
-    return Val(SemaCallImportTarget{alias: alias, module_identity: imported.module_name, module_name: module_name, item: imported.item, span: imported.span})
+    return Val(SemaCallImportTarget{alias: alias.copy(), module_identity: imported.module_name, module_name: module_name, item: imported.item, span: imported.span})
 }
 
 // The source module a whole-module import alias binds: `use slots`, or the
@@ -136,7 +136,7 @@ sema_call_source_import_target: fn(environment: SemaScopeEnvironment, program: S
             target_index: sema_registration_module_index(graph, graph.modules[module_index].imports[import_index].bindings[binding_index].target_module_identity) ?? return None
             module_name: graph.modules[target_index].module_name
             if sema_core_import_is_core(module_name) { return None }
-            return Val(SemaCallImportTarget{alias: alias, module_identity: module_text(graph.module_table, graph.modules[module_index].imports[import_index].bindings[binding_index].target_module_identity), module_name: module_name, item: None, span: graph.modules[module_index].imports[import_index].bindings[binding_index].symbol.span})
+            return Val(SemaCallImportTarget{alias: alias.copy(), module_identity: module_text(graph.module_table, graph.modules[module_index].imports[import_index].bindings[binding_index].target_module_identity), module_name: module_name.copy(), item: None, span: graph.modules[module_index].imports[import_index].bindings[binding_index].symbol.span})
         }
     }
     return None
@@ -170,7 +170,7 @@ sema_call_core_import_module: fn(environment: SemaScopeEnvironment, program: Sem
 sema_call_core_import_member: fn(target: SemaCallImportTarget, requested_member: String) -> String? {
     if target.item == .Val(item) {
         if requested_member != "" && requested_member != item { return None }
-        return Val(item)
+        return Val(item.copy())
     }
     if requested_member == "" { return None }
     Val(requested_member)
@@ -320,7 +320,7 @@ sema_call_core_unbuilt_note: fn(module_name: String, member: String, span: Span,
     if core_unbuilt_call(module_name, member) == None {
         return None
     }
-    Val(SemaCoreUnbuiltCall{module_name: module_name, member: member, span: span})
+    Val(SemaCoreUnbuiltCall{module_name: module_name.copy(), member: member.copy(), span: span})
 }
 
 // E2104 at a checked user call of an unbuilt Core feature, reported only when
@@ -330,7 +330,7 @@ sema_call_core_unbuilt_note: fn(module_name: String, member: String, span: Span,
 // and a call reports E2104 at most once. A warning alone still gets E2104,
 // so the call never reaches the IR.
 sema_call_core_unbuilt_settle: fn(unbuilt: SemaCoreUnbuiltCall?, before: Int, diagnostics: ^[Diagnostic]) {
-    call: unbuilt ?? return
+    call: unbuilt.copy() ?? return
     if sema_has_error_since(diagnostics, before) {
         return
     }
@@ -407,7 +407,7 @@ sema_call_export_function_target: fn(type_delta: ^[InternerDelta], environment: 
     // them (`Stat` is `core.files`' own, `Slot` is `slots`' own), so it
     // resolves there with its type parameters kept, before the caller's
     // explicit type arguments are substituted.
-    generics: [loop param in registered.generic_params { TGenericParam{name: param.name, bounds: [SymbolID]{}} }]
+    generics: [loop param in registered.generic_params { TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}} }]
     owner_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, registered.signature, export.source_module_identity, generics)
     target.signature = if target.generic_substitutions.len() == 0 { owner_signature } else { sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, owner_signature, target.generic_substitutions) }
     return Val(target)
@@ -534,7 +534,7 @@ sema_call_export_foreign_target: fn(type_delta: ^[InternerDelta], graph: SemaReg
         if graph.modules[owner_index].foreign_functions[index].symbol.id != export.symbol.id { skip }
         symbol: graph.modules[owner_index].foreign_functions[index].symbol
         signature: symbol.ty ?? return None
-        return Val(SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
+        return Val(SemaCallDirectTarget{symbol: symbol.copy(), signature: types_intern_syntax(graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
     }
     None
 }
@@ -691,7 +691,7 @@ sema_call_core_no_os_hint: fn(module_name: String) -> String? {
 sema_call_core_no_os_refused: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, module_name: String, member: String, span: Span) -> Bool {
     if !sema_scope_environment_no_os(program, environment, check) { return false }
     hint: sema_call_core_no_os_hint(module_name) ?? return false
-    short_name: if module_name.cut_last(".") == .Val(parts) { parts.after } else { module_name }
+    short_name: if module_name.cut_last(".") == .Val(parts) { parts.after } else { module_name.copy() }
     check.diagnostics.push(sema_error("E3301", span, "`{short_name}.{member}` is not available on a no-OS target.", "No-OS targets have no OS; only `core`-level APIs are available.", hint))
     true
 }
@@ -981,7 +981,7 @@ sema_call_core_math_f32_kept: fn(type_table: Interner, type_delta: ^[InternerDel
 // checked `F32{x}` narrowing (TNumericOp.FloatNarrow) would stop with E3010
 // on both.
 sema_call_core_math_round_f32: fn(wide: TExpr, span: Span) -> TExpr {
-    TExpr{ty: TYPE_ID_FLOAT32, kind: TExprKind.NumericMethod{receiver: wide, operation: TNumericOp.CastAs{dst_rust: "f32"}}, span: span}
+    TExpr{ty: TYPE_ID_FLOAT32, kind: TExprKind.NumericMethod{receiver: wide.copy(), operation: TNumericOp.CastAs{dst_rust: "f32"}}, span: span}
 }
 
 // The core.math functions of Float arguments with a Float result that an
@@ -1225,7 +1225,7 @@ sema_call_core_run_source: fn(type_delta: ^[InternerDelta], record: CoreCallReco
     }
     source_args: sema_call_core_source_arguments(^type_delta, args, params, program, environment, check)
     callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: type_args, args: source_args}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: type_args.copy(), args: source_args}, span)
     sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
@@ -1300,7 +1300,7 @@ sema_call_core_source_declared: fn(type_delta: ^[InternerDelta], module_name: St
     params: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return None
     if params.len() != values.len() { return None }
     callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
-    Val(sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args, args: sema_call_core_source_arguments(^type_delta, values, params, program, environment, check)}, span))
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args.copy(), args: sema_call_core_source_arguments(^type_delta, values, params, program, environment, check)}, span))
 }
 
 // The Core module and function a source-owned row's `member` names: the row's
@@ -1341,7 +1341,7 @@ sema_call_core_function_effects: fn(source: SemaCoreRoleFunction, program: SemaP
     position: sema_registration_declaration_row(graph.modules[module_index], source.name) ?? return false
     if graph.modules[module_index].declarations[position] == .Func(function) {
         if function.declared_effects == .Val(row) {
-            loop entry in row { effects.push(entry.name) }
+            loop entry in row { effects.push(entry.name.copy()) }
         }
         return true
     }
@@ -1351,7 +1351,7 @@ sema_call_core_function_effects: fn(source: SemaCoreRoleFunction, program: SemaP
 // Record the call's effects (including known purity) and enforce authored
 // transaction walls before the call reaches effect-graph collection.
 sema_call_core_record_effects: fn(record: CoreCallRecord, span: Span, type_args: [TypeID], result_type: TypeID, fallibility: TFailureCarrier, default_refs: [FunctionDefaultRef], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    api: if record.module_name != "" { "{record.module_name}.{record.member}" } else { record.member }
+    api: if record.module_name != "" { "{record.module_name}.{record.member}" } else { record.member.copy() }
     ^effect_bound: [EffectRowEntry]{}
     ^declared: [String]{}
     if sema_call_core_declared_effects(record, program, environment, check, ^declared) {
@@ -1359,10 +1359,10 @@ sema_call_core_record_effects: fn(record: CoreCallRecord, span: Span, type_args:
     }
     facts: SemaCallFacts{
         return_type: result_type,
-        failure_carrier: fallibility,
+        failure_carrier: fallibility.copy(),
         effect_bound: Val(effect_bound),
-        type_args: type_args,
-        default_refs: default_refs,
+        type_args: type_args.copy(),
+        default_refs: default_refs.copy(),
     }
     sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
 }
@@ -1438,7 +1438,7 @@ sema_call_core_global_shared: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     ^detail: sema_call_site_detail(check.context.call_facts[before])
     detail.shared_lifetime = Val(lifetime)
-    detail.shared_member = member
+    detail.shared_member = member.copy()
     detail.shared_source = sema_scope_environment_module_text(environment, program)
     check.context.call_facts[before].detail = sema_call_site_detail_of(detail)
     initializer: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
@@ -1539,8 +1539,8 @@ SemaBuiltinHandleSpec: struct {
 
 sema_builtin_handle_param: fn(name: String, ty: TypeID, convention: AccessConvention) -> SemaCallParam {
     SemaCallParam{
-        label: name,
-        name: name,
+        label: name.copy(),
+        name: name.copy(),
         zone: ParamZone.PositionalOnly,
         default: None,
         default_ref: None,
@@ -1614,7 +1614,7 @@ sema_handle_infer_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args
 
 sema_handle_effect_fact: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, api: String, span: Span, result_type: TypeID, effect_name: String) -> Bool {
     ^entries: [EffectRowEntry]{}
-    if effect_name != "" { entries.push(EffectRowEntry{name: effect_name, span: span}) }
+    if effect_name != "" { entries.push(EffectRowEntry{name: effect_name.copy(), span: span}) }
     facts: SemaCallFacts{
         return_type: result_type,
         failure_carrier: sema_call_failure_carrier(program.registration_graph.interner, ^type_delta, result_type),
@@ -1727,7 +1727,7 @@ sema_handle_checked_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, ca
 }
 
 sema_handle_finish: fn(type_delta: ^[InternerDelta], receiver: TExpr, operation: BodyHandleOp, args: [TExpr], result_type: TypeID, effect_name: String, api: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver, operation: operation, args: args}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver.copy(), operation: operation.copy(), args: args.copy()}, span)
     checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if !sema_handle_effect_fact(^type_delta, program, environment, ^check, api, span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}

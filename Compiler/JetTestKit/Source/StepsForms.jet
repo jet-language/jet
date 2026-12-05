@@ -42,7 +42,7 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
     tokens: kit_steps_tokens(body) ?? return None
     words: tokens.slice(offset, tokens.len())
     mode: words[0].text
-    ^assertion: KitAssertion{stream: stream, path: path, mode: mode, value: "", transform: transform}
+    ^assertion: KitAssertion{stream: stream.copy(), path: path.copy(), mode: mode.copy(), value: "", transform: transform.copy()}
     partial: !kit_expect_named(["numeric-lines", "lines", "machine-output"], mode) || !(body.contains("[") && body.contains("="))
     if partial && !kit_steps_reason(original) { return None }
     if mode == "is-i64" || mode == "is-u32" {
@@ -52,8 +52,8 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
         if words.len() != 4 || words[2].text != "<=" || (Int.parse(words[3].text) !! -1) < 0 {
             return None
         }
-        assertion.value = words[1].text
-        assertion.extra = words[3].text
+        assertion.value = words[1].text.copy()
+        assertion.extra = words[3].text.copy()
         return Val(assertion)
     }
     if mode == "any-line" {
@@ -68,7 +68,7 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
             return Val(assertion)
         }
         if words.len() < 3 { return None }
-        assertion.extra = words[1].text
+        assertion.extra = words[1].text.copy()
         if assertion.extra == "where" {
             assertion.value = kit_steps_byte_slice(body, words[2].start, body.count_bytes())
             if kit_steps_expression(assertion.value, "") == None { return None }
@@ -76,33 +76,33 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
             if words.len() != 3 || !kit_expect_named(["~", "^=", "!~"], assertion.extra) {
                 return None
             }
-            assertion.value = words[2].text
+            assertion.value = words[2].text.copy()
         }
         return Val(assertion)
     }
     if mode == "count-lines" {
         ^at: 1
         if words.len() > at && kit_expect_named(["trim", "trim_start", "trim_end"], words[at].text) {
-            assertion.alternatives = [words[at].text]
+            assertion.alternatives = [words[at].text.copy()]
             at += 1
         }
         if words.len() != at + 4 || !kit_expect_named(["^=", "~", "="], words[at].text) || words[at + 2].text != "=" {
             return None
         }
-        assertion.extra = words[at].text
-        assertion.value = words[at + 1].text
-        assertion.alternatives.push(words[at + 3].text)
+        assertion.extra = words[at].text.copy()
+        assertion.value = words[at + 1].text.copy()
+        assertion.alternatives.push(words[at + 3].text.copy())
         if !kit_steps_count_target_valid(words[at + 3].text) { return None }
         return Val(assertion)
     }
     if mode == "word" {
         if words.len() != 3 || words[1].text != "=" { return None }
-        assertion.value = words[2].text
+        assertion.value = words[2].text.copy()
         return Val(assertion)
     }
     if kit_expect_named(["has-line", "unique-after", "in-order-of", "$="], mode) {
         if words.len() != 2 { return None }
-        assertion.value = words[1].text
+        assertion.value = words[1].text.copy()
         if mode == "$=" && body.bytes()[words[1].start] != (U8{34}) && body.bytes()[words[1].start] != (U8{39}) {
             assertion.extra = "file"
         }
@@ -112,13 +112,13 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
         if words.len() != 4 || !kit_expect_named(["=", ">=", "<=", ">", "<"], words[2].text) || words[1].text == "" || !kit_steps_count_target_valid(words[3].text) {
             return None
         }
-        assertion.value = words[1].text
-        assertion.extra = words[3].text
-        assertion.alternatives = [words[2].text]
+        assertion.value = words[1].text.copy()
+        assertion.extra = words[3].text.copy()
+        assertion.alternatives = [words[2].text.copy()]
         return Val(assertion)
     }
     if words.len() < 3 { return None }
-    assertion.extra = words[1].text
+    assertion.extra = words[1].text.copy()
     assertion.value = kit_steps_byte_slice(body, words[2].start, body.count_bytes()).trim().copy()
     if mode == "machine-output" {
         if assertion.extra != "=" || !assertion.value.starts_with("[") || !assertion.value.ends_with("]") {
@@ -145,13 +145,13 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
     }
     if mode == "sorted-lines" {
         if words.len() != 3 || assertion.extra != "=" { return None }
-        assertion.value = words[2].text
+        assertion.value = words[2].text.copy()
         return Val(assertion)
     }
     if words.len() != 3 || !kit_expect_named(["=", ">=", "<=", ">", "<"], assertion.extra) || !kit_steps_count_target_valid(words[2].text) {
         return None
     }
-    assertion.value = words[2].text
+    assertion.value = words[2].text.copy()
     Val(assertion)
 }
 
@@ -235,7 +235,7 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
         lines.sort()
         matches = lines == kit_steps_rust_lines(expected)
     } else if mode == "$=" {
-        expected: if extra == "file" { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)) !! return Val(kit_expect_verdict("ERROR", "suffix snapshot: {err:Debug}")) } else { value }
+        expected: if extra == "file" { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)) !! return Val(kit_expect_verdict("ERROR", "suffix snapshot: {err:Debug}")) } else { value.copy() }
         matches = actual.ends_with(expected)
     } else if mode == "len" || mode == "lines" {
         expected: kit_steps_line_count_target(value, assertion, state.history) ?? return Val(kit_expect_verdict("ERROR", "numeric RHS unavailable"))
@@ -260,7 +260,7 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
         }
     } else if mode == "count-lines" {
         ^count: 0
-        line_transform: if assertion.alternatives.len() == 2 { assertion.alternatives[0] } else { "" }
+        line_transform: if assertion.alternatives.len() == 2 { assertion.alternatives[0].copy() } else { "" }
         loop line in kit_steps_rust_lines(actual) {
             transformed: kit_steps_transform(line, line_transform) ?? return Val(kit_expect_verdict("FAIL", "line transform failed"))
             if kit_steps_line_atom(transformed, extra, value) { count += 1 }

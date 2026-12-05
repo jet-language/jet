@@ -292,7 +292,7 @@ kit_steps_json_leaf: fn(value: Dyn, path: String, op: String, expected: Dyn, exp
         if value == {
             .Object(fields) -> {
                 ^keys: [String]{}
-                loop pair in fields { keys.push(pair.key) }
+                loop pair in fields { keys.push(pair.key.copy()) }
                 keys.sort()
                 wanted: if expected == {
                     .Array(items) -> items
@@ -379,17 +379,17 @@ kit_steps_json_test: fn(text: String, mode: String, path: String, op: String, li
     ^expected_type: ""
     ^count: 0
     if kit_expect_named(["=", "!=", "has", "!has", "in", "keys", ">", ">=", "<", "<="], op) {
-        evaluated: if kit_steps_json_numeric_op(op) { kit_steps_arithmetic(literal) ?? literal } else { literal }
+        evaluated: if kit_steps_json_numeric_op(op) { kit_steps_arithmetic(literal) ?? literal.copy() } else { literal.copy() }
         expected = json.parse(evaluated) !! return Val("expected JSON literal: {err:Debug}")
         if op == "=" && path.contains("[*]") && kit_steps_json_type(expected) == "array" {
             return if kit_steps_json_equal(Dyn.Array(selected), expected) { None } else { Val("JSON ordered projection differs") }
         }
     } else if op == ":" {
-        expected_type = literal
+        expected_type = literal.copy()
         if literal != "string" && literal != "number" && literal != "int" && literal != "bool" && literal != "null" && literal != "array" && literal != "object" {
             return Val("unknown JSON type: {literal}")
         }
-    } else if kit_expect_named(["~", "!~", "^=", "$=", "any~"], op) { expected_type = literal } else if op.starts_with("#") {
+    } else if kit_expect_named(["~", "!~", "^=", "$=", "any~"], op) { expected_type = literal.copy() } else if op.starts_with("#") {
         count = Int.parse(literal) !! return Val("JSON count must be a nonnegative integer")
         if count < 0 { return Val("JSON count must be a nonnegative integer") }
     } else { return Val("unknown JSON operator: {op}") }
@@ -444,7 +444,7 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
         if tokens.len() != 2 + offset || (!kit_steps_subject_valid(tokens[0].text) && subject != "files") {
             return None
         }
-        return Val(KitAssertion{stream: subject, path: if offset == 1 { tokens[1].text } else { "" }, mode: "json", value: "", json_mode: "doc", json_path: "$", json_op: "canonical"})
+        return Val(KitAssertion{stream: subject, path: if offset == 1 { tokens[1].text.copy() } else { "" }, mode: "json", value: "", json_mode: "doc", json_path: "$", json_op: "canonical"})
     }
     if tokens.len() < 4 { return None }
     subject: kit_steps_subject(tokens[0].text)
@@ -452,7 +452,7 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
     offset: if subject == "file" || subject == "file?" || subject == "files" { 1 } else { 0 }
     needed: 4 + offset
     if tokens.len() < needed { return None }
-    stream: if subject == "files" { "files" } else if offset == 1 { "file" } else { subject }
+    stream: if subject == "files" { "files" } else if offset == 1 { "file" } else { subject.copy() }
     transform: kit_steps_subject_transform(tokens[0].text)
     if transform != "" && !kit_steps_reason(value) { return None }
     mode: tokens[1 + offset].text
@@ -473,16 +473,16 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
         inner: kit_steps_byte_slice(value, tokens[6 + offset].start, value.count_bytes()).trim().copy()
         preview: kit_steps_json_row_expand(inner.replace("{{{name}}}", "$"), name, None, true) !! return None
         _: kit_steps_json_assertion("stdout {mode} {preview}") ?? return None
-        return Val(KitAssertion{stream: stream, path: if offset == 1 { tokens[1].text } else { "" }, mode: "json", value: inner, json_mode: mode, json_path: rows, json_op: "each", extra: name, transform: transform})
+        return Val(KitAssertion{stream: stream.copy(), path: if offset == 1 { tokens[1].text.copy() } else { "" }, mode: "json", value: inner, json_mode: mode.copy(), json_path: rows.copy(), json_op: "each", extra: name, transform: transform.copy()})
     }
     if kit_steps_json_path(kit_steps_json_preview(path)) == None { return None }
-    source: if offset == 1 { tokens[1].text } else { "" }
+    source: if offset == 1 { tokens[1].text.copy() } else { "" }
     if stream == "file" && !kit_steps_relative_path(source) { return None }
     if op == "valid" {
         if mode != "doc" || path != "$" || tokens.len() != needed || !kit_steps_reason(value) {
             return None
         }
-        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: "", json_mode: mode, json_path: path, json_op: op, optional_file: subject == "file?", transform: transform})
+        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: "", json_mode: mode.copy(), json_path: path.copy(), json_op: op.copy(), optional_file: subject == "file?", transform: transform})
     }
     if tokens.len() == needed { return None }
     ^literal: kit_steps_byte_slice(body, tokens[needed].start, body.count_bytes()).trim().copy()
@@ -490,17 +490,17 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
         if tokens.len() != needed + 2 || tokens[needed].text != "~" || !kit_steps_reason(value) {
             return None
         }
-        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: tokens[needed + 1].text, json_mode: mode, json_path: path, json_op: "any~", optional_file: subject == "file?", transform: transform})
+        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: tokens[needed + 1].text.copy(), json_mode: mode.copy(), json_path: path.copy(), json_op: "any~", optional_file: subject == "file?", transform: transform})
     }
     if kit_expect_named(["==", "!=", "#=="], op) && literal.starts_with("$") {
         if tokens.len() != needed + 1 || kit_steps_json_path(literal) == None { return None }
-        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: literal, json_mode: mode, json_path: path, json_op: op, optional_file: subject == "file?", transform: transform})
+        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: literal.copy(), json_mode: mode.copy(), json_path: path.copy(), json_op: op.copy(), optional_file: subject == "file?", transform: transform})
     }
     // `!= LABEL` relates the path to the same path in a prior step's document and
     // requires them to differ; a JSON literal or an integer `{cap:x}+N` form on
     // the right stays a value comparison.
     if op == "!=" && tokens.len() == needed + 1 && !kit_steps_json_literal(literal) && kit_steps_arithmetic(kit_steps_json_preview(literal)) == None && kit_steps_relation_label(literal) != "" {
-        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: literal, json_mode: mode, json_path: path, json_op: op, extra: "relation", optional_file: subject == "file?", transform: transform})
+        return Val(KitAssertion{stream: stream, path: source, mode: "json", value: literal, json_mode: mode.copy(), json_path: path.copy(), json_op: op.copy(), extra: "relation", optional_file: subject == "file?", transform: transform})
     }
     if kit_expect_named(["=", "!=", "has", "!has", "in", ">", ">=", "<", "<="], op) {
         preview: kit_steps_json_preview(literal)
@@ -524,7 +524,7 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
         if kit_steps_string_array(literal) == None { return None }
     } else {
         if tokens.len() != needed + 1 { return None }
-        literal = tokens[needed].text
+        literal = tokens[needed].text.copy()
         if op == ":" {
             if !kit_steps_reason(value) || !kit_expect_named(["string", "number", "int", "bool", "null", "array", "object"], literal) {
                 return None
@@ -544,9 +544,9 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
         path: source,
         mode: "json",
         value: literal,
-        json_mode: mode,
-        json_path: path,
-        json_op: op,
+        json_mode: mode.copy(),
+        json_path: path.copy(),
+        json_op: op.copy(),
         optional_file: subject == "file?",
         transform: transform,
     })

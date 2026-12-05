@@ -251,7 +251,7 @@ parse_type_text: fn(text: String) -> Type? {
         if field.name != NAME_PROBE || field.ty_span.start != lead.len() || field.ty_span.end != lead.len() + text.len() {
             return None
         }
-        return Val(field.ty)
+        return Val(field.ty.copy())
     }
     None
 }
@@ -526,14 +526,14 @@ parse_tokens: fn(tokens: [Token], tables: TokenTables) -> ParseResult {
 parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables, join_effects: Bool{true}) -> ParseResult {
     ^prepared: input.move()
     if prepared.diagnostics.len() > 0 {
-        ^diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic }])
+        ^diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }])
         loop diagnostic in prepared.diagnostics { diagnostics.push(diagnostic) }
         return ParseResult{program: ast_program(), diagnostics: diagnostics}
     }
     tokens: prepared.tokens.move()
     prepared.tokens = [Token]{}
     word_ids: parser_word_ids_for(tables)
-    ^state: JetParserState{tokens: tokens.move(), tables: [TokenTables]{tables.move()}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic }]), source_end: source_end, block_spans: [Span]{}, pending_type_gt: false, pending_type_gt_span: Span{start: source_end, end: source_end}, statement_start: -1, line_starts: line_starts, sources: [[U8]]{source}, allow_environment_reads: allow_environment_reads, words: word_ids}
+    ^state: JetParserState{tokens: tokens.move(), tables: [TokenTables]{tables.move()}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [Span]{}, pending_type_gt: false, pending_type_gt_span: Span{start: source_end, end: source_end}, statement_start: -1, line_starts: line_starts.copy(), sources: [[U8]]{source}, allow_environment_reads: allow_environment_reads, words: word_ids}
     state.marker_scopes = parser_marker_scopes(state.tokens, state.tables[0])
     state.bound_size_rows = parser_bound_size_rows(state.tokens, state.tables[0])
     ^program: parser_parse_program(^state)
@@ -838,7 +838,7 @@ parser_chunk_remap_literal: fn(old_row: Int, old_tables: TokenTables, new_tables
             parts.push(StringPart{kind: part.kind, span: part.span, text: parser_chunk_remap_name(part.text, old_tables, ^new_tables.names, ^name_map), byte: part.byte, tokens: nested.move()})
         }
     }
-    new_tables.literals.push(TokenLiteral{integer: literal.integer, decimal: literal.decimal, suffix: suffix, interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
+    new_tables.literals.push(TokenLiteral{integer: literal.integer.copy(), decimal: literal.decimal.copy(), suffix: suffix, interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
     new_tables.literals.len() - 1
 }
 
@@ -1451,7 +1451,7 @@ parser_import_roots: fn(tables: TokenTables, imports: [ImportDecl], items: [Item
                 }
                 loop item in imported_items {
                     parts: token_name_text(tables, item.original).split(".").to_list()
-                    candidates.push(if item.alias != name_empty() { token_name_text(tables, item.alias) } else { parts[parts.len() - 1] })
+                    candidates.push(if item.alias != name_empty() { token_name_text(tables, item.alias) } else { parts[parts.len() - 1].copy() })
                 }
             }
             .File(_, _) | .Module(_, _) -> candidates.push(token_name_text(tables, declaration.alias))
@@ -1529,7 +1529,7 @@ parser_collect_core_mem_gate_names: fn(tables: TokenTables, imports: [ImportDecl
                         skip
                     }
                     parts: orig_text.split(".").to_list()
-                    local: if item.alias != name_empty() { token_name_text(tables, item.alias) } else { parts[parts.len() - 1] }
+                    local: if item.alias != name_empty() { token_name_text(tables, item.alias) } else { parts[parts.len() - 1].copy() }
                     if !used.contains(local) { used.push(local) }
                 }
             }
@@ -1606,7 +1606,7 @@ parser_collect_marker_import_names: fn(tokens: [Token], tables: TokenTables, can
         name: token_decoded(tables, tokens[index])
         loop position in 0..<spellings.len() {
             if spellings[position] == name && !used.contains(aliases[position]) {
-                used.push(aliases[position])
+                used.push(aliases[position].copy())
             }
         }
     }
@@ -2274,7 +2274,7 @@ parser_parse_file_directive: fn(state: ^JetParserState, program: ^Program) {
 }
 
 parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: Marker, single: Bool, heads_module: Bool) {
-    program.rule_facts.push(AppliedRuleApplication{marker: marker, target: None, site: Val(RuleSite.File)})
+    program.rule_facts.push(AppliedRuleApplication{marker: marker.copy(), target: None, site: Val(RuleSite.File)})
     hash: Span{start: marker.span.start, end: marker.span.start + 1}
     repeat_span: if single { hash } else { marker.span }
     if parser_name_text(state, marker.name) == {
@@ -2451,7 +2451,7 @@ parser_site_value_ahead: fn(state: ^JetParserState) -> Bool {
 // config-only environment read; any other `$word` is no name. Both report
 // the whole word. Fatal for the expression.
 parser_report_unknown_fact_root: fn(state: ^JetParserState, name: String, span: Span) {
-    body: if name.starts_with("$") { name.slice(1..<name.len()) } else { name }
+    body: if name.starts_with("$") { name.slice(1..<name.len()) } else { name.copy() }
     if body != "" && parser_constant_name(body) {
         parser_add_error(^state, span, "`$NAME` is an environment read for config surfaces only", "Jet reserves `$NAME` for typed environment access in `env.jet` and deploy/config files; ordinary program code does not read the environment with `$`", "move the read to `env.jet` or a deploy/config file, or use an explicit program API for runtime environment access")
         return

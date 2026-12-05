@@ -84,8 +84,8 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
             if kit_steps_path_tokens(value) { raw_match = true }
         }
     }
-    stdout: if raw_match { state.last.stdout } else { state.json_stdout ?? state.last.stdout }
-    stderr: if raw_match { state.last.stderr } else { state.json_stderr ?? state.last.stderr }
+    stdout: if raw_match { state.last.stdout.copy() } else { state.json_stdout.copy() ?? state.last.stdout.copy() }
+    stderr: if raw_match { state.last.stderr.copy() } else { state.json_stderr.copy() ?? state.last.stderr.copy() }
     ^actual: kit_steps_select_stream(stdout, stderr, assertion.stream)
     if assertion.stream.starts_with("cap:") {
         if assertion.transform == "" && (assertion.mode == "=" || assertion.mode == "!=") && assertion.value.starts_with("{{cap:") && assertion.value.ends_with("}}") {
@@ -95,7 +95,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
         }
         actual = kit_steps_state_subject(kit_steps_byte_slice(assertion.stream, 4, assertion.stream.count_bytes()), state) ?? return kit_expect_verdict("ERROR", "captured subject unavailable")
     }
-    ^value: if assertion.mode == "same-as" { assertion.value } else { kit_steps_runtime_expand(assertion.value, context, state) ?? return kit_expect_verdict("ERROR", "assertion token unavailable") }
+    ^value: if assertion.mode == "same-as" { assertion.value.copy() } else { kit_steps_runtime_expand(assertion.value, context, state) ?? return kit_expect_verdict("ERROR", "assertion token unavailable") }
     ^extra: kit_steps_runtime_expand(assertion.extra, context, state) ?? return kit_expect_verdict("ERROR", "assertion token unavailable")
     if assertion.stream == "files" {
         directory: kit_steps_work_path(assertion.path, context.env, context.work, context.scratch, state.built) ?? return kit_expect_verdict("REFUSED", "JSON files directory escapes work")
@@ -109,7 +109,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
             if entries.len() == 0 {
                 return kit_expect_verdict("FAIL", "first file directory is empty")
             }
-            path = entries[0].path
+            path = entries[0].path.copy()
         }
         exists: files.exists(path)
         if assertion.mode == "exists" {
@@ -164,7 +164,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
             info: files.stat(path) !! return kit_expect_verdict("ERROR", "file metadata: {err:Debug}")
             ^matches: false
             ^actual_text: ""
-            ^expected_text: value
+            ^expected_text: value.copy()
             if assertion.mode == "size" {
                 expected_text = "{extra} {kit_steps_arithmetic(value) ?? value}"
                 actual_text = "{info.size}"
@@ -211,7 +211,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
             snapshot: kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)
             expected: if files.exists(snapshot) { Val(files.read_bytes(snapshot) !! return kit_expect_verdict("ERROR", "read byte snapshot: {err:Debug}")) } else { None }
             bytes: if exists { files.read_bytes(path) !! return kit_expect_verdict("ERROR", "read assertion bytes: {err:Debug}") } else { [U8]{} }
-            bless: if allow_bless { context.bless } else { KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
+            bless: if allow_bless { context.bless.copy() } else { KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
             return kit_expect_exact_bytes(context.id, snapshot, expected, bytes, bless)
         }
         actual = if exists { files.read(path) !! return kit_expect_verdict("ERROR", "read assertion file: {err:Debug}") } else { "" }
@@ -235,7 +235,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
     }
     if assertion.json_mode != "" {
         ^evaluated: assertion
-        evaluated.value = value
+        evaluated.value = value.copy()
         if assertion.json_op == "each" {
             failure: kit_steps_json_rows(actual, evaluated)
             return if failure == {
@@ -254,7 +254,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
         transformed: kit_steps_transform(expected, transformation) ?? return kit_expect_verdict("FAIL", "prior subject transform failed")
         return if (actual == transformed) == (assertion.mode == "==") { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "stream relation with {value} failed") }
     }
-    bless: if allow_bless { context.bless } else { KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
+    bless: if allow_bless { context.bless.copy() } else { KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: context.bless.first_tier} }
     if assertion.rhs_literal && (assertion.mode == "=" || assertion.mode == "!=") {
         return if (actual == value) == (assertion.mode == "=") { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "literal stream differs") }
     }
@@ -278,7 +278,7 @@ kit_steps_check_assertion: fn(assertion: KitAssertion, context: KitStepCtx, stat
     }
     if assertion.mode == "first-line=" || assertion.mode == "first-line==" {
         selected: kit_steps_first_line(actual, extra) ?? return kit_expect_verdict("FAIL", "no first line contains selector")
-        ^expected: value
+        ^expected: value.copy()
         if assertion.mode == "first-line==" {
             previous: kit_steps_history_stream(value, assertion.stream, state.history, false) ?? return kit_expect_verdict("ERROR", "first-line label missing")
             transformed: kit_steps_transform(previous, transformation) ?? return kit_expect_verdict("FAIL", "prior subject transform failed")

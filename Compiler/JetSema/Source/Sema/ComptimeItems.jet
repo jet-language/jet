@@ -459,7 +459,7 @@ sema_comptime_render_visit: fn(memo: SemaComptimeRenderMemo, nominal: Int, seen:
         return
     }
     seen[nominal] = true
-    found.extend(memo.methods[nominal])
+    found.extend(memo.methods[nominal].copy())
     loop child in memo.children[nominal] { sema_comptime_render_visit(memo, child, ^seen, ^found) }
 }
 
@@ -646,7 +646,7 @@ sema_comptime_bound_methods: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                 if guard.effect_trait == "" { skip }
                 if !type_is_none(guard.concrete_type) {
                     concrete: guard.concrete_type
-                    bound_head: guard.field.split("<").to_list()[0]
+                    bound_head: guard.field.split("<").to_list()[0].copy()
                     sema_comptime_trait_methods_add(^type_delta, graph, concrete, bound_head, module_identity, ^found)
                 }
             }
@@ -824,7 +824,7 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
         if fact.facts.effect_bound == .Val(row) {
             // A call with no named callee (a built-in such as `print`, or a
             // function value) is reported as the evaluation's own effect.
-            reaches: if fact.callee == None { "it" } else { name }
+            reaches: if fact.callee == None { "it" } else { name.copy() }
             loop entry in row {
                 if sema_comptime_effect_pure(entry.name) { skip }
                 // A task-context read answers with the running task's
@@ -964,7 +964,7 @@ sema_comptime_body_context_read: fn(function: FnBody) -> String? {
 sema_comptime_references_module_state: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, references: [SemaNameReferenceFact]) -> String? {
     loop reference in references {
         if reference.symbol.kind != SymbolKind.Constant { skip }
-        if sema_scope_module_storage_symbol(environment, program, reference.symbol.id, reference.symbol.module_identity) != None { return Val(reference.symbol.name) }
+        if sema_scope_module_storage_symbol(environment, program, reference.symbol.id, reference.symbol.module_identity) != None { return Val(reference.symbol.name.copy()) }
     }
     None
 }
@@ -1000,7 +1000,7 @@ sema_comptime_effect_pure: fn(name: String) -> Bool {
 // `FS.Read("data/")`.
 sema_comptime_effect_root: fn(name: String) -> String {
     dotted: name.split(".").to_list()
-    head: if dotted.len() > 0 { dotted[0] } else { name }
+    head: if dotted.len() > 0 { dotted[0].copy() } else { name.copy() }
     parts: head.split("(").to_list()
     if parts.len() > 0 { parts[0].trim() } else { head }
 }
@@ -1008,16 +1008,16 @@ sema_comptime_effect_root: fn(name: String) -> String {
 sema_comptime_dsl_source: fn(evaluation: SemaDSLEvaluation) -> SemaComptimeItemSource {
     SemaComptimeItemSource{
         module_identity: evaluation.module_identity,
-        key: evaluation.key,
-        destination_key: evaluation.key,
+        key: evaluation.key.copy(),
+        destination_key: evaluation.key.copy(),
         name: "{evaluation.type_name} checked text literal",
-        source_file: evaluation.source_file,
+        source_file: evaluation.source_file.copy(),
         kind: SemaComptimeItemKind.DSL,
         expression: evaluation.source_expression,
         tables: [ASTTables]{},
         expected_type: evaluation.ty,
         span: evaluation.span,
-        dependencies: evaluation.dependencies,
+        dependencies: evaluation.dependencies.copy(),
         dsl: [SemaDSLEvaluation]{evaluation},
     }
 }
@@ -1040,10 +1040,10 @@ sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegist
     source_module: graph.modules[module_index_value]
     source: SemaComptimeItemSource{
         module_identity: module_identity,
-        key: key,
-        destination_key: destination_key,
-        name: name,
-        source_file: source_module.source_file,
+        key: key.copy(),
+        destination_key: destination_key.copy(),
+        name: name.copy(),
+        source_file: source_module.source_file.copy(),
         kind: kind,
         expression: expression,
         expected_type: expected_type,
@@ -1181,7 +1181,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             loop field in definition.fields {
                 ^field_symbol: Symbol?{None}
                 loop registered in nominal.fields {
-                    if registered.symbol.name == sema_graph_name_text(graph, field.name) { field_symbol = Val(registered.symbol) }
+                    if registered.symbol.name == sema_graph_name_text(graph, field.name) { field_symbol = Val(registered.symbol.copy()) }
                 }
                 if field_symbol != None {
                     symbol: field_symbol ?? return
@@ -1239,7 +1239,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                     ^registered_symbol: Symbol?{None}
                     loop registered in nominal.variants {
                         if registered.symbol.name == sema_graph_name_text(graph, variant.name) {
-                            registered_symbol = Val(registered.symbol)
+                            registered_symbol = Val(registered.symbol.copy())
                         }
                     }
                     if registered_symbol != None {
@@ -1312,7 +1312,7 @@ sema_comptime_collect_module_sources: fn(type_delta: ^[InternerDelta], graph: Se
         expression: constant.declaration.value
         // A bare decimal literal binding is a Float constant, not the
         // expression default Decimal.
-        ^expected: constant.declaration.ty
+        ^expected: constant.declaration.ty.copy()
         if expected == None && ast_expr_kind(source_module.program.tables, constant.declaration.value) == .Float {
             expected = Val(type_syntax(graph.interner, TYPE_ID_FLOAT))
         }
@@ -1503,7 +1503,7 @@ sema_collect_comptime_declarations: fn(type_delta: ^[InternerDelta], graph: ^^Se
     SemaComptimeDeclarationStage{
         modules: modules.move(),
         imports: imports.move(),
-        package_policies: package_policies,
+        package_policies: package_policies.copy(),
         names: names.move(),
         sources: sources,
         diagnostics: diagnostics,
@@ -1751,27 +1751,27 @@ sema_check_comptime_item: fn(environment: ^SemaScopeEnvironment, program: SemaPr
         dependencies: evaluation.dependencies
         waiting: sema_comptime_waiting_dependencies(available, dependencies)
         if waiting.len() > 0 {
-            return SemaComptimeItemCheck{request: None, dependencies: dependencies, waiting_dependencies: waiting, diagnostics: [Diagnostic]{}, complete: true}
+            return SemaComptimeItemCheck{request: None, dependencies: dependencies.copy(), waiting_dependencies: waiting.copy(), diagnostics: [Diagnostic]{}, complete: true}
         }
         request: SemaComptimeItemRequest{
             module_identity: source.module_identity,
-            key: source.key,
-            destination_key: source.destination_key,
-            source_file: source.source_file,
+            key: source.key.copy(),
+            destination_key: source.destination_key.copy(),
+            source_file: source.source_file.copy(),
             kind: SemaComptimeItemKind.DSL,
-            expression: evaluation.expression,
+            expression: evaluation.expression.copy(),
             expected_type: evaluation.ty,
             span: evaluation.span,
-            dependencies: dependencies,
+            dependencies: dependencies.copy(),
             calls: [SemaComptimeRequest]{},
-            reachable_function_keys: evaluation.reachable_function_keys,
+            reachable_function_keys: evaluation.reachable_function_keys.copy(),
         }
-        return SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: [Diagnostic]{}, complete: true}
+        return SemaComptimeItemCheck{request: Val(request), dependencies: dependencies.copy(), waiting_dependencies: waiting, diagnostics: [Diagnostic]{}, complete: true}
     }
     dsl_values: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
     entered: sema_scope_environment_enter_comptime_module(^environment, program, source.module_identity, dsl_values)
     if !entered {
-        return SemaComptimeItemCheck{request: None, dependencies: source.dependencies, waiting_dependencies: source.dependencies, diagnostics: [Diagnostic]{}, complete: false}
+        return SemaComptimeItemCheck{request: None, dependencies: source.dependencies.copy(), waiting_dependencies: source.dependencies.copy(), diagnostics: [Diagnostic]{}, complete: false}
     }
     sema_check_comptime_item_in(program.registration_graph.modules[environment.module_row].program.tables, environment, program, ^comptime_scopes, available, source)
 }
@@ -1786,13 +1786,13 @@ sema_comptime_declare_prepared_locals: fn(type_delta: [InternerDelta], source: S
     loop local in source.prepared {
         key: symbol_key_text(SymbolKind.Local, module_name, owner, local.name)
         id: sema_symbol_id_of(program, ^context, key)
-        symbol: Symbol{id: id, kind: SymbolKind.Local, name: local.name, module_identity: module_identity, owner: Val(owner.copy()), span: local.span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, local.ty)), visibility: 0}
+        symbol: Symbol{id: id, kind: SymbolKind.Local, name: local.name.copy(), module_identity: module_identity, owner: Val(owner.copy()), span: local.span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, local.ty)), visibility: 0}
         if !sema_scope_declare_local(^table, symbol, key, false, AccessConvention.Read, None, false) {
             skip
         }
         last: table.bindings.len() - 1
         sema_scope_note_binding_edit(^table, last)
-        table.bindings[last].prepared = Val(local.value)
+        table.bindings[last].prepared = Val(local.value.copy())
         sema_ownership_declare_binding(^state, symbol, false)
     }
 }
@@ -1820,7 +1820,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     at: comptime_scopes.current
     ^diagnostics: comptime_scopes.slots[at].diagnostics.copy()
     if !comptime_scopes.slots[at].applied {
-        return SemaComptimeItemCheck{request: None, dependencies: source.dependencies, waiting_dependencies: source.dependencies, diagnostics: diagnostics, complete: false}
+        return SemaComptimeItemCheck{request: None, dependencies: source.dependencies.copy(), waiting_dependencies: source.dependencies.copy(), diagnostics: diagnostics.copy(), complete: false}
     }
     mark: sema_scope_mark(^comptime_scopes.slots[at].table)
     // A runtime check reads the expression as ordinary code, not as
@@ -1831,7 +1831,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     // so a fallible call here propagates to the build.
     ^type_delta: [InternerDelta]{}
     comptime_scopes.slots[at].table.failure_carrier = Val(sema_failure_carrier(resolved_graph.interner, ^type_delta, type_none()))
-    active_tables: if source.tables.len() > 0 { source.tables[0] } else { tables }
+    active_tables: if source.tables.len() > 0 { source.tables[0].copy() } else { tables.copy() }
     ^check: sema_body_check_init(active_tables)
     sema_body_check_set_program_marks(^check, program)
     check.context.host_hooks = comptime_scopes.host_hooks
@@ -1898,7 +1898,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     // jet_driver_comptime_computed_waits); otherwise it is checked again
     // once they land.
     if waiting.len() > 0 && (checked == None || sema_check_function_failed(diagnostics, 0, true)) {
-        return SemaComptimeItemCheck{request: None, dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics, complete: !sema_check_function_failed(diagnostics, 0, true)}
+        return SemaComptimeItemCheck{request: None, dependencies: dependencies.copy(), waiting_dependencies: waiting.copy(), diagnostics: diagnostics.copy(), complete: !sema_check_function_failed(diagnostics, 0, true)}
     }
     if checked == None {
         return SemaComptimeItemCheck{request: None, dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics, complete: false}
@@ -1928,14 +1928,14 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
         expression: published,
         expected_type: checked_expected,
         span: source.span,
-        dependencies: dependencies,
+        dependencies: dependencies.copy(),
         calls: check.context.comptime_requests,
         reachable_function_keys: reachable,
         call_facts: if source.module_value || source.runtime_check { check.context.call_facts } else { [SemaCallSiteFact]{} },
         effect_call: sema_effect_comptime_call_name(check.context.call_facts, program, check.context),
         module_state_read: sema_comptime_references_module_state(environment, program, check.context.name_references),
     }
-    SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics, complete: !sema_check_function_failed(diagnostics, 0, true), type_delta: type_delta.move()}
+    SemaComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics.copy(), complete: !sema_check_function_failed(diagnostics, 0, true), type_delta: type_delta.move()}
 }
 
 // An enum case number (`First = expr`) is part of the type layout, so a
@@ -2118,7 +2118,7 @@ sema_effect_core_owned_trait: fn(trait_name: String, symbol: Symbol?) -> Bool {
 
 sema_comptime_policy_for_package: fn(policies: [SemaRegistrationPackagePolicy], package_identity: String) -> SemaRegistrationPackagePolicy? {
     loop policy in policies {
-        if policy.package_identity == package_identity { return Val(policy) }
+        if policy.package_identity == package_identity { return Val(policy.copy()) }
     }
     None
 }

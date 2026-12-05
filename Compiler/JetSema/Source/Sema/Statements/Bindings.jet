@@ -159,7 +159,7 @@ sema_stmt_destructure_local: fn(type_delta: ^[InternerDelta], name: BindName, ty
 // value bound here instead of cascading from the name it failed to replace.
 sema_stmt_shadow_refused_binding: fn(symbol: Symbol, key: ^^String, mutable: Bool, check: ^SemaBodyCheck) {
     frame: check.scopes.current
-    sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: mutable, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
+    sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: frame, symbol: symbol.copy(), key: key, mutable: mutable, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
     sema_ownership_declare_binding(^check.state, symbol, false)
 }
 
@@ -261,7 +261,7 @@ sema_stmt_type_contains_shared_guard: fn(type_delta: ^[InternerDelta], ty: TypeI
     key: symbol_table_key(graph.symbols, nominal.symbol.id)
     if seen.contains(key) { return false }
     seen.push(key)
-    generic_names: ([loop parameter in nominal.generic_params { parameter.name }])
+    generic_names: ([loop parameter in nominal.generic_params { parameter.name.copy() }])
     arguments: sema_pattern_subject_args(graph.interner, type_delta, resolved)
     owner_module: graph.modules[nominal_row.module_index].module_identity
     loop field in nominal.fields {
@@ -391,13 +391,13 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                 sema_stmt_destructure_recover(^type_delta, pattern, binding.mutable, program, environment, ^check)
                 return None
             }
-            generic_names: ([loop parameter in nominal.generic_params { parameter.name }])
+            generic_names: ([loop parameter in nominal.generic_params { parameter.name.copy() }])
             arguments: sema_pattern_subject_args(program.registration_graph.interner, type_delta, ty)
             // A struct hoisted from an inline module keeps its `priv`
             // fields to that module (sema_expression_field_visible).
             ^inline_module: Span?{None}
             if nominal.source == .SourceAST(item) {
-                if item == .Struct(declared) { inline_module = declared.inline_module }
+                if item == .Struct(declared) { inline_module = declared.inline_module.copy() }
             }
             loop selected_field in selected {
                 ^field_type: Type?{None}
@@ -418,7 +418,7 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                 }
                 if field_type == None {
                     // The field-access E0302, nearest field suggested.
-                    suggestion: sema_suggest_field(sema_name_text(program, check.context, selected_field.name), [loop field in nominal.fields { field.symbol.name }])
+                    suggestion: sema_suggest_field(sema_name_text(program, check.context, selected_field.name), [loop field in nominal.fields { field.symbol.name.copy() }])
                     fix: if suggestion == .Val(candidate) { "did you mean `{candidate}`?" } else { "check the field names on `{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}`" }
                     check.diagnostics.push(sema_error("E0302", selected_field.span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}` has no field `{sema_name_text(program, check.context, selected_field.name)}`", "field access only works on names declared in the struct", fix))
                 }
@@ -522,12 +522,12 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
         local: sema_stmt_destructure_local(^type_delta, name, ty_id, binding.mutable, program, environment, ^check) ?? skip
         locals.push(local.copy())
-        binds.push(TDestructureBinding{local: local, field: field.name})
+        binds.push(TDestructureBinding{local: local.copy(), field: field.name.copy()})
         ^projected_binding: binding
         projected_binding.name = sema_intern_name(program, ^check.context, local.name)
         projected_binding.name_span = local.span
         projected_binding.pattern = None
-        projected_binding.ty = Val(field.ty)
+        projected_binding.ty = Val(field.ty.copy())
         // copy: every projected field reads the same initializer, and `fields` stays with the destructure
         projected_binding.init = if pattern == {
             .List(_, _) -> {
@@ -589,7 +589,7 @@ sema_stmt_tuple_destructure_by_name: fn(type_table: Interner, type_delta: [Inter
     ^members: [String]{}
     ^assigned: [String]{}
     loop field in fields {
-        members.push(field.name)
+        members.push(field.name.copy())
         assigned.push("")
     }
     ^spare: [String]{}
@@ -608,9 +608,9 @@ sema_stmt_tuple_destructure_by_name: fn(type_table: Interner, type_delta: [Inter
     ^used: [String]{}
     ^next_spare: 0
     loop (index, member) in members {
-        ^binding: assigned[index]
+        ^binding: assigned[index].copy()
         if binding == "" && next_spare < spare.len() {
-            binding = spare[next_spare]
+            binding = spare[next_spare].copy()
             next_spare += 1
         }
         if binding == "" || used.contains(binding) { binding = member.copy() }
@@ -687,7 +687,7 @@ sema_stmt_declare_unchecked_binding: fn(binding: Binding, program: SemaProgramTa
     local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, check.context, binding.name))
     id: sema_symbol_id_of(program, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, binding.name), module_identity: environment.module_identity, owner: Val(owner), span: binding.name_span, ty: binding.ty, visibility: 0}
+    symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, binding.name), module_identity: environment.module_identity, owner: Val(owner), span: binding.name_span, ty: binding.ty.copy(), visibility: 0}
     ^_: sema_scope_declare_local(^check.scopes, symbol, key, binding.mutable, AccessConvention.Read, None, binding.string_view)
 }
 
@@ -799,7 +799,7 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
     }
     check.context.binding_initializer = previous_binding_initializer
     check.context.allow_fixed_constructor = previous_fixed_constructor
-    check.context.taskgroups.binding_name = previous_binding_name
+    check.context.taskgroups.binding_name = previous_binding_name.copy()
     init: checked_init ?? {
         sema_stmt_declare_unchecked_binding(binding, program, environment, ^check)
         return None
@@ -901,7 +901,7 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
     graph: program.registration_graph
     // Snapshot: a ClosureInfo's types come from the registered Type maker, which a lone program lacks.
     if !binding.mutable && init.kind == .Lambda(reflected_lambda) && graph.mode == .Program {
-        closure_function: check.scopes.location_function ?? environment.function_name
+        closure_function: check.scopes.location_function.copy() ?? environment.function_name.copy()
         closure_location: sema_comptime_reflection_location(program.registration_graph.interner, ^type_delta, environment.source_segments, sema_site_module(environment, closure_function), Val(binding.name_span))
         closure: sema_comptime_reflection_closure_info(graph, ^type_delta, environment.module_identity, sema_name_text(program, check.context, binding.name), binding.name_span, reflected_lambda, closure_location, environment.source_file)
         sema_scope_mark_closure(^check.scopes, sema_name_text(program, check.context, binding.name), closure)
@@ -1145,7 +1145,7 @@ sema_stmt_uninit_note_slot_write: fn(tables: ASTTables, own: ASTTables, state: ^
             return
         }
     }
-    sema_ownership_uninit_set(^state, SemaOwnershipUninitFact{key: fact.key, name: fact.name, fixed_len: fact.fixed_len, initialized: initialized})
+    sema_ownership_uninit_set(^state, SemaOwnershipUninitFact{key: fact.key.copy(), name: fact.name.copy(), fixed_len: fact.fixed_len.copy(), initialized: initialized})
 }
 
 // A loop that writes every slot of a fixed `Type{ uninit }` list: its index
@@ -1369,7 +1369,7 @@ sema_stmt_path_method_receiver: fn(type_table: Interner, type_delta: [InternerDe
     }
     if value.kind == .MethodCall(receiver, reference, _, args) {
         if reference.name == method && args.len() == 0 && types_view(type_table, type_delta, receiver.ty) == TypeView.Named{name: SEMA_CORE_PATH} {
-            return Val(receiver)
+            return Val(receiver.copy())
         }
     }
     None
@@ -1459,7 +1459,7 @@ sema_stmt_declare_comptime_local: fn(type_delta: [InternerDelta], binding: Bindi
     if binding.name != NAME_UNDERSCORE {
         last: check.scopes.bindings.len() - 1
         sema_scope_note_binding_edit(^check.scopes, last)
-        if known == .Val(value) { check.scopes.bindings[last].prepared = Val(value) } else {
+        if known == .Val(value) { check.scopes.bindings[last].prepared = Val(value.copy()) } else {
             check.scopes.bindings[last].pending_prepared = true
         }
     }
@@ -1552,7 +1552,7 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 return None
             }
             non_sendable: if binding.symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), environment, program, check.scopes, check.context) } else { false }
-            check.context.module_writes.push(TEffectSpan{name: name, span: name_span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
+            check.context.module_writes.push(TEffectSpan{name: name.copy(), span: name_span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
             sema_taskgroup_note_global_access(^check.context, binding.symbol, name, name_span, AccessConvention.Write)
             return sema_stmt_check_module_storage_assignment(^type_delta, tables, binding.symbol, name, name_span, op, op_span, expr, program, environment, ^check)
         }
@@ -1697,7 +1697,7 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required)))
     local.mutable = true
     span: Span{start: name_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}
-    ^value: checked
+    ^value: checked.copy()
     if op != None {
         operator: op
         read: sema_tree_node(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, required)), TExprKind.Local{local: local.copy()}, name_span)
@@ -1745,7 +1745,7 @@ sema_stmt_module_storage_binding: fn(program: SemaProgramTables, environment: Se
 // declared place type, and the write lands in the binding's persistent
 // storage cell.
 sema_stmt_check_module_storage_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, symbol: Symbol, name: String, name_span: Span, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
-    required: symbol.ty ?? {
+    required: symbol.ty.copy() ?? {
         // An unchecked module binding already carries its initializer's report.
         ^_: sema_check_expression(^type_delta, tables, expr, type_none(), program, environment, ^check)
         return None
@@ -1787,7 +1787,7 @@ sema_stmt_check_module_storage_assignment: fn(type_delta: ^[InternerDelta], tabl
     storage.mutable = true
     place: sema_tree_node(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, required), TExprKind.Local{local: storage}, name_span)
     span: Span{start: name_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}
-    ^value: checked
+    ^value: checked.copy()
     if op != None {
         operator: op
         // The storage reads as its constant reference (sema_expr_check_ident).

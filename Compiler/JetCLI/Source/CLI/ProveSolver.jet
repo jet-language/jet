@@ -76,7 +76,7 @@ JetCLISolverFormula: struct {
 }
 
 jet_cli_solver_unknown: fn(reason: String) -> JetCLISolverUnknown {
-    JetCLISolverUnknown{reason: reason}
+    JetCLISolverUnknown{reason: reason.copy()}
 }
 
 jet_cli_solver_checked: fn(value: Int) -> Int JetCLISolverUnknown! {
@@ -96,20 +96,20 @@ jet_cli_solver_combine: fn(left: JetCLISolverAffine, factor: Int, right: JetCLIS
         take_right: i >= left.terms.len() || (j < right.terms.len() && right.terms[j].variable < left.terms[i].variable)
         if {
             take_left -> {
-                terms.push(JetCLISolverTerm{variable: left.terms[i].variable, coefficient: left.terms[i].coefficient})
+                terms.push(JetCLISolverTerm{variable: left.terms[i].variable.copy(), coefficient: left.terms[i].coefficient})
                 i += 1
             }
             take_right -> {
                 scaled: jet_cli_solver_checked(factor * right.terms[j].coefficient)!
                 if scaled != 0 {
-                    terms.push(JetCLISolverTerm{variable: right.terms[j].variable, coefficient: scaled})
+                    terms.push(JetCLISolverTerm{variable: right.terms[j].variable.copy(), coefficient: scaled})
                 }
                 j += 1
             }
             else -> {
                 sum: jet_cli_solver_checked(left.terms[i].coefficient + jet_cli_solver_checked(factor * right.terms[j].coefficient)!)!
                 if sum != 0 {
-                    terms.push(JetCLISolverTerm{variable: left.terms[i].variable, coefficient: sum})
+                    terms.push(JetCLISolverTerm{variable: left.terms[i].variable.copy(), coefficient: sum})
                 }
                 i += 1
                 j += 1
@@ -124,7 +124,7 @@ jet_cli_solver_constant: fn(value: Int) -> JetCLISolverAffine {
 }
 
 jet_cli_solver_variable: fn(name: String) -> JetCLISolverAffine {
-    JetCLISolverAffine{constant: 0, terms: [JetCLISolverTerm]{JetCLISolverTerm{variable: name, coefficient: 1}}}
+    JetCLISolverAffine{constant: 0, terms: [JetCLISolverTerm]{JetCLISolverTerm{variable: name.copy(), coefficient: 1}}}
 }
 
 jet_cli_solver_scale: fn(value: JetCLISolverAffine, factor: Int) -> JetCLISolverAffine JetCLISolverUnknown! {
@@ -151,7 +151,7 @@ jet_cli_solver_atom: fn(affine: JetCLISolverAffine, relation: String) -> JetCLIS
     loop term in affine.terms { g = jet_cli_solver_gcd(g, term.coefficient) }
     ^reduced: affine.copy()
     if g > 1 {
-        terms: [loop term in affine.terms { JetCLISolverTerm{variable: term.variable, coefficient: term.coefficient /% g} }]
+        terms: [loop term in affine.terms { JetCLISolverTerm{variable: term.variable.copy(), coefficient: term.coefficient /% g} }]
         constant: if relation == "le" { -((-affine.constant) /% g) } else { affine.constant /% g }
         if relation != "le" && constant * g != affine.constant {
             return Ok(JetCLISolverBool.Constant(relation == "ne"))
@@ -159,10 +159,10 @@ jet_cli_solver_atom: fn(affine: JetCLISolverAffine, relation: String) -> JetCLIS
         reduced = JetCLISolverAffine{constant: constant, terms: terms}
     }
     if relation == "le" {
-        return Ok(JetCLISolverBool.Atom(JetCLISolverAtom{affine: reduced, relation: relation}))
+        return Ok(JetCLISolverBool.Atom(JetCLISolverAtom{affine: reduced, relation: relation.copy()}))
     }
     flip: reduced.terms.len() > 0 && reduced.terms[0].coefficient < 0
-    Ok(JetCLISolverBool.Atom(JetCLISolverAtom{affine: if flip { jet_cli_solver_scale(reduced, -1)! } else { reduced }, relation: relation}))
+    Ok(JetCLISolverBool.Atom(JetCLISolverAtom{affine: if flip { jet_cli_solver_scale(reduced, -1)! } else { reduced }, relation: relation.copy()}))
 }
 
 // `lhs <op> rhs` as a normalized atom, op one of `<`, `<=`, `>`, `>=`, `==`,
@@ -218,8 +218,8 @@ jet_cli_solver_formula_sha256: fn(formula: JetCLISolverFormula) -> String {
 // sorted (jet_cli_solver_normalize).
 jet_cli_solver_formula: fn(assumptions: [JetCLISolverBool], claim: [JetCLISolverBool]) -> JetCLISolverFormula {
     JetCLISolverFormula{
-        assumptions: jet_cli_solver_normalize(JetCLISolverBool.And(assumptions)),
-        claim: jet_cli_solver_normalize(JetCLISolverBool.And(claim)),
+        assumptions: jet_cli_solver_normalize(JetCLISolverBool.And(assumptions.copy())),
+        claim: jet_cli_solver_normalize(JetCLISolverBool.And(claim.copy())),
     }
 }
 
@@ -348,11 +348,11 @@ jet_cli_solver_branches: fn(node: JetCLISolverBool, steps: ^JetCLISolverSteps) -
         .Constant(value) -> Ok(if value { [[JetCLISolverAffine]]{[JetCLISolverAffine]{}} } else { [[JetCLISolverAffine]]{} })
         .Atom(atom) -> {
             if atom.relation == "le" {
-                return Ok([[JetCLISolverAffine]]{[JetCLISolverAffine]{atom.affine}})
+                return Ok([[JetCLISolverAffine]]{[JetCLISolverAffine]{atom.affine.copy()}})
             }
             negated: jet_cli_solver_scale(atom.affine, -1)!
             if atom.relation == "eq" {
-                return Ok([[JetCLISolverAffine]]{[JetCLISolverAffine]{atom.affine, negated}})
+                return Ok([[JetCLISolverAffine]]{[JetCLISolverAffine]{atom.affine.copy(), negated}})
             }
             Ok([[JetCLISolverAffine]]{[JetCLISolverAffine]{jet_cli_solver_combine(atom.affine, 1, jet_cli_solver_constant(1))!}, [JetCLISolverAffine]{jet_cli_solver_combine(negated, 1, jet_cli_solver_constant(1))!}})
         }
@@ -389,7 +389,7 @@ jet_cli_solver_branches: fn(node: JetCLISolverBool, steps: ^JetCLISolverSteps) -
 // The branches the search refutes: `assumptions && !claim`.
 jet_cli_solver_formula_branches: fn(formula: JetCLISolverFormula, steps: ^JetCLISolverSteps) -> [[JetCLISolverAffine]] JetCLISolverUnknown! {
     negated: jet_cli_solver_negate(formula.claim)!
-    jet_cli_solver_branches(JetCLISolverBool.And([JetCLISolverBool]{formula.assumptions, negated}), ^steps)!
+    jet_cli_solver_branches(JetCLISolverBool.And([JetCLISolverBool]{formula.assumptions.copy(), negated}), ^steps)!
 }
 
 // One derived inequality and the nonnegative multipliers of the branch's
@@ -426,7 +426,7 @@ jet_cli_solver_reduce: fn(row: JetCLISolverDerived) -> JetCLISolverDerived {
     loop term in row.affine.terms { g = jet_cli_solver_gcd(g, term.coefficient) }
     loop m in row.multipliers { g = jet_cli_solver_gcd(g, m) }
     if g <= 1 { return row.copy() }
-    terms: [loop term in row.affine.terms { JetCLISolverTerm{variable: term.variable, coefficient: term.coefficient /% g} }]
+    terms: [loop term in row.affine.terms { JetCLISolverTerm{variable: term.variable.copy(), coefficient: term.coefficient /% g} }]
     ^multipliers: [Int]{}
     loop m in row.multipliers { multipliers.push(m /% g) }
     JetCLISolverDerived{affine: JetCLISolverAffine{constant: row.affine.constant /% g, terms: terms}, multipliers: multipliers}
@@ -436,7 +436,7 @@ jet_cli_solver_variables: fn(ineqs: [JetCLISolverAffine]) -> [String] {
     ^names: [String]{}
     loop ineq in ineqs {
         loop term in ineq.terms {
-            if !names.contains(term.variable) { names.push(term.variable) }
+            if !names.contains(term.variable) { names.push(term.variable.copy()) }
         }
     }
     names.sort_by(fn(left: String, right: String) { left <=> right })
@@ -452,7 +452,7 @@ jet_cli_solver_refute: fn(ineqs: [JetCLISolverAffine], steps: ^JetCLISolverSteps
     ^rows: [JetCLISolverDerived]{}
     loop (index, ineq) in ineqs {
         multipliers: [loop k in 0..<count { if k == index { 1 } else { 0 } }]
-        rows.push(JetCLISolverDerived{affine: ineq, multipliers: multipliers})
+        rows.push(JetCLISolverDerived{affine: ineq.copy(), multipliers: multipliers})
     }
     loop row in rows {
         if row.affine.terms.len() == 0 {
@@ -524,8 +524,8 @@ jet_cli_solver_refute: fn(ineqs: [JetCLISolverAffine], steps: ^JetCLISolverSteps
                 }
             }
         }
-        value: jet_cli_solver_pick(lo, hi) ?? return Ok(JetCLISolverSearch.Split(JetCLISolverValue{name: variable, value: hi ?? 0}))
-        values.push(JetCLISolverValue{name: variable, value: value})
+        value: jet_cli_solver_pick(lo, hi) ?? return Ok(JetCLISolverSearch.Split(JetCLISolverValue{name: variable.copy(), value: hi ?? 0}))
+        values.push(JetCLISolverValue{name: variable.copy(), value: value})
         stage -= 1
     }
     Ok(JetCLISolverSearch.Sat(values))
@@ -534,8 +534,8 @@ jet_cli_solver_refute: fn(ineqs: [JetCLISolverAffine], steps: ^JetCLISolverSteps
 // The canonical small witness in `lo..hi`: 1 when it fits, else the bound
 // nearest to 1; None when no integer fits.
 jet_cli_solver_pick: fn(lo: Int?, hi: Int?) -> Int? {
-    low: lo ?? (if hi == .Val(top) && top < 1 { top } else { 1 })
-    high: hi ?? (if low > 1 { low } else { 1 })
+    low: lo.copy() ?? (if hi == .Val(top) && top < 1 { top } else { 1 })
+    high: hi.copy() ?? (if low > 1 { low } else { 1 })
     if low > high { return None }
     if low <= 1 && 1 <= high { return Val(1) }
     Val(if low > 1 { low } else { high })
@@ -674,7 +674,7 @@ jet_cli_solver_complete: fn(formula: JetCLISolverFormula, values: [JetCLISolverV
 
 jet_cli_solver_collect_affines: fn(node: JetCLISolverBool, out: ^[JetCLISolverAffine]) {
     if node == {
-        .Atom(atom) -> { out.push(atom.affine) }
+        .Atom(atom) -> { out.push(atom.affine.copy()) }
         .And(children) -> {
             loop child in children { jet_cli_solver_collect_affines(child, ^out) }
         }

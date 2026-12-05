@@ -77,10 +77,10 @@ SemaSourceSegment: struct {
 sema_source_file_at: fn(segments: [SemaSourceSegment], fallback: String, fallback_origin: SemaSourceOrigin, site: Span) -> String {
     loop segment in segments {
         if site.start >= segment.generated.start && site.start < segment.generated.end {
-            return segment.source_file
+            return segment.source_file.copy()
         }
     }
-    if fallback_origin == SemaSourceOrigin.Snapshot { fallback } else { "" }
+    if fallback_origin == SemaSourceOrigin.Snapshot { fallback.copy() } else { "" }
 }
 
 SemaSourceLocation: struct {
@@ -135,7 +135,7 @@ sema_source_location_at: fn(segments: [SemaSourceSegment], site: Span) -> SemaSo
     if segment.source_file == "" || segment.generated.start < 0 || segment.source_start < 0 {
         return None
     }
-    Val(SemaSourceLocation{source_path: segment.source_file, aggregate_start: segment.generated.start, source_start: segment.source_start, origin: segment.origin})
+    Val(SemaSourceLocation{source_path: segment.source_file.copy(), aggregate_start: segment.generated.start, source_start: segment.source_start, origin: segment.origin})
 }
 
 // `edit`, an edit of the aggregate source `segments` cover, as an edit of
@@ -145,7 +145,7 @@ sema_source_edit_at: fn(segments: [SemaSourceSegment], edit: TextEdit) -> TextEd
     location: sema_source_location_at(segments, edit.span) ?? return None
     if location.origin == SemaSourceOrigin.CompilerGenerated { return None }
     shift: location.source_start - location.aggregate_start
-    Val(TextEdit{span: Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text, path: Val(location.source_path)})
+    Val(TextEdit{span: Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy(), path: Val(location.source_path)})
 }
 
 sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [SemaSourceSegment]) -> Diagnostic {
@@ -190,7 +190,7 @@ sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [Se
 
 sema_attach_diagnostic_source_locations: fn(diagnostics: ^[Diagnostic], start: Int, segments: [SemaSourceSegment]) {
     loop index in start..<diagnostics.len() {
-        diagnostics[index] = sema_diagnostic_with_source_location(diagnostics[index], segments)
+        diagnostics[index] = sema_diagnostic_with_source_location(diagnostics[index].copy(), segments)
     }
 }
 
@@ -204,7 +204,7 @@ sema_has_error_since: fn(diagnostics: [Diagnostic], start: Int) -> Bool {
     stale: sema_failure_marks_stale_mark()
     loop index in start..<diagnostics.len() {
         if diagnostics[index].severity != DIAGNOSTIC_ERROR { skip }
-        detail: diagnostics[index].detail ?? ""
+        detail: diagnostics[index].detail.copy() ?? ""
         if detail.starts_with(mark) || detail.starts_with(stale) { skip }
         return true
     }
@@ -909,7 +909,7 @@ sema_type_nominal_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty
             name: type_written_head(types_syntax(type_table, type_delta, ty))
             ^parts: name.split(".").to_list()
             if parts.len() < 2 { parts = name.split(".").to_list() }
-            parts[parts.len() - 1]
+            parts[parts.len() - 1].copy()
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
@@ -998,7 +998,7 @@ sema_return_value_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta
     if sema_once_fn_mismatch(type_table, type_delta, required, got, span) == .Val(once_fn) { return once_fn }
     if sema_nested_fn_failure_mismatch(type_table, ^type_delta, required, got, span) == .Val(nested_fn) { return nested_fn }
     want_name: type_name(types_syntax(type_table, type_delta, required))
-    name: function ?? return sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
+    name: function.copy() ?? return sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but this lambda returns {want_name}", "this lambda's result is {want_name}, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
     // The alias names the written success, so it stands for a result whose
     // surface shows only that success (the default `Err` rail).
     sema_error("E0113", span, "this value is {sema_type_show(type_table, type_delta, got)}, but `{name}` returns {if types_view(type_table, type_delta, required) == .Result(ok, _) && type_name(types_syntax(type_table, type_delta, ok)) != want_name { want_name } else { want_alias ?? want_name }}", "`{name}` declares {want_name} as its result, so the value it hands back must be {want_name}", sema_return_value_fix(type_table, type_delta, required, got))
@@ -1014,7 +1014,7 @@ sema_core_canonical_leaf: fn(name: String, module_name: String) -> String? {
     owner: parts.slice(0, parts.len() - 1).join(".")
     core_owner: "<corelib>/{module_name}"
     if owner == core_owner {
-        return Val(leaf)
+        return Val(leaf.copy())
     }
     None
 }
@@ -1127,7 +1127,7 @@ sema_diagnostic_origin_file_row: fn(origins: [SemaDiagnosticOrigin], file: Strin
 
 // The entry's path as an origin row holds it: its own text of `entry_path`.
 sema_diagnostic_entry_path: fn(entry_path: String?) -> String? {
-    named: entry_path ?? return None
+    named: entry_path.copy() ?? return None
     Val("{named}")
 }
 

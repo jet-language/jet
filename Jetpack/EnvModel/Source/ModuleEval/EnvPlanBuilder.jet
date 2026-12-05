@@ -88,7 +88,7 @@ envmodel_unresolved_root: fn(base_dir: String, cause: IOError) -> EnvModelEvalEr
 
 envmodel_evaluate_env_with_selections: fn(src: String, base_dir: String, requested_preset: String?, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
     environment_root: envmodel_plan_files.canonicalize(base_dir) !! return Err(envmodel_unresolved_root(base_dir, err))
-    ^loader: FileSystemSourceLoader{root: environment_root}
+    ^loader: FileSystemSourceLoader{root: environment_root.copy()}
     Ok(envmodel_evaluate_env_with_source_loader(src, environment_root, ^loader, requested_preset, requested_environment)!)
 }
 
@@ -125,8 +125,8 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
         upstream: env.table.upstream(source)
         ^facts: ProviderFacts.for_reference(provider, package.raw)
         facts.set_profile(resolved.name, package.declared_by.join(","))
-        facts.add_fact("package.target", ProviderFactValue.Text(target), "profile.declaration")
-        facts.add_fact("package.source", ProviderFactValue.Text(source), "profile.declaration")
+        facts.add_fact("package.target", ProviderFactValue.Text(target.copy()), "profile.declaration")
+        facts.add_fact("package.source", ProviderFactValue.Text(source.copy()), "profile.declaration")
         if channel_value == {
             .Val(value) -> {
                 facts.add_fact("package.channel", ProviderFactValue.Text(value.as_str()), "profile.declaration")
@@ -139,7 +139,7 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
         if upstream == {
             .Val(resolved_upstream) -> {
                 facts.set_resolved_source(resolved_upstream)
-                facts.add_fact("provider.upstream", ProviderFactValue.Text(resolved_upstream), "env.source")
+                facts.add_fact("provider.upstream", ProviderFactValue.Text(resolved_upstream.copy()), "env.source")
                 resolved_reference: envmodel_provider_reference_from_upstream(resolved_upstream, provider)
                 resolved_facts: ProviderFacts.for_reference(provider, resolved_reference)
                 if resolved_facts.selector.is_exact() {
@@ -165,7 +165,7 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
             .Val(value) -> Val(value.as_str())
             .None -> None
         }
-        packages.push(PackageProfileFact{raw: package.raw, target: target, source: source, upstream: upstream, provider: provider, channel: channel_text, declared_by: package.declared_by, provider_facts: facts})
+        packages.push(PackageProfileFact{raw: package.raw, target: target.copy(), source: source, upstream: upstream, provider: provider, channel: channel_text, declared_by: package.declared_by, provider_facts: facts})
     }
     plan: PackageProfilePlan{
         name: resolved.name,
@@ -216,13 +216,13 @@ envmodel_classify_profile_ref: fn(raw: String, table: SourceTable) -> RefSpec Re
             package: halves.before
             source_with_selector: halves.after
             selector_split: source_with_selector.split_once(REF_CHANNEL_MARKER)
-            source: selector_split?.before ?? source_with_selector
+            source: selector_split?.before ?? source_with_selector.copy()
             if source == DEFAULT_SOURCE && !package.contains(REF_CHANNEL_MARKER) {
                 qualified: if selector_split == {
                     .Val(parts) -> "{package}{REF_CHANNEL_MARKER}{parts.after}"
-                    .None -> package
+                    .None -> package.copy()
                 }
-                return Ok(RefSpec{source: RefSource.Jetpack, package: qualified, raw: pkg_with_default_source(qualified)})
+                return Ok(RefSpec{source: RefSource.Jetpack, package: qualified.copy(), raw: pkg_with_default_source(qualified)})
             }
         }
         .None -> {}
@@ -241,7 +241,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
     // The root `env.jet` plus every file reachable through `imports: find(…)`
     // (U4). Each unit owns its source text (spans index into it) and the dir
     // its relative refs / `embed_file` resolve against.
-    ^units: [EvalUnit]{EvalUnit{names: parsed.names, tables: program.tables.move(), items: program.items, src: src, base_dir: environment_root, source_path: envmodel_plan_files.join(environment_root, ENV_FILE)}}
+    ^units: [EvalUnit]{EvalUnit{names: parsed.names, tables: program.tables.move(), items: program.items.copy(), src: src.copy(), base_dir: environment_root.copy(), source_path: envmodel_plan_files.join(environment_root, ENV_FILE)}}
     loop unit in envmodel_discover_imports(units[0], environment_root, ^loader)! { units.push(unit) }
     ^source_files: [String]{}
     loop unit in units {
@@ -464,7 +464,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
         .None -> {}
     }
     selected_names: if requested_preset == {
-        .Val(name) -> [String]{name}
+        .Val(name) -> [String]{name.copy()}
         .None -> presets.auto_select_many(envmodel_plan_sys.get("HOSTNAME") ?? "", envmodel_plan_sys.get("USER") ?? (envmodel_plan_sys.get("USERNAME") ?? ""))
     }
     ^selected_preset: ResolvedPreset?{None}
@@ -477,11 +477,11 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
     loop package in language_expansion.packages { envmodel_push_unique(^package_refs, package) }
     ^preset_list: [PresetSpec]{}
     loop preset_name in envmodel_sorted_preset_names(presets) {
-        preset_list.push(presets.presets[preset_name])
+        preset_list.push(presets.presets[preset_name].copy())
     }
     ^profile_list: [PackageProfileSpec]{}
     loop profile_name in envmodel_sorted_profile_names(package_profiles) {
-        profile_list.push(package_profiles.profiles[profile_name])
+        profile_list.push(package_profiles.profiles[profile_name].copy())
     }
     Ok(
         EnvPlan{
@@ -545,7 +545,7 @@ envmodel_merge_managed_file: fn(managed_files: ^[ManagedFile], file: ManagedFile
 envmodel_select_active_environment: fn(names: [String], requested_environment: String?) -> String? EnvModelEvalError! {
     if requested_environment == {
         .Val(name) -> {
-            if names.contains(name) { return Ok(Val(name)) }
+            if names.contains(name) { return Ok(Val(name.copy())) }
             return Err(envmodel_error("E1337", "environment module `{name}` is not declared", "one environment plan activates one declared `env.<name>` module; siblings stay available for explicit selection", "choose one of the declared `env.<name>` module names", None))
         }
         .None -> {}
@@ -553,7 +553,7 @@ envmodel_select_active_environment: fn(names: [String], requested_environment: S
     if names.contains("dev") { return Ok(Val("dev")) }
     if names.contains("default") { return Ok(Val("default")) }
     if names.len() == 0 { return Ok(None) }
-    Ok(Val(names[0]))
+    Ok(Val(names[0].copy()))
 }
 
 envmodel_push_unique: fn(values: ^[String], value: String) {
@@ -567,7 +567,7 @@ envmodel_merge_secret_spec: fn(specs: ^[SecretSpec], incoming: SecretSpec) EnvMo
         existing: specs[index]
         if existing.name != incoming.name { skip }
         if existing.implicit && !incoming.implicit {
-            specs[index] = incoming
+            specs[index] = incoming.copy()
             return
         }
         if incoming.implicit {

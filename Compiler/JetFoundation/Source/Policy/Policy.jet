@@ -203,13 +203,13 @@ PolicySourceText: struct {
 // `sources`, else the bare path (a package manifest's declarations carry no
 // span, and the invocation's `--gate` has no file).
 policy_declaration_site: fn(declaration: PolicyDeclaration, sources: [PolicySourceText]) -> String {
-    if declaration.span.end <= declaration.span.start { return declaration.source }
+    if declaration.span.end <= declaration.span.start { return declaration.source.copy() }
     loop source in sources {
         if source.path == declaration.source {
             return "{declaration.source}:{diagnostic_source_line(source.text, declaration.span.start)}:{diagnostic_source_column(source.text, declaration.span.start)}"
         }
     }
-    declaration.source
+    declaration.source.copy()
 }
 
 // The resolution as `key = value` followed by every declaration of its chain,
@@ -331,7 +331,7 @@ policy_resolve: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> Effecti
         if effective == .Val(outer) {
             widens: policy_widens(key, outer, declaration.value)
             if registry.combine == PolicyCombine.Tighten && widens {
-                return Err(PolicyError.Widening{key: key, outer: outer, inner: declaration.value, span: declaration.span, outer_site: chain[chain.len() - 1]})
+                return Err(PolicyError.Widening{key: key, outer: outer, inner: declaration.value, span: declaration.span, outer_site: chain[chain.len() - 1].copy()})
             }
         }
         effective = Val(declaration.value)
@@ -381,30 +381,30 @@ policy_gate_widens: fn(outer: PolicyValue, inner: PolicyValue) -> Bool {
 PolicyValueError: struct {
     detail: String,
 
-    message: fn(self) -> String { self.detail }
+    message: fn(self) -> String { self.detail.copy() }
 }
 
 // One package-policy value for `key`.
 policy_parse_value: fn(key: PolicyKey, raw: String) -> PolicyValue PolicyValueError! {
     value: raw.trim()
-    if key == PolicyKey.ExplicitUnits && value == "true" {
+    if key == PolicyKey.ExplicitUnits && value.copy() == "true" {
         return Ok(PolicyValue.Enabled)
     }
     if key == PolicyKey.Copies {
-        if value == ".Explicit" { return Ok(PolicyValue.Explicit) }
+        if value.copy() == ".Explicit" { return Ok(PolicyValue.Explicit) }
         return Err(PolicyValueError{detail: "`copies` must be `.Explicit`"})
     }
     if !policy_key_is_audited_gate(key) {
         return Err(PolicyValueError{detail: "package policy `{policy_key_name(key)}` has an unsupported value"})
     }
     if key != PolicyKey.Unsafe && key != PolicyKey.Impure && key != PolicyKey.Nondeterministic {
-        if value == {
+        if value.copy() == {
             ".Forbid" -> return Ok(PolicyValue.Forbid)
             ".GateOnly" -> return Ok(PolicyValue.GateOnly)
             else -> return Err(PolicyValueError{detail: "`{policy_key_name(key)}` must be `.Forbid` or `.GateOnly`"})
         }
     }
-    if value == {
+    if value.copy() == {
         ".Forbid" -> Ok(PolicyValue.Forbid)
         ".Default" -> Ok(PolicyValue.Default)
         ".GateOnly" -> Ok(PolicyValue.GateOnly)

@@ -12,19 +12,19 @@ jet_driver_doc_gate_projection: fn(docs: [JetDriverDocModule], name_ledger: Name
         index: doc.name_module_index
         if index < 0 || index >= graph.programs.len() || index >= registration.modules.len() { skip }
         owner: registration.modules[index].package_identity
-        ^row: SemaGateModule{source: doc.path, program: graph.programs[index], package_identity: owner}
+        ^row: SemaGateModule{source: doc.path.copy(), program: graph.programs[index].copy(), package_identity: owner.copy()}
         loop package in packages {
             if package.identity == owner {
                 row.policy_path = Val(jet_driver_display_path(package.root_path, doc.physical_path))
-                row.memory_kernel = package.policy_memory_kernel
+                row.memory_kernel = package.policy_memory_kernel.copy()
                 break
             }
         }
         loop policy in request.gate_policies {
             if policy.package_identity != owner { skip }
-            row.declarations = policy.declarations
-            row.unsafe_paths = policy.unsafe_paths
-            row.expert = policy.expert
+            row.declarations = policy.declarations.copy()
+            row.unsafe_paths = policy.unsafe_paths.copy()
+            row.expert = policy.expert.copy()
             break
         }
         modules.push(row)
@@ -55,7 +55,7 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
     load: jet_driver_load_with_names(request)!
     source: jet_driver_source_query_loaded(load, request)
     if !source.complete {
-        return JetDriverGateQueryResult{source: source, ledger: GateLedger{}, diagnostics: source.diagnostics, complete: false}
+        return JetDriverGateQueryResult{source: source.copy(), ledger: GateLedger{}, diagnostics: source.diagnostics, complete: false}
     }
     ^modules: [SemaGateModule]{}
     ^programs: [Program]{}
@@ -86,27 +86,27 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
         diagnostics.push(diagnostic_with_source_path(entry.diagnostic, path, 0))
     }
     gate_ledger_sort(^ledger)
-    JetDriverGateQueryResult{source: source, ledger: ledger, diagnostics: diagnostics, complete: !jet_driver_has_errors(diagnostics)}
+    JetDriverGateQueryResult{source: source, ledger: ledger, diagnostics: diagnostics.copy(), complete: !jet_driver_has_errors(diagnostics)}
 }
 
 // A module gate row's package identity, display path and `policy.unsafe` /
 // `policy.expert` / `policy.memory` surface, then any host-supplied gate
 // policy for the package.
 jet_driver_gate_module_policy: fn(row: ^SemaGateModule, request: JetDriverCompileRequest, packages: [JetDriverPackageInfo], package_identity: String, physical_path: String) {
-    row.package_identity = package_identity
+    row.package_identity = package_identity.copy()
     loop package in packages {
         if package.identity != package_identity { skip }
         row.policy_path = Val(jet_driver_display_path(package.root_path, physical_path))
-        row.unsafe_paths = package.policy_unsafe_paths
-        row.memory_kernel = package.policy_memory_kernel
-        row.expert = package.policy_expert
+        row.unsafe_paths = package.policy_unsafe_paths.copy()
+        row.memory_kernel = package.policy_memory_kernel.copy()
+        row.expert = package.policy_expert.copy()
         break
     }
     loop policy in request.gate_policies {
         if policy.package_identity != package_identity { skip }
-        row.declarations = policy.declarations
-        row.unsafe_paths = policy.unsafe_paths
-        row.expert = policy.expert
+        row.declarations = policy.declarations.copy()
+        row.unsafe_paths = policy.unsafe_paths.copy()
+        row.expert = policy.expert.copy()
         break
     }
 }
@@ -139,7 +139,7 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
         ^unit: SemaUnitMap?{None}
         if load.source_units[unit_index].source_origin == SemaSourceOrigin.Snapshot && root_index >= 0 && file_index >= 0 {
             file: request.authorized_sources.roots[root_index].files[file_index]
-            physical = file.path
+            physical = file.path.copy()
             unit = sema_unsafe_unit_map(load.modules[index].package_identity, file.source)
         }
         name_column_set(^unit_paths, ^unit_rows, physical, unit_sources.len())
@@ -152,7 +152,7 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
         compiler_transfer_rows<PolicyDeclaration>(^program.policy_declarations, ^load.modules[index].program.policy_declarations)
         compiler_transfer_rows<AppliedRuleApplication>(^program.rule_facts, ^load.modules[index].program.rule_facts)
         program.no_prelude = load.modules[index].program.no_prelude
-        ^row: SemaGateModule{source: physical, program: program.move()}
+        ^row: SemaGateModule{source: physical.copy(), program: program.move()}
         jet_driver_gate_module_policy(^row, request, load.packages, load.modules[index].package_identity, physical)
         row.unit = unit.move()
         modules.push(row)
@@ -172,11 +172,11 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
         compiler_transfer_rows<AppliedRuleApplication>(^load.modules[owners[position]].program.rule_facts, ^modules[position].program.rule_facts)
     }
     loop entry in inspection.diagnostics {
-        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row] } else { entry.source }
+        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source }
         load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, source_path, 0))
     }
     loop entry in refusals {
-        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row] } else { entry.source }
+        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source }
         load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, source_path, 0))
     }
 }

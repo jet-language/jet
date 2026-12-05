@@ -96,7 +96,7 @@ jet_driver_program_adds_unnamed: fn(program: Program) -> Bool {
 // words; the load parses the reached ones again. None (the entry's parse
 // spelled nothing): every member loads.
 jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], entry: Int, entry_words: JetDriverUnitWords?) -> [Bool]? {
-    entry_spelled: entry_words ?? return None
+    entry_spelled: entry_words.copy() ?? return None
     root: source_units[entry].root_index
     ^members: [Int]{}
     loop (index, unit) in source_units {
@@ -185,7 +185,7 @@ jet_driver_param_default_regions: fn(key: String, params: [Param], last_end: Int
     loop index in 0..<params.len() {
         if params[index].default == None { skip }
         end: if index + 1 < params.len() { params[index + 1].name_span.start } else { last_end }
-        regions.push(JetDriverDefaultRegion{key: key, module_index: module_index, start: params[index].ty_span.end, end: end})
+        regions.push(JetDriverDefaultRegion{key: key.copy(), module_index: module_index, start: params[index].ty_span.end, end: end})
     }
 }
 
@@ -287,7 +287,7 @@ jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bo
 jet_driver_template_default_regions: fn(ast_names: NameTable, body: [DeriveBodyItem], module_index: Int, regions: ^[JetDriverDefaultRegion]) {
     loop entry in body {
         if entry == {
-            .Item(item) -> { jet_driver_default_regions(ast_names, [Item]{item}, true, module_index, ^regions) }
+            .Item(item) -> { jet_driver_default_regions(ast_names, [Item]{item.copy()}, true, module_index, ^regions) }
             .Loop(_, _, _, nested, _) -> {
                 jet_driver_template_default_regions(ast_names, nested, module_index, ^regions)
             }
@@ -357,7 +357,7 @@ jet_driver_namespace_reach: fn(ast_names: NameTable, modules: ^[JetDriverLoadedM
         }
     }
     ^always: [String]{}
-    if name_column_get(default_table, default_slots, "") == .Val(slot) { always = default_words[slot] }
+    if name_column_get(default_table, default_slots, "") == .Val(slot) { always = default_words[slot].copy() }
     // Only a word a member of this package declares or that keys a default
     // adds a ref or splices words in, so a member's source is read for those
     // words alone; its refs, in order, are unchanged.
@@ -384,7 +384,7 @@ jet_driver_namespace_reach: fn(ast_names: NameTable, modules: ^[JetDriverLoadedM
             targets.push(module_index)
         }
     }
-    inputs: JetDriverReachShared{wanted: wanted.move(), owners: owners, default_table: default_table.move(), default_slots: default_slots.move(), default_words: default_words.move(), always: always.move()}
+    inputs: JetDriverReachShared{wanted: wanted.move(), owners: owners.copy(), default_table: default_table.move(), default_slots: default_slots.move(), default_words: default_words.move(), always: always.move()}
     workers: compiler_threads_admit(request.compiler_threads, jobs.len(), total, JET_DRIVER_REACH_MIN_BYTES, 0, 0)
     ^refs: [[String]]{}
     if workers <= 1 {
@@ -394,7 +394,7 @@ jet_driver_namespace_reach: fn(ast_names: NameTable, modules: ^[JetDriverLoadedM
         ^parts: [[JetDriverReachJob]]{}
         loop part in 0..<workers {
             ^part_jobs: [JetDriverReachJob]{}
-            loop index in bounds[part]..<bounds[part + 1] { part_jobs.push(jobs[index]) }
+            loop index in bounds[part]..<bounds[part + 1] { part_jobs.push(jobs[index].copy()) }
             parts.push(^^part_jobs)
         }
         // Each part's refs, the last part's first.
@@ -405,7 +405,7 @@ jet_driver_namespace_reach: fn(ast_names: NameTable, modules: ^[JetDriverLoadedM
             refs.extend(part_refs)
         }
     }
-    loop (index, module_index) in targets { modules[module_index].namespace_refs = refs[index] }
+    loop (index, module_index) in targets { modules[module_index].namespace_refs = refs[index].copy() }
 }
 
 // A namespace reach thread is admitted for at least this many source bytes.
@@ -492,7 +492,7 @@ jet_driver_member_reach: fn(inputs: JetDriverReachShared, job: JetDriverReachJob
 
 jet_driver_path_leaf: fn(path: String) -> String {
     ^parts: path.split("/").to_list()
-    parts.pop() ?? path
+    parts.pop() ?? path.copy()
 }
 
 // Make every package one namespace. A name declared in two member files is
@@ -660,7 +660,7 @@ jet_driver_check_reserved_import: fn(ast_names: NameTable, declaration: ImportDe
         return false
     }
     if declaration.kind == .Module(name, span) {
-        root: ast_name_text(ast_names, name).split(".").to_list()[0]
+        root: ast_name_text(ast_names, name).split(".").to_list()[0].copy()
         if reserved.contains(root) {
             diagnostics.push(jet_driver_diagnostic("E1002", span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
             return false
@@ -703,7 +703,7 @@ jet_driver_check_package_languages: fn(ast_names: NameTable, modules: [JetDriver
             if jet_driver_is_foreign_provider_import(ast_names, scoped.declaration) { skip }
             start: diagnostics.len()
             if !jet_driver_check_reserved_import(ast_names, scoped.declaration, languages, ^diagnostics) {
-                diagnostics[start] = diagnostic_with_source_path(diagnostics[start], unit.path, 0)
+                diagnostics[start] = diagnostic_with_source_path(diagnostics[start].copy(), unit.path, 0)
                 clean = false
             }
         }

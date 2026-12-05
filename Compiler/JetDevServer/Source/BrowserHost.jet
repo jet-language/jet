@@ -126,7 +126,7 @@ BrowserNode: struct {
     children: [BrowserNode],
 
     new: fn(id: String, kind: DevtoolsNodeKind, label: String) -> BrowserNode {
-        BrowserNode{id: id, kind: kind, label: label, value: None, status: None, children: [BrowserNode]{}}
+        BrowserNode{id: id.copy(), kind: kind, label: label.copy(), value: None, status: None, children: [BrowserNode]{}}
     }
 
     with_value: fn(self, value: String) -> BrowserNode {
@@ -143,7 +143,7 @@ BrowserNode: struct {
 
     with_children: fn(self, children: [BrowserNode]) -> BrowserNode {
         ^node: self
-        node.children = children
+        node.children = children.copy()
         node
     }
 }
@@ -157,12 +157,12 @@ BrowserPanelFact: struct {
     nodes: [BrowserNode],
 
     new: fn(panel_id: String, title: String, freshness_ms: Int, status: String, nodes: [BrowserNode]) -> BrowserPanelFact {
-        BrowserPanelFact{panel_id: panel_id, title: title, freshness_ms: freshness_ms, status: status, cursor: None, nodes: nodes}
+        BrowserPanelFact{panel_id: panel_id.copy(), title: title.copy(), freshness_ms: freshness_ms, status: status.copy(), cursor: None, nodes: nodes.copy()}
     }
 
     with_cursor: fn(self, cursor: Int?) -> BrowserPanelFact {
         ^panel: self
-        panel.cursor = cursor
+        panel.cursor = cursor.copy()
         panel
     }
 }
@@ -176,7 +176,7 @@ BrowserHostEvent: struct {
     panels: [BrowserPanelFact],
 
     new: fn(session_id: String, revision: Int, sequence: Int, observed_at_ms: Int, panels: [BrowserPanelFact]) -> BrowserHostEvent {
-        BrowserHostEvent{protocol: BROWSER_DEVTOOLS_PROTOCOL, session_id: session_id, revision: revision, sequence: sequence, observed_at_ms: observed_at_ms, panels: panels}
+        BrowserHostEvent{protocol: BROWSER_DEVTOOLS_PROTOCOL, session_id: session_id.copy(), revision: revision, sequence: sequence, observed_at_ms: observed_at_ms, panels: panels.copy()}
     }
 
     validate: fn(self) BrowserHostError! {
@@ -315,13 +315,13 @@ BrowserHost: struct {
     history: [BrowserHostEvent],
 
     new: fn(session_id: String) -> BrowserHost {
-        BrowserHost{session_id: session_id, revision: None, sequence: None, observed_at_ms: None, state: .Idle, cursor: None, selection: None, panels: [String:BrowserPanelState]{}, history: [BrowserHostEvent]{}}
+        BrowserHost{session_id: session_id.copy(), revision: None, sequence: None, observed_at_ms: None, state: .Idle, cursor: None, selection: None, panels: [String:BrowserPanelState]{}, history: [BrowserHostEvent]{}}
     }
 
     apply_event: fn(^self, event: ^^BrowserHostEvent) BrowserHostError! {
         event.validate()!
         if event.session_id != self.session_id {
-            return Err(BrowserHostError.WrongSession{expected: self.session_id, received: event.session_id})
+            return Err(BrowserHostError.WrongSession{expected: self.session_id.copy(), received: event.session_id})
         }
         if self.revision == .Val(current) {
             if event.revision < current {
@@ -343,7 +343,7 @@ BrowserHost: struct {
                 layout.push(BrowserPanelLayout{open: false, dock: .Left})
             }
             key: "{fact.panel_id}"
-            panels[key] = BrowserPanelState{fact: fact, layout: layout}
+            panels[key] = BrowserPanelState{fact: fact.copy(), layout: layout}
         }
         self.panels = panels
         self.revision = Val(event.revision)
@@ -356,7 +356,7 @@ BrowserHost: struct {
         }
         if self.history.len() >= MAX_RECONNECT_EVENTS {
             first: self.history.len() - MAX_RECONNECT_EVENTS + 1
-            self.history = [loop index in first..<self.history.len() { self.history[index] }]
+            self.history = [loop index in first..<self.history.len() { self.history[index].copy() }]
         }
         self.history.push(^^event)
     }
@@ -385,13 +385,13 @@ BrowserHost: struct {
             if cursor == .Val(from) {
                 if self.history[index].sequence <= from.sequence { skip }
             }
-            events.push(self.history[index])
+            events.push(self.history[index].copy())
         }
         ^latest: BrowserReconnectCursor?{None}
         if self.sequence == .Val(sequence) {
             latest = Val(BrowserReconnectCursor{sequence: sequence})
         }
-        BrowserReconnect{session_id: self.session_id, from: cursor, cursor: latest, events: events, complete: true}
+        BrowserReconnect{session_id: self.session_id.copy(), from: cursor.copy(), cursor: latest, events: events, complete: true}
     }
 
     panel: fn(self, panel_id: String) -> BrowserPanelFact? {
@@ -401,10 +401,10 @@ BrowserHost: struct {
 
     select: fn(^self, panel_id: String, node_id: String?) BrowserHostError! {
         if self.panels.get(panel_id) == None {
-            return Err(BrowserHostError.UnknownPanel{panel_id: panel_id})
+            return Err(BrowserHostError.UnknownPanel{panel_id: panel_id.copy()})
         }
         if node_id == .Val(id) { _: self.require_node(panel_id, id)! }
-        self.selection = Val(BrowserSelection{panel_id: panel_id, node_id: node_id})
+        self.selection = Val(BrowserSelection{panel_id: panel_id.copy(), node_id: node_id.copy()})
     }
 
     clear_selection: fn(^self) { self.selection = None }
@@ -420,21 +420,21 @@ BrowserHost: struct {
     }
 
     set_panel_open: fn(^self, placement: BrowserPlacement, panel_id: String, open: Bool) -> BrowserHostEffect BrowserHostError! {
-        ^panel: self.panels.get(panel_id) ?? return Err(BrowserHostError.UnknownPanel{panel_id: panel_id})
+        ^panel: self.panels.get(panel_id) ?? return Err(BrowserHostError.UnknownPanel{panel_id: panel_id.copy()})
         panel.layout[placement.index()].open = open
         self.panels[panel_id] = panel
-        if open { return BrowserHostEffect.PanelOpened{placement: placement, panel_id: panel_id} }
+        if open { return BrowserHostEffect.PanelOpened{placement: placement, panel_id: panel_id.copy()} }
         if self.selection == .Val(selection) {
             if selection.panel_id == panel_id { self.selection = None }
         }
-        BrowserHostEffect.PanelClosed{placement: placement, panel_id: panel_id}
+        BrowserHostEffect.PanelClosed{placement: placement, panel_id: panel_id.copy()}
     }
 
     dock_panel: fn(^self, placement: BrowserPlacement, panel_id: String, dock: DevtoolsDock) -> BrowserHostEffect BrowserHostError! {
-        ^panel: self.panels.get(panel_id) ?? return Err(BrowserHostError.UnknownPanel{panel_id: panel_id})
+        ^panel: self.panels.get(panel_id) ?? return Err(BrowserHostError.UnknownPanel{panel_id: panel_id.copy()})
         panel.layout[placement.index()].dock = dock
         self.panels[panel_id] = panel
-        BrowserHostEffect.PanelDocked{placement: placement, panel_id: panel_id, dock: dock}
+        BrowserHostEffect.PanelDocked{placement: placement, panel_id: panel_id.copy(), dock: dock}
     }
 
     navigate_source: fn(self, placement: BrowserPlacement, panel_id: String, node_id: String, grant: BrowserSourceGrant) -> BrowserHostEffect BrowserHostError! {
@@ -443,7 +443,7 @@ BrowserHost: struct {
             return Err(BrowserHostError.ActionNotGranted{message: "source grant does not name the requested panel/node"})
         }
         grant.source.validate()!
-        BrowserHostEffect.SourceNavigated{placement: placement, panel_id: panel_id, node_id: node_id, source: grant.source}
+        BrowserHostEffect.SourceNavigated{placement: placement, panel_id: panel_id.copy(), node_id: node_id.copy(), source: grant.source.copy()}
     }
 
     invoke_action: fn(self, placement: BrowserPlacement, panel_id: String, node_id: String, action_id: String, grant: BrowserActionGrant) -> BrowserHostEffect BrowserHostError! {
@@ -456,7 +456,7 @@ BrowserHost: struct {
         if node.kind != .Action || node.id != action_id {
             return Err(BrowserHostError.ActionNotGranted{message: "the requested node is not an explicitly granted Action node"})
         }
-        BrowserHostEffect.ActionInvoked{placement: placement, panel_id: panel_id, node_id: node_id, action_id: action_id}
+        BrowserHostEffect.ActionInvoked{placement: placement, panel_id: panel_id.copy(), node_id: node_id.copy(), action_id: action_id.copy()}
     }
 
     view_model: fn(self, placement: BrowserPlacement) -> BrowserHTMLViewModel {
@@ -466,7 +466,7 @@ BrowserHost: struct {
         loop key in keys {
             panel: self.panels[key]
             layout: panel.layout[placement.index()]
-            views.push(BrowserPanelView{panel_id: panel.fact.panel_id, title: panel.fact.title, freshness_ms: panel.fact.freshness_ms, status: panel.fact.status, cursor: panel.fact.cursor, open: layout.open, dock: layout.dock, nodes: panel.fact.nodes})
+            views.push(BrowserPanelView{panel_id: panel.fact.panel_id.copy(), title: panel.fact.title.copy(), freshness_ms: panel.fact.freshness_ms, status: panel.fact.status.copy(), cursor: panel.fact.cursor.copy(), open: layout.open, dock: layout.dock, nodes: panel.fact.nodes.copy()})
         }
         ranks: browser_catalog_ranks()
         views.sort_by(fn(left, right) { browser_panel_rank(ranks, left.panel_id) <=> browser_panel_rank(ranks, right.panel_id) })
@@ -482,20 +482,20 @@ BrowserHost: struct {
             placement: placement,
             route: placement.route(),
             protocol: BROWSER_DEVTOOLS_PROTOCOL,
-            session_id: self.session_id,
-            revision: self.revision,
-            sequence: self.sequence,
-            cursor: self.cursor,
+            session_id: self.session_id.copy(),
+            revision: self.revision.copy(),
+            sequence: self.sequence.copy(),
+            cursor: self.cursor.copy(),
             state: self.state,
-            selection: self.selection,
+            selection: self.selection.copy(),
             panels: views,
             elements: elements,
         }
     }
 
     require_node: fn(self, panel_id: String, node_id: String) -> BrowserNode BrowserHostError! {
-        panel: self.panels.get(panel_id) ?? return Err(BrowserHostError.UnknownPanel{panel_id: panel_id})
-        node: find_browser_node(panel.fact.nodes, node_id) ?? return Err(BrowserHostError.UnknownNode{panel_id: panel_id, node_id: node_id})
+        panel: self.panels.get(panel_id) ?? return Err(BrowserHostError.UnknownPanel{panel_id: panel_id.copy()})
+        node: find_browser_node(panel.fact.nodes, node_id) ?? return Err(BrowserHostError.UnknownNode{panel_id: panel_id.copy(), node_id: node_id.copy()})
         Ok(node)
     }
 
@@ -508,7 +508,7 @@ BrowserHost: struct {
     validate_grant_context: fn(self, panel_id: String, node_id: String, grant_session: String, grant_revision: Int) BrowserHostError! {
         current_revision: self.revision ?? return Err(BrowserHostError.ActionNotGranted{message: "no canonical event has established a current revision"})
         if grant_session != self.session_id {
-            return Err(BrowserHostError.WrongSession{expected: self.session_id, received: grant_session})
+            return Err(BrowserHostError.WrongSession{expected: self.session_id.copy(), received: grant_session.copy()})
         }
         if grant_revision != current_revision {
             return Err(BrowserHostError.StaleRevision{current: current_revision, received: grant_revision})
@@ -599,7 +599,7 @@ derive_browser_session_state: fn(panels: [BrowserPanelFact]) -> BrowserSessionSt
 
 find_browser_node: fn(nodes: [BrowserNode], node_id: String) -> BrowserNode? {
     loop node in nodes {
-        if node.id == node_id { return Val(node) }
+        if node.id == node_id { return Val(node.copy()) }
         if find_browser_node(node.children, node_id) == .Val(found) { return Val(found) }
     }
     None
@@ -626,7 +626,7 @@ browser_stable_fragment: fn(value: String) -> String {
 
 flatten_browser_nodes: fn(placement: BrowserPlacement, panel_id: String, nodes: [BrowserNode], elements: ^[BrowserHTMLElement]) {
     loop node in nodes {
-        elements.push(BrowserHTMLElement{id: browser_element_id(placement, panel_id, Val(node.id)), kind: node.kind.as_str(), panel_id: Val(panel_id), node_id: Val(node.id), label: node.label, value: node.value, status: node.status})
+        elements.push(BrowserHTMLElement{id: browser_element_id(placement, panel_id, Val(node.id)), kind: node.kind.as_str(), panel_id: Val(panel_id.copy()), node_id: Val(node.id.copy()), label: node.label.copy(), value: node.value.copy(), status: node.status.copy()})
         flatten_browser_nodes(placement, panel_id, node.children, ^elements)
     }
 }

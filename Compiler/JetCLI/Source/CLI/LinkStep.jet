@@ -79,7 +79,7 @@ JetCLILinkStep: struct {
 // effects beside the package's and the workspace's policy.
 jet_cli_link_step: fn(file: String, options: BuildOptions, result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, binary: String, names: [String], bytes: [[U8]], invocation: JetCLIInvocationAuthority?, color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State]> JetCLIBuilt {
     root: snapshot.roots[0].canonical_path
-    step: JetCLILinkStep{kind: "link step", doing: "link", hook: build_options_value(options, "link"), setting: build_option_place(options.values[build_option_index("link")]), output: cli_files.relative(binary, root), root: root, binary: binary, makes: "inputs.output", fix: JET_CLI_LINK_STEP_FIX, color: color}
+    step: JetCLILinkStep{kind: "link step", doing: "link", hook: build_options_value(options, "link"), setting: build_option_place(options.values[build_option_index("link")]), output: cli_files.relative(binary, root), root: root.copy(), binary: binary.copy(), makes: "inputs.output", fix: JET_CLI_LINK_STEP_FIX, color: color}
     if jet_cli_link_step_undeclared(snapshot, step, COMPILER_EVENT_BUILD_LINK) == .Val(failed) {
         return failed
     }
@@ -133,11 +133,11 @@ jet_cli_post_link_steps: fn(file: String, options: BuildOptions, result: JetDriv
     setting: build_option_place(options.values[build_option_index("post_link")])
     output: cli_files.relative(binary, root)
     loop (index, hook) in hooks {
-        step: JetCLILinkStep{kind: "post-link step", doing: "finish", hook: hook, setting: setting, output: output, root: root.copy(), binary: binary, makes: "artifact.next", fix: "fix the hook or the command its step runs, or drop `{hook}` from `post_link`", color: color}
+        step: JetCLILinkStep{kind: "post-link step", doing: "finish", hook: hook.copy(), setting: setting.copy(), output: output.copy(), root: root.copy(), binary: binary.copy(), makes: "artifact.next", fix: "fix the hook or the command its step runs, or drop `{hook}` from `post_link`", color: color}
         if jet_cli_link_step_undeclared(snapshot, step, COMPILER_EVENT_BUILD_BEFORE_WRITE) == .Val(failed) {
             return failed
         }
-        next: if index + 1 == hooks.len() { output } else { "{folder}/{name}.{index + 1}" }
+        next: if index + 1 == hooks.len() { output.copy() } else { "{folder}/{name}.{index + 1}" }
         ran: jet_cli_tool_stage_values(file, [JetDriverSourceDocument]{}, jet_driver_post_link_stage_program(hook, name, path, next))
         if ran.stop == .Val(stop) {
             return jet_cli_link_step_stopped(step, "{setting} names the post-link step `{hook}`", stop)
@@ -150,7 +150,7 @@ jet_cli_post_link_steps: fn(file: String, options: BuildOptions, result: JetDriv
         if failed.move() == .Val(report) { return report }
         if index + 1 == hooks.len() {
             image: cli_files.read_bytes(binary) !! return jet_cli_link_step_failed(step, "{setting} names the post-link step `{hook}`, which wrote no `{output}`", None, "write the executable at `artifact.next`, which the step lists in its outputs")
-            return JetCLIBuilt.Image{executable: x64_executable_whole(image), path: binary}
+            return JetCLIBuilt.Image{executable: x64_executable_whole(image), path: binary.copy()}
         }
         path = next
     }
@@ -180,7 +180,7 @@ jet_cli_link_step_own: fn(step: JetCLILinkStep, action: JetDriverBuildAction, op
         }
         bytes.push(cli_files.read_bytes(jet_cli_entry_join(step.root, input)) !! return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, which links `{input}`, a file it can't read: {err:Debug}", None, "name only the link inputs the hook was given or files the package holds"))
     }
-    threads: CompilerThreads{cap: result.compiler_threads.cap, cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
+    threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     image: x64_link_executable(action.inputs, ^^bytes, LINK_BASE, threads, build_options_value(options, "debug_info") != "false", [String]{})
     if image.errors.len() > 0 {
         return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, whose Jet link of `{step.output}` failed", Val(image.errors.join("\n")), JET_CLI_LINK_STEP_FIX)
@@ -189,7 +189,7 @@ jet_cli_link_step_own: fn(step: JetCLILinkStep, action: JetDriverBuildAction, op
     if jet_cli_native_write(step.binary, executable) != None {
         return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't write the executable `{step.binary}`", jet_cli_why("E2105"), "make `{step.binary}` writable", step.color)}
     }
-    JetCLIBuilt.Image{executable: executable, path: step.binary}
+    JetCLIBuilt.Image{executable: executable, path: step.binary.copy()}
 }
 
 // Run `action`, a command, as the one step of a build session of its own,
@@ -206,7 +206,7 @@ jet_cli_link_step_run: fn(step: JetCLILinkStep, action: JetDriverBuildAction, ma
     }
     finished: build_session_finish(^^session, BuildSessionValue{kind: BuildSessionValueKind.Unit})
     plan: finished.plan ?? {
-        what: if finished.diagnostics.len() > 0 { finished.diagnostics[0].what } else { "it has no plan" }
+        what: if finished.diagnostics.len() > 0 { finished.diagnostics[0].what.copy() } else { "it has no plan" }
         return Val(jet_cli_link_step_failed(step, "{step.setting} names the {step.kind} `{step.hook}`, whose step `{action.name}` is refused: {what}", None, step.fix))
     }
     execution: build_plan_execution(plan)

@@ -120,17 +120,17 @@ jet_cli_struct_load: fn(path: String) -> JetCLIStructLoaded Err! {
                 cursor = fact.span.end
             }
             hash: sha256_hex(source)
-            JetCLIStructLoaded.Document{document: JetCLIStructDocument{path: absolute, units: units, suffix: semindex_doc_text(source.bytes(), cursor, source.bytes().len()), source_hash: hash, operations: jet_cli_sem_ops_for_file(path, hash), failures: jet_cli_failure_functions(result.doc_interner ?? interner(), result.doc_modules, jet_cli_sem_normalize(path), name_ledger: result.doc_name_ledger)}}
+            JetCLIStructLoaded.Document{document: JetCLIStructDocument{path: absolute, units: units, suffix: semindex_doc_text(source.bytes(), cursor, source.bytes().len()), source_hash: hash.copy(), operations: jet_cli_sem_ops_for_file(path, hash), failures: jet_cli_failure_functions(result.doc_interner ?? interner(), result.doc_modules, jet_cli_sem_normalize(path), name_ledger: result.doc_name_ledger)}}
         }
     }
 }
 
 jet_cli_struct_transition: fn(before: JetCLIStructDocument, after: JetCLIStructDocument) -> [JetCLISemOp] {
     ^output: [JetCLISemOp]{}
-    ^combined: before.operations
+    ^combined: before.operations.copy()
     loop operation in after.operations { combined.push(operation.copy()) }
     loop operation in combined {
-        if jet_cli_sem_op_transition(operation, [String]{before.path, after.path}, before.source_hash, after.source_hash) && !output.contains(operation) {
+        if jet_cli_sem_op_transition(operation, [String]{before.path.copy(), after.path.copy()}, before.source_hash, after.source_hash) && !output.contains(operation) {
             output.push(operation)
         }
     }
@@ -142,10 +142,10 @@ jet_cli_struct_rename: fn(before: JetCLIStructUnit, after: JetCLIStructUnit, ope
         if operation.kind != "rename" || operation.from != Val(before.fact.name) || operation.to != Val(after.fact.name) {
             skip
         }
-        if operation.targets.len() == 0 { return Val(operation) }
+        if operation.targets.len() == 0 { return Val(operation.copy()) }
         loop target in operation.targets {
             if target.stable_id == before.fact.stable_id || target.before == before.fact.human_identity || target.before == before.fact.name {
-                return Val(operation)
+                return Val(operation.copy())
             }
         }
     }
@@ -202,10 +202,10 @@ jet_cli_struct_match: fn(base: [JetCLIStructUnit], side: [JetCLIStructUnit], ope
 }
 
 jet_cli_struct_change: fn(rank: Int, kind: String, before: JetCLIStructUnit, after: JetCLIStructUnit?, operation: JetCLISemOp?) -> JetCLIStructChange {
-    ^stable: if after == .Val(unit) { unit.fact.stable_id } else { before.fact.stable_id }
-    if operation == .Val(op) && op.targets.len() > 0 { stable = op.targets[0].stable_id }
+    ^stable: if after == .Val(unit) { unit.fact.stable_id } else { before.fact.stable_id.copy() }
+    if operation == .Val(op) && op.targets.len() > 0 { stable = op.targets[0].stable_id.copy() }
     identity: if after == .Val(unit) { Val(unit.fact.human_identity) } else { None }
-    JetCLIStructChange{rank: rank, kind: kind, stable_id: stable, before: Val(before.fact.human_identity), after: identity, operation: operation}
+    JetCLIStructChange{rank: rank, kind: kind.copy(), stable_id: stable, before: Val(before.fact.human_identity.copy()), after: identity, operation: operation.copy()}
 }
 
 jet_cli_struct_diff: fn(before: JetCLIStructDocument, after: JetCLIStructDocument) -> [JetCLIStructChange] {
@@ -247,7 +247,7 @@ jet_cli_struct_diff: fn(before: JetCLIStructDocument, after: JetCLIStructDocumen
 }
 
 jet_cli_struct_conflict: fn(kind: String, base: JetCLIStructUnit, ours: JetCLIStructUnit, theirs: JetCLIStructUnit) -> JetCLIStructConflict {
-    JetCLIStructConflict{kind: kind, stable_id: base.fact.stable_id, identity: base.fact.human_identity, ours: ours.fact.content_id, theirs: theirs.fact.content_id}
+    JetCLIStructConflict{kind: kind.copy(), stable_id: base.fact.stable_id.copy(), identity: base.fact.human_identity.copy(), ours: ours.fact.content_id.copy(), theirs: theirs.fact.content_id.copy()}
 }
 
 jet_cli_struct_merge_text: fn(kind: String, stable: String, identity: String, base: String, ours: String, theirs: String, conflicts: ^[JetCLIStructConflict]) -> String {
@@ -260,16 +260,16 @@ jet_cli_struct_merge_text: fn(kind: String, stable: String, identity: String, ba
     // copy: `ours` stays with the caller (`ours` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
     if theirs == base { return ours.copy() }
-    conflicts.push(JetCLIStructConflict{kind: kind, stable_id: stable, identity: identity, ours: "sha256:{sha256_hex(ours)}", theirs: "sha256:{sha256_hex(theirs)}"})
+    conflicts.push(JetCLIStructConflict{kind: kind.copy(), stable_id: stable.copy(), identity: identity.copy(), ours: "sha256:{sha256_hex(ours)}", theirs: "sha256:{sha256_hex(theirs)}"})
     // copy: `base` stays with the caller (`base` is a read parameter: no move out of it, E0201) and
     // the returned value owns its own.
     base.copy()
 }
 
 jet_cli_struct_ambiguous: fn(base: JetCLIStructUnit, side: String, rows: [Int], units: [JetCLIStructUnit]) -> JetCLIStructConflict {
-    identities: [loop row in rows { units[row].fact.human_identity }]
+    identities: [loop row in rows { units[row].fact.human_identity.copy() }]
     text: "ambiguous:{identities.join(",")}"
-    JetCLIStructConflict{kind: "ambiguous_identity", stable_id: base.fact.stable_id, identity: base.fact.human_identity, ours: if side == "ours" { text } else { base.fact.content_id }, theirs: if side == "theirs" { text } else { base.fact.content_id }}
+    JetCLIStructConflict{kind: "ambiguous_identity", stable_id: base.fact.stable_id.copy(), identity: base.fact.human_identity.copy(), ours: if side == "ours" { text } else { base.fact.content_id.copy() }, theirs: if side == "theirs" { text } else { base.fact.content_id.copy() }}
 }
 
 jet_cli_struct_ident_scalar: fn(bytes: [U8], offset: Int, previous: Bool) -> Bool {
@@ -308,16 +308,16 @@ jet_cli_struct_merge_rename: fn(base: JetCLIStructUnit, ours: JetCLIStructUnit, 
     }
     destination: to ?? return None
     renamed_base: jet_cli_struct_rename_source(base.source, base.fact.name, destination) ?? return None
-    ^other: theirs.source
+    ^other: theirs.source.copy()
     if ours_rename != None && theirs_rename == .None {
         other = jet_cli_struct_rename_source(theirs.source, base.fact.name, destination) ?? return None
     }
     if theirs_rename != None && ours_rename == .None {
         other = jet_cli_struct_rename_source(ours.source, base.fact.name, destination) ?? return None
     }
-    if ours.source == theirs.source { return Val(ours.source) }
+    if ours.source == theirs.source { return Val(ours.source.copy()) }
     if ours.source == renamed_base { return Val(other) }
-    if theirs.source == renamed_base { return Val(ours.source) }
+    if theirs.source == renamed_base { return Val(ours.source.copy()) }
     None
 }
 
@@ -347,7 +347,7 @@ jet_cli_struct_merge_units: fn(base: JetCLIStructDocument, ours: JetCLIStructDoc
         if ti >= 0 { theirs_used[ti] = true }
         if oi < 0 && ti < 0 { skip }
         if oi < 0 || ti < 0 {
-            surviving: if oi >= 0 { ours.units[oi] } else { theirs.units[ti] }
+            surviving: if oi >= 0 { ours.units[oi].copy() } else { theirs.units[ti].copy() }
             if surviving.fact.content_id != original.fact.content_id {
                 conflicts.push(jet_cli_struct_conflict("delete_edit", original, surviving, surviving))
             }
@@ -358,9 +358,9 @@ jet_cli_struct_merge_units: fn(base: JetCLIStructDocument, ours: JetCLIStructDoc
         leading: jet_cli_struct_merge_text("inter_item_trivia", original.fact.stable_id, original.fact.human_identity, original.leading, o.leading, t.leading, ^conflicts)
         ^chosen: String?{None}
         if {
-            o.fact.content_id == t.fact.content_id -> chosen = Val(o.source)
-            o.fact.content_id == original.fact.content_id -> { chosen = Val(t.source) }
-            t.fact.content_id == original.fact.content_id -> { chosen = Val(o.source) }
+            o.fact.content_id == t.fact.content_id -> chosen = Val(o.source.copy())
+            o.fact.content_id == original.fact.content_id -> { chosen = Val(t.source.copy()) }
+            t.fact.content_id == original.fact.content_id -> { chosen = Val(o.source.copy()) }
             else -> { chosen = jet_cli_struct_merge_rename(original, o, t, ours_ops, theirs_ops) }
         }
         if chosen == .Val(source) { text = "{text}{leading}{source}" } else {
@@ -393,7 +393,7 @@ jet_cli_struct_merge_units: fn(base: JetCLIStructDocument, ours: JetCLIStructDoc
                 }
             }
             else -> {
-                conflicts.push(JetCLIStructConflict{kind: "ambiguous_identity", stable_id: o.fact.stable_id, identity: o.fact.human_identity, ours: o.fact.content_id, theirs: "ambiguous additions"})
+                conflicts.push(JetCLIStructConflict{kind: "ambiguous_identity", stable_id: o.fact.stable_id.copy(), identity: o.fact.human_identity.copy(), ours: o.fact.content_id.copy(), theirs: "ambiguous additions"})
             }
         }
     }
@@ -423,7 +423,7 @@ jet_cli_struct_conflicts: fn(conflicts: [JetCLIStructConflict], json: Bool) -> J
 
 jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
     repo: jet_cli_option_value(argv, "--repo") ?? "."
-    receipt: cli_process.cmd([String]{"git", "-C", repo, "rev-parse", "--git-path", "config"}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
+    receipt: cli_process.cmd([String]{"git", "-C", repo.copy(), "rev-parse", "--git-path", "config"}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
     if !receipt.success {
         return jet_cli_struct_fail("`{repo}` is not a Git worktree", "run inside a Git repository or pass --repo <path>")
     }
@@ -436,7 +436,7 @@ jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
     values: [String]{"Jet structural merge", "jet merge --structural %O %A %B --out %A"}
     loop row in 0..<keys.len() {
         key: keys[row]
-        written: cli_process.cmd([String]{"git", "config", "--file", config.copy(), "--replace-all", key.copy(), values[row]}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
+        written: cli_process.cmd([String]{"git", "config", "--file", config.copy(), "--replace-all", key.copy(), values[row].copy()}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
         if !written.success {
             return jet_cli_struct_fail("could not update Git config `{key}`", "fix repository config permissions")
         }
@@ -534,7 +534,7 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
         return jet_cli_struct_fail("structural merge produced source that does not parse", "resolve edits manually; no output was written")
     }
     output: jet_cli_report_path(jet_cli_report_cwd(), jet_cli_option_value(argv, "--out") ?? paths[1])
-    compiled: jet_cli_compile_overlays(paths[1], output, [JetDriverSourceDocument]{JetDriverSourceDocument{path: output, source: formatted.text}}, false, None, JetDriverCompileMode.Doc, None)!
+    compiled: jet_cli_compile_overlays(paths[1], output, [JetDriverSourceDocument]{JetDriverSourceDocument{path: output.copy(), source: formatted.text}}, false, None, JetDriverCompileMode.Doc, None)!
     if compiled == {
         .Refused(refusal) -> return refusal.move()
         .Compiled(result, _) -> {

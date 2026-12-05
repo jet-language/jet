@@ -195,7 +195,7 @@ jet_cli_build_steps_granted: fn(plan: HermeticBuildPlan, graph: BuildPlanExecuti
         action: plan.actions[step]
         loop cap in action.caps {
             if !grants.contains(cap) {
-                return JetCLIBuildGranted.Refused{output: jet_cli_build_execution_error(BuildExecutionError.MissingGrant{action: action.name, capability: cap}, member, color)}
+                return JetCLIBuildGranted.Refused{output: jet_cli_build_execution_error(BuildExecutionError.MissingGrant{action: action.name.copy(), capability: cap}, member, color)}
             }
         }
     }
@@ -237,7 +237,7 @@ jet_cli_build_steps_granted: fn(plan: HermeticBuildPlan, graph: BuildPlanExecuti
         if file.kind == "folder" { skip }
         from: file.from ?? skip
         to: jet_cli_entry_join(root, file.path)
-        folder: jet_cli_parent(to) ?? root
+        folder: jet_cli_parent(to) ?? root.copy()
         cli_files.create_dir_all(folder) !! return JetCLIBuildGranted.Refused{output: jet_cli_build_failed("couldn't create `{folder}` for the package files steps read: {err:Debug}", jet_cli_why("E2105"), "make `{folder}` writable", color)}
         cli_files.copy2(from, to) !! return JetCLIBuildGranted.Refused{output: jet_cli_build_failed("couldn't copy the package file `{from}` a step reads: {err:Debug}", jet_cli_why("E2105"), "correct the path given to `.file(path)` on `b.dependency(name)`", color)}
     }
@@ -477,7 +477,7 @@ jet_cli_build_run_steps: fn(executor: HermeticBuildPlan, ready: [Int], grants: [
 // (jet_cli_build_run_steps) on a task of its own and hand what they did, or
 // why that task stopped, to `done`.
 jet_cli_build_steps_task: fn(plan: HermeticBuildPlan?, ready: ^^[Int], grants: [BuildEffect], probes: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: BuildPlanExecution, root: String, trace_sink: JetCLITraceSink?, done: Sender<JetCLIBuildDone>) {
-    executor: plan ?? panic("a build with steps lowered them to the executor")
+    executor: plan.copy() ?? panic("a build with steps lowered them to the executor")
     steps: ready.move()
     ^joined: [JetCLIBuildDone]{}
     build_steps: #Task(.Group) {
@@ -519,8 +519,8 @@ jet_cli_build_target_done: fn(index: Int, node: JetCLIBuildNode, graph: BuildPla
 // (jet_cli_prepare_snapshot): a script alone, else every file under its
 // entry's source root.
 jet_cli_build_target_apart: fn(node: JetCLIBuildNode, graph: BuildPlanExecution, selected: BuildPlanSelection, root: String, steps: [Int]) -[FS, Env]> Bool {
-    entry: if node.kind == .Library { selected.libraries[node.id].source } else { graph.targets[node.id].sources[0] }
-    project: cli_files.realpath(root) !! root
+    entry: if node.kind == .Library { selected.libraries[node.id].source.copy() } else { graph.targets[node.id].sources[0].copy() }
+    project: cli_files.realpath(root) !! root.copy()
     path: jet_cli_entry_join(project, entry)
     script: jet_cli_entry_is_script(path, [JetDriverSourceDocument]{})
     tree: jet_cli_source_root(cli_files.realpath(path) !! path)
@@ -544,7 +544,7 @@ jet_cli_build_target_apart: fn(node: JetCLIBuildNode, graph: BuildPlanExecution,
 JET_CLI_BUILD_STEP_TRACES: ".jet/build/step-traces"
 
 jet_cli_build_step_traces: fn(root: String, trace_sink: JetCLITraceSink?) -[FS]> String? {
-    sink: trace_sink ?? return None
+    sink: trace_sink.copy() ?? return None
     if sink.human { return None }
     folder: jet_cli_entry_join(root, JET_CLI_BUILD_STEP_TRACES)
     // An earlier build's leftovers are no part of this one.
@@ -730,8 +730,8 @@ jet_cli_build_target_node: fn(node: JetCLIBuildNode, graph: BuildPlanExecution, 
     host_options = jet_cli_build_options_set(host_options, "os", "linux")
     host_options = jet_cli_build_options_set(host_options, "min_os", "")
     // The host copy is the same output, so it keeps the output's settings.
-    host_options.output = row.name
-    host_options.output_settings = row.settings
+    host_options.output = row.name.copy()
+    host_options.output_settings = row.settings.copy()
     if node.kind == .Host {
         return jet_cli_compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)!
     }
@@ -772,9 +772,9 @@ jet_cli_build_target_node: fn(node: JetCLIBuildNode, graph: BuildPlanExecution, 
 // `options`: under the source's root (its package, else its folder) unless
 // `output_dir` is absolute.
 jet_cli_build_target_image: fn(source_path: String, name: String, options: BuildOptions, root: String) -> String {
-    source_dir: jet_cli_parent(cli_files.realpath(source_path) !! source_path) ?? root
+    source_dir: jet_cli_parent(cli_files.realpath(source_path) !! source_path) ?? root.copy()
     ^cache: WorkspaceDeclarationCache.new()
-    ^source_root: source_dir
+    ^source_root: source_dir.copy()
     if jet_cli_find_package_root_checked(^cache, source_dir) == .Ok(found) && found == .Val(package_root) {
         source_root = package_root
     }
@@ -805,12 +805,12 @@ jet_cli_build_step_image: fn(image: String, name: String, copies_dir: String) ->
 // no OS, keeps the build's OS.
 jet_cli_build_toolchain_options: fn(graph: BuildPlanExecution, row: BuildSessionTarget, options: BuildOptions) -> BuildOptions {
     ^built: options
-    built.output = row.name
-    built.output_settings = row.settings
+    built.output = row.name.copy()
+    built.output_settings = row.settings.copy()
     if row.toolchain < 0 || row.toolchain >= graph.toolchains.len() { return built }
     toolchain: graph.toolchains[row.toolchain]
     if toolchain.role != "target" { return built }
-    built.output_triple = toolchain.target_triple
+    built.output_triple = toolchain.target_triple.copy()
     os: jet_target_triple_os(toolchain.target_triple) ?? return built
     jet_cli_build_options_set(built, "os", target_os_key(os))
 }
@@ -861,7 +861,7 @@ jet_cli_build_needs: fn(graph: BuildPlanExecution, plan: HermeticBuildPlan, sele
     }
     ^host: [Int]{}
     ^images: [Int]{}
-    ^pending: steps
+    ^pending: steps.copy()
     loop pending.len() > 0 {
         step: pending.pop() ?? break
         ^more: prereqs.get(step) ?? [Int]{}
@@ -1125,7 +1125,7 @@ jet_cli_build_policy_refused: fn(why: String, color: Bool) -> JetDriverVerbOutpu
 
 jet_cli_build_refusal: fn(code: String, what: String, why: String, detail: String?, fix: String, color: Bool) -> JetDriverVerbOutput {
     ^report: diagnostic_from_registry(code, None, what, why, fix)
-    report.detail = detail
+    report.detail = detail.copy()
     reports: [Diagnostic]{report}
     JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all("", "", reports, color), exit_code: JET_DRIVER_EXIT_USER_ERROR, failure: Val(JetDriverFailure{reports: reports, notice: ""})}
 }

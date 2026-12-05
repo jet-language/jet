@@ -117,12 +117,12 @@ sema_reactive_infer_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, ar
 
 sema_reactive_call_fact: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, api: String, span: Span, result_type: TypeID, type_args: [TypeID], effect_name: String) -> Bool {
     ^effect_entries: [EffectRowEntry]{}
-    if effect_name != "" { effect_entries.push(EffectRowEntry{name: effect_name, span: span}) }
+    if effect_name != "" { effect_entries.push(EffectRowEntry{name: effect_name.copy(), span: span}) }
     facts: SemaCallFacts{
         return_type: result_type,
         failure_carrier: sema_call_failure_carrier(program.registration_graph.interner, ^type_delta, result_type),
         effect_bound: Val(effect_entries),
-        type_args: type_args,
+        type_args: type_args.copy(),
         default_refs: [FunctionDefaultRef]{},
     }
     sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
@@ -162,7 +162,7 @@ sema_reactive_check_retained_lambda: fn(type_delta: ^[InternerDelta], tables: AS
 }
 
 sema_reactive_direct_closure: fn(type_delta: ^[InternerDelta], kind: String, lambda: TLambda, result_type: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, type_args: [TypeID]) -> TExpr? {
-    closure_kind: if kind == "autorun" { TCoreClosureKind.ReactiveEffect{executable: lambda} } else { TCoreClosureKind.ReactiveDerived{executable: lambda} }
+    closure_kind: if kind == "autorun" { TCoreClosureKind.ReactiveEffect{executable: lambda.copy()} } else { TCoreClosureKind.ReactiveDerived{executable: lambda.copy()} }
     value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.CoreClosureCall{kind: closure_kind}, span)
     checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics) ?? return None
     if !sema_reactive_call_fact(^type_delta, program, environment, ^check, "core.reactive.{kind}", span, result_type, type_args, "") {
@@ -290,7 +290,7 @@ sema_reactive_handle_result: fn(type_table: Interner, type_delta: [InternerDelta
 }
 
 sema_reactive_method_parameter: fn(name: String, ty: TypeID, convention: AccessConvention) -> SemaCallParam {
-    SemaCallParam{label: "", name: name, zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
+    SemaCallParam{label: "", name: name.copy(), zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
 }
 
 sema_reactive_checked_handle_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner: String, method: String, args: [CallArg], receiver: ExprNode, receiver_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TExpr]? {
@@ -330,7 +330,7 @@ sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: A
         method == "set" -> BodyHandleOp.ReactiveSet
         else -> BodyHandleOp.ReactiveGet
     }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: checked_args}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: checked_args}, span)
     checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}
 }
@@ -423,7 +423,7 @@ sema_call_core_ui_focus_group_lint: fn(tables: ASTTables, args: [CallArg], span:
 }
 
 sema_ui_handle_callback_type: fn(type_table: Interner, type_delta: ^[InternerDelta], params: [TypeID]) -> TypeID {
-    types_make(type_table, ^type_delta, TypeView.Fn{params: params, ret: sema_reactive_unit_type(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    types_make(type_table, ^type_delta, TypeView.Fn{params: params.copy(), ret: sema_reactive_unit_type(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
 }
 
 sema_ui_handle_stored_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, kind: String, argument: CallArg, params: [TypeID], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TLambda? {
@@ -448,7 +448,7 @@ sema_ui_handle_stored_callback: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 }
 
 sema_ui_handle_callback_param: fn(name: String, label: String, ty: TypeID, span: Span, convention: AccessConvention, zone: ParamZone, default: ExprNode?) -> SemaCallParam {
-    SemaCallParam{label: label, name: name, zone: zone, default: default, default_ref: None, convention: convention, ty: ty, variadic: false}
+    SemaCallParam{label: label.copy(), name: name.copy(), zone: zone, default: default.copy(), default_ref: None, convention: convention, ty: ty, variadic: false}
 }
 
 // The callback is an ordinary `() -> { … }` argument; an
@@ -476,7 +476,7 @@ sema_ui_handle_optional_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         return Val(sema_node(program.registration_graph.interner, ^check.context, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: ty}), NodeKind.Absent, arg.span))
     }
     value: sema_ui_handle_typed_arg(^type_delta, tables, arg, ty, program, environment, ^check) ?? return None
-    return Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: ty}), TExprKind.Present{value: value}, value.span))
+    return Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: ty}), TExprKind.Present{value: value.copy()}, value.span))
 }
 
 sema_ui_handle_button: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
