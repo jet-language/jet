@@ -85,7 +85,6 @@ use {
         ast_func,
         ast_name_text,
         ast_remap_program,
-        ast_tables,
         ast_view_owned,
         compiler_take_rows,
         core_role_owner,
@@ -146,7 +145,7 @@ SemaLazyDeriveBody: struct {
 // compilation `NameTable`.
 SemaLazyDeriveProviders: struct {
     loaded: Bool{false},
-    source_tables: ASTTables{ast_tables()},
+    source_tables: ASTTables,
     encode_body: [DeriveBodyItem]{[DeriveBodyItem]{}},
     decode_body: [DeriveBodyItem]{[DeriveBodyItem]{}},
 }
@@ -179,7 +178,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
     facts: sema_derive_item_index(ast_names, items)
     auto_encode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Encode", foreign)
     auto_decode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Decode", foreign)
-    ^providers: SemaLazyDeriveProviders{}
+    ^providers: SemaLazyDeriveProviders?{None}
     ^imports: SemaDeriveImports{}
     ^generated: [Item]{}
     loop index in 0..<items.len() {
@@ -208,9 +207,11 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                         generated.push(sema_lazy_struct_decode_header(type_table, ^type_delta, ^ast_names, tables, expanded, items, span))
                         plans: sema_lazy_migration_plans(ast_names, expanded, items)
                         if plans.len() > 0 {
-                            if !providers.loaded { providers = sema_lazy_derive_parse_embedded(^ast_names) }
-                            loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, expanded, items, plans, span) {
-                                generated.push(helper)
+                            if providers == None { providers = Val(sema_lazy_derive_parse_embedded(^ast_names)) }
+                            if providers == .Val(embedded) {
+                                loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, embedded, expanded, items, plans, span) {
+                                    generated.push(helper)
+                                }
                             }
                         }
                     }
@@ -269,7 +270,7 @@ priv sema_lazy_base_is_earlier_distinct: fn(ast_names: NameTable, items: [Item],
 priv sema_lazy_struct_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, definition: StructDef, trait_name: String, auto: NameTable) -> Bool {
     decode: trait_name == "Decode"
     loop field in definition.fields {
-        if field.computed != None || sema_field_wire_skips(ast_names, tables, field) || sema_field_wire_flattens(tables, field) {
+        if field.computed != None || sema_field_wire_skips(ast_names, tables, tables, field) || sema_field_wire_flattens(tables, field) {
             skip
         }
         ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
@@ -615,12 +616,12 @@ priv sema_lazy_struct_decode_header: fn(type_table: Interner, type_delta: ^[Inte
 
 priv sema_lazy_enum_tag: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> String? {
     marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return None
-    marker_option_variant_string(ast_names, tables, definition.type_markers[marker], NAME_CODABLE_TAG, NAME_FIELD)
+    marker_option_variant_string(ast_names, tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG, NAME_FIELD)
 }
 
 priv sema_lazy_enum_untagged: fn(tables: ASTTables, definition: EnumDef) -> Bool {
     marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_option_word(tables, definition.type_markers[marker], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+    marker_option_word(tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
 }
 
 priv sema_lazy_enum_streams: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> Bool {
@@ -1034,7 +1035,7 @@ priv sema_lazy_struct_plan: fn(type_table: Interner, type_delta: ^[InternerDelta
     fields: [loop field in definition.fields {
         drops: sema_field_wire_drops(ast_names, source_tables, field, false)
         drops_stored: sema_field_wire_drops(ast_names, source_tables, field, true)
-        skips: sema_field_wire_skips(ast_names, source_tables, field)
+        skips: sema_field_wire_skips(ast_names, source_tables, source_tables, field)
         flattens: sema_field_wire_flattens(source_tables, field)
         key: sema_field_wire_key(ast_names, source_tables, definition, field)
         default_spec: if !encode { sema_lazy_default_spec(type_table, ^type_delta, source_tables, field) } else { None }
@@ -1467,7 +1468,7 @@ priv sema_lazy_struct_decode_info: fn(type_table: Interner, type_delta: ^[Intern
                 NamedCtValue{name: "default_expr", value: CtValue.Int{value: def_idx}},
                 NamedCtValue{name: "default_fails", value: CtValue.Bool{value: call_idx >= 0}},
                 NamedCtValue{name: "default_call", value: CtValue.Int{value: call_idx}},
-                NamedCtValue{name: "default_reason", value: CtValue.Str{value: "Jet.FieldDefaultFailed: the default of field `{fp.key}` failed"}},
+                NamedCtValue{name: "default_reason", value: CtValue.Str{value: "the default of field `{fp.key}` failed"}},
                 NamedCtValue{name: "zero_expr", value: CtValue.Int{value: zero_idx}},
             },
         })
@@ -1759,7 +1760,7 @@ sema_lazy_derive_wire_issues: fn(graph: SemaRegistrationGraph, module_index: Int
                     })
                     skip
                 }
-                if flatten || sema_field_wire_skips(ast_names, tables, field) { skip }
+                if flatten || sema_field_wire_skips(ast_names, tables, tables, field) { skip }
                 if encode {
                     sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Encode, field.name_span, ^issues)
                 }
@@ -1967,7 +1968,7 @@ priv sema_lazy_collect_union_member_issues: fn(type_table: Interner, type_delta:
     ^reported: [Int]{}
     loop (member_row, member) in members {
         ^visited: [String]{}
-        resolved: jfmt_decode_shapes(ast_names, tables, items, types_syntax(type_table, type_delta, member), ^visited)
+        resolved: jfmt_decode_shapes(ast_names, tables, tables, items, types_syntax(type_table, type_delta, member), ^visited)
         member_label: sema_type_show_unquoted(type_table, type_delta, member)
         if resolved == None {
             issues.push(CtValue.Struct{
@@ -2270,7 +2271,7 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
     ^position_names: name_table_sized(64)
     ^positions: [SemaCodecItemKey:Int]{}
     ^indexed: [Int:Bool]{}
-    ^providers: SemaLazyDeriveProviders{}
+    ^providers: SemaLazyDeriveProviders?{None}
     loop {
         wants: sema_codec_demand_take(^graph.codec_demand[0])
         if wants.len() == 0 { break }
@@ -2283,8 +2284,8 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
                 if graph.modules[module_index].impls[row].trait_name != (Val(trait_name)) { skip }
                 if !sema_codec_impl_pending(graph.modules[module_index].impls[row]) { skip }
                 sema_registration_flush_delta(^graph, ^type_delta)
-                if !providers.loaded {
-                    providers = sema_lazy_derive_parse_embedded(^graph.interner.names)
+                if providers == None {
+                    providers = Val(sema_lazy_derive_parse_embedded(^graph.interner.names))
                 }
                 if indexed.get(module_index) == None {
                     sema_codec_index_module(graph.interner.names, graph.modules[module_index].program.items, module_index, ^position_names, ^positions)
@@ -2295,7 +2296,7 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
                 local_types: interner()
                 ^local_delta: [InternerDelta]{}
                 plan: sema_lazy_codec_plan(local_types, ^local_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, declaration, trait_name)
-                generated: sema_lazy_codec_body_from_plan(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, providers, ^^plan, graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? skip
+                generated: (if providers == .Val(embedded) { sema_lazy_codec_body_from_plan(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, ^^plan, graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) } else { None }) ?? skip
                 sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name_value, trait_name))
                 trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.CodecBody, a: module_index, b: row})
                 if !modules.contains(module_index) { modules.push(module_index) }

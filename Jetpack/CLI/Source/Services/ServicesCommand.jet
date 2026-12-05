@@ -63,7 +63,7 @@ cli_validate_declared_secrets: fn(theme: Theme, project_dir: String, specs: [Sec
 }
 
 cli_validate_declared_secrets_with_reuse: fn(theme: Theme, project_dir: String, specs: [SecretSpec], active_environment: String?, reuse_verified_store: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> CLIError! {
-    environment: active_environment ?? "dynamic"
+    environment: active_environment.copy() ?? "dynamic"
     trust_secrets_write_runtime_plan(project_dir, specs) !! {
         theme.error("couldn't install the secret read plan", err.message(), "fix the project `.jet` directory and try activation again.")
         return Err(CLIError.Reported(EXIT_USAGE))
@@ -128,23 +128,23 @@ cli_check_secret_rotation: fn(theme: Theme, project_dir: String, spec: SecretSpe
 // The first stored name a declaration needs that the store lacks, following
 // composition inputs; a composition cycle reports the revisited name.
 cli_secret_activation_missing: fn(project_dir: String, spec: SecretSpec, specs: [SecretSpec], visiting: ^[String]) -[FS, Env, Exec, Time.Wait]> String? CLIError! {
-    if visiting.contains(spec.name) { return Ok(Val(spec.name)) }
+    if visiting.contains(spec.name) { return Ok(Val(spec.name.copy())) }
     if spec.declaration == {
         .Stored -> if trust_secrets_get(project_dir, spec.name) == {
             .Val(_) -> Ok(None)
-            .None -> Ok(Val(spec.name))
+            .None -> Ok(Val(spec.name.copy()))
             .Err(error) -> Err(CLIError.Other(error.message()))
         }
         .Compose(_, from) -> {
-            visiting.push(spec.name)
+            visiting.push(spec.name.copy())
             loop input in from {
                 ^input_spec: SecretSpec?{None}
                 loop candidate in specs {
-                    if candidate.name == input && input_spec == None { input_spec = Val(candidate) }
+                    if candidate.name == input && input_spec == None { input_spec = Val(candidate.copy()) }
                 }
                 found: input_spec ?? {
                     _: visiting.pop()
-                    return Ok(Val(input))
+                    return Ok(Val(input.copy()))
                 }
                 nested: cli_secret_activation_missing(project_dir, found, specs, ^visiting)!
                 if nested != None {
@@ -172,10 +172,7 @@ cli_service_before_start: fn(verification: StoreVerification, cache: ^WorkspaceD
 
 cli_report_service_start_error: fn(theme: Theme, title: String, error: String) -[IO, Time.Wait, State]> {
     if error.contains("did not become healthy") || error.contains("restart limit exhausted") || error.contains("restart did not produce a running process") {
-        ^name: "unknown"
-        if cli_strip_prefix(error, "service `") == .Val(rest) {
-            name = rest.split_once("`")?.before ?? "unknown"
-        }
+        name: if cli_strip_prefix(error, "service `") == .Val(rest) { rest.split_once("`")?.before ?? "unknown" } else { "unknown" }
         theme.error_coded("E1261", "service `{name}` never became healthy", "jet waited for the service's typed readiness contract and it did not pass in time.", "inspect `jet services logs {name}` and fix the service's run or readiness declaration.")
         return
     }
@@ -185,7 +182,7 @@ cli_report_service_start_error: fn(theme: Theme, title: String, error: String) -
 // Run every `before_start` job; false after the first failure is reported.
 cli_run_before_start_jobs: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, service: DevServicePlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Bool {
     loop job in service.before_start {
-        job_parsed: CLIParsed{flags: parsed.flags, positional: [String]{job.copy()}, command: None}
+        job_parsed: CLIParsed{flags: parsed.flags.copy(), positional: [String]{job.copy()}, command: None}
         code: cli_run_project_job(verification, ^cache, theme, job_parsed, roots, project_dir, entry, job)
         if code != 0 {
             theme.error("service `{service.name}` prerequisite job `{job}` failed", "the service was not started because its declared finite job did not complete.", "fix the job, then run the service again.")
@@ -226,7 +223,7 @@ cli_run_lifecycle_hooks_with_mode: fn(verification: StoreVerification, cache: ^W
     loop hook in hooks {
         if hook.action == {
             .Task(job) -> {
-                job_parsed: CLIParsed{flags: parsed.flags, positional: [String]{job.copy()}, command: None}
+                job_parsed: CLIParsed{flags: parsed.flags.copy(), positional: [String]{job.copy()}, command: None}
                 code: cli_run_project_job_with_mode(verification, ^cache, theme, job_parsed, roots, project_dir, entry, job, mode.clean, mode.silent)
                 if code != 0 {
                     theme.error("lifecycle {phase} job `{job}` failed", "the job returned exit code {code}", "fix the job or remove it from the environment lifecycle.")
@@ -284,7 +281,7 @@ cli_run_lifecycle_command: fn(theme: Theme, project_dir: String, env: ^ShellEnv,
 // The hook's working directory: the project root, or a project-relative
 // path with no `..` component; None when the declared path is unsafe.
 cli_lifecycle_hook_cwd: fn(project_dir: String, declared: String?) -> String? {
-    relative: declared ?? return Val(project_dir)
+    relative: declared.copy() ?? return Val(project_dir)
     if files.is_abs(relative) { return None }
     parts: relative.replace("\\", "/").split("/").to_list()
     if parts.contains("..") { return None }
@@ -294,7 +291,7 @@ cli_lifecycle_hook_cwd: fn(project_dir: String, declared: String?) -> String? {
 // Whole components only.
 cli_path_within: fn(root: String, path: String) -> Bool {
     if path == root { return true }
-    base: if root.ends_with("/") { root } else { "{root}/" }
+    base: if root.ends_with("/") { root.copy() } else { "{root}/" }
     path.starts_with(base)
 }
 
@@ -309,7 +306,7 @@ cli_service_health_timeout: fn() -[Env]> time.Duration {
 // declared service in dependency order.
 cli_selected_service_order: fn(services: [DevServicePlan], name: String?) -> [Int] ServicesError! {
     order: services_dependency_order(services)!
-    wanted: name ?? return Ok(order)
+    wanted: name.copy() ?? return Ok(order)
     ^target: -1
     loop index in 0..<services.len() {
         if target < 0 && services[index].name == wanted { target = index }
@@ -415,7 +412,7 @@ cli_cmd_services: fn(verification: StoreVerification, theme: Theme, parsed: CLIP
 // One `services` status line: the verb, and under `services` the names it
 // acted on, in the order it acted.
 cli_services_json: fn(verb: String, services: [Dyn]) -[IO]> Int {
-    fields: StatusFields.new().with("verb", Dyn.Text(verb)).with("services", Dyn.Array(services))
+    fields: StatusFields.new().with("verb", Dyn.Text(verb.copy())).with("services", Dyn.Array(services.copy()))
     print(report_render_status("services", true, fields) !! return cli_status_encoding_error(err))
     EXIT_OK
 }
@@ -428,7 +425,7 @@ cli_services_named: fn(plan: RunPlan, indexes: [Int]) -> [Dyn] {
 }
 
 cli_services_logs: fn(theme: Theme, parsed: CLIParsed, project_dir: String, name: String?) -[IO, FS, Env, Time.Wait, State]> Int {
-    service: name ?? {
+    service: name.copy() ?? {
         theme.error("`jet services logs` needs a service name", "logs are per service.", "try `jet services logs <name>`.")
         return EXIT_USAGE
     }

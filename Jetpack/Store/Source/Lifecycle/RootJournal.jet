@@ -109,14 +109,14 @@ store_lifecycle_prepare: fn(verification: StoreVerification, roots: HangarRoots,
 store_lifecycle_commit: fn(verification: StoreVerification, roots: HangarRoots, id: RootID, incarnation: Incarnation, witness: RootWitness, at: LifecycleTimestamp) -[FS, Env, Time, State]> LifecycleSnapshot StoreError! {
     session: store_lifecycle_session(verification, roots)!
     ^state: store_lifecycle_load_state(roots, session.known)!
-    store_lifecycle_apply_or_compact(roots, ^state, LifecycleJournalEntry.Commit{id: id, incarnation: incarnation, witness: witness, at: at}, LifecycleWriteControl.none())!
+    store_lifecycle_apply_or_compact(roots, ^state, LifecycleJournalEntry.Commit{id: id.copy(), incarnation: incarnation, witness: witness.copy(), at: at}, LifecycleWriteControl.none())!
     store_lifecycle_snapshot_from_state(state, session.closure_head)!
 }
 
 store_lifecycle_remove_root: fn(verification: StoreVerification, roots: HangarRoots, id: RootID, incarnation: Incarnation, witness: RootWitness, at: LifecycleTimestamp) -[FS, Env, Time, State]> LifecycleSnapshot StoreError! {
     session: store_lifecycle_session(verification, roots)!
     ^state: store_lifecycle_load_state(roots, session.known)!
-    store_lifecycle_apply_or_compact(roots, ^state, LifecycleJournalEntry.Tombstone{id: id, incarnation: incarnation, witness: witness, at: at}, LifecycleWriteControl.none())!
+    store_lifecycle_apply_or_compact(roots, ^state, LifecycleJournalEntry.Tombstone{id: id.copy(), incarnation: incarnation, witness: witness.copy(), at: at}, LifecycleWriteControl.none())!
     store_lifecycle_snapshot_from_state(state, session.closure_head)!
 }
 
@@ -157,9 +157,9 @@ store_lifecycle_atomic_update: fn(verification: StoreVerification, roots: Hangar
 store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdate, expected: RootEtag?, known: [String], closure_head: String) -[FS, Env, Time]> LifecycleSnapshot StoreError! {
     proposed: store_lifecycle_checked_targets(update.targets, known)!
     ^state: store_lifecycle_load_state(roots, known)!
-    ^identity: update.identity
+    ^identity: update.identity.copy()
     ^revision: 1
-    ^protected: proposed
+    ^protected: proposed.copy()
     if state.get(update.identity.id.as_str()) == {
         .Val(root) -> {
             current_etag: root.etag()
@@ -201,7 +201,7 @@ store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdat
             identity = RootIdentity.new(update.identity.kind, update.identity.id, update.identity.producer, Incarnation.new(1)!, update.identity.witness)
         }
     }
-    prepare: LifecycleJournalEntry.Prepare{identity: identity, proposed: proposed, protected: protected, metadata: update.metadata, revision: revision, at: update.at}
+    prepare: LifecycleJournalEntry.Prepare{identity: identity.copy(), proposed: proposed, protected: protected, metadata: update.metadata.copy(), revision: revision, at: update.at}
     store_lifecycle_apply_if_new(roots, ^state, prepare)!
     commit: LifecycleJournalEntry.Commit{id: identity.id, incarnation: identity.incarnation, witness: identity.witness, at: update.at}
     store_lifecycle_apply_if_new(roots, ^state, commit)!
@@ -274,7 +274,7 @@ store_lifecycle_import_legacy_root: fn(verification: StoreVerification, roots: H
     session: store_lifecycle_session(verification, roots)!
     targets: store_lifecycle_checked_targets(legacy.targets, session.known)!
     ^state: store_lifecycle_load_state(roots, session.known)!
-    entry: LifecycleJournalEntry.Legacy{identity: legacy.identity, targets: targets, at: legacy.observed_at}
+    entry: LifecycleJournalEntry.Legacy{identity: legacy.identity.copy(), targets: targets, at: legacy.observed_at}
     store_lifecycle_apply_or_compact(roots, ^state, entry, LifecycleWriteControl.none())!
     store_lifecycle_snapshot_from_state(state, session.closure_head)!
 }
@@ -328,7 +328,7 @@ store_lifecycle_prepare_unlocked: fn(roots: HangarRoots, identity: RootIdentity,
 store_lifecycle_prepare_unlocked_controlled: fn(roots: HangarRoots, identity: RootIdentity, targets: [String], at: LifecycleTimestamp, known: [String], control: LifecycleWriteControl) -[FS, Env]> StoreError! {
     proposed: store_lifecycle_checked_targets(targets, known)!
     ^state: store_lifecycle_load_state(roots, known)!
-    ^protected: proposed
+    ^protected: proposed.copy()
     ^revision: 1
     if state.get(identity.id.as_str()) == {
         .Val(old) -> {
@@ -338,7 +338,7 @@ store_lifecycle_prepare_unlocked_controlled: fn(roots: HangarRoots, identity: Ro
         }
         .None -> {}
     }
-    entry: LifecycleJournalEntry.Prepare{identity: identity, proposed: proposed, protected: protected, metadata: RootMetadata.empty(), revision: revision, at: at}
+    entry: LifecycleJournalEntry.Prepare{identity: identity.copy(), proposed: proposed, protected: protected, metadata: RootMetadata.empty(), revision: revision, at: at}
     store_lifecycle_apply_or_compact(roots, ^state, entry, control)!
 }
 
@@ -347,7 +347,7 @@ store_lifecycle_snapshot_unlocked: fn(roots: HangarRoots, known: [String], closu
     loop root in legacy {
         targets: store_lifecycle_checked_targets(root.targets, known)!
         if state.has_key(root.identity.id.as_str()) { skip }
-        store_lifecycle_apply_entry(^state, LifecycleJournalEntry.Legacy{identity: root.identity, targets: targets, at: root.observed_at})!
+        store_lifecycle_apply_entry(^state, LifecycleJournalEntry.Legacy{identity: root.identity.copy(), targets: targets, at: root.observed_at})!
     }
     store_lifecycle_snapshot_from_state(state, closure_head)!
 }
@@ -373,8 +373,8 @@ store_lifecycle_snapshot_from_state: fn(roots: [String:LifecycleRoot], closure_h
     canonical: store_lifecycle_canonical_state(roots)
     revision: LifecycleRevision{value: "sha256-{pkg_sha256_hex(canonical.bytes())}"}
     composite: "jet-store-revision-v1\nclosure\t{closure_head}\nlifecycle\t{revision.as_str()}\n"
-    store_revision: StoreRevision{closure_head: closure_head, digest: "sha256-{pkg_sha256_hex(composite.bytes())}"}
-    Ok(LifecycleSnapshot{roots: roots, protected_targets: protected_targets, revision: revision, store_revision: store_revision})
+    store_revision: StoreRevision{closure_head: closure_head.copy(), digest: "sha256-{pkg_sha256_hex(composite.bytes())}"}
+    Ok(LifecycleSnapshot{roots: roots.copy(), protected_targets: protected_targets, revision: revision, store_revision: store_revision})
 }
 
 // The snapshot state plus every later transaction, bounded by recovery work and
@@ -497,7 +497,7 @@ store_lifecycle_apply_entry: fn(state: ^[String:LifecycleRoot], entry: Lifecycle
                 return Err(StoreError.InvalidData("lifecycle commit timestamp predates prepare"))
             }
             state[key].phase = RootPhase.Committed
-            state[key].protected_targets = root.targets
+            state[key].protected_targets = root.targets.copy()
             state[key].committed_at = Val(at)
         }
         .Tombstone(id, incarnation, witness, at) -> {
@@ -528,7 +528,7 @@ store_lifecycle_apply_entry: fn(state: ^[String:LifecycleRoot], entry: Lifecycle
             if identity.incarnation.get() != 1 {
                 return Err(StoreError.InvalidData("legacy lifecycle root must use incarnation one"))
             }
-            state[key] = LifecycleRoot{identity: identity, targets: targets, protected_targets: targets, phase: RootPhase.Committed, prepared_at: at, committed_at: Val(at), tombstoned_at: None, metadata: RootMetadata.empty(), revision: 1, legacy: true}
+            state[key] = LifecycleRoot{identity: identity.copy(), targets: targets.copy(), protected_targets: targets.copy(), phase: RootPhase.Committed, prepared_at: at, committed_at: Val(at), tombstoned_at: None, metadata: RootMetadata.empty(), revision: 1, legacy: true}
         }
     }
 }
@@ -576,7 +576,7 @@ store_lifecycle_apply_prepare: fn(state: ^[String:LifecycleRoot], identity: Root
             return Err(StoreError.InvalidData("first lifecycle root has unexpected protected targets"))
         }
     }
-    state[key] = LifecycleRoot{identity: identity, targets: proposed, protected_targets: protected, phase: RootPhase.Prepared, prepared_at: at, committed_at: None, tombstoned_at: None, metadata: metadata, revision: revision, legacy: false}
+    state[key] = LifecycleRoot{identity: identity.copy(), targets: proposed.copy(), protected_targets: protected.copy(), phase: RootPhase.Prepared, prepared_at: at, committed_at: None, tombstoned_at: None, metadata: metadata.copy(), revision: revision, legacy: false}
 }
 
 // A nonempty, bounded, duplicate-free set of known digests.

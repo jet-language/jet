@@ -36,7 +36,7 @@ provider_find_canonical_package: fn(repo: String, requested: String) -[FS, Env]>
     if !info.is_file { return Ok(None) }
     root: provider_load_canonical_facts(repo, root_marker)!
     if root.name == requested || root.outputs.has_key(requested) {
-        return Ok(Val(CanonicalPackage{root: repo, facts: root}))
+        return Ok(Val(CanonicalPackage{root: repo.copy(), facts: root}))
     }
     if root.members.len() == 0 { return Ok(None) }
     root.validate_members_in(repo) !! return Err(ProviderReason{message: "canonical Package members are invalid: {err.message()}"})
@@ -44,7 +44,7 @@ provider_find_canonical_package: fn(repo: String, requested: String) -[FS, Env]>
     provider_collect_canonical_packages(repo, root.members, requested, ^candidates)!
     if candidates.len() == {
         0 -> Err(ProviderReason{message: "canonical Package `{requested}` was not found under {repo}"})
-        1 -> Ok(Val(candidates[0]))
+        1 -> Ok(Val(candidates[0].copy()))
         else -> Err(ProviderReason{message: "canonical Package `{requested}` is ambiguous under {repo}"})
     }
 }
@@ -116,7 +116,7 @@ provider_collect_one_canonical_package: fn(path: String, requested: String, seen
     }
     facts: provider_load_canonical_facts(path, marker)!
     if facts.name == requested || facts.outputs.has_key(requested) {
-        out.push(CanonicalPackage{root: path, facts: facts})
+        out.push(CanonicalPackage{root: path.copy(), facts: facts})
     }
 }
 
@@ -124,7 +124,7 @@ provider_collect_one_canonical_package: fn(path: String, requested: String, seen
 // enters it: a pinned executable is hashed, a PATH-resolved dev cargo is
 // identified by its version output.
 provider_toolchain_facts: fn(toolchain: CargoToolchain?) -[FS, Env, Exec, Time.Wait]> String {
-    tool: toolchain ?? return "missing"
+    tool: toolchain.copy() ?? return "missing"
     cargo_digest: if files.read_bytes(tool.cargo) == {
         .Ok(bytes) -> pkg_sha256_hex(bytes)
         .Err(_) -> provider_cargo_version_digest(tool.cargo)
@@ -174,7 +174,7 @@ provider_push_be: fn(out: ^[U8], value: Int, width: Int) {
 }
 
 provider_collect_core_files: fn(root: String, relative: String, out: ^[{relative: String, path: String}]) -[FS]> ProviderReason! {
-    current: if relative == "" { root } else { files.join(root, relative) }
+    current: if relative == "" { root.copy() } else { files.join(root, relative) }
     entries: files.list_dir(current) !! return Err(ProviderReason{message: "{err:Debug}"})
     loop entry in entries {
         info: files.stat(entry.path) !! return Err(ProviderReason{message: "{err:Debug}"})
@@ -215,7 +215,7 @@ provider_core_recipe_identity: fn(src_dir: String, package: String, manifest: Pa
 provider_core_version: fn(canonical: PackageFacts?, manifest: PackageFacts?) -> String {
     if canonical == {
         .Val(facts) -> {
-            if facts.version != None { return facts.version ?? "" }
+            if facts.version != None { return facts.version.copy() ?? "" }
         }
         .None -> {}
     }
@@ -247,7 +247,7 @@ provider_target_debug_name: fn(target: PackageTarget) -> String {
 // The legacy manifest's semantics with every unordered collection sorted, so
 // declaration order never changes the identity.
 provider_normalized_manifest_semantics: fn(manifest: PackageFacts?) -> String {
-    ^facts: manifest ?? return "manifest=absent"
+    ^facts: manifest.copy() ?? return "manifest=absent"
     facts.packages.sort_by(fn(entry) { entry.name })
     loop index in 0..<facts.packages.len() {
         facts.packages[index].targets.sort_by(fn(target) { provider_target_debug_name(target) })
@@ -256,7 +256,7 @@ provider_normalized_manifest_semantics: fn(manifest: PackageFacts?) -> String {
     facts.authority.grants.sort_by(fn(grant) { grant.package })
     loop index in 0..<facts.authority.grants.len() {
         if facts.authority.grants[index].allow == .Val(allow) {
-            ^sorted: allow
+            ^sorted: allow.copy()
             sorted.sort()
             facts.authority.grants[index].allow = Val(sorted)
         }
@@ -318,7 +318,7 @@ provider_canonical_package_kind: fn(facts: PackageFacts, package: String) -> Pac
 // The canonical source directory, when it stays inside the Package root and
 // exists.
 provider_canonical_source_dir: fn(repo: String, facts: PackageFacts) -[FS]> String? {
-    relative: facts.source ?? "."
+    relative: facts.source.copy() ?? "."
     if !provider_is_contained_relative(relative) { return None }
     source: files.join(repo, relative)
     if files.is_dir(source) { return Val(source) }

@@ -182,7 +182,11 @@ sema_expr_operator_ordering_test: fn(type_table: Interner, type_delta: ^[Interne
     sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison.copy(), rhs: ordering}, span)
 }
 
-sema_expr_check_operator: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: TExpr, rhs: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, line: Int) -> TExpr? {
+// `operand_fork` is the ownership mark the right operand was checked under
+// (sema_expr_check_binary_operands), if any. The hook call checks its
+// argument operand again; when that is the right operand, its first check is
+// rolled back first, so the operand's moves and reads count once.
+sema_expr_check_operator: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: TExpr, rhs: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, line: Int, operand_fork: ^SemaOwnershipFork?) -> TExpr? {
     ^resolution: SemaExprOperatorResolution?{None}
     if {
         op == BinOp.Eq || op == BinOp.Ne -> {
@@ -219,6 +223,10 @@ sema_expr_check_operator: fn(type_delta: ^[InternerDelta], tables: ASTTables, op
         receiver_expr = right
         receiver_value = rhs.copy()
         argument_expr = left
+    }
+    if resolved.receiver_is_left {
+        if operand_fork == .Val(fork) { sema_ownership_fork_drop(^check.state, fork) }
+        operand_fork = None
     }
     site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: ast_over_expr_span(tables, check.tables_own, receiver_expr), argument: ast_over_expr_span(tables, check.tables_own, argument_expr), bare: sema_expr_operand_bare(tables, check.tables_own, receiver_expr)}
     argument: CallArg{convention: AccessConvention.Read, expr: argument_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}

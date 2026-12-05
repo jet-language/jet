@@ -36,7 +36,7 @@ The owner sees a ballot only when all of these hold:
   leaves open or ambiguous: surface feel, product direction, visual or
   developer-experience taste. Implementation belongs to the implementer, who
   decides it by the philosophy in `Docs/Spec/philosophy.md`. That means machine
-  code that matches hand-optimised code; aggressive, rigorous engineering
+  code that matches hand-optimized code; aggressive, rigorous engineering
   that finds provably better ways where convention causes friction; beginner
   magic with full expert control; the commonest work made frictionless first;
   safe, auditable defaults; and the compiler as an excellent interface to

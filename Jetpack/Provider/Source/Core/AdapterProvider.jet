@@ -15,7 +15,7 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
     source_hash: provider_tree_fingerprint(staged) !! return Err(ProviderError.Adapter(err.message))
     source_fingerprint: pkg_try_output_hash_of(staged) !! return Err(ProviderError.Adapter(err.message()))
     private_untrusted: provider_adapter_is_build(plan.recipe)
-    identity_source: if private_untrusted { source_fingerprint } else { source_hash }
+    identity_source: if private_untrusted { source_fingerprint.copy() } else { source_hash.copy() }
     build_identity: provider_adapter_action_identity(plan, recipe, identity_source, pkg_host_platform(), table)
     identity: provider_adapter_cache_identity(source_fingerprint, build_identity, ctx)
     if identity != expected.identity {
@@ -28,9 +28,9 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
     }
     reference: "adapt:{plan.name}:{plan.source}"
     build_ctx: RecipeBuildContext{
-        source_dir: staged,
-        output_root: out_dir,
-        tools: tools,
+        source_dir: staged.copy(),
+        output_root: out_dir.copy(),
+        tools: tools.copy(),
         fetch_cache: files.join(ctx.store_dir, "fetch-cache"),
         offline: ctx.offline,
     }
@@ -54,30 +54,30 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
 
     lowered: recipe_lower_to_plan(recipe, plan.name, build_ctx.tools) !! return Err(ProviderError.Adapter(err.what))
     ^plan_facts: lowered.provider_plan_facts()
-    plan_facts["adapter.build.dependencies"] = declared_dependencies
-    plan_facts["adapter.build.identity"] = build_identity
-    plan_facts["adapter.build.authority"] = declared_authority
-    plan_facts["adapter.build.sandbox"] = sandbox_class
-    plan_facts["adapter.build.sandbox_policy"] = sandbox_policy
+    plan_facts["adapter.build.dependencies"] = declared_dependencies.copy()
+    plan_facts["adapter.build.identity"] = build_identity.copy()
+    plan_facts["adapter.build.authority"] = declared_authority.copy()
+    plan_facts["adapter.build.sandbox"] = sandbox_class.copy()
+    plan_facts["adapter.build.sandbox_policy"] = sandbox_policy.copy()
     if private_untrusted { plan_facts["adapter.build.trust"] = "private-untrusted" }
     provider_plan_facts: ProviderPlanFacts.from_facts(plan_facts) !! return Err(ProviderError.Adapter(err.message()))
     ^producer_facts: [String:String]{
-        "adapter.source": plan.source,
+        "adapter.source": plan.source.copy(),
         "build.identity": build_identity,
         "build.capabilities": declared_capabilities,
         "build.dependencies": declared_dependencies,
-        "build.sandbox": sandbox_class,
-        "build.sandbox_policy": sandbox_policy,
+        "build.sandbox": sandbox_class.copy(),
+        "build.sandbox_policy": sandbox_policy.copy(),
     }
     if private_untrusted { producer_facts["build.trust"] = "private-untrusted" }
     toolchain_facts: "declared-tools={declared_dependencies}\nbuild-identity={build_identity}\ncapabilities={declared_capabilities}\ndependencies={declared_dependencies}\nauthority={declared_authority}\nsandbox={sandbox_class}\nsandbox-policy={sandbox_policy}"
     policy_facts: "policy={identity.policy_fingerprint}\nplatform={identity.platform}"
     producer: ProducerRecord.new("adapter", "cas:{source_fingerprint}", source_fingerprint, provider_plan_facts, toolchain_facts, policy_facts, producer_facts) !! return Err(ProviderError.Adapter(err.message()))
     ^realized: Realized{
-        name: plan.name,
+        name: plan.name.copy(),
         version: "",
         reference: reference,
-        out: out_dir,
+        out: out_dir.copy(),
         bin: bin,
         rlib: "",
         envelope: envelope,
@@ -101,8 +101,8 @@ provider_adapter_failure: fn(plan: AdapterPlan, ctx: ProviderCtx, staged: String
                 index: 0,
                 total: 0,
                 name: "recipe validation",
-                command: diagnostic.what,
-                cwd: staged,
+                command: diagnostic.what.copy(),
+                cwd: staged.copy(),
                 status: "failed",
                 stdout: "",
                 stderr: "{diagnostic_headline(diagnostic.code, diagnostic.why)}\n",
@@ -132,7 +132,7 @@ provider_adapter_is_build: fn(recipe: AdapterRecipe) -> Bool {
 provider_adapter_recipe_to_build: fn(recipe: AdapterRecipe) -> BuildRecipe {
     if recipe == {
         .Copy -> BuildRecipe{steps: [BuildStep]{BuildStep.InstallTree{src: ".", dest: "."}}}
-        .Prebuilt(bin, as_name) -> BuildRecipe{steps: [BuildStep]{BuildStep.Install{src: bin, dest: "bin/{as_name}"}}}
+        .Prebuilt(bin, as_name) -> BuildRecipe{steps: [BuildStep]{BuildStep.Install{src: bin.copy(), dest: "bin/{as_name}"}}}
         .Build(build) -> build
     }
 }

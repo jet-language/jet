@@ -190,7 +190,7 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Rand]> StageError! {
     }
 }
 
-failed: fn(message: String) -> StageError { StageError{message: message} }
+failed: fn(message: String) -> StageError { StageError{message: message.copy()} }
 
 usage: fn() -> String {
     [
@@ -231,15 +231,15 @@ parse_args: fn(argv: [String]) -[Env, FS]> Options StageError! {
         values.push(argv[cursor].copy())
         cursor += 1
     }
-    channel: lookup(names, values, "--channel") ?? "nixpkgs-unstable"
-    validate_channel(channel) !! return Err(err)
+    channel_name: lookup(names, values, "--channel") ?? "nixpkgs-unstable"
+    validate_channel(channel_name) !! return Err(err)
     if mode == {
-        .Publish -> parse_publish(names, values, channel)!
-        .Stage -> parse_stage(names, values, channel)!
+        .Publish -> parse_publish(names, values, channel_name)!
+        .Stage -> parse_stage(names, values, channel_name)!
     }
 }
 
-parse_publish: fn(names: [String], values: [String], channel: String) -[Env, FS]> Options StageError! {
+parse_publish: fn(names: [String], values: [String], channel_name: String) -[Env, FS]> Options StageError! {
     staging_value: required(names, values, "--staging") !! return Err(err)
     index_value: required(names, values, "--index-destination") !! return Err(err)
     cache_value: required(names, values, "--cache-destination") !! return Err(err)
@@ -253,7 +253,7 @@ parse_publish: fn(names: [String], values: [String], channel: String) -[Env, FS]
     Ok(
         Options{
             mode: .Publish,
-            channel: channel,
+            channel: channel_name.copy(),
             staging: staging,
             index_destination: index_destination,
             cache_destination: cache_destination,
@@ -268,7 +268,7 @@ parse_publish: fn(names: [String], values: [String], channel: String) -[Env, FS]
     )
 }
 
-parse_stage: fn(names: [String], values: [String], channel: String) -[Env, FS]> Options StageError! {
+parse_stage: fn(names: [String], values: [String], channel_name: String) -[Env, FS]> Options StageError! {
     index_value: required(names, values, "--index-root") !! return Err(err)
     hangar_value: required(names, values, "--hangar-root") !! return Err(err)
     output_value: required(names, values, "--output") !! return Err(err)
@@ -290,7 +290,7 @@ parse_stage: fn(names: [String], values: [String], channel: String) -[Env, FS]> 
     Ok(
         Options{
             mode: .Stage,
-            channel: channel,
+            channel: channel_name.copy(),
             staging: "",
             index_destination: "",
             cache_destination: "",
@@ -307,7 +307,7 @@ parse_stage: fn(names: [String], values: [String], channel: String) -[Env, FS]> 
 
 lookup: fn(names: [String], values: [String], name: String) -> String? {
     loop (index, known) in names {
-        if known == name { return Val(values[index]) }
+        if known == name { return Val(values[index].copy()) }
     }
     None
 }
@@ -545,12 +545,12 @@ read_bounded: fn(reader: ^files.FileReader, limit: Int, label: String) -[FS]> [U
 
 read_regular_at: fn(parent: files.Directory, name: String, label: String, limit: Int) -[FS]> [U8] StageError! {
     ^reader: open_regular_at(parent, name, label, limit) !! return Err(err)
-    read_bounded(reader, limit, label)!
+    read_bounded(^reader, limit, label)!
 }
 
 read_regular_path: fn(path: String, label: String, limit: Int) -[FS]> [U8] StageError! {
     ^reader: open_regular_path(path, label, limit) !! return Err(err)
-    read_bounded(reader, limit, label)!
+    read_bounded(^reader, limit, label)!
 }
 
 // The next read size: what is left of `size`, at most one chunk.
@@ -597,7 +597,7 @@ compare_files: fn(source: ^files.FileReader, destination: ^files.FileReader, lim
 compare_named: fn(parent: files.Directory, left: String, right: String, limit: Int, label: String) -[FS]> StageError! {
     ^temporary: open_regular_at(parent, left, "{label} temporary file", limit) !! return Err(err)
     ^current: open_regular_at(parent, right, label, limit) !! return Err(err)
-    compare_files(temporary, current, limit, label)!
+    compare_files(^temporary, ^current, limit, label)!
 }
 
 temporary_name: fn(prefix: String) -[Env, Rand]> String StageError! {
@@ -679,11 +679,11 @@ copy_open_file: fn(source: ^files.FileReader, destination: files.Directory, name
         if found.is_symlink { return Err(failed("{label} destination must not be a symlink")) }
         check_regular(found, label, limit) !! return Err(err)
         ^current: open_regular_at(destination, name, label, limit) !! return Err(err)
-        return compare_files(source, current, limit, label)!
+        return compare_files(^source, ^current, limit, label)!
     }
     temporary: temporary_name(name) !! return Err(err)
     ^writer: destination.create_new(temporary, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err:Debug}"))
-    if fill_from(source, writer, limit, label) == {
+    if fill_from(^source, ^writer, limit, label) == {
         .Ok(identity) -> { place(destination, temporary, name, identity, limit, label)! }
         .Err(error) -> {
             remove_owned(destination, temporary, None)
@@ -706,7 +706,7 @@ write_immutable_bytes: fn(destination: files.Directory, name: String, bytes: [U8
     }
     temporary: temporary_name(name) !! return Err(err)
     ^writer: destination.create_new(temporary, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err:Debug}"))
-    if fill_bytes(writer, bytes, label) == {
+    if fill_bytes(^writer, bytes, label) == {
         .Ok(identity) -> { place(destination, temporary, name, identity, limit, label)! }
         .Err(error) -> {
             remove_owned(destination, temporary, None)
@@ -743,8 +743,8 @@ unchanged: fn(directory: files.Directory, listing: Listing, message: String) -[F
 }
 
 // `relative` is `v1/<channel>`, the directory holding the channel manifest.
-manifest_directory: fn(relative: [String], channel: String?) -> Bool {
-    if channel == {
+manifest_directory: fn(relative: [String], channel_name: String?) -> Bool {
+    if channel_name == {
         .Val(name) -> relative.len() == 2 && relative[0] == "v1" && relative[1] == name
         .None -> false
     }
@@ -760,9 +760,9 @@ validate_auxiliary_index_file: fn(parent: files.Directory, name: String) -[FS]> 
     Ok()
 }
 
-copy_index_tree: fn(source: files.Directory, destination: files.Directory, label: String, relative: [String], channel: String?) -[Env, FS, Rand]> StageError! {
+copy_index_tree: fn(source: files.Directory, destination: files.Directory, label: String, relative: [String], channel_name: String?) -[Env, FS, Rand]> StageError! {
     listing: entries_at(source, label) !! return Err(err)
-    in_manifest: manifest_directory(relative, channel)
+    in_manifest: manifest_directory(relative, channel_name)
     has_manifest: listed(listing, "manifest.json") && listed(listing, "manifest.json.sig.json")
     if in_manifest && !has_manifest {
         return Err(failed("index manifest signature has no manifest"))
@@ -778,22 +778,22 @@ copy_index_tree: fn(source: files.Directory, destination: files.Directory, label
             entry.is_dir -> {
                 child_source: open_directory_at(source, name, "{label}/{name}", .Refuse) !! return Err(err)
                 child_destination: open_directory_at(destination, name, "{label}/{name} destination", .Create) !! return Err(err)
-                copy_index_tree(child_source, child_destination, "{label}/{name}", relative.concat([name]), channel) !! return Err(err)
+                copy_index_tree(child_source, child_destination, "{label}/{name}", relative.concat([name.copy()]), channel_name) !! return Err(err)
             }
             in_manifest && (name == "manifest.json" || name == "manifest.json.sig.json") -> {
                 ^manifest: open_regular_at(source, name, "index manifest {name}", manifest_limit(name)) !! return Err(err)
-                copy_open_file(manifest, destination, name, manifest_limit(name), "index manifest {name}") !! return Err(err)
+                copy_open_file(^manifest, destination, name, manifest_limit(name), "index manifest {name}") !! return Err(err)
             }
             name.ends_with(".json.zst") -> {
                 if !target_name_ok(name) {
                     return Err(failed("index target filename is not a lowercase SHA-256 object: {name}"))
                 }
                 ^target: open_regular_at(source, name, "index target {name}", MAX_COMPRESSED_BYTES) !! return Err(err)
-                copy_open_file(target, destination, name, MAX_COMPRESSED_BYTES, "index target {name}") !! return Err(err)
+                copy_open_file(^target, destination, name, MAX_COMPRESSED_BYTES, "index target {name}") !! return Err(err)
                 signature_name: "{name}.sig.json"
                 signature_label: "index target signature {signature_name}"
                 ^signature: open_regular_at(source, signature_name, signature_label, MAX_SIGNATURE_BYTES) !! return Err(err)
-                copy_open_file(signature, destination, signature_name, MAX_SIGNATURE_BYTES, signature_label) !! return Err(err)
+                copy_open_file(^signature, destination, signature_name, MAX_SIGNATURE_BYTES, signature_label) !! return Err(err)
             }
             name.ends_with(".json.zst.sig.json") -> {}
             name.ends_with(".json.zst.sig.request") || name.ends_with(".json.zst.generation-report.json") -> {
@@ -821,7 +821,7 @@ copy_cache_tree: fn(source: files.Directory, destination: files.Directory, label
             }
             else -> {
                 ^file: open_regular_at(source, name, "cache object {name}", MAX_CACHE_BYTES) !! return Err(err)
-                copy_open_file(file, destination, name, MAX_CACHE_BYTES, "cache object {name}") !! return Err(err)
+                copy_open_file(^file, destination, name, MAX_CACHE_BYTES, "cache object {name}") !! return Err(err)
             }
         }
     }
@@ -847,9 +847,9 @@ validate_cache_tree: fn(source: files.Directory, label: String) -[FS]> StageErro
     unchanged(source, listing, "{label} changed while it was checked")!
 }
 
-validate_index_target_tree: fn(source: files.Directory, label: String, relative: [String], channel: String?) -[FS]> StageError! {
+validate_index_target_tree: fn(source: files.Directory, label: String, relative: [String], channel_name: String?) -[FS]> StageError! {
     listing: entries_at(source, label) !! return Err(err)
-    in_manifest: manifest_directory(relative, channel)
+    in_manifest: manifest_directory(relative, channel_name)
     has_manifest: listed(listing, "manifest.json") && listed(listing, "manifest.json.sig.json")
     if in_manifest && !has_manifest {
         return Err(failed("index manifest signature has no manifest"))
@@ -859,7 +859,7 @@ validate_index_target_tree: fn(source: files.Directory, label: String, relative:
         if {
             entry.is_dir -> {
                 child: open_directory_at(source, name, "{label}/{name}", .Refuse) !! return Err(err)
-                validate_index_target_tree(child, "{label}/{name}", relative.concat([name]), channel) !! return Err(err)
+                validate_index_target_tree(child, "{label}/{name}", relative.concat([name.copy()]), channel_name) !! return Err(err)
             }
             in_manifest && (name == "manifest.json" || name == "manifest.json.sig.json") -> {
                 manifest: open_regular_at(source, name, "index manifest {name}", manifest_limit(name)) !! return Err(err)
@@ -929,7 +929,7 @@ compare_tree: fn(source: files.Directory, destination: files.Directory, kind: Ki
         limit: file_limit(kind, name)
         ^source_file: open_regular_at(source, name, "{label}/{name}", limit) !! return Err(err)
         ^destination_file: open_regular_at(destination, name, "{label}/{name} destination", limit) !! return Err(err)
-        compare_files(source_file, destination_file, limit, "{label}/{name}") !! return Err(err)
+        compare_files(^source_file, ^destination_file, limit, "{label}/{name}") !! return Err(err)
     }
     unchanged(source, source_listing, "{label} changed while it was checked")!
 }
@@ -969,7 +969,7 @@ keys_of: fn(value: Dyn) -> [String]? {
     if value == {
         .Object(fields) -> {
             ^out: [String]{}
-            loop entry in fields { out.push(entry.key) }
+            loop entry in fields { out.push(entry.key.copy()) }
             Val(out)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> None
@@ -1144,13 +1144,13 @@ target_before: fn(left: Target, right: Target) -> Bool {
     left.revision < right.revision || (left.revision == right.revision && left.system < right.system)
 }
 
-validate_manifest: fn(bytes: [U8], channel: String) -> Manifest StageError! {
+validate_manifest: fn(bytes: [U8], channel_name: String) -> Manifest StageError! {
     value: parse_object(bytes, "index manifest") !! return Err(err)
     require_exact_fields(value, MANIFEST_FIELDS, "index manifest") !! return Err(err)
     if (int_field(value, "schema") ?? 0) != 1 {
         return Err(failed("index manifest schema is unsupported"))
     }
-    if (text_field(value, "channel") ?? "") != channel {
+    if (text_field(value, "channel") ?? "") != channel_name {
         return Err(failed("index manifest channel disagrees with --channel"))
     }
     generation: positive_field(value, "generation", "index manifest generation") !! return Err(err)
@@ -1165,9 +1165,9 @@ validate_manifest: fn(bytes: [U8], channel: String) -> Manifest StageError! {
     ^targets: [Target]{}
     loop item in items {
         if keys_of(item) == None { return Err(failed("index manifest target is malformed")) }
-        targets.push(validate_target(item, seen) !! return Err(err))
+        targets.push(validate_target(item, ^seen) !! return Err(err))
     }
-    manifest: Manifest{channel: channel, generation: generation, issued_unix: issued, expires_unix: expires, targets: targets}
+    manifest: Manifest{channel: channel_name.copy(), generation: generation, issued_unix: issued, expires_unix: expires, targets: targets}
     if canonical_manifest_bytes(manifest) != bytes {
         return Err(failed("index manifest bytes are not canonical"))
     }
@@ -1233,7 +1233,7 @@ validate_manifest_targets: fn(root: files.Directory, manifest: Manifest) -[FS]> 
         if opened.size != target.compressed_length {
             return Err(failed("{target_label} length disagrees with manifest"))
         }
-        target_bytes: read_bounded(target_file, MAX_COMPRESSED_BYTES, target_label) !! return Err(err)
+        target_bytes: read_bounded(^target_file, MAX_COMPRESSED_BYTES, target_label) !! return Err(err)
         if crypto.sha256(target_bytes).hex() != target.sha256 {
             return Err(failed("{target_label} digest disagrees with manifest"))
         }
@@ -1249,28 +1249,28 @@ validate_manifest_targets: fn(root: files.Directory, manifest: Manifest) -[FS]> 
 }
 
 // The manifest and its signature in `directory`, both opened before either is read.
-read_manifest_pair: fn(directory: files.Directory, channel: String) -[FS]> ManifestInfo StageError! {
+read_manifest_pair: fn(directory: files.Directory, channel_name: String) -[FS]> ManifestInfo StageError! {
     ^manifest: open_regular_at(directory, "manifest.json", "index manifest", MAX_MANIFEST_BYTES) !! return Err(err)
     ^signature: open_regular_at(directory, "manifest.json.sig.json", "index manifest signature", MAX_SIGNATURE_BYTES) !! return Err(err)
-    bytes: read_bounded(manifest, MAX_MANIFEST_BYTES, "index manifest") !! return Err(err)
-    signature_bytes: read_bounded(signature, MAX_SIGNATURE_BYTES, "index manifest signature") !! return Err(err)
+    bytes: read_bounded(^manifest, MAX_MANIFEST_BYTES, "index manifest") !! return Err(err)
+    signature_bytes: read_bounded(^signature, MAX_SIGNATURE_BYTES, "index manifest signature") !! return Err(err)
     validate_signature(signature_bytes, "index manifest signature") !! return Err(err)
-    parsed: validate_manifest(bytes, channel) !! return Err(err)
+    parsed: validate_manifest(bytes, channel_name) !! return Err(err)
     Ok(ManifestInfo{bytes: bytes, signature: signature_bytes, manifest: parsed})
 }
 
-read_manifest_from_directories: fn(index_root: files.Directory, channel: String) -[FS]> ManifestInfo StageError! {
+read_manifest_from_directories: fn(index_root: files.Directory, channel_name: String) -[FS]> ManifestInfo StageError! {
     v1: open_directory_at(index_root, "v1", "staged index v1", .Refuse) !! return Err(err)
-    channel_directory: open_directory_at(v1, channel, "staged index channel", .Refuse) !! return Err(err)
-    info: read_manifest_pair(channel_directory, channel) !! return Err(err)
+    channel_directory: open_directory_at(v1, channel_name, "staged index channel", .Refuse) !! return Err(err)
+    info: read_manifest_pair(channel_directory, channel_name) !! return Err(err)
     Ok(info)
 }
 
-read_manifest_from_path: fn(path: String, channel: String) -[FS]> ManifestInfo StageError! {
+read_manifest_from_path: fn(path: String, channel_name: String) -[FS]> ManifestInfo StageError! {
     bytes: read_regular_path(path, "index manifest", MAX_MANIFEST_BYTES) !! return Err(err)
     signature_bytes: read_regular_path("{path}.sig.json", "index manifest signature", MAX_SIGNATURE_BYTES) !! return Err(err)
     validate_signature(signature_bytes, "index manifest signature") !! return Err(err)
-    parsed: validate_manifest(bytes, channel) !! return Err(err)
+    parsed: validate_manifest(bytes, channel_name) !! return Err(err)
     Ok(ManifestInfo{bytes: bytes, signature: signature_bytes, manifest: parsed})
 }
 
@@ -1535,14 +1535,14 @@ stage: fn(options: Options) -[Env, Exec, FS, IO, Rand]> StageError! {
     Ok()
 }
 
-stage_index: fn(producer: files.Directory, output: files.Directory, info: ManifestInfo, channel: String) -[Env, FS, Rand]> StageError! {
+stage_index: fn(producer: files.Directory, output: files.Directory, info: ManifestInfo, channel_name: String) -[Env, FS, Rand]> StageError! {
     producer_targets: open_directory_at(producer, "index-v1", "index target root", .Refuse) !! return Err(err)
     validate_manifest_targets(producer_targets, info.manifest) !! return Err(err)
     index: open_directory_at(output, "index", "index publication root", .Create) !! return Err(err)
     target_destination: open_directory_at(index, "index-v1", "index target destination", .Create) !! return Err(err)
     copy_index_tree(producer_targets, target_destination, "index target root", [String]{}, None) !! return Err(err)
     v1: open_directory_at(index, "v1", "index manifest v1 destination", .Create) !! return Err(err)
-    channel_directory: open_directory_at(v1, channel, "index manifest channel destination", .Create) !! return Err(err)
+    channel_directory: open_directory_at(v1, channel_name, "index manifest channel destination", .Create) !! return Err(err)
     write_immutable_bytes(channel_directory, "manifest.json", info.bytes, MAX_MANIFEST_BYTES, "index manifest") !! return Err(err)
     write_immutable_bytes(channel_directory, "manifest.json.sig.json", info.signature, MAX_SIGNATURE_BYTES, "index manifest signature") !! return Err(err)
     validate_staged_index(index, info, "staged index")!
@@ -1630,7 +1630,7 @@ fill_cache: fn(cache: files.Directory, output: files.Directory, hangar: files.Di
         return Err(failed("jetpack binary changed after it was checked"))
     }
     scratch_path: files.join(parent.path, name)
-    spec: process.cmd(["{fd_root()}/5", "hangar", "cache", "stage", "--role", options.role, "--to", scratch_path, "--yes"])
+    spec: process.cmd(["{fd_root()}/5", "hangar", "cache", "stage", "--role", options.role.copy(), "--to", scratch_path, "--yes"])
         .cwd(hangar.path)
         .env("JETPACK_ROOT", "{fd_root()}/3")
         .stdout(.Inherit)

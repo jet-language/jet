@@ -1178,7 +1178,7 @@ sema_rule_known_row: fn(type_delta: ^[InternerDelta], tables: ASTTables, index: 
         return sema_rule_known_row(^type_delta, tables, inner, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .ConstRef(symbol) {
-        return sema_rule_known_constant(^type_delta, tables, check.tables_own, symbol, program)
+        return sema_rule_known_constant(^type_delta, symbol, program)
     }
     None
 }
@@ -1187,12 +1187,12 @@ sema_rule_known_row: fn(type_delta: ^[InternerDelta], tables: ASTTables, index: 
 // when it is staged or written as a literal, a `Path{…}` literal or another
 // such constant of its module (sema_rule_known_written); None for a mutable
 // binding and for a function read as a value.
-sema_rule_known_constant: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, symbol: SymbolID, program: SemaProgramTables) -> TComptimeValue? {
+sema_rule_known_constant: fn(type_delta: ^[InternerDelta], symbol: SymbolID, program: SemaProgramTables) -> TComptimeValue? {
     graph: program.registration_graph
     loop module_index in 0..<graph.modules.len() {
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
             if graph.modules[module_index].constants[constant_index].symbol.id == symbol {
-                return sema_rule_known_constant_at(^type_delta, tables, own, graph, module_index, constant_index, 0)
+                return sema_rule_known_constant_at(^type_delta, graph, module_index, constant_index, 0)
             }
         }
     }
@@ -1201,7 +1201,7 @@ sema_rule_known_constant: fn(type_delta: ^[InternerDelta], tables: ASTTables, ow
 
 // sema_rule_known_constant for the constant at `constant_index` of module
 // row `module_index`, reached through `depth` links.
-sema_rule_known_constant_at: fn(type_delta: ^[InternerDelta], _tables: ASTTables, _own: ASTTables, graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> TComptimeValue? {
+sema_rule_known_constant_at: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> TComptimeValue? {
     if depth > SEMA_CALL_RULE_VALUE_DEPTH || graph.modules[module_index].constants[constant_index].declaration.mutable {
         return None
     }
@@ -1266,7 +1266,7 @@ sema_rule_known_written: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
         name: ident_view.name
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
             if graph.modules[module_index].constants[constant_index].symbol.name == sema_graph_name_text(graph, name) {
-                return sema_rule_known_constant_at(^type_delta, tables, own, graph, module_index, constant_index, depth)
+                return sema_rule_known_constant_at(^type_delta, graph, module_index, constant_index, depth)
             }
         }
     }
@@ -1479,7 +1479,7 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
 sema_rule_value_enum_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: EnumDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
     mod_tables: graph.modules[module_index].program.tables
     has_tag_opt: if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
-        marker_option_variant_string(graph.interner.names, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_word(mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+        marker_option_variant_string(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_word(mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
     } else { false }
     if definition.serde_markers.len() > 0 || has_tag_opt {
         return None

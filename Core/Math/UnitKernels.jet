@@ -32,7 +32,7 @@ priv unit_ratio_part: fn(text: String) -> Int {
 // an exponent no finer than 2^-1074 and below 2^1024.
 priv unit_exact_float: fn(ratio: Fraction) -> Float? {
     if ratio.num_value == 0 { return Val(0.0) }
-    ^odd: abs(ratio.num_value)
+    ^odd_part: abs(ratio.num_value)
     ^shift: 0
     ^rest: ratio.den_value
     loop rest %% 2 == 0 {
@@ -40,19 +40,19 @@ priv unit_exact_float: fn(ratio: Fraction) -> Float? {
         shift -= 1
     }
     if rest != 1 { return None }
-    loop odd %% 2 == 0 {
-        odd = odd /% 2
+    loop odd_part %% 2 == 0 {
+        odd_part = odd_part /% 2
         shift += 1
     }
-    if odd >= exact_power(2, 53) || shift < -1074 { return None }
+    if odd_part >= exact_power(2, 53) || shift < -1074 { return None }
     ^width: 0
-    ^remaining: odd
+    ^remaining: odd_part
     loop remaining > 0 {
         remaining = remaining /% 2
         width += 1
     }
     if shift + width > 1024 { return None }
-    ^value: Float{odd}
+    ^value: Float{odd_part}
     loop shift > 0 {
         value *= 2.0
         shift -= 1
@@ -69,12 +69,12 @@ priv unit_exact_float: fn(ratio: Fraction) -> Float? {
 priv unit_rounded_integer: fn(numerator: Int, denominator: Int, mode: Int) -> Int {
     magnitude: abs(numerator)
     ^quotient: magnitude /% denominator
-    remainder: magnitude %% denominator
+    rem: magnitude %% denominator
     negative: numerator < 0
     increment: if mode == {
-        1 -> negative && remainder != 0
-        2 -> !negative && numerator != 0 && remainder != 0
-        3 -> remainder * 2 > denominator || (remainder * 2 == denominator && quotient %% 2 != 0)
+        1 -> negative && rem != 0
+        2 -> !negative && numerator != 0 && rem != 0
+        3 -> rem * 2 > denominator || (rem * 2 == denominator && quotient %% 2 != 0)
         else -> false
     }
     if increment { quotient += 1 }
@@ -119,47 +119,47 @@ priv unit_compare_times_power10: fn(left: Int, right: Int, power: Int) -> Int {
 
 // -1, 0 or 1 as the distance from `ratio` to `candidate` (doubled when
 // `half_step`) times 10^digits is below, at or above one.
-priv unit_candidate_distance: fn(ratio: Fraction, candidate: Float, digits: Int, half_step: Bool) -> Int {
+priv unit_candidate_distance: fn(ratio: Fraction, candidate: Float, digit_count: Int, half_step: Bool) -> Int {
     exact: __fraction_from_float(candidate)
     ^difference: abs(ratio.num_value * exact.den_value - exact.num_value * ratio.den_value)
     if half_step { difference *= 2 }
-    unit_compare_times_power10(difference, ratio.den_value * exact.den_value, digits)
+    unit_compare_times_power10(difference, ratio.den_value * exact.den_value, digit_count)
 }
 
-// Rounding to more decimal places than any finite Float has (`digits` past
+// Rounding to more decimal places than any finite Float has (`digit_count` past
 // 1074): the Float neighbors of `ratio` decide, without a power of ten
-// proportional to `digits`.
-priv unit_huge_precision_rounded: fn(ratio: Fraction, mode: Int, digits: Int) -> Float? {
+// proportional to `digit_count`.
+priv unit_huge_precision_rounded: fn(ratio: Fraction, mode: Int, digit_count: Int) -> Float? {
     if ratio.num_value == 0 { return Val(0.0) }
     negative: ratio.num_value < 0
     magnitude: Fraction{num_value: abs(ratio.num_value), den_value: ratio.den_value}
     floor_bits: unit_float_floor_bits(magnitude)
-    floor: from_bits(floor_bits)
-    if unit_ratio_compare(magnitude, __fraction_from_float(floor)) == 0 {
-        return Val(if negative { -floor } else { floor })
+    floored: from_bits(floor_bits)
+    if unit_ratio_compare(magnitude, __fraction_from_float(floored)) == 0 {
+        return Val(if negative { -floored } else { floored })
     }
     ceiling: if floor_bits < 9218868437227405311 { Val(from_bits(floor_bits + 1)) } else { Float?{None} }
     ^lower: Float?{None}
     ^upper: Float?{None}
     if negative {
         if ceiling == .Val(above) { lower = Val(-above) }
-        upper = Val(-floor)
+        upper = Val(-floored)
     } else {
-        lower = Val(floor)
+        lower = Val(floored)
         upper = ceiling
     }
     if mode == 3 {
         if lower == .Val(candidate) {
-            if unit_candidate_distance(ratio, candidate, digits, true) <= 0 { return Val(candidate) }
+            if unit_candidate_distance(ratio, candidate, digit_count, true) <= 0 { return Val(candidate) }
         }
         if upper == .Val(candidate) {
-            if unit_candidate_distance(ratio, candidate, digits, true) <= 0 { return Val(candidate) }
+            if unit_candidate_distance(ratio, candidate, digit_count, true) <= 0 { return Val(candidate) }
         }
         return None
     }
     directed: if mode == 2 || (mode == 0 && negative) { upper } else { lower }
     if directed == .Val(candidate) {
-        if unit_candidate_distance(ratio, candidate, digits, false) < 0 { return Val(candidate) }
+        if unit_candidate_distance(ratio, candidate, digit_count, false) < 0 { return Val(candidate) }
     }
     None
 }

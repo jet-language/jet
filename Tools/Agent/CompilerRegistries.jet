@@ -120,7 +120,7 @@ Problem: struct {
     }
 }
 
-problem: fn(message: String) -> Problem { Problem{message: message} }
+problem: fn(message: String) -> Problem { Problem{message: message.copy()} }
 
 Options: struct {
     command: String,
@@ -620,7 +620,7 @@ unblock_uses: fn(text: String) -> String {
         line: lines[at].copy()
         if !open {
             trimmed: line.trim_start()
-            lead: line.removesuffix(trimmed)
+            lead: line.removesuffix(trimmed.copy())
             if lead.bytes().all(fn(b) { is_space(b) }) && trimmed.starts_with("use {{") && trimmed.removeprefix("use {{").trim() == "" {
                 indent = lead.copy()
                 open = true
@@ -651,10 +651,33 @@ unblock_uses: fn(text: String) -> String {
     lines.join("\n")
 }
 
-blank_match: fn(found: Match) -> String {
+// `text` with every match of `pattern` blanked, newlines kept. A match's
+// `start` counts characters, so the walk to it counts them over `raw`'s bytes.
+blank_matches: fn(pattern: Regex, text: String) -> String {
+    raw: text.bytes()
     ^out: [U8]{}
-    blank_bytes(^out, found.text.bytes(), 0, found.text.bytes().len())
-    String.from_bytes(out) !! panic("blank_match: blanking keeps UTF-8 valid")
+    ^at: 0
+    ^chars: 0
+    loop found in pattern.matches(text) {
+        loop chars < found.start {
+            out.push(raw[at])
+            at += 1
+            loop at < raw.len() && raw[at] >= (U8{128}) && raw[at] < (U8{192}) {
+                out.push(raw[at])
+                at += 1
+            }
+            chars += 1
+        }
+        end: at + found.text.bytes().len()
+        blank_bytes(^out, raw, at, end)
+        at = end
+        chars = found.end
+    }
+    loop at < raw.len() {
+        out.push(raw[at])
+        at += 1
+    }
+    String.from_bytes(out) !! panic("blank_matches: blanking keeps UTF-8 valid")
 }
 
 // Package imports blanked; a repeated single-line Core import blanked.
@@ -662,7 +685,7 @@ strip_imports: fn(text: String) -[Exec, IO]> String {
     // `(?:\n|\z)`, not a multiline `$`: Core regex's `$` matches only at the end of the text.
     package_import: regex.compile_with("^use (?:jet_\\w+|compiler_bootstrap)\\.(?:\\[[^\\]]*\\]|[A-Za-z_][A-Za-z0-9_]*[ \\t]*(?:\\n|\\z))", regex.flags(false, true, false)) !! return fail("import pattern: {err:Debug}")
     core_import: regex.compile("use (?:[A-Za-z_][A-Za-z0-9_]*: )?core\\.[^\\[\\n]*") !! return fail("Core import pattern: {err:Debug}")
-    blanked: package_import.replace_all_with(unblock_uses(text), blank_match)
+    blanked: blank_matches(package_import, unblock_uses(text))
     ^seen: [String]{}
     ^lines: [String]{}
     loop line in blanked.split("\n") {
@@ -682,11 +705,11 @@ strip_imports: fn(text: String) -[Exec, IO]> String {
 // --- transports ---------------------------------------------------------------
 
 spec: fn(kind: String, name: String, runner: String) -> Spec {
-    Spec{kind: kind, name: name, runner: runner, call: None, ended: None, expected: "", witness: "", expected_file: "", blocked: "", fragments: [String]{}, cflags: STRICT_CFLAGS.copy(), calls: [RunnerCall]{}}
+    Spec{kind: kind.copy(), name: name.copy(), runner: runner.copy(), call: None, ended: None, expected: "", witness: "", expected_file: "", blocked: "", fragments: [String]{}, cflags: STRICT_CFLAGS.copy(), calls: [RunnerCall]{}}
 }
 
 runner_call: fn(mode: String, witness: String, expected: String) -> RunnerCall {
-    RunnerCall{mode: mode, witness: if witness == "" { "" } else { "{RT}{witness}.c" }, expected: "{expected}\n"}
+    RunnerCall{mode: mode.copy(), witness: if witness == "" { "" } else { "{RT}{witness}.c" }, expected: "{expected}\n"}
 }
 
 // The fragments a plain transport's unit composes, in order: the Shared
@@ -1237,14 +1260,14 @@ strips_registry: fn(name: String) -> Bool {
 // A registry child's environment: the caller's, without selection, tracing or
 // front-end hooks, and with this checkout as the toolchain root.
 registry_spec: fn(argv: [String], cwd: String, repo: String, extra: [Setting], timeout_ms: Int) -[Env, Exec]> ProcessSpec {
-    ^spec: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).output_limit(134217728)
+    ^process_spec: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).output_limit(134217728)
     keys: process.env_keys() !! [String]{}
     loop name in keys {
-        if strips_registry(name) { spec = spec.env_remove(name) }
+        if strips_registry(name) { process_spec = process_spec.env_remove(name) }
     }
-    spec = spec.env("JET_TOOLCHAIN_ROOT", repo).env("JET_TEST_JSON", "1").env("NO_COLOR", "1").env("TERM", "dumb")
-    loop setting in extra { spec = spec.env(setting.name, setting.value) }
-    spec
+    process_spec = process_spec.env("JET_TOOLCHAIN_ROOT", repo).env("JET_TEST_JSON", "1").env("NO_COLOR", "1").env("TERM", "dumb")
+    loop setting in extra { process_spec = process_spec.env(setting.name, setting.value) }
+    process_spec
 }
 
 front_timeout_ms: fn() -[Env]> Int {
@@ -1265,15 +1288,15 @@ signal_dyn: fn(value: Int?) -> Dyn {
 execute: fn(lane: ^Lane, command: String, args: [String], cwd: String, extra: [Setting], expected: Int, timeout_ms: Int) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Problem! {
     ^argv: [String]{command.copy()}
     loop arg in args { argv.push(arg.copy()) }
-    ^spec: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).output_limit(134217728)
+    ^process_spec: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).output_limit(134217728)
     keys: process.env_keys() !! [String]{}
     loop name in keys {
-        if strips_transport(name) { spec = spec.env_remove(name) }
+        if strips_transport(name) { process_spec = process_spec.env_remove(name) }
     }
-    spec = spec.env("JET_TOOLCHAIN_ROOT", lane.repo).env("JET", lane.jet).env("NO_COLOR", "1").env("TERM", "dumb")
-    loop setting in extra { spec = spec.env(setting.name, setting.value) }
+    process_spec = process_spec.env("JET_TOOLCHAIN_ROOT", lane.repo).env("JET", lane.jet).env("NO_COLOR", "1").env("TERM", "dumb")
+    loop setting in extra { process_spec = process_spec.env(setting.name, setting.value) }
     prefix: "{lane.log_dir}/{lane.id.replace("/", "_")}-{lane.evidence.len()}"
-    receipt: spec.run() !! {
+    receipt: process_spec.run() !! {
         files.write("{prefix}.stdout", "") !! return Err(problem("`{prefix}.stdout` cannot be written: {err:Debug}"))
         files.write("{prefix}.stderr", "") !! return Err(problem("`{prefix}.stderr` cannot be written: {err:Debug}"))
         lane.evidence.push(evidence_row(command, args, cwd, Dyn.Null, Dyn.Null, Dyn.Text("{err:Debug}"), prefix))
@@ -1383,7 +1406,7 @@ fault_report: fn(lane: ^Lane) -[Env, Exec, FS, IO, Time, Time.Wait]> String Prob
     report: "{cwd}/fault-report.S"
     report_object: "{cwd}/fault-report.o"
     files.write(report, "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{repo}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n") !! return Err(problem("`{report}` cannot be written: {err:Debug}"))
-    execute(^lane, "as", [String]{"--64", "-o", report_object, report}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
+    execute(^lane, "as", [String]{"--64", "-o", report_object.copy(), report}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
     report_object
 }
 
@@ -1501,7 +1524,7 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
         raw: "{out}/raw"
         native: "{out}/native"
         files.create_dir_all("{native}/Source") !! return Err(problem("`{native}/Source` cannot be created: {err:Debug}"))
-        ^unit_args: [String]{"--root", "{repo}/Compiler", "unit", raw}
+        ^unit_args: [String]{"--root", "{repo}/Compiler", "unit", raw.copy()}
         loop name in found.fragments {
             unit_args.push("--test")
             unit_args.push(name.copy())
@@ -1645,7 +1668,7 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
     failures.extend(step_failures("ledger", execute(^lane, binary, [String]{"ledger"}, out, [Setting]{recorded}, 0, TRANSPORT_TIMEOUT_MS), "*", "*"))
     stopping: Setting{name: "JET_MEMORY_LEDGER", value: stopped.copy()}
     failures.extend(step_failures("ledger-stop", execute(^lane, binary, [String]{"ledger-stop"}, out, [Setting]{stopping}, 70, TRANSPORT_TIMEOUT_MS), "", "Jet.UseAfterLifetime"))
-    ^texts: [String]{}
+    ^found_texts: [String]{}
     loop path in ([String]{returned, stopped}) {
         text: files.read(path) !! {
             failures.push("`{path}` cannot be read: {err:Debug}")
@@ -1659,9 +1682,9 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
         if file_mode != 384 || dir_mode != 448 {
             failures.push("`{path}` is not an owner-only file (0600) in an owner-only directory (0700)")
         }
-        texts.push(text)
+        found_texts.push(text)
     }
-    if texts.len() == 2 && texts[0] != texts[1] {
+    if found_texts.len() == 2 && found_texts[0] != found_texts[1] {
         failures.push("the returned and stopped ledgers differ")
     }
     if failures.len() > 0 { return Err(problem("world/sentry verdict: {failures.join("; ")}")) }
@@ -1873,7 +1896,7 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
     repo: lane.repo.copy()
     // The runtime unit with this fixture's test fragment, as the package's
     // Source/Runtime.jet beside its manifest.
-    jet_tool(^lane, found.runner, [String]{"--root", "{repo}/Compiler", "unit", "{out}/library", "--test", found.name}) !! return Err(err)
+    jet_tool(^lane, found.runner, [String]{"--root", "{repo}/Compiler", "unit", "{out}/library", "--test", found.name.copy()}) !! return Err(err)
     files.create_dir_all("{out}/library/Source") !! return Err(problem("`{out}/library/Source` cannot be created: {err:Debug}"))
     files.rename("{out}/library/unit.jet", "{out}/library/Source/Runtime.jet") !! return Err(problem("`{out}/library/unit.jet` cannot be moved: {err:Debug}"))
     library(^lane, "{out}/library/Source/Runtime.jet", "{out}/jet_runtime_jet", "{repo}/Compiler/JetRuntime/lifecycle.list") !! return Err(err)
@@ -1964,7 +1987,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
     files.create_dir_all(out) !! return fail("`{out}` cannot be created: {err:Debug}")
     adapter: sys.executable()
     census: inventory(repo)
-    manifests: Dyn.Array([Dyn]{Dyn.Object([String:Dyn]{"path": Dyn.Text(SOURCE_LIST), "sha256": Dyn.Text(sha256_file(repo, SOURCE_LIST))})})
+    manifests: Dyn.Array([Dyn]{Dyn.Object([String:Dyn]{"path": Dyn.Text(SOURCE_LIST.copy()), "sha256": Dyn.Text(sha256_file(repo, SOURCE_LIST))})})
     ^entries: [Dyn]{}
     loop registry in registry_rows(census) {
         row: registry.row
@@ -2355,7 +2378,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
             result["report"] = report
         }
     } else if kind == "transport" {
-        found: runtime ?? return Err(problem("runtime prerequisite: no native runtime"))
+        found: runtime.copy() ?? return Err(problem("runtime prerequisite: no native runtime"))
         ran: run_transport(entry, repo, jet, log_dir, found, adapter) !! return Err(err)
         command = [String]{"native-registry-transport", path, id}
         code = Dyn.Int(ran.ran.code)
@@ -2364,7 +2387,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
         result["transportEvidence"] = Dyn.Array(ran.evidence.copy())
         failure = if ran.ran.code != 0 { "registry exit {ran.ran.code}, signal null" } else { "" }
     } else {
-        command = [String]{jet, mode}
+        command = [String]{jet, mode.copy()}
         if mode == "test" {
             command.extend([String]{"--capture", "all", "--color", "never"})
         }
@@ -2415,7 +2438,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
     files.write("{stem}.stderr", stderr) !! return Err(problem("`{stem}.stderr` cannot be written: {err:Debug}"))
     result["command"] = texts(command)
     result["cwd"] = Dyn.Text(cwd.copy())
-    result["code"] = code
+    result["code"] = code.copy()
     result["signal"] = signal
     result["milliseconds"] = Dyn.Int((time.unix_ns() - started) /% 1000000)
     result["stdoutLog"] = Dyn.Text("{stem}.stdout")
@@ -2586,7 +2609,7 @@ fragment_registry: fn(name: String) -> Registry {
         assert_eq(int_field(entry, "testCount"), Val(1))
         found: specification(transport_key(text_field(entry, "id"))) ?? panic("{name}: no specification")
         out: text_field(entry, "cwd")
-        expected: if name == "CompilerEnv" { [[String]]{[String]{}, [String]{"empty"}} } else if name == "CompilerRoutes" { [[String]]{[String]{out}} } else { [[String]]{[String]{}} }
+        expected: if name == "CompilerEnv" { [[String]]{[String]{}, [String]{"empty"}} } else if name == "CompilerRoutes" { [[String]]{[String]{out.copy()}} } else { [[String]]{[String]{}} }
         assert_eq(driver_runs(found, out), expected)
         sources: array_field(entry, "sources")
         if name == "CompilerEnv" || name == "CompilerRoutes" {
@@ -2607,7 +2630,7 @@ fragment_registry: fn(name: String) -> Registry {
         assert_eq(codec, name.starts_with("Codec") || name.starts_with("Dyn") || name == "CompilerFileLeaves")
         if codec {
             assert_eq(found.witness, "")
-            assert_eq(found.fragments, [String]{name})
+            assert_eq(found.fragments, [String]{name.copy()})
             assert_eq(found.cflags, FREESTANDING_CFLAGS)
             assert(codec_driver(name, codec_export(name)).contains("{codec_export(name)}("))
         } else {

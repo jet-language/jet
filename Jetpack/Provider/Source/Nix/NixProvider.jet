@@ -63,8 +63,8 @@ NixProvider: struct {
     // Plan one shared closure for every signed-index ref; native catalog
     // recipes contribute their artifact size, and a ref the index does not
     // cover stays unknown (its fallback policy is checked at realization).
-    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, State]> DownloadPlan ProviderError! {
-        first: if specs.len() > 0 { specs[0].raw } else { "Nix package" }
+    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, Rand, State]> DownloadPlan ProviderError! {
+        first: if specs.len() > 0 { specs[0].raw.copy() } else { "Nix package" }
         index: ctx.nix_index ?? return Err(ProviderError.Unsupported("download planning needs a signed index for `{first}`"))
         ^plan: DownloadPlan.empty()
         ^nix_paths: [String]{}
@@ -78,7 +78,7 @@ NixProvider: struct {
             if native == {
                 .Val(recipe) -> {
                     size: provider_native_catalog_download_size(recipe)!
-                    plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: size, disk_bytes: None})
+                    plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: size, disk_bytes: None})
                     skip
                 }
                 .None -> {}
@@ -91,12 +91,12 @@ NixProvider: struct {
                     if !provider_nix_index_not_indexed(error) {
                         return Err(ProviderError.NixIndex(error))
                     }
-                    plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+                    plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
                     skip
                 }
             }
             loop name in provider_sorted_keys(verified.record.outputs) {
-                nix_paths.push(verified.record.outputs[name])
+                nix_paths.push(verified.record.outputs[name].copy())
             }
         }
         if nix_paths.len() > 0 {
@@ -123,7 +123,7 @@ NixProvider: struct {
         Ok(None)
     }
 
-    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Realized ProviderError! {
+    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
         self.validate_cache_authority(spec, table, ctx)!
         if ctx.project_dir == {
             .Val(project) -> {
@@ -175,7 +175,7 @@ NixProvider: struct {
         roots: ctx.nix_roots ?? return Err(ProviderError.BadOutput("index-backed Nix realization has no Hangar roots for closure admission"))
         ^requests: [NixOutputRequest]{}
         loop name in provider_sorted_keys(verified.record.outputs) {
-            requests.push(NixOutputRequest{name: name.copy(), store_path: verified.record.outputs[name]})
+            requests.push(NixOutputRequest{name: name.copy(), store_path: verified.record.outputs[name].copy()})
         }
         admitted: store_admit_nix_closure_with_progress(verification, roots, requests, ctx.offline, None, ctx.progress) !! return Err(provider_nix_cache_error(verification, roots, err))
         realized: provider_realization_from_index(spec, key, verified, admitted)!
@@ -186,16 +186,16 @@ NixProvider: struct {
 // The cache expectation of a fully locked Nix closure: the lock's output and
 // cache key, on the locked platform (the closure system when unrecorded).
 provider_nix_locked_expectation: fn(closure: NixClosureRecord, envelope: LockEnvelope, ctx: ProviderCtx) -> CacheExpectation? {
-    platform: if envelope.platform == "" { closure.system } else { envelope.platform }
+    platform: if envelope.platform == "" { closure.system.copy() } else { envelope.platform.copy() }
     if envelope.output_hash == "" || closure.output != envelope.output_hash || platform != closure.system {
         return None
     }
     roots: ctx.nix_roots ?? return None
     Val(CacheExpectation{
         identity: CacheIdentity{
-            source_fingerprint: envelope.output_hash,
+            source_fingerprint: envelope.output_hash.copy(),
             recipe_fingerprint: pkg_sha256_hex(PROVIDER_NIX_RECIPE_ID.bytes()),
-            policy_fingerprint: closure.cache_key,
+            policy_fingerprint: closure.cache_key.copy(),
             platform: platform,
         },
         owned_output: Val(files.join(files.join(roots.hangar_dir(), STORE_OBJECTS_DIR), closure.output)),

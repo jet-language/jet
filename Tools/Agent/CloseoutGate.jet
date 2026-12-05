@@ -82,7 +82,7 @@ pinned_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
     text: files.read(manifest) !! return refuse("`{manifest}` cannot be read: {err:Debug}")
     tree: json.parse(text) !! return refuse("`{manifest}` is not JSON: {err:Debug}")
     commit: text_field(tree, "commit")
-    ran: process.cmd([String]{process.env_nonempty("JET") ?? "jet", "{repo}/Tools/Agent/ProofSource.jet", "check", repo, commit}).cwd(repo).run() !! return refuse("the proof source check cannot start: {err:Debug}")
+    ran: process.cmd([String]{process.env_nonempty("JET") ?? "jet", "{repo}/Tools/Agent/ProofSource.jet", "check", repo, commit.copy()}).cwd(repo).run() !! return refuse("the proof source check cannot start: {err:Debug}")
     if ran.code != 0 || ran.signal != None {
         return refuse(ran.errors.trim_end().removeprefix("proof-source: "))
     }
@@ -112,21 +112,21 @@ non_tower_changes: fn(status: String) -> [String] {
 // The milestone whose closeout token opens `head`: the requested one (it must
 // be eligible), else the single eligible one.
 select_closeout: fn(milestones: [Dyn], head: String, requested: String) -> {id: String, problem: String} {
-    eligible: milestones.filter(fn(milestone) { eligible(milestone, head) }).map(fn(milestone) { text_field(milestone, "id") })
+    eligible_ids: milestones.filter(fn(milestone) { eligible(milestone, head) }).map(fn(milestone) { text_field(milestone, "id") })
     if requested != "" {
         if !milestones.any(fn(milestone) { text_field(milestone, "id") == requested }) {
             return {id: "", problem: "unknown milestone {requested}"}
         }
-        if !eligible.contains(requested) {
+        if !eligible_ids.contains(requested) {
             return {id: "", problem: "milestone {requested} has no valid closeout token for source commit {head}"}
         }
         return {id: requested.copy(), problem: ""}
     }
-    if eligible.len() == 1 { return {id: eligible[0].copy(), problem: ""} }
-    if eligible.len() == 0 {
+    if eligible_ids.len() == 1 { return {id: eligible_ids[0].copy(), problem: ""} }
+    if eligible_ids.len() == 0 {
         return {id: "", problem: "no review-ready milestone has a closeout token for source commit {head}"}
     }
-    {id: "", problem: "multiple closeout tokens match {head}; set JET_CLOSEOUT_MILESTONE to one of: {eligible.join(", ")}"}
+    {id: "", problem: "multiple closeout tokens match {head}; set JET_CLOSEOUT_MILESTONE to one of: {eligible_ids.join(", ")}"}
 }
 
 eligible: fn(milestone: Dyn, head: String) -> Bool {

@@ -77,7 +77,7 @@ overlay: fn(out: ^Dyn, fields: Dyn) {
 // say otherwise.
 stub_build: fn(scenario: Dyn, request: ArmBuild) -> Dyn {
     ^out: Dyn{[String:Dyn]{"root": Dyn.Null, "executable": Dyn.Text("{request.label}-main"), "executable_sha256": BUILT_SHA256, "source_sha256": Dyn.Text(sha_hex(request.source)), "status": 0, "signal": Dyn.Null, "error_code": Dyn.Null, "stderr": ""}}
-    overlay(out, dyn_at(scenario, "builds/{request.label}"))
+    overlay(^out, dyn_at(scenario, "builds/{request.label}"))
     out
 }
 
@@ -116,7 +116,7 @@ stub_sample: fn(scenario: Dyn, request: ArmRun) -> Dyn {
     out["output_matches"] = Dyn.Bool(matches)
     out["contaminated"] = false
     out["directory_entries"] = Dyn.Array([])
-    overlay(out, fault)
+    overlay(^out, fault)
     out
 }
 
@@ -145,7 +145,7 @@ measure: fn(dir: String) {
         }
         building: scenario.copy()  // copy: each stand-in keeps its own scenario
         running: scenario.copy()  // copy: each stand-in keeps its own scenario
-        measured: measure_pair(options, fn(request: ArmBuild) { stub_build(building, request) }, fn(request: ArmRun) { stub_sample(running, request) })
+        measured: measure_pair(options, fn(request: ArmBuild) { stub_build(building, request) }, fn(request: ArmRun) { stub_sample(running, request) }) !! process.fail(1, "{name}: {err:Debug}")
         files.remove_all(scratch) !! ()
         receipt: measured.receipt
         head: "{name}\t{text_or_empty(receipt, "status")} {text_or_empty(receipt, "verdict")}\t{json.stringify(dyn_at(receipt, "preflight_issues"))}\t{sha_hex(json.stringify(receipt))}"
@@ -158,7 +158,7 @@ measure: fn(dir: String) {
 // scenario's `spec` when it names one, else its pair.
 patched: fn(receipt: Dyn, operations: Dyn, scenario: Dyn, name: String) -> Dyn {
     changed: json.patch(receipt, operations) !! process.fail(1, "{name}: {err:Debug}")
-    validate_performance_surface(changed, if value_at(scenario, "spec") == .Val(spec) { spec } else { dyn_at(scenario, "pair") })
+    validate_performance_surface(changed, if value_at(scenario, "spec") == .Val(spec) { spec } else { dyn_at(scenario, "pair") }) !! process.fail(1, "{name}: {err:Debug}")
 }
 
 // Each pair of the canonical measurement manifest, with the manifest's own
@@ -167,10 +167,10 @@ manifest: fn() {
     repo: repo_dir()
     surface: dyn_at(read_json(files.join(repo, "Tools/Gauntlet/measurement-manifest.json")) ?? process.fail(1, "the measurement manifest is not a JSON file"), "performance_surface_pairs")
     loop spec in items_at(surface, "pairs") {
-        issues: if text_at(spec, "id") == Val(PS_PAIR_ID) { validate_manifest_pair(spec, dyn_at(surface, "evidence"), dyn_at(surface, "pair_measurement")) } else { [String]{} }
+        issues: if text_at(spec, "id") == Val(PS_PAIR_ID) { validate_manifest_pair(spec, dyn_at(surface, "evidence"), dyn_at(surface, "pair_measurement")) !! process.fail(1, "{text_or_empty(spec, "id")}: {err:Debug}") } else { [String]{} }
         file: text_at(spec, "evidence_file") ?? "Tools/Gauntlet/performance-surface-evidence.json"
         receipt: read_json(files.join(repo, file)) ?? process.fail(1, "{file} is not a JSON file")
-        print("{text_or_empty(spec, "id")}\t{file}\t{json.stringify(texts(issues))}\t{shown(validate_performance_surface(receipt, spec))}")
+        print("{text_or_empty(spec, "id")}\t{file}\t{json.stringify(texts(issues))}\t{shown(validate_performance_surface(receipt, spec) !! process.fail(1, "{file}: {err:Debug}"))}")
     }
 }
 

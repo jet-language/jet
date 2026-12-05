@@ -1577,8 +1577,8 @@ collate: fn(left: String, right: String) -> Ordering {
 /// collation_key("apple") != collation_key("Apple") // => true
 /// ```
 collation_key: fn(value: String) -> [U8] {
-    scalars: decode_scalars(text_normal.normalize(value, false, false))
-    elements: collation_elements(scalars)
+    text_scalars: decode_scalars(text_normal.normalize(value, false, false))
+    elements: collation_elements(text_scalars)
     ^key: [U8]{}
     loop level in 0..<3 {
         width: if level == 2 { 1 } else { 2 }
@@ -1590,7 +1590,7 @@ collation_key: fn(value: String) -> [U8] {
         }
         push_collation_weight(^key, 0, width)
     }
-    loop scalar in scalars { push_collation_weight(^key, scalar, 3) }
+    loop scalar in text_scalars { push_collation_weight(^key, scalar, 3) }
     key
 }
 
@@ -1614,7 +1614,7 @@ priv COLLATION_ABSENT: 16777215
 // UTS #10 S2: the collation elements of NFD scalars as flat (primary,
 // secondary, tertiary) triples. Each step takes the longest contiguous table
 // key, then extends it with unblocked non-starters (discontiguous contraction).
-priv collation_elements: fn(scalars: [Int]) -> [Int] {
+priv collation_elements: fn(text_scalars: [Int]) -> [Int] {
     // #4318/#4392: bind each asset once and keep its views in this scope.
     elements_asset: collation_table.COLLATION_ELEMENTS
     contractions_asset: collation_table.COLLATION_CONTRACTIONS
@@ -1635,20 +1635,20 @@ priv collation_elements: fn(scalars: [Int]) -> [Int] {
     ccc: ccc_asset[40..<text_asset.uint(ccc_bytes, 28, 4)]
     ^out: [Int]{}
     ^taken: [Bool]{}
-    loop _scalar in scalars { taken.push(false) }
+    loop _scalar in text_scalars { taken.push(false) }
     ^at: 0
-    loop at < scalars.len() {
+    loop at < text_scalars.len() {
         if taken[at] {
             at += 1
             skip
         }
-        ^key: [Int]{scalars[at]}
+        ^key: [Int]{text_scalars[at]}
         ^row: -1
         ^next_at: at + 1
-        loop next_at < scalars.len() && key.len() < 3 && !taken[next_at] {
-            found: collation_contraction_row(contractions, key, scalars[next_at])
+        loop next_at < text_scalars.len() && key.len() < 3 && !taken[next_at] {
+            found: collation_contraction_row(contractions, key, text_scalars[next_at])
             if found < 0 { break }
-            key.push(scalars[next_at])
+            key.push(text_scalars[next_at])
             row = found
             next_at += 1
         }
@@ -1656,13 +1656,13 @@ priv collation_elements: fn(scalars: [Int]) -> [Int] {
         // between it and the key has a lower combining class.
         ^skipped_class: 0
         ^probe: next_at
-        loop probe < scalars.len() && key.len() < 3 {
-            class: text_asset.range_tag(ccc, scalars[probe], 0)
+        loop probe < text_scalars.len() && key.len() < 3 {
+            class: text_asset.range_tag(ccc, text_scalars[probe], 0)
             if class == 0 { break }
             if !taken[probe] {
-                found: if class > skipped_class { collation_contraction_row(contractions, key, scalars[probe]) } else { -1 }
+                found: if class > skipped_class { collation_contraction_row(contractions, key, text_scalars[probe]) } else { -1 }
                 if found >= 0 {
-                    key.push(scalars[probe])
+                    key.push(text_scalars[probe])
                     taken[probe] = true
                     row = found
                 } else { skipped_class = class }
@@ -1673,7 +1673,7 @@ priv collation_elements: fn(scalars: [Int]) -> [Int] {
             first: text_asset.uint(contractions, row + 9, 3)
             count: text_asset.uint(contractions, row + 12, 1)
             collation_push_elements(^out, pool, first, count)
-        } else { collation_single_elements(^out, singles, pool, ideographs, scalars[at]) }
+        } else { collation_single_elements(^out, singles, pool, ideographs, text_scalars[at]) }
         at = next_at
     }
     out

@@ -438,7 +438,7 @@ surface, so the row says what to write instead. Every Jet adapter is an
 | `Iterator::scan` | `scan(seed, f)` | current | lazy; yields every accumulator value in order | no early stop by `None` and no emitted value separate from the state |
 | `Iterator::flat_map` | `flat_map(f)` | current | f returns a List; its items are yielded in order | f returning an iterator is not accepted (decided with `flatten`) |
 | `Iterator::flatten` | `flatten()` | current | flattens List items in order | iterator and view children are decided, not shipped |
-| `Iterator::fuse` | `fuse()` | decided | an ended wrapper stays ended | no `fuse()` today; a source that can resume after an empty poll is never labelled ended for good |
+| `Iterator::fuse` | `fuse()` | decided | an ended wrapper stays ended | no `fuse()` today; a source that can resume after an empty poll is never labeled ended for good |
 | `Iterator::inspect` | `map(fn(x) { …; x })` | none | the map form observes each pulled item | no pass-through observation adapter |
 | `Iterator::by_ref` | `by_ref()` | decided | a scoped loan whose consumer leaves the remainder in the source | no borrowed consumer today; consumers take the iterator |
 | `Iterator::collect` | `to_list()` and `collect()` to a List; `to_set()`; `try_collect()` | current | List and Set destinations, in source order for List | other destinations (`FromIterator`) are decided; an expected type never picks the destination |
@@ -546,6 +546,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.args`
 - `core.auth`
 - `core.build`
+- `core.cli`
 - `core.compiler`
 - `core.compiler.lang`
 - `core.collections`
@@ -562,6 +563,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.crypto.uuid`
 - `core.crypto.vault`
 - `core.data`
+- `core.data.jmespath`
 - `core.data.arrow`
 - `core.data.loader`
 - `core.data.stream`
@@ -580,10 +582,13 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.binary`
 - `core.encoding.bson`
 - `core.encoding.cbor`
+- `core.encoding.codable`
 - `core.encoding.csv`
 - `core.encoding.eetf`
 - `core.encoding.hex`
 - `core.encoding.ini`
+- `core.encoding.migration`
+- `core.encoding.patchable`
 - `core.encoding.validate`
 - `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Clock`, `FileSystem`, `Random`, `Environment`, `Console`, `Logger`, `Network`, `Database`, and `ProcessRunner`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
 - `core.encoding.json`
@@ -596,6 +601,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.files.data`
 - `core.encoding.yaml`
 - `core.files.path`
+- `core.files.toolchain`
 - `core.files.sealed`
 - `core.game`
 - `core.git`
@@ -642,6 +648,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.sync`
 - `core.sys`
 - `core.tasks`
+- `core.tasks.protocol`
 - `core.target`
 - `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress` dispatched via `context.interaction` / `#Context(interaction:)`; `guided_mode` and `guided_page` for guided typed pages, which `#CLI` parses use through `core.args.cli_guided`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet))
 - `core.testing` — deterministic tests, goldens, snapshots, and fake clocks; ambient `assert` renders aligned subexpression values on failure across `O0`/`O1`/`O2` with zero passing-path formatting, and `assert_eq` prints path-level structural diffs for structs, lists, maps, and text

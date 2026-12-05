@@ -118,14 +118,14 @@ run: fn() -[Env, Exec, FS, IO, Time, Time.Wait]> {
 }
 
 optimization: fn(paths: Paths, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Err! {
-    options: parse_options(argv, paths)
-    context: load_context(paths, options.manifest)
+    options: parse_options(argv, paths)!
+    context: load_context(paths, options.manifest)!
     record: if options.mode == {
         "plan" -> plan(context)
-        "execute" -> execute(context, options)
-        else -> report(context, read_json(options.raw ?? ""))
+        "execute" -> execute(context, options)!
+        else -> report(context, read_json(options.raw ?? "")!)!
     }
-    emit(record, options.output)
+    emit(record, options.output)!
 }
 
 // This program is Tools/Gauntlet/Optimization/Optimization/run.jet.
@@ -162,7 +162,7 @@ parse_options: fn(argv: [String], paths: Paths) -[Env, Exec.Exit, FS, IO, Time.W
             skip
         }
         if arg == {
-            "plan" | "execute" | "report" -> options.mode = arg
+            "plan" | "execute" | "report" -> options.mode = arg.copy()
             "--execute" -> options.mode = "execute"
             "--help" | "-h" -> {
                 print(USAGE)
@@ -210,13 +210,13 @@ fixture_path: fn(root: String, record: Dyn, path: Dyn, label: String) -> String 
     if !(path == .Text(_)) || path == Dyn.Text("") || files.is_absolute(text_or_empty(path, "")) {
         return Err("{label} must be a non-empty relative path")
     }
-    family_dir: path_inside(root, dyn_at(record, "fixture_dir"), "{text_or_empty(record, "id")}.fixture_dir", "repository")
-    path_inside(family_dir, path, label, "family fixture")
+    family_dir: path_inside(root, dyn_at(record, "fixture_dir"), "{text_or_empty(record, "id")}.fixture_dir", "repository")!
+    path_inside(family_dir, path, label, "family fixture")!
 }
 
 // The manifest at `manifest_path`, checked, and each of its families loaded.
 load_context: fn(paths: Paths, manifest_path: String) -[FS]> Context Err! {
-    manifest: read_json(manifest_path)
+    manifest: read_json(manifest_path)!
     if text_at(manifest, "schema") != Val("jet.optimization-experiments.v1") {
         return Err("unexpected optimization manifest schema")
     }
@@ -246,9 +246,9 @@ load_context: fn(paths: Paths, manifest_path: String) -[FS]> Context Err! {
         }
         if ids.contains(id) { return Err("duplicate family id: {id}") }
         ids.push(id.copy())
-        families.push(load_family(paths.root, record, id, hashes))
+        families.push(load_family(paths.root, record, id, hashes)!)
     }
-    Ok(Context{paths: paths, manifest: manifest, manifest_sha256: hashes.manifest, harness_sha256: hashes.harness, families: families})
+    Ok(Context{paths: paths.copy(), manifest: manifest, manifest_sha256: hashes.manifest, harness_sha256: hashes.harness, families: families})
 }
 
 // The family `record`, checked: its owner card, premises, falsifier,
@@ -274,9 +274,9 @@ load_family: fn(root: String, record: Dyn, id: String, hashes: {manifest: Dyn, h
         return Err("{id}: all five variants are required")
     }
     ^checked: [Variant]{}
-    loop variant in variants { checked.push(load_variant(root, record, id, variant)) }
-    input_path: fixture_path(root, record, dyn_at(record, "input"), "{id}.input")
-    expected_path: fixture_path(root, record, dyn_at(record, "expected"), "{id}.expected")
+    loop variant in variants { checked.push(load_variant(root, record, id, variant)!) }
+    input_path: fixture_path(root, record, dyn_at(record, "input"), "{id}.input")!
+    expected_path: fixture_path(root, record, dyn_at(record, "expected"), "{id}.expected")!
     required_peers: items_at(record, "required_peers")
     sources: object_or_empty(value_at(record, "peer_sources"))
     if required_peers.len() == 0 {
@@ -291,7 +291,7 @@ load_family: fn(root: String, record: Dyn, id: String, hashes: {manifest: Dyn, h
     peers: texts_at(record, "required_peers")
     ^peer_paths: [{language: String, path: String}]{}
     loop language in peers {
-        peer_paths.push({language: language.copy(), path: fixture_path(root, record, sources.get(language) ?? Dyn.Null, "{id}.peer_sources.{language}")})
+        peer_paths.push({language: language.copy(), path: fixture_path(root, record, sources.get(language) ?? Dyn.Null, "{id}.peer_sources.{language}")!})
     }
     if !files.exists(input_path) || !files.exists(expected_path) || peer_paths.any(fn(peer) { !files.exists(peer.path) }) {
         return Err("{id}: input, expected, and all required peer fixtures are required")
@@ -305,7 +305,7 @@ load_family: fn(root: String, record: Dyn, id: String, hashes: {manifest: Dyn, h
     loop peer in peer_paths { peer_sha256[peer.language] = file_sha256(peer.path) }
     loop index in 0..<checked.len() {
         ^identity: Dyn{[String:Dyn]{"manifest_sha256": hashes.manifest.copy(), "family": Dyn.Text(id.copy()), "variant": Dyn.Text(checked[index].id.copy()), "source_sha256": file_sha256(checked[index].source_path), "input_sha256": input_sha256.copy(), "expected_sha256": expected_sha256.copy()}}
-        put_present(identity, "peer_sha256", peer_sha256.get("python"))
+        put_present(^identity, "peer_sha256", peer_sha256.get("python"))
         identity["peer_sha256_by_language"] = peer_sha256.copy()
         identity["compiler_sha256"] = Dyn.Null
         identity["target_identity"] = Dyn.Null
@@ -313,7 +313,7 @@ load_family: fn(root: String, record: Dyn, id: String, hashes: {manifest: Dyn, h
         identity["harness_sha256"] = hashes.harness.copy()
         checked[index].identity = identity
     }
-    Ok(Family{record: record, id: id, owner_card: owner, required_peers: peers, expected_path: expected_path, peer_paths: peer_paths, variants: checked})
+    Ok(Family{record: record.copy(), id: id.copy(), owner_card: owner, required_peers: peers, expected_path: expected_path, peer_paths: peer_paths, variants: checked})
 }
 
 // The variant `record` of the family `family`, checked: a known id, a
@@ -331,16 +331,16 @@ load_variant: fn(root: String, family: Dyn, family_id: String, record: Dyn) -[FS
     if !CLASSIFICATIONS.contains(classification) {
         return Err("{family_id}/{id}: classification missing")
     }
-    source_path: fixture_path(root, family, dyn_at(record, "source"), "{family_id}/{id}.source")
+    source_path: fixture_path(root, family, dyn_at(record, "source"), "{family_id}/{id}.source")!
     if !files.exists(source_path) { return Err("{family_id}/{id}: missing source {source_path}") }
-    Ok(Variant{record: record, id: id, classification: classification, source_path: source_path, identity: Dyn.Null})
+    Ok(Variant{record: record.copy(), id: id, classification: classification, source_path: source_path, identity: Dyn.Null})
 }
 
 // A variant's record before any run: what it is, where its source is, its
 // identity and its owner's open choice.
 variant_record: fn(root: String, family: Family, variant: Variant) -> Dyn {
     ^out: Dyn{[String:Dyn]{"family": Dyn.Text(family.id.copy()), "variant": Dyn.Text(variant.id.copy()), "classification": Dyn.Text(variant.classification.copy())}}
-    put_present(out, "role", value_at(variant.record, "role"))
+    put_present(^out, "role", value_at(variant.record, "role"))
     out["source"] = Dyn.Text(files.relative(variant.source_path, root))
     out["identity"] = variant.identity.copy()
     out["status"] = "unexecuted"
@@ -354,13 +354,13 @@ variant_record: fn(root: String, family: Family, variant: Variant) -> Dyn {
 
 plan: fn(context: Context) -> Dyn {
     ^out: Dyn{[String:Dyn]{"schema": "jet.optimization-plan.v1", "status": "authored_unexecuted", "card": dyn_at(context.manifest, "card"), "manifest_sha256": context.manifest_sha256.copy(), "harness_sha256": context.harness_sha256.copy()}}
-    put_present(out, "bounded_execution", value_at(context.manifest, "execution"))
+    put_present(^out, "bounded_execution", value_at(context.manifest, "execution"))
     ^planned: [Dyn]{}
     loop family in context.families {
         ^entry: Dyn{[String:Dyn]{"id": Dyn.Text(family.id.copy())}}
         loop field in
             ["title", "owner_card", "production_owner", "required_peers", "machine_domain", "premises", "falsifier", "observations", "rule_record"] {
-            put_present(entry, field, value_at(family.record, field))
+            put_present(^entry, field, value_at(family.record, field))
         }
         ^variants: [Dyn]{}
         loop variant in family.variants {
@@ -439,7 +439,7 @@ run_process: fn(command: String, args: [String], cwd: String, timeout_ms: Int) -
 parse_record: fn(stdout: String) -> Dyn {
     trimmed: stdout.trim()
     if trimmed == "" { return Dyn.Null }
-    if json.parse(trimmed) == .Ok(record) { return record }
+    if json.parse(trimmed.copy()) == .Ok(record) { return record }
     lines: trimmed.lines()
     ^at: lines.len()
     loop at > 0 {
@@ -528,7 +528,7 @@ results_path: fn(stdout: String) -> String? {
 // gauntlet harness in one job: the raw record a report classifies.
 execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait]> Dyn Err! {
     stamp: time.now_utc().format(ISO_FORMAT).replace("-", "").replace(":", "").replace(".", "")
-    scratch: options.scratch ?? files.join_all([sys.cache_dir() ?? "", "jet-optimization", "runs", "{stamp}-{sys.pid()}"])
+    scratch: options.scratch.copy() ?? files.join_all([sys.cache_dir() ?? "", "jet-optimization", "runs", "{stamp}-{sys.pid()}"])
     files.create_dir_all(scratch) !! return Err("{err:Debug}")
     root: context.paths.root
     runner: context.paths.runner
@@ -539,8 +539,8 @@ execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait
     loop family in context.families {
         expected: files.read_bytes(family.expected_path) !! return Err("{err:Debug}")
         loop variant in family.variants {
-            ^inspected: run_process(runner, ["full", compiler.copy(), "inspect", "compiler", "check", variant.source_path], root, options.timeout_ms)
-            ^direct: run_process(runner, ["full", compiler.copy(), "run", variant.source_path], root, options.timeout_ms)
+            ^inspected: run_process(runner, ["full", compiler.copy(), "inspect", "compiler", "check", variant.source_path.copy()], root, options.timeout_ms)
+            ^direct: run_process(runner, ["full", compiler.copy(), "run", variant.source_path.copy()], root, options.timeout_ms)
             output: text_or_empty(direct, "stdout").bytes()
             ^record: variant_record(root, family, variant)
             record["identity"] = identity_with_execution(variant.identity, direct, target, tools)
@@ -554,7 +554,7 @@ execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait
             variants.push(record)
         }
     }
-    entries: stage_entries(context, scratch)
+    entries: stage_entries(context, scratch)!
     ^harness_args: ["full", "node", context.paths.harness.copy(), "--entries-dir", entries]
     if text_at(target, "compiler_path") == .Val(path) { harness_args.extend(["--jet-bin", path]) }
     harness: run_process(runner, harness_args, root, options.timeout_ms)
@@ -563,7 +563,7 @@ execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait
     ^gauntlet: Dyn{[String:Dyn]{"process": harness}}
     gauntlet["result_path"] = if result_path == .Val(path) { Dyn.Text(path.copy()) } else { Dyn.Null }
     gauntlet["result_sha256"] = if named != "" { file_sha256(named) } else { Dyn.Null }
-    gauntlet["report"] = if named != "" && files.exists(named) { read_json(named) } else { Dyn.Null }
+    gauntlet["report"] = if named != "" && files.exists(named) { read_json(named)! } else { Dyn.Null }
     ^raw: Dyn{[String:Dyn]{"schema": "jet.optimization-raw.v1", "status": "executed", "generated": Dyn.Text(time.now_utc().format(ISO_FORMAT)), "card": dyn_at(context.manifest, "card"), "manifest_sha256": context.manifest_sha256.copy(), "harness_sha256": context.harness_sha256.copy()}}
     raw["target_identity"] = target
     raw["toolchain_identity"] = tools
@@ -587,17 +587,17 @@ inspect_status: fn(record: Dyn) -> String {
 
 // The entry `name` of the gauntlet `report`, with its row and comparison
 // for `language`.
-row_for: fn(report: Dyn, name: String, language: String) -> HarnessRow {
-    entry: items_at(report, "entries").find(fn(item) { text_at(item, "entry/name") == Val((name)) }) ?? return HarnessRow{entry: Dyn.Null, row: Dyn.Null, comparison: Dyn.Null}
+row_for: fn(gauntlet_report: Dyn, name: String, language: String) -> HarnessRow {
+    entry: items_at(gauntlet_report, "entries").find(fn(item) { text_at(item, "entry/name") == Val((name)) }) ?? return HarnessRow{entry: Dyn.Null, row: Dyn.Null, comparison: Dyn.Null}
     HarnessRow{row: dyn_at(entry, "rows/{language}"), comparison: dyn_at(entry, "comparisons/{language}"), entry: entry}
 }
 
 // Whether the entry `name` ran: its Jet row and every required peer's row
 // ok, and its Jet AOT and run tiers ok.
-harness_ready: fn(report: Dyn, name: String, peers: [String]) -> Bool {
-    jet: row_for(report, name, "jet")
+harness_ready: fn(gauntlet_report: Dyn, name: String, peers: [String]) -> Bool {
+    jet: row_for(gauntlet_report, name, "jet")
     if jet.entry == Dyn.Null || text_at(jet.row, "status") != Val("ok") { return false }
-    if peers.any(fn(language) { text_at(row_for(report, name, language).row, "status") != Val("ok") }) {
+    if peers.any(fn(language) { text_at(row_for(gauntlet_report, name, language).row, "status") != Val("ok") }) {
         return false
     }
     text_at(jet.entry, "jet_tiers/aot/status") == Val("ok") && text_at(jet.entry, "jet_tiers/run/status") == Val("ok")
@@ -636,19 +636,19 @@ classify_variant: fn(family: Family, variant: Variant, raw: Dyn) -> Dyn {
         out["reason"] = if matched { "control output matched expected bytes" } else { "control output is unavailable or mismatched" }
         return out
     }
-    report: dyn_at(raw, "gauntlet/report")
+    gauntlet_report: dyn_at(raw, "gauntlet/report")
     entry: "{family.id}--{variant.id}"
     control_entry: "{family.id}--control"
-    candidate: row_for(report, entry, "jet")
-    control: row_for(report, control_entry, "jet")
+    candidate: row_for(gauntlet_report, entry, "jet")
+    control: row_for(gauntlet_report, control_entry, "jet")
     ^peer_rows: Dyn.object()
     ^peer_ready: true
     loop language in family.required_peers {
-        row: row_for(report, entry, language).row
+        row: row_for(gauntlet_report, entry, language).row
         if text_at(row, "status") != Val("ok") { peer_ready = false }
         peer_rows[language] = row
     }
-    ready: harness_ready(report, entry, family.required_peers) && harness_ready(report, control_entry, family.required_peers)
+    ready: harness_ready(gauntlet_report, entry, family.required_peers) && harness_ready(gauntlet_report, control_entry, family.required_peers)
     candidate_runtime: number_at(candidate.row, "metrics/runtime_wall_seconds")
     control_runtime: number_at(control.row, "metrics/runtime_wall_seconds")
     ^harness: Dyn{[String:Dyn]{"candidate_entry": Dyn.Text(entry.copy()), "control_entry": Dyn.Text(control_entry.copy()), "candidate_row": candidate.row.copy(), "peer_rows": peer_rows, "candidate_comparison": candidate.comparison.copy()}}
@@ -710,7 +710,7 @@ report: fn(context: Context, raw: Dyn) -> Dyn Err! {
         ^entry: Dyn{[String:Dyn]{"id": Dyn.Text(family.id.copy())}}
         loop field in
             ["title", "owner_card", "production_owner", "observations", "premises", "falsifier"] {
-            put_present(entry, field, value_at(family.record, field))
+            put_present(^entry, field, value_at(family.record, field))
         }
         entry["variants"] = Dyn.Array(variants)
         entry["rule_record"] = rule

@@ -11,7 +11,7 @@ PackageIdentity: struct {
     version: String,
 
     new: fn(provider: String, name: String, version: String) -> PackageIdentity {
-        PackageIdentity{provider: provider, name: name, version: version}
+        PackageIdentity{provider: provider.copy(), name: name.copy(), version: version.copy()}
     }
 
     // `provider:name`, or `provider:name@version` when versioned.
@@ -42,7 +42,7 @@ ReplacementCandidate: struct {
 
     // A candidate that is listed but has no proof yet.
     visible_but_inactive: fn(foreign_identity: PackageIdentity, native_identity: PackageIdentity) -> ReplacementCandidate {
-        ReplacementCandidate{foreign_identity: foreign_identity, native_identity: native_identity, covered_public_symbols: [String]{}, unsupported_symbols: [String]{}, license: "", platforms: [String]{}, proof_status: ProofStatus.Missing, proof_digest: "", proof_inputs: [String]{}}
+        ReplacementCandidate{foreign_identity: foreign_identity.copy(), native_identity: native_identity.copy(), covered_public_symbols: [String]{}, unsupported_symbols: [String]{}, license: "", platforms: [String]{}, proof_status: ProofStatus.Missing, proof_digest: "", proof_inputs: [String]{}}
     }
 
     // Activate this candidate for `owner_package` on `platform` when its proof
@@ -60,11 +60,11 @@ ReplacementCandidate: struct {
             return ReplacementDecision.Denied{reason: "policy.replacements denies this native replacement"}
         }
         policy_fingerprint: rule?.fingerprint ?? "policy.replacements:default"
-        owner: rule?.owner_package ?? owner_package
+        owner: rule?.owner_package ?? owner_package.copy()
         ReplacementDecision.Active(
             ActiveReplacement{
                 foreign_call_site: self.foreign_identity.ref_string(),
-                native_identity: self.native_identity,
+                native_identity: self.native_identity.copy(),
                 policy_mode: mode,
                 lock_record: self.lock_record(owner, platform, policy_fingerprint),
             },
@@ -76,22 +76,22 @@ ReplacementCandidate: struct {
     lock_record: fn(self, owner_package: String, platform: String, policy_fingerprint: String) -> SemanticRecord {
         foreign: self.foreign_identity.ref_string()
         native: self.native_identity.ref_string()
-        identity: LockIdentity{kind: LockRecordKind.ReplacementOverlay, key: "{foreign}@{platform}", exact: native.copy(), hash: self.proof_digest, platform: platform}
+        identity: LockIdentity{kind: LockRecordKind.ReplacementOverlay, key: "{foreign}@{platform}", exact: native.copy(), hash: self.proof_digest.copy(), platform: platform.copy()}
         ^rationale: LockRationale.empty()
-        rationale.owner_package = owner_package
+        rationale.owner_package = owner_package.copy()
         rationale.reason = "native replacement overlay with passed compatibility proof"
         rationale.source_ref = foreign.copy()
-        rationale.provider = self.native_identity.provider
+        rationale.provider = self.native_identity.provider.copy()
         rationale.exact_output = native.copy()
-        rationale.policy_fingerprint = policy_fingerprint
+        rationale.policy_fingerprint = policy_fingerprint.copy()
         rationale.adapter_id = "replacement-overlay"
-        rationale.signature = self.proof_digest
+        rationale.signature = self.proof_digest.copy()
         rationale.cache_provenance = "compatibility proof inputs"
         rationale.update_command = "policy.replacements"
         ^record: SemanticRecord.new(identity, rationale)
         record.future_fields["replacement-foreign"] = foreign
         record.future_fields["replacement-native"] = native
-        record.future_fields["replacement-proof-digest"] = self.proof_digest
+        record.future_fields["replacement-proof-digest"] = self.proof_digest.copy()
         record.future_fields["replacement-proof-inputs"] = self.proof_inputs.join("\n")
         record.future_fields["replacement-covered-symbols"] = self.covered_public_symbols.join(",")
         record
@@ -106,18 +106,18 @@ PublicSymbol: struct {
     errors: [String],
 
     new: fn(name: String, signature: String) -> PublicSymbol {
-        PublicSymbol{name: name, signature: signature, effects: [String]{}, errors: [String]{}}
+        PublicSymbol{name: name.copy(), signature: signature.copy(), effects: [String]{}, errors: [String]{}}
     }
 
     with_effects: fn(self, effects: [String]) -> PublicSymbol {
         ^out: self
-        out.effects = effects
+        out.effects = effects.copy()
         out
     }
 
     with_errors: fn(self, errors: [String]) -> PublicSymbol {
         ^out: self
-        out.errors = errors
+        out.errors = errors.copy()
         out
     }
 }
@@ -132,12 +132,12 @@ GoldenFixture: struct {
     side_effects: [String],
 
     new: fn(name: String, stdout: String) -> GoldenFixture {
-        GoldenFixture{name: name, stdout: stdout, stderr: "", exit_code: 0, files: [{path: String, content: String}]{}, side_effects: [String]{}}
+        GoldenFixture{name: name.copy(), stdout: stdout.copy(), stderr: "", exit_code: 0, files: [{path: String, content: String}]{}, side_effects: [String]{}}
     }
 
     // Digest of every observed output.
     fingerprint: fn(self) -> String {
-        ^parts: [String]{self.stdout, self.stderr, "{self.exit_code}"}
+        ^parts: [String]{self.stdout.copy(), self.stderr.copy(), "{self.exit_code}"}
         loop file in self.files { parts.push("{file.path}={file.content}") }
         loop side_effect in self.side_effects { parts.push("effect={side_effect}") }
         provider_replacement_digest(parts)
@@ -153,7 +153,7 @@ CompatibilitySurface: struct {
     platforms: [String],
 
     new: fn(identity: PackageIdentity) -> CompatibilitySurface {
-        CompatibilitySurface{identity: identity, public_symbols: [PublicSymbol]{}, examples: [String]{}, goldens: [GoldenFixture]{}, platforms: [String]{}}
+        CompatibilitySurface{identity: identity.copy(), public_symbols: [PublicSymbol]{}, examples: [String]{}, goldens: [GoldenFixture]{}, platforms: [String]{}}
     }
 
     // Prove this native surface against `foreign` on `platform`: platform
@@ -175,11 +175,11 @@ CompatibilitySurface: struct {
         loop name in foreign_names {
             expected: foreign_symbols[name]
             found: native_symbols.get(name) ?? {
-                failures.push(ProofFailure{kind: ProofFailureKind.MissingPublicSymbol, name: name.copy(), expected: expected.signature, found: "missing"})
+                failures.push(ProofFailure{kind: ProofFailureKind.MissingPublicSymbol, name: name.copy(), expected: expected.signature.copy(), found: "missing"})
                 skip
             }
             if expected.signature != found.signature {
-                failures.push(ProofFailure{kind: ProofFailureKind.SignatureMismatch, name: name.copy(), expected: expected.signature, found: found.signature})
+                failures.push(ProofFailure{kind: ProofFailureKind.SignatureMismatch, name: name.copy(), expected: expected.signature.copy(), found: found.signature})
                 skip
             }
             expected_effects: provider_replacement_sorted_set(expected.effects)
@@ -212,7 +212,7 @@ CompatibilitySurface: struct {
         covered.sort()
         inputs: provider_replacement_proof_inputs(foreign, self, platform)
         digest: provider_replacement_digest(inputs)
-        ProofReport{foreign_identity: foreign.identity, native_identity: self.identity, platform: platform, inputs: inputs, covered_public_symbols: covered, failures: failures, digest: digest}
+        ProofReport{foreign_identity: foreign.identity.copy(), native_identity: self.identity.copy(), platform: platform.copy(), inputs: inputs, covered_public_symbols: covered, failures: failures, digest: digest}
     }
 }
 
@@ -254,19 +254,19 @@ ProofReport: struct {
         ^unsupported: [String]{}
         loop failure in self.failures {
             if failure.kind == ProofFailureKind.MissingPublicSymbol {
-                unsupported.push(failure.name)
+                unsupported.push(failure.name.copy())
             }
         }
         ReplacementCandidate{
-            foreign_identity: self.foreign_identity,
-            native_identity: self.native_identity,
-            covered_public_symbols: self.covered_public_symbols,
+            foreign_identity: self.foreign_identity.copy(),
+            native_identity: self.native_identity.copy(),
+            covered_public_symbols: self.covered_public_symbols.copy(),
             unsupported_symbols: unsupported,
-            license: license,
-            platforms: platforms,
+            license: license.copy(),
+            platforms: platforms.copy(),
             proof_status: self.status(),
-            proof_digest: self.digest,
-            proof_inputs: self.inputs,
+            proof_digest: self.digest.copy(),
+            proof_inputs: self.inputs.copy(),
         }
     }
 }
@@ -313,7 +313,7 @@ ReplacementPolicy: struct {
 
     single: fn(foreign: PackageIdentity, native: PackageIdentity, owner_package: String, mode: ReplacementPolicyMode) -> ReplacementPolicy {
         fingerprint: "policy.replacements:{foreign.ref_string()}=>{native.ref_string()}:{mode.label()}"
-        rule: ReplacementPolicyRule{foreign_identity: foreign.ref_string(), native_identity: native.ref_string(), mode: mode, owner_package: owner_package, fingerprint: fingerprint}
+        rule: ReplacementPolicyRule{foreign_identity: foreign.ref_string(), native_identity: native.ref_string(), mode: mode, owner_package: owner_package.copy(), fingerprint: fingerprint}
         ReplacementPolicy{default_mode: ReplacementPolicyMode.Deny, rules: [ReplacementPolicyRule]{rule}}
     }
 
@@ -323,7 +323,7 @@ ReplacementPolicy: struct {
         native: candidate.native_identity.ref_string()
         loop rule in self.rules {
             if rule.foreign_identity == foreign && rule.native_identity == native {
-                return Val(rule)
+                return Val(rule.copy())
             }
         }
         None
@@ -360,7 +360,7 @@ ImporterProgressFact: struct {
     detail: String,
 
     no_candidate: fn(foreign_identity: PackageIdentity) -> ImporterProgressFact {
-        ImporterProgressFact{foreign_identity: foreign_identity, native_identity: None, status: ImporterReplacementStatus.NoCandidate, proof_digest: "", detail: "no native replacement candidate found"}
+        ImporterProgressFact{foreign_identity: foreign_identity.copy(), native_identity: None, status: ImporterReplacementStatus.NoCandidate, proof_digest: "", detail: "no native replacement candidate found"}
     }
 
     from_candidate: fn(candidate: ReplacementCandidate) -> ImporterProgressFact {
@@ -369,11 +369,11 @@ ImporterProgressFact: struct {
             .Failed -> ImporterReplacementStatus.ProofFailed
             .Passed -> ImporterReplacementStatus.ProofPassed
         }
-        ImporterProgressFact{foreign_identity: candidate.foreign_identity, native_identity: Val(candidate.native_identity), status: status, proof_digest: candidate.proof_digest, detail: candidate.covered_public_symbols.join(",")}
+        ImporterProgressFact{foreign_identity: candidate.foreign_identity.copy(), native_identity: Val(candidate.native_identity.copy()), status: status, proof_digest: candidate.proof_digest.copy(), detail: candidate.covered_public_symbols.join(",")}
     }
 
     active: fn(candidate: ReplacementCandidate) -> ImporterProgressFact {
-        ImporterProgressFact{foreign_identity: candidate.foreign_identity, native_identity: Val(candidate.native_identity), status: ImporterReplacementStatus.ReplacementActive, proof_digest: candidate.proof_digest, detail: "policy enabled replacement"}
+        ImporterProgressFact{foreign_identity: candidate.foreign_identity.copy(), native_identity: Val(candidate.native_identity.copy()), status: ImporterReplacementStatus.ReplacementActive, proof_digest: candidate.proof_digest.copy(), detail: "policy enabled replacement"}
     }
 }
 
@@ -382,7 +382,7 @@ provider_replacement_by_name: fn(symbols: [PublicSymbol]) -> [String:PublicSymbo
     ^out: [String:PublicSymbol]{}
     loop symbol in symbols {
         name: symbol.name.copy()
-        out[name] = symbol
+        out[name] = symbol.copy()
     }
     out
 }
@@ -391,7 +391,7 @@ provider_replacement_goldens_by_name: fn(goldens: [GoldenFixture]) -> [String:Go
     ^out: [String:GoldenFixture]{}
     loop golden in goldens {
         name: golden.name.copy()
-        out[name] = golden
+        out[name] = golden.copy()
     }
     out
 }

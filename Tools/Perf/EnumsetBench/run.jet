@@ -80,30 +80,30 @@ run: fn(args: Args) Err! {
     if args.samples < 1 || args.rounds < 8 || sizes.any(fn(size) { size != max(1, min(64, size)) }) {
         process.fail(2, "{PROGRAM}: error: --samples >= 1, --rounds >= 8, sizes in 1..64")
     }
-    root: files.dirname(files.dirname(files.dirname(files.dirname(files.canonicalize(sys.executable())))))
+    root: files.dirname(files.dirname(files.dirname(files.dirname(files.canonicalize(sys.executable())!))))
     state: files.normalize(roots.value("JET_STATE_ROOT"))
     work: files.join(state, "enumset-bench")
-    files.create_dir_all(work)
+    files.create_dir_all(work)!
     lib: files.join(work, "liballoccount.so")
-    counter: sh(process.cmd([String]{files.join(root, "Tools/Agent/JetEnv.jet"), "cc", "-O2", "-shared", "-fPIC", "-o", lib, files.join(root, "Tools/Perf/alloccount.c")}).cwd(root), 1800s)
+    counter: sh(process.cmd([String]{files.join(root, "Tools/Agent/JetEnv.jet"), "cc", "-O2", "-shared", "-fPIC", "-o", lib.copy(), files.join(root, "Tools/Perf/alloccount.c")}).cwd(root), 1800s)!
     bench: Bench{
-        root: root,
+        root: root.copy(),
         work: work,
-        jet: args.jet ?? files.join(state, "safe-jet.sh"),
+        jet: args.jet.copy() ?? files.join(state, "safe-jet.sh"),
         rounds: args.rounds,
         samples: args.samples,
         counter: if counter.code == 0 && files.is_file(lib) { Val(lib) } else { None },
     }
-    version: sh(process.cmd([String]{bench.jet, "--version"}).cwd(root), 1800s)
+    version: sh(process.cmd([String]{bench.jet, "--version"}).cwd(root), 1800s)!
     version_text: (if version.out != "" { version.out } else { version.err }).trim()
     ^report: [{key: String, value: Dyn}]{
         {key: "card", value: Dyn.Int(3133)},
         {key: "finding", value: Dyn.Text("ENUM-F05")},
-        {key: "commit", value: Dyn.Text(sh(process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(root), 1800s).out.trim())},
-        {key: "dirty_tree", value: Dyn.Bool(sh(process.cmd([String]{"git", "status", "--porcelain"}).cwd(root), 1800s).out.trim() != "")},
+        {key: "commit", value: Dyn.Text(sh(process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(root), 1800s)!.out.trim())},
+        {key: "dirty_tree", value: Dyn.Bool(sh(process.cmd([String]{"git", "status", "--porcelain"}).cwd(root), 1800s)!.out.trim() != "")},
         {key: "jet", value: Dyn.Text(bench.jet)},
         {key: "jet_version", value: Dyn.Text(version_text.slice(0, min(200, version_text.len())))},
-        {key: "rustc", value: Dyn.Text(sh(process.cmd([String]{files.join(root, "Tools/Agent/JetEnv.jet"), "rustc", "--version"}).cwd(root), 1800s).out.trim())},
+        {key: "rustc", value: Dyn.Text(sh(process.cmd([String]{files.join(root, "Tools/Agent/JetEnv.jet"), "rustc", "--version"}).cwd(root), 1800s)!.out.trim())},
         {
             key: "machine",
             value: Dyn.Object(
@@ -123,7 +123,7 @@ run: fn(args: Args) Err! {
     loop k in sizes {
         ^row: [Arm]{}
         loop arm in ARMS {
-            cell: arm_cell(bench, arm, k)
+            cell: arm_cell(bench, arm, k)!
             print("k={k} {arm}: {if cell.stdout == None { "unavailable" } else { "measured" }}")
             row.push(cell)
         }
@@ -131,8 +131,8 @@ run: fn(args: Args) Err! {
     }
     report.push({key: "cells", value: Dyn.Array(cells)})
     target: files.normalize(args.json)
-    files.create_dir_all(files.normalize("{target}/.."))
-    files.write(target, json.stringify(Dyn.Object(report), 2))
+    files.create_dir_all(files.normalize("{target}/.."))!
+    files.write(target, json.stringify(Dyn.Object(report), 2))!
     print(target)
 }
 
@@ -140,7 +140,7 @@ run: fn(args: Args) Err! {
 // bench, as the original's subprocess call raises.
 sh: fn(spec: ProcessSpec, limit: Duration) -> Ran Err! {
     started: time.instant()
-    receipt: spec.timeout(limit).run()
+    receipt: spec.copy().timeout(limit).run()!
     if receipt.timed_out { process.fail(1, "{PROGRAM}: TimeoutExpired: timed out after {limit}") }
     Ok(
         Ran{
@@ -158,20 +158,20 @@ full_mask: fn(k: Int) -> String { if k == 64 { "(0 - 1)" } else { "{((1 << (k - 
 // Writes and builds one arm, then measures it when the build made its binary.
 arm_cell: fn(bench: Bench, arm: String, k: Int) -> Arm Err! {
     dir: files.join(bench.work, "k{k}")
-    files.create_dir_all(dir)
+    files.create_dir_all(dir)!
     stem: "{arm}_k{k}"
     made: if {
         arm.starts_with("rust_") -> {
-            files.write(files.join(dir, "{stem}.rs"), rust_source(arm, k, bench.rounds))
+            files.write(files.join(dir, "{stem}.rs"), rust_source(arm, k, bench.rounds))!
             binary: files.join(dir, stem)
-            {binary: binary, built: sh(process.cmd([String]{files.join(bench.root, "Tools/Agent/JetEnv.jet"), "rustc", "-C", "opt-level=3", "-C", "codegen-units=1", files.join(dir, "{stem}.rs"), "-o", binary}).cwd(bench.root), 1800s)}
+            {binary: binary, built: sh(process.cmd([String]{files.join(bench.root, "Tools/Agent/JetEnv.jet"), "rustc", "-C", "opt-level=3", "-C", "codegen-units=1", files.join(dir, "{stem}.rs"), "-o", binary}).cwd(bench.root), 1800s)!}
         }
         else -> {
-            files.write(files.join(dir, "package.jet"), PACKAGE)
-            files.write(files.join(dir, "{stem}.jet"), jet_source(arm, k, bench.rounds))
+            files.write(files.join(dir, "package.jet"), PACKAGE)!
+            files.write(files.join(dir, "{stem}.jet"), jet_source(arm, k, bench.rounds))!
             binary: files.join(dir, ".jet/build/{stem}")
             files.remove(binary) !! ()
-            {binary: binary, built: sh(process.cmd([String]{bench.jet, "build", "--release", "{stem}.jet"}).cwd(dir), 1800s)}
+            {binary: binary, built: sh(process.cmd([String]{bench.jet.copy(), "build", "--release", "{stem}.jet"}).cwd(dir), 1800s)!}
         }
     }
     binary: made.binary
@@ -193,7 +193,7 @@ arm_cell: fn(bench: Bench, arm: String, k: Int) -> Arm Err! {
             },
         )
     }
-    measure(bench, binary, fields)
+    measure(bench, binary, fields)!
 }
 
 // The arm `fields` begin, measured: the binary runs samples + 1 times, the
@@ -203,7 +203,7 @@ measure: fn(bench: Bench, binary: String, fields: [{key: String, value: Dyn}]) -
     ^runs: [Ran]{}
     ^timings: [[Int]]{}
     loop _ in 0..<(bench.samples + 1) {
-        ran: sh(process.cmd([String]{binary}), 900s)
+        ran: sh(process.cmd([String]{binary}), 900s)!
         phases: (if ran.code == 0 { phase_line(ran.err) } else { None }) ?? return Ok(
             Arm{
                 fields: fields.concat(
@@ -226,9 +226,9 @@ measure: fn(bench: Bench, binary: String, fields: [{key: String, value: Dyn}]) -
     ^medians: [{key: String, value: Dyn}]{}
     loop i in 0..<PHASES.len() {
         phase_ns.push(checked(Int{math.trunc(stats.median(timings.slice(1, timings.len()).map(fn(row) { Float.from_int(row[i]) })) ?? 0.0)}) ?? 0)
-        medians.push({key: PHASES[i], value: Dyn.Int(phase_ns[i])})
+        medians.push({key: PHASES[i].copy(), value: Dyn.Int(phase_ns[i])})
     }
-    rss: sh(process.cmd([String]{binary}), 900s)
+    rss: sh(process.cmd([String]{binary}), 900s)!
     Ok(
         Arm{
             fields: fields.concat(
@@ -239,8 +239,8 @@ measure: fn(bench: Bench, binary: String, fields: [{key: String, value: Dyn}]) -
                     {key: "wall_median_ns", value: Dyn.Int(checked(Int{math.trunc(stats.median(kept.map(fn(ran) { Float.from_int(ran.wall_ns) })) ?? 0.0)}) ?? 0)},
                     {key: "phase_median_ns", value: Dyn.Object(medians)},
                     {key: "peak_rss_kib", value: if rss.code == 0 && rss.peak_kib > 0 { Dyn.Int(rss.peak_kib) } else { Dyn.Text("unavailable") }},
-                    {key: "binary_bytes", value: Dyn.Int(files.getsize(binary))},
-                    {key: "allocations", value: allocations(bench, binary)},
+                    {key: "binary_bytes", value: Dyn.Int(files.getsize(binary)!)},
+                    {key: "allocations", value: allocations(bench, binary)!},
                 },
             ),
             stdout: Val(kept[0].out.copy()),  // copy: the report keeps it too
@@ -275,13 +275,13 @@ allocations: fn(bench: Bench, binary: String) -> Dyn Err! {
     lib: bench.counter ?? return Ok(Dyn.Object([{key: String, value: Dyn}]{{key: "status", value: status}, {key: "reason", value: Dyn.Text("allocation counter did not build")}}))
     count: files.join(bench.work, "alloc.count")
     files.remove(count) !! ()
-    ran: sh(process.cmd([String]{binary}).env("LD_PRELOAD", lib).env("ALLOCCOUNT_OUT", count), 900s)
+    ran: sh(process.cmd([String]{binary}).env("LD_PRELOAD", lib).env("ALLOCCOUNT_OUT", count), 900s)!
     if ran.code != 0 || !files.is_file(count) {
         return Ok(Dyn.Object([{key: String, value: Dyn}]{{key: "status", value: status}, {key: "reason", value: Dyn.Text("counted run exit {ran.code}")}}))
     }
     ^counted: [{key: String, value: Dyn}]{{key: "status", value: Dyn.Text("measured")}}
     ^allocated: 0
-    loop pair in files.read(count).words() {
+    loop pair in files.read(count)!.words() {
         number: Int.parse(pair.partition("=").tail) !! process.fail(1, "{PROGRAM}: ValueError: invalid literal for int() with base 10: '{pair}'")
         if pair.partition("=").head == "allocations" { allocated = number }
         counted.push({key: pair.partition("=").head, value: Dyn.Int(number)})
@@ -311,7 +311,7 @@ compare: fn(row: [Arm]) -> [Dyn] {
         ^losing: [Dyn]{}
         loop i in 0..<PHASES.len() {
             ratio: Float.from_int(cell.phase_ns[i]) / Float.from_int(max(1, reference.phase_ns[i]))
-            ratios.push({key: PHASES[i], value: Dyn.Float(math.round_even(ratio * 1000.0) / 1000.0)})
+            ratios.push({key: PHASES[i].copy(), value: Dyn.Float(math.round_even(ratio * 1000.0) / 1000.0)})
             if ratio >= 1.0 { losing.push(Dyn.Text(PHASES[i])) }
         }
         fields.push({key: "ratio_to_rust_native", value: Dyn.Object(ratios)})

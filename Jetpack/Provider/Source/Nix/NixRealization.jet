@@ -34,7 +34,7 @@ PreparedNixIdentity: struct {
 // post-realization projection of the lock, not a Nix input, so adding it must
 // not invalidate the same cached realization. A missing project or lock is "".
 provider_project_lock_digest: fn(project: String?) -[FS]> String ProviderError! {
-    root: project ?? return Ok("")
+    root: project.copy() ?? return Ok("")
     if !files.is_dir(root) { return Ok("") }
     path: pkg_lock_path(root)
     raw: if files.read_bytes(path) == {
@@ -166,7 +166,7 @@ provider_prepare_nix_identity: fn(verification: StoreVerification, spec: RefSpec
         .None -> {}
     }
     parts: provider_nix_identity_parts(spec, table)
-    envelope: Envelope{output_hash: output_hash, platform: pkg_host_platform(), signature: "", provenance: realized.envelope.provenance}
+    envelope: Envelope{output_hash: output_hash, platform: pkg_host_platform(), signature: "", provenance: realized.envelope.provenance.copy()}
     cache_identity: provider_nix_cache_identity(envelope.output_hash, envelope.platform, spec, table, ctx)
     Ok(
         PreparedNixIdentity{
@@ -184,22 +184,22 @@ provider_prepare_nix_identity: fn(verification: StoreVerification, spec: RefSpec
 
 provider_prepared_nix_facts: fn(identity: PreparedNixIdentity) -> [String:String] {
     ^facts: [String:String]{
-        "nix.identity.source": identity.normalized_source,
-        "nix.identity.node": identity.normalized_node,
-        "nix.identity.alias": identity.normalized_alias,
-        "nix.identity.query": identity.normalized_query,
-        "nix.lock.digest": identity.lock_digest,
-        "nix.envelope.digest": identity.envelope_digest,
-        "nix.cache.source_fingerprint": identity.cache_identity.source_fingerprint,
-        "nix.cache.recipe_fingerprint": identity.cache_identity.recipe_fingerprint,
-        "nix.cache.policy_fingerprint": identity.cache_identity.policy_fingerprint,
-        "nix.cache.platform": identity.cache_identity.platform,
+        "nix.identity.source": identity.normalized_source.copy(),
+        "nix.identity.node": identity.normalized_node.copy(),
+        "nix.identity.alias": identity.normalized_alias.copy(),
+        "nix.identity.query": identity.normalized_query.copy(),
+        "nix.lock.digest": identity.lock_digest.copy(),
+        "nix.envelope.digest": identity.envelope_digest.copy(),
+        "nix.cache.source_fingerprint": identity.cache_identity.source_fingerprint.copy(),
+        "nix.cache.recipe_fingerprint": identity.cache_identity.recipe_fingerprint.copy(),
+        "nix.cache.policy_fingerprint": identity.cache_identity.policy_fingerprint.copy(),
+        "nix.cache.platform": identity.cache_identity.platform.copy(),
     }
     facts["nix.cache.key"] = provider_nix_cache_key(identity.cache_identity)
     build: provider_nix_build_facts_record()
-    loop key in provider_sorted_keys(build) { facts[key] = build[key] }
+    loop key in provider_sorted_keys(build) { facts[key] = build[key].copy() }
     loop name in provider_sorted_keys(identity.named_output_digests) {
-        facts["nix.output.{name}.digest"] = identity.named_output_digests[name]
+        facts["nix.output.{name}.digest"] = identity.named_output_digests[name].copy()
     }
     facts
 }
@@ -249,9 +249,9 @@ provider_nix_build_facts_digest: fn() -> String {
 provider_nix_build_facts_record: fn() -> [String:String] {
     ^facts: [String:String]{"nix.build.facts.digest": provider_nix_build_facts_digest()}
     build: provider_nix_build_facts()
-    loop key in provider_sorted_keys(build) { facts[key] = build[key] }
+    loop key in provider_sorted_keys(build) { facts[key] = build[key].copy() }
     environment: provider_nix_build_environment_facts()
-    loop key in provider_sorted_keys(environment) { facts["nix.build.env.{key}"] = environment[key] }
+    loop key in provider_sorted_keys(environment) { facts["nix.build.env.{key}"] = environment[key].copy() }
     facts
 }
 
@@ -330,14 +330,14 @@ provider_nix_closure_record: fn(entry: StoreEntry, producer: ProducerRecord, pro
         system: provider_required_nix_fact(producer, "nix.index.system")!,
         index_authority: provider_required_nix_fact(producer, authority_fact)!,
         derivation: provider_required_nix_fact(producer, "nix.derivation.sha256")!,
-        output: entry.envelope.output_hash,
+        output: entry.envelope.output_hash.copy(),
         nar_hash: provider_required_nix_fact(producer, "nix.nar-hash")!,
         size: size,
         compression: provider_required_nix_fact(producer, "nix.compression")!,
-        references: entry.references,
+        references: entry.references.copy(),
         upstream_proof: provider_required_nix_fact(producer, "nix.proof")!,
         cache_key: provider_required_nix_fact(producer, "nix.cache.key")!,
-        project_cas_bundle: project_cas_bundle,
+        project_cas_bundle: project_cas_bundle.copy(),
     }
     record.validate() !! return Err(ProviderError.BadOutput(err.message()))
     Ok(record)
@@ -364,14 +364,14 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
         return Err(ProviderError.BadOutput("Nix project lock changed after Store registration: prepared `{expected_lock_digest}`, current `{current_lock_digest}`"))
     }
     if local_native {
-        source_hash: producer.facts.get("nix.fallback.document.sha256") ?? (producer.facts.get("nix.fallback.lock.sha256") ?? entry.envelope.output_hash)
+        source_hash: producer.facts.get("nix.fallback.document.sha256") ?? (producer.facts.get("nix.fallback.lock.sha256") ?? entry.envelope.output_hash.copy())
         repository: producer.facts.get("nix.fallback.locked-input") ?? "local-nix"
-        authority: producer.facts.get("nix.fallback.provenance") ?? entry.envelope.provenance
+        authority: producer.facts.get("nix.fallback.provenance") ?? entry.envelope.provenance.copy()
         envelope: LockEnvelope{
-            output_hash: entry.envelope.output_hash,
-            platform: entry.envelope.platform,
-            signature: entry.envelope.signature,
-            provenance: entry.envelope.provenance,
+            output_hash: entry.envelope.output_hash.copy(),
+            platform: entry.envelope.platform.copy(),
+            signature: entry.envelope.signature.copy(),
+            provenance: entry.envelope.provenance.copy(),
             catalog_tier: "not-applicable",
             catalog_trust: "local-unofficial",
         }
@@ -459,7 +459,7 @@ provider_locked_nix_index_key_for_project: fn(spec: RefSpec, table: SourceTable,
             return Err(ProviderError.Unsupported("Nix index lookup does not support `{spec.source.label()}` as a Nix source"))
         }
     }
-    project: project_dir ?? return Err(ProviderError.Channel("Nix source `{source_name}` has no project lock containing an exact channel pin"))
+    project: project_dir.copy() ?? return Err(ProviderError.Channel("Nix source `{source_name}` has no project lock containing an exact channel pin"))
     locked: pkg_lock_locked_source_channel(project, source_name) ?? (pkg_lock_locked_source_channel(project, REF_SOURCE_NIXPKGS) ?? return Err(ProviderError.Channel("Nix source `{source_name}` has no exact lock entry; run `jetpack update` first")))
     if !locked.exact.starts_with(PROVIDER_NIXPKGS_EXACT_PREFIX) {
         return Err(ProviderError.Unsupported("Nix source `{source_name}` uses unsupported exact input `{locked.exact}`; the signed index accepts only github:NixOS/nixpkgs#<revision>"))
@@ -489,7 +489,7 @@ provider_locked_nix_index_key_for_project: fn(spec: RefSpec, table: SourceTable,
     if host_system == "" {
         return Err(ProviderError.Unsupported("the host system is not supported by the signed nixpkgs index"))
     }
-    Ok(NixIndexKey{channel: channel_value, revision: revision, system: host_system, attrpath: provider_nix_package_name(spec.package).split(".").to_list()})
+    Ok(NixIndexKey{channel: channel_value, revision: revision, system: host_system.copy(), attrpath: provider_nix_package_name(spec.package).split(".").to_list()})
 }
 
 provider_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx, host_system: String) -[FS]> NixIndexKey ProviderError! {
@@ -497,7 +497,7 @@ provider_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, ctx: Provid
 }
 
 provider_has_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, project_dir: String?, host_system: String?) -[FS]> Bool {
-    system: host_system ?? return false
+    system: host_system.copy() ?? return false
     if provider_locked_nix_index_key_for_project(spec, table, project_dir, system) == {
         .Ok(_) -> true
         .Err(_) -> false
@@ -506,7 +506,7 @@ provider_has_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, project
 
 // An optional `+`, then only ASCII digits, in range.
 provider_parse_u64: fn(text: String) -> Int? {
-    digits: if text.starts_with("+") { text.removeprefix("+") } else { text }
+    digits: if text.starts_with("+") { text.removeprefix("+") } else { text.copy() }
     raw: digits.bytes()
     if raw.len() == 0 { return None }
     loop byte in raw {
@@ -544,7 +544,7 @@ provider_realize_from_local_nix: fn(verification: StoreVerification, spec: RefSp
     realized.producer.facts[PROVIDER_NIX_NATIVE_FORMAT] = "jet-local-nix-v1"
     realized.producer.facts[PROVIDER_NIX_NATIVE_DOCUMENT] = invocation.stdout
     loop key_name in provider_sorted_keys(invocation.facts) {
-        realized.producer.facts[key_name] = invocation.facts[key_name]
+        realized.producer.facts[key_name] = invocation.facts[key_name].copy()
     }
     if realized.producer.facts.get("nix.fallback.provenance") == {
         .Val(provenance) -> { realized.envelope.provenance = "local-nix:{provenance}" }
@@ -593,11 +593,11 @@ provider_finalize_nix_realization: fn(verification: StoreVerification, spec: Ref
     finalized.cache_identity = identity.cache_identity
     previous: realized.producer
     prepared: provider_prepared_nix_facts(identity)
-    ^facts: previous.facts
+    ^facts: previous.facts.copy()
     ^plan_facts: previous.plan.facts()
     loop key in provider_sorted_keys(prepared) {
-        facts[key] = prepared[key]
-        plan_facts[key] = prepared[key]
+        facts[key] = prepared[key].copy()
+        plan_facts[key] = prepared[key].copy()
     }
     plan: ProviderPlanFacts.from_facts(plan_facts) !! return Err(ProviderError.BadOutput(err.message()))
     policy: "policy={finalized.cache_identity.policy_fingerprint}\nplatform={finalized.cache_identity.platform}"
@@ -659,8 +659,8 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
     proof: verified.proof
     ^named_outputs: [String:String]{}
     ^facts: [String:String]{
-        "nix.drv_path": record.drv_path,
-        "nix.reference": spec.raw,
+        "nix.drv_path": record.drv_path.copy(),
+        "nix.reference": spec.raw.copy(),
         "build.sandbox": "non-executing",
         "build.sandbox_policy": catalog_policy,
         PROVIDER_NIX_NATIVE_FORMAT: "jet-nixpkgs-index-v1",
@@ -669,18 +669,18 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
         "nix.index.trust": verified.trust.trust(),
         "nix.index.signature-chain": verified.trust.signature_chain(),
         "nix.index.proof.v1": proof.canonical_json(),
-        "nix.index.channel": proof.channel,
-        "nix.index.revision": proof.revision,
-        "nix.index.system": proof.system,
+        "nix.index.channel": proof.channel.copy(),
+        "nix.index.revision": proof.revision.copy(),
+        "nix.index.system": proof.system.copy(),
         "nix.derivation.sha256": pkg_sha256_hex(record.drv_path.bytes()),
-        "nix.index.record.sha256": proof.record_sha256,
-        "nix.index.target.sha256": proof.index_sha256,
-        "nix.index.manifest.sha256": proof.manifest_sha256,
-        "nix.cache.closure.receipt.sha256": admitted.closure_receipt_sha256,
+        "nix.index.record.sha256": proof.record_sha256.copy(),
+        "nix.index.target.sha256": proof.index_sha256.copy(),
+        "nix.index.manifest.sha256": proof.manifest_sha256.copy(),
+        "nix.cache.closure.receipt.sha256": admitted.closure_receipt_sha256.copy(),
     }
     ^replay_facts: [String:String]{
-        "nix.drv_path": record.drv_path,
-        "nix.reference": spec.raw,
+        "nix.drv_path": record.drv_path.copy(),
+        "nix.reference": spec.raw.copy(),
         "build.sandbox": "non-executing",
         "build.sandbox_policy": catalog_policy,
     }
@@ -697,11 +697,11 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
         if object.hangar_path.trim() == "" {
             return Err(ProviderError.BadOutput("Nix cache output `{name}` has no Hangar path"))
         }
-        named_outputs[name] = object.hangar_path
+        named_outputs[name] = object.hangar_path.copy()
         facts["nix.output.{name}"] = store_path.copy()
-        facts["nix.output.{name}.digest"] = object.hangar_digest
-        facts["nix.cache.output.{name}.proof.sha256"] = object.upstream_proof_sha256
-        replay_facts["nix.output.{name}"] = store_path
+        facts["nix.output.{name}.digest"] = object.hangar_digest.copy()
+        facts["nix.cache.output.{name}.proof.sha256"] = object.upstream_proof_sha256.copy()
+        replay_facts["nix.output.{name}"] = store_path.copy()
     }
     primary_name: if named_outputs.has_key("out") { "out" } else { "bin" }
     primary: named_outputs.get(primary_name) ?? return Err(ProviderError.BadOutput("indexed Nix record has no primary output"))
@@ -753,8 +753,8 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
     Ok(
         Realized{
             name: name,
-            version: record.version,
-            reference: spec.raw,
+            version: record.version.copy(),
+            reference: spec.raw.copy(),
             out: primary,
             bin: bin,
             rlib: "",
@@ -814,7 +814,7 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
     policy: "trusted substitution (no local executable launched)"
     ^replay_facts: [String:String]{
         "nix.drv_path": drv_path,
-        "nix.reference": spec.raw,
+        "nix.reference": spec.raw.copy(),
         "build.sandbox": "non-executing",
         "build.sandbox_policy": policy,
     }
@@ -824,14 +824,14 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
         "build.sandbox_policy": policy,
     }
     loop output_name in provider_sorted_keys(named_outputs) {
-        replay_facts["nix.output.{output_name}"] = named_outputs[output_name]
-        facts["nix.output.{output_name}"] = named_outputs[output_name]
+        replay_facts["nix.output.{output_name}"] = named_outputs[output_name].copy()
+        facts["nix.output.{output_name}"] = named_outputs[output_name].copy()
     }
     if fallback == {
         .Val(state) -> {
             loop key in provider_sorted_keys(state.facts) {
-                replay_facts[key] = state.facts[key]
-                facts[key] = state.facts[key]
+                replay_facts[key] = state.facts[key].copy()
+                facts[key] = state.facts[key].copy()
             }
         }
         .None -> {}
@@ -852,7 +852,7 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
         Realized{
             name: name,
             version: version,
-            reference: spec.raw,
+            reference: spec.raw.copy(),
             out: out,
             bin: bin,
             rlib: "",

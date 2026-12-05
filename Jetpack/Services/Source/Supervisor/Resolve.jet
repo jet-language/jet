@@ -43,7 +43,7 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
     preset: services_catalog(plan.name)
     data_dir: if plan.data_dir == .Val(relative) { files.join(project_dir, relative) } else { files.join(dir, "data") }
     services_ensure_project_path(project_dir, data_dir, "data_dir")!
-    ^declared_ports: plan.ports
+    ^declared_ports: plan.ports.copy()
     if declared_ports.len() == 0 && preset == .Val(kind) { declared_ports = [Int]{kind.port()} }
     ports: if declared_ports.contains(0) { services_published_ports(dir, declared_ports) } else { declared_ports }
     run_value: if plan.run == {
@@ -55,11 +55,11 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
         }
     }
     services_validate_foreground_run(run_value, plan.name)!
-    ^ready_probe: plan.ready_probe
+    ^ready_probe: plan.ready_probe.copy()
     if ready_probe == None && plan.ready == None && preset == .Val(kind) {
         ready_probe = Val(kind.readiness(if ports.len() > 0 { ports[0] } else { kind.port() }))
     }
-    Ok(ServiceResolved{run: run_value, ready: plan.ready, ready_probe: ready_probe, ports: ports, dir: dir, data_dir: data_dir, project_dir: project_dir})
+    Ok(ServiceResolved{run: run_value, ready: plan.ready.copy(), ready_probe: ready_probe, ports: ports, dir: dir, data_dir: data_dir, project_dir: project_dir.copy()})
 }
 
 // Ephemeral (`0`) ports resolve to the ports the running generation
@@ -113,7 +113,7 @@ services_command_words: fn(argument: String) -> [String] {
 
 // A path that must stay inside the project: relative, non-empty, no `..`.
 services_validate_project_relative: fn(field: String, value: String?) ServicesError! {
-    text: value ?? return
+    text: value.copy() ?? return
     if text == "" || files.is_abs(text) || files.split_slash(text).contains("..") {
         return Err(ServicesError.new("service {field} path `{text}` must stay inside the project"))
     }
@@ -144,8 +144,8 @@ services_first_real_component: fn(path: String) -> String? {
 services_ensure_project_path: fn(project_dir: String, path: String, field: String) -[FS, Env]> ServicesError! {
     root: files.canonicalize(project_dir) !! return Err(ServicesError.new("couldn't resolve project root for service {field}: {err:Debug}"))
     relative: env_shell_strip_path_prefix(path, project_dir) ?? return Err(ServicesError.new("service {field} path `{path}` must stay inside the project"))
-    candidate: if relative == "" { root } else { files.join(root, relative) }
-    ^existing: candidate
+    candidate: if relative == "" { root.copy() } else { files.join(root, relative) }
+    ^existing: candidate.copy()
     loop {
         if files.stat(existing) == {
             .Ok(_) -> break
@@ -327,6 +327,6 @@ services_reserve_socket: fn(project_dir: String, socket: String, reservation: ^S
 // Component-wise `Path::starts_with`.
 services_path_starts_with: fn(path: String, prefix: String) -> Bool {
     if path == prefix { return true }
-    base: if prefix.ends_with("/") { prefix } else { "{prefix}/" }
+    base: if prefix.ends_with("/") { prefix.copy() } else { "{prefix}/" }
     path.starts_with(base)
 }

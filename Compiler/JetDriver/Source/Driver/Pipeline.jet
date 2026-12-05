@@ -375,7 +375,9 @@ use {
     fn_body_remap_types,
         body_type,
         body_type_id,
-        interner, interner_empty,
+        interner_empty,
+        interner_with_names,
+        name_table_compilation,
         interner_marks,
         interner_merge_delta,
         comptime_value_collect_clean_types,
@@ -1722,8 +1724,7 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
     }
     package_name = jet_driver_package_name(package_name, request.authorized_sources.entry_path)
     if package_version.len() == 0 { package_version = "0.0.0" }
-    ^host_os: ""
-    if request.host_facts.active_os == .Val(raw_os) { host_os = jet_driver_host_os_key(raw_os) }
+    host_os: if request.host_facts.active_os == .Val(raw_os) { jet_driver_host_os_key(raw_os) } else { "" }
     ^toolchain: ""
     if request.host_facts.compiler_identity == .Val(identity) {
         toolchain = jet_target_package_version_from_compiler_identity(identity) ?? ""
@@ -7306,10 +7307,10 @@ jet_driver_eval_probes: fn(compilation_names: ^NameTable, ask: JetDriverEvalAsk?
     loop input in inputs {
         at: jet_driver_eval_segment_offset(input.source_segments, asked.path, asked.offset) ?? skip
         parsed: sema_eval_probe_parse(asked.text, at)
-        raw_expression: parsed.expression ?? return None
-        ^probe_tables: parsed.tables.move()
-        jet_driver_remap_parsed_tables(^compilation_names, parsed.names.move(), ^probe_tables)
-        return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{raw_expression}}}))
+        expression: parsed.expression.move() ?? return None
+        ^probe_tables: expression.tables.move()
+        jet_driver_remap_parsed_tables(^compilation_names, expression.names.move(), ^probe_tables)
+        return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{expression.node}}}))
     }
     None
 }
@@ -7505,7 +7506,7 @@ jet_driver_root_loop_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue]
     ^waits: [SemaRootLoopValue]{}
     loop index in 0..<load.modules.len() {
         ^td: [InternerDelta]{}
-        names: sema_derive_template_loop_waits(interner(), ^td, load.compilation_names, load.modules[index].program.tables, load.modules[index].program.items)
+        names: sema_derive_template_loop_waits(interner_with_names(name_table_compilation()), ^td, load.compilation_names, load.modules[index].program.tables, load.modules[index].program.items)
         loop name in names {
             waits.push(SemaRootLoopValue{module_identity: module_text(load.module_table, load.modules[index].module_identity), name: name, value: None})
         }
@@ -8400,7 +8401,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     // The first pass of a program whose root `#loop` waits on a module value
     // ends here, handing back the values it computed (jet_driver_compile_stages).
     if loop_probe {
-        loop_interner: if comptime_run.graph == .Val(cg) { cg.interner } else { interner() }
+        loop_interner: if comptime_run.graph == .Val(cg) { cg.interner } else { interner_with_names(name_table_compilation()) }
         sema_derive_template_loop_landed(loop_interner, [InternerDelta]{}, ^probe_waits, load.module_table, comptime_stage.sources, comptime_run.values)
         ^probed: jet_driver_compile_result_with_names(^load, loop_interner.names, None, false, trace)
         probed.root_loop_values = Val(probe_waits.move())
@@ -9483,7 +9484,7 @@ jet_driver_held_eval_check: fn(held: ^JetDriverHeldEval, path: String, functions
         ^checked: SemaScriptProbeChecked{function: None, diagnostics: [Diagnostic]{}, complete: false}
         if jet_driver_held_eval_module(held, path) == .Val(module_identity) {
             if sema_script_probe_enter(^held.probe, module_identity) {
-                checked = sema_script_probe_check_func(^td, ^held.probe, func)
+                checked = sema_script_probe_check_func(^td, ^held.probe, parsed.program.tables, func)
             }
         }
         back: jet_driver_held_eval_lend(^held.probe.program, going.symbols.move(), going.interner.move(), [TTypeDef]{})
@@ -9542,11 +9543,11 @@ jet_driver_held_eval_answer: fn(held: ^JetDriverHeldEval, path: String, offset: 
 jet_driver_held_eval_answer_in: fn(held: ^JetDriverHeldEval, path: String, offset: Int, text: String) -> SemaEvalProbeAnswer? {
     stop: jet_driver_eval_segment_offset(held.probe.program.registration_graph.modules[held.probe.module_index].source_segments, path, offset) ?? return None
     parsed: sema_eval_probe_parse(text, stop)
-    raw_expression: parsed.expression ?? return None
-    ^probe_tables: parsed.tables.move()
-    jet_driver_remap_parsed_tables(^held.probe.program.registration_graph.interner.names, parsed.names.move(), ^probe_tables)
+    expression: parsed.expression.move() ?? return None
+    ^probe_tables: expression.tables.move()
+    jet_driver_remap_parsed_tables(^held.probe.program.registration_graph.interner.names, expression.names.move(), ^probe_tables)
     ^td: [InternerDelta]{}
-    sema_script_probe_answer(^td, ^held.probe, held.plan, stop, ^^probe_tables, raw_expression)
+    sema_script_probe_answer(^td, ^held.probe, held.plan, stop, ^^probe_tables, expression.node)
 }
 
 // A held answer (jet_driver_held_eval_answer), and the symbol table and
@@ -9583,7 +9584,7 @@ jet_driver_held_eval_append: fn(held: ^JetDriverHeldEval, path: String, function
     if jet_driver_held_eval_module(held, path) == .Val(module_identity) {
         if sema_script_probe_enter(^held.probe, module_identity) {
             ^td: [InternerDelta]{}
-            appended = sema_script_probe_append(^td, ^held.probe, ^^item, functions, held.rows)
+            appended = sema_script_probe_append(^td, ^held.probe, parsed.program.tables, ^^item, functions, held.rows)
         }
     }
     back: jet_driver_held_eval_lend(^held.probe.program, going.symbols.move(), going.interner.move(), [TTypeDef]{})

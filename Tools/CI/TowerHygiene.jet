@@ -11,9 +11,12 @@
 //   JET_TOWER_HYGIENE_REPORT  report path (default .tmp/tower-hygiene/<commit>-<shard>.txt)
 //   JET                    the jet that runs the board reader (default jet)
 //
-// The Docs/Spec reference lint (`jet Tools/Tower/Board.jet lint --docs`) runs
-// twice; the gate proves both runs agree, emit a JSON finding array and leave
-// the store byte-for-byte unchanged. Exit 1 unless every check passes.
+// The Docs/Spec reference lint (`jet run -A Tools/Tower/Board.jet -- lint
+// --docs`) runs twice; the gate proves both runs agree, emit a JSON finding
+// array and leave the store byte-for-byte unchanged. `-A` keeps the run's
+// effect notice, which names a changed effect set once per entry (spec.md
+// "Application authority"), out of the lint's own output. Exit 1 unless every
+// check passes.
 use {
     crypto: core.crypto
     files: core.files
@@ -156,11 +159,11 @@ finding_array: fn(text: String) -> Bool {
 }
 
 lint: fn(jet: String, board: String, root: String, data: String, docs_root: String) -[Exec, Time.Wait]> Lint {
-    spec: process.cmd([String]{jet, board, "lint", "--docs", "--docs-root", docs_root, "--data", data, "--json"}).cwd(root).stdin(.Inherit).stdout(.Capture).stderr(.Capture).output_limit(1073741824)
+    spec: process.cmd([String]{jet, "run", "-A", board, "--", "lint", "--docs", "--docs-root", docs_root, "--data", data, "--json"}).cwd(root).stdin(.Inherit).stdout(.Capture).stderr(.Capture).output_limit(1073741824)
     results: process.run_all([ProcessSpec]{spec}, 1) !! return Lint{status: "127", output: "", errors: "{err:Debug}\n"}
     receipt: results[0] !! return Lint{status: "127", output: "", errors: "{err:Debug}\n"}
     code: if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
-    Lint{status: "{code}", output: receipt.output, errors: receipt.errors}
+    Lint{status: "{code}", output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
 
 run: fn() -[Env, Exec, FS, IO, Time.Wait]> {
@@ -177,7 +180,7 @@ run: fn() -[Env, Exec, FS, IO, Time.Wait]> {
     ^errors: [String]{}
 
     ^candidate: "unknown"
-    if output_of([String]{"git", "-C", root, "rev-parse", "--verify", "HEAD"}) == {
+    if output_of([String]{"git", "-C", root.copy(), "rev-parse", "--verify", "HEAD"}) == {
         .Val(commit) -> { candidate = commit }
         .None -> errors.push("candidate commit is unavailable")
     }

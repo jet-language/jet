@@ -126,7 +126,7 @@ auth: fn(users_table: String) -> Auth {
 }
 
 /// `auth` with the comma- or space-separated OAuth `providers`.
-auth_oauth: fn(auth: Auth, providers: String) -> Auth {
+auth_oauth: fn(settings: Auth, providers: String) -> Auth {
     ^configured: [String]{}
     loop comma_group in providers.split(",") {
         loop raw in comma_group.split(" ") {
@@ -136,19 +136,19 @@ auth_oauth: fn(auth: Auth, providers: String) -> Auth {
             }
         }
     }
-    Auth{users_table: canonical_table(auth.users_table), providers: configured}
+    Auth{users_table: canonical_table(settings.users_table), providers: configured}
 }
 
 /// The routes `auth` serves, in order.
-auth_routes: fn(auth: Auth) -> String {
-    table: canonical_table(auth.users_table)
+auth_routes: fn(settings: Auth) -> String {
+    table: canonical_table(settings.users_table)
     ^routes: [String]{
         "POST /login -> password ({table})",
         "POST /logout -> revoke session",
         "GET /magic -> begin magic link",
         "POST /magic -> consume magic link",
     }
-    providers: canonical_providers(auth.providers)
+    providers: canonical_providers(settings.providers)
     loop provider in providers {
         routes.push("GET /oauth/{provider}/begin")
         routes.push("GET /oauth/{provider}/callback")
@@ -156,9 +156,9 @@ auth_routes: fn(auth: Auth) -> String {
     "AuthRoutes({routes.join("; ")})"
 }
 
-auth_show: fn(auth: Auth) -> String {
-    table: canonical_table(auth.users_table)
-    providers: canonical_providers(auth.providers)
+auth_show: fn(settings: Auth) -> String {
+    table: canonical_table(settings.users_table)
+    providers: canonical_providers(settings.providers)
     "Auth(users={table}, providers=[{providers.join(",")}])"
 }
 
@@ -540,12 +540,12 @@ password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: 
 /// its shape, is compared with every session the store keeps, so how long
 /// the check takes doesn't tell a malformed or forged id from an unknown or
 /// expired one.
-session_validate: fn(session_id: String, now_ms: Int) -[DB, State.Read]> Session Err! {
-    shaped: valid_session_id(session_id)
+session_validate: fn(session_key: String, now_ms: Int) -[DB, State.Read]> Session Err! {
+    shaped: valid_session_id(session_key)
     records: decode_store(store_load()) ?? return Err("auth store is unavailable")
     ^found: -1
     loop index in 0..<records.len() {
-        if records[index].kind == 2 && ct_text(records[index].a, session_id) && found < 0 {
+        if records[index].kind == 2 && ct_text(records[index].a, session_key) && found < 0 {
             found = index
         }
     }
@@ -1459,8 +1459,8 @@ priv login_outcome: fn(user_id: String, password_hash: String, now_ms: Int, ttl_
     }
 }
 
-priv validate_outcome: fn(session_id: String, now_ms: Int) -[DB, State.Read]> String {
-    if session_validate(session_id, now_ms) == {
+priv validate_outcome: fn(session_key: String, now_ms: Int) -[DB, State.Read]> String {
+    if session_validate(session_key, now_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error:Debug}"
     }

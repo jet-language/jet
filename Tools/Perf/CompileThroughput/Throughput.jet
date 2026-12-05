@@ -379,7 +379,7 @@ parse_options: fn(args: [String]) -> Options {
         value: args[index + 1]
         index += 2
         if {
-            flag == "--tree" -> options.tree = value
+            flag == "--tree" -> options.tree = value.copy()
             flag == "--modes" -> {
                 options.modes = parse_list(value)
                 modes_given = true
@@ -394,12 +394,12 @@ parse_options: fn(args: [String]) -> Options {
             flag == "--timeout" -> {
                 options.timeout = Int.parse(value) !! usage("--timeout takes seconds")
             }
-            flag == "--work" -> options.work = value
-            flag == "--out" -> options.out = value
-            flag == "--tool" -> options.tool = value
-            flag == "--budget" -> options.budget = value
+            flag == "--work" -> options.work = value.copy()
+            flag == "--out" -> options.out = value.copy()
+            flag == "--tool" -> options.tool = value.copy()
+            flag == "--budget" -> options.budget = value.copy()
             flag == "--runs" -> options.runs = Int.parse(value) !! usage("--runs takes a count")
-            flag == "--lane" -> options.lane = value
+            flag == "--lane" -> options.lane = value.copy()
             flag == "--programs" -> options.programs = parse_list(value)
             flag == "--arms" -> options.arms = parse_list(value)
             flag == "--samples" -> {
@@ -408,13 +408,13 @@ parse_options: fn(args: [String]) -> Options {
             flag == "--warmups" -> {
                 options.warmups = Int.parse(value) !! usage("--warmups takes a count")
             }
-            flag == "--receipt" -> options.receipt = value
-            flag == "--baseline" -> options.baseline = value
-            flag == "--write-baseline" -> options.write_baseline = value
-            flag == "--profile" -> options.profile = value
-            flag == "--against" -> options.against = value
-            flag == "--batch" -> options.batch = value
-            flag == "--current" -> options.current = value
+            flag == "--receipt" -> options.receipt = value.copy()
+            flag == "--baseline" -> options.baseline = value.copy()
+            flag == "--write-baseline" -> options.write_baseline = value.copy()
+            flag == "--profile" -> options.profile = value.copy()
+            flag == "--against" -> options.against = value.copy()
+            flag == "--batch" -> options.batch = value.copy()
+            flag == "--current" -> options.current = value.copy()
             else -> usage("unknown option {flag}")
         }
     }
@@ -565,7 +565,7 @@ is_name: fn(text: String) -> Bool {
 // One CompilerPackages.jet listing of the tree.
 packages: fn(options: Options, verb: String) -> [String] {
     tool: files.join(options.tree, "Tools/Agent/CompilerPackages.jet")
-    receipt: process.cmd([String]{options.tool, tool, "--root", options.tree, verb}).output_limit(GIB).run() !! {
+    receipt: process.cmd([String]{options.tool.copy(), tool, "--root", options.tree.copy(), verb}).output_limit(GIB).run() !! {
         term.eprint("Throughput.jet: cannot run {options.tool}: {err:Debug}")
         process.exit(1)
         return [String]{}
@@ -668,8 +668,8 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     cache: files.join(base, "cache")
     trace_file: files.join(base, "trace.jsonl")
     counts_file: files.join(base, "counts.jettrace")
-    ^failed: Run{mode: mode, repeat: repeat, compiler: compiler, rc: 1, wall_ns: 0, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: lines, trace: None, note: "", budget: ""}
-    loop dir in ([String]{project, cache}) {
+    ^failed: Run{mode: mode.copy(), repeat: repeat, compiler: compiler.copy(), rc: 1, wall_ns: 0, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: lines, trace: None, note: "", budget: ""}
+    loop dir in ([String]{project.copy(), cache.copy()}) {
         files.create_dir_all(dir) !! {
             failed.note = "cannot create {dir}: {err:Debug}"
             return failed
@@ -679,7 +679,7 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
         failed.note = problem
         return failed
     }
-    ^argv: if compiler == "" { [String]{jet} } else { [String]{options.tool, "perf", "attach", "--lens", "counts", "--quiet", "--out", counts_file, "--", jet} }
+    ^argv: if compiler == "" { [String]{jet} } else { [String]{options.tool.copy(), "perf", "attach", "--lens", "counts", "--quiet", "--out", counts_file.copy(), "--", jet} }
     argv.extend(mode_args(mode, options.threads))
     argv.extend([String]{"--trace-file", trace_file.copy()})
     ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("XDG_CACHE_HOME", cache)
@@ -703,7 +703,7 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     if rc != 0 { note = receipt.errors.trim().partition("\n").head }
     if trace == None { note = "{note} (no trace)".trim() }
     counted: if compiler == "" { Counts{} } else { trace_counts(files.read(counts_file) !! "") }
-    ^run_value: Run{mode: mode, repeat: repeat, compiler: compiler, rc: rc, wall_ns: wall, cpu_ns: counted.cpu_ns ?? ((receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)), instructions: counted.instructions_u ?? -1, cycles: counted.cycles_u ?? -1, peak_bytes: receipt.peak_memory_bytes ?? 0, lines: lines, trace: trace, note: note, budget: ""}
+    ^run_value: Run{mode: mode.copy(), repeat: repeat, compiler: compiler.copy(), rc: rc, wall_ns: wall, cpu_ns: counted.cpu_ns ?? ((receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)), instructions: counted.instructions_u ?? -1, cycles: counted.cycles_u ?? -1, peak_bytes: receipt.peak_memory_bytes ?? 0, lines: lines, trace: trace, note: note, budget: ""}
     if options.budget != "" && run_value.trace == .Val(measured) {
         run_value.budget = check_budget(options, base, lines, wall - traced_ns(measured))
     }
@@ -752,7 +752,7 @@ check_budget: fn(options: Options, base: String, lines: Int, outside_ns: Int) ->
     clock: if options.budget.ends_with("-wall") { "wall" } else { "proc_cpu" }
     // `jet run FILE --` hands every flag after `--` to the checker; before it,
     // jet reads them as its own flags and refuses them.
-    argv: [String]{options.tool, "run", files.join(options.tree, "Tools/Perf/Budget/Check/run.jet"), "--", files.join(base, "trace.jsonl"), "--budget", budget_file, "--column", options.budget, "--clock", clock, "--lines", "{lines}"}
+    argv: [String]{options.tool.copy(), "run", files.join(options.tree, "Tools/Perf/Budget/Check/run.jet"), "--", files.join(base, "trace.jsonl"), "--budget", budget_file.copy(), "--column", options.budget.copy(), "--clock", clock, "--lines", "{lines}"}
     receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! return "error {err:Debug}"
     ^report_value: "{receipt.output}{receipt.errors}"
     files.write(files.join(base, "budget.txt"), report_value) !! ()
@@ -803,7 +803,7 @@ run_cells: fn(run_value: Run) -> [String] {
     traced: run_value.trace.map(fn(t) { traced_ns(t) }) ?? 0
     cpu_per_line: if run_value.lines > 0 { "{run_value.cpu_ns /% run_value.lines}" } else { "-" }
     instructions: if run_value.instructions < 0 { "-" } else { "{run_value.instructions}" }
-    budget: if run_value.budget == "" { "-" } else { run_value.budget }
+    budget: if run_value.budget == "" { "-" } else { run_value.budget.copy() }
     [String]{mode_cell(run_value), "{run_value.repeat}", "{run_value.rc}", "{run_value.lines}", per_second(run_value.lines, run_value.wall_ns), seconds(run_value.wall_ns), seconds(run_value.cpu_ns), instructions, cpu_per_line, parallelism(run_value), "{run_value.peak_bytes /% 1048576}", parsed, seconds(traced), seconds(run_value.wall_ns - traced), budget}
 }
 
@@ -860,7 +860,7 @@ tsv_rows: fn(run_value: Run, stamp: String, commit: String, jet: String, load: S
     ^rows: [String]{cells.join("\t")}
     trace: run_value.trace ?? return rows
     loop phase in trace.phases {
-        rows.push([String]{"phase", stamp, commit, jet, load, mode_cell(run_value), "{run_value.repeat}", phase.kind, seconds(phase.wall_ns), seconds(phase.cpu_ns), "{phase.count}"}.join("\t"))
+        rows.push([String]{"phase", stamp, commit, jet, load, mode_cell(run_value), "{run_value.repeat}", phase.kind.copy(), seconds(phase.wall_ns), seconds(phase.cpu_ns), "{phase.count}"}.join("\t"))
     }
     rows
 }
@@ -1128,8 +1128,8 @@ run_gate: fn(options: Options, jet: String, identity: String) -> Int {
     loop mode in options.modes {
         loop _ in 0..<options.warmups {
             loop compiler in ([String]{"seed", "new"}) {
-                compiler_jet: if compiler == "seed" { seed } else { jet }
-                compiler_identity: if compiler == "seed" { seed_identity } else { identity }
+                compiler_jet: if compiler == "seed" { seed.copy() } else { jet.copy() }
+                compiler_identity: if compiler == "seed" { seed_identity.copy() } else { identity.copy() }
                 warm: measure(options, inputs, lines, compiler_jet, compiler_identity, compiler, mode, 0)
                 if warm.rc != 0 {
                     term.eprint("throughput: {compiler} {mode} warmup exited {warm.rc}")
@@ -1143,8 +1143,8 @@ run_gate: fn(options: Options, jet: String, identity: String) -> Int {
             order: if seed_first { [String]{"seed", "new"} } else { [String]{"new", "seed"} }
             seed_first = !seed_first
             loop compiler in order {
-                compiler_jet: if compiler == "seed" { seed } else { jet }
-                compiler_identity: if compiler == "seed" { seed_identity } else { identity }
+                compiler_jet: if compiler == "seed" { seed.copy() } else { jet.copy() }
+                compiler_identity: if compiler == "seed" { seed_identity.copy() } else { identity.copy() }
                 load: (files.read("/proc/loadavg") !! "-").partition(" ").head
                 run_value: measure(options, inputs, lines, compiler_jet, compiler_identity, compiler, mode, repeat)
                 keep_run(options, run_value, commit, compiler_jet, load)
@@ -1386,11 +1386,11 @@ combined_verdict: fn(verdicts: [String]) -> String {
 // goes first. Prints the compiles and the judged rows; returns their
 // verdict (gate_verdict), INCONCLUSIVE when a jet is missing.
 batch_ab: fn(options: Options) -> String {
-    previous_dir: files.absolute(options.batch) !! options.batch
-    current_dir: files.absolute(options.current) !! options.current
+    previous_dir: files.absolute(options.batch) !! options.batch.copy()
+    current_dir: files.absolute(options.current) !! options.current.copy()
     previous_jet: files.join(previous_dir, BATCH_JET)
     current_jet: files.join(current_dir, BATCH_JET)
-    loop jet in ([String]{previous_jet, current_jet}) {
+    loop jet in ([String]{previous_jet.copy(), current_jet.copy()}) {
         if !files.is_file(jet) {
             term.eprint("Throughput.jet: no batch-built jet at {jet}")
             return "INCONCLUSIVE"
@@ -1419,8 +1419,8 @@ batch_ab: fn(options: Options) -> String {
             order: if previous_first { [String]{"previous", "current"} } else { [String]{"current", "previous"} }
             previous_first = !previous_first
             loop compiler in order {
-                compiler_jet: if compiler == "previous" { previous_jet } else { current_jet }
-                compiler_identity: if compiler == "previous" { previous_identity } else { current_identity }
+                compiler_jet: if compiler == "previous" { previous_jet.copy() } else { current_jet.copy() }
+                compiler_identity: if compiler == "previous" { previous_identity.copy() } else { current_identity.copy() }
                 load: (files.read("/proc/loadavg") !! "-").partition(" ").head
                 run_value: measure(ab, inputs, lines, compiler_jet, compiler_identity, compiler, mode, repeat)
                 keep_run(ab, run_value, "-", compiler_jet, load)
@@ -2152,7 +2152,7 @@ compare: fn(out: ^[Comparison], failures: ^[String], program: String, arm: Strin
 quick_compare: fn(baseline: Baseline?, machine_value: Machine, programs: [Program], budgets: PerfBudgets) -> {failures: [String], comparisons: [Comparison]} {
     ^failures: [String]{}
     ^comparisons: [Comparison]{}
-    base: baseline ?? return {failures: [String]{"quick-lane baseline is missing or unreadable"}, comparisons: comparisons}
+    base: baseline.copy() ?? return {failures: [String]{"quick-lane baseline is missing or unreadable"}, comparisons: comparisons}
     if base.schema != BASELINE_SCHEMA {
         return {failures: [String]{"quick-lane baseline has schema {base.schema}, not {BASELINE_SCHEMA}"}, comparisons: comparisons}
     }
@@ -2286,7 +2286,7 @@ Prepared: struct {
 prepare_bench: fn(options: Options, pins: BenchFile, id: String, dir: String) -> Prepared {
     project: files.join(dir, "project")
     source: Source{kind: "generated", generator: "", sha256: "", physical_lines: 0, code_lines: 0, bytes: 0, functions: 0, types: 0, comptime_items: 0, sections: 0, files: 1}
-    ^prepared: Prepared{program: Program{id: id.copy(), entry: "main.jet", expected: "", golden: true, source: source.copy(), arms: [Arm]{}}, project: project, build_dir: ".jet/build", selfhost: false, failures: [String]{}}
+    ^prepared: Prepared{program: Program{id: id.copy(), entry: "main.jet", expected: "", golden: true, source: source.copy(), arms: [Arm]{}}, project: project.copy(), build_dir: ".jet/build", selfhost: false, failures: [String]{}}
     pin: pins.programs.get(id) ?? {
         prepared.failures.push("bench.json has no pin for {id}")
         return prepared
@@ -2295,7 +2295,7 @@ prepare_bench: fn(options: Options, pins: BenchFile, id: String, dir: String) ->
     files.remove_all(dir) !! ()
     files.create_dir_all(dir) !! ()
     generator: [String]{"jet", "run", "Tools/Perf/Scaling/Generate/run.jet", "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}"}
-    argv: [String]{options.tool, "run", files.join(options.tree, "Tools/Perf/Scaling/Generate/run.jet"), "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}", project}
+    argv: [String]{options.tool.copy(), "run", files.join(options.tree, "Tools/Perf/Scaling/Generate/run.jet"), "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}", project}
     receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! {
         prepared.failures.push("{id}: cannot run the generator: {err:Debug}")
         return prepared
@@ -2359,7 +2359,7 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     files.remove_all(project) !! ()
     cache: files.join(dir, "cache")
     trace_file: files.join(dir, "trace.jsonl")
-    loop path in ([String]{project, cache}) {
+    loop path in ([String]{project, cache.copy()}) {
         files.create_dir_all(path) !! {
             sample.problems.push("cannot create {path}: {err:Debug}")
             return sample
@@ -2553,7 +2553,7 @@ lane_report: fn(receipt: Receipt) -> [String] {
     ^out: [String]{}
     loop program in receipt.programs {
         loop arm in program.arms {
-            summary: arm.summary ?? {
+            summary: arm.summary.copy() ?? {
                 out.push("{program.id}/{arm.id}: incomplete")
                 skip
             }
@@ -2574,7 +2574,7 @@ run: fn() {
     jet: sys.get("JET") ?? usage("set JET to the compiler to measure")
     if !files.is_file(jet) { usage("JET={jet} is not a file") }
     options.tree = files.absolute(options.tree) !! usage("cannot resolve --tree {options.tree}")
-    if options.tool == "" { options.tool = jet }
+    if options.tool == "" { options.tool = jet.copy() }
     if options.work == "" {
         options.work = files.join(sys.temp_dir(), "jet-throughput-{time.now().to_unix_ms()}")
     }

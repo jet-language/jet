@@ -36,6 +36,7 @@ use {
         KernelMarker,
         KernelMode,
         Marker,
+        MARKER_PERSIST,
         MarkerCallArg,
         MarkerHook,
         NamedSpan,
@@ -591,10 +592,12 @@ parser_marker_sequence_noun: fn(state: ^JetParserState, item_visibility: Bool) -
 }
 
 // A path segment's `.` touches the name before it: `#Through .Error` is a
-// marker on the `.Error` arm, never the marker `Through.Error`.
+// marker on the `.Error` arm, never the marker `Through.Error`. The tokens a
+// named marker group expands into all carry the use's span, so a `.` with the
+// name's own span is part of an expanded member path (`Server.Get`).
 parser_expect_marker_path: fn(state: ^JetParserState, reason: String) -> Token {
     ^name: parser_expect_name(^state, reason)
-    loop parser_current_kind(^state) == TOKEN_DOT && parser_current(^state).span.start == name.span.end {
+    loop parser_current_kind(^state) == TOKEN_DOT && (parser_current(^state).span.start == name.span.end || parser_current(^state).span == name.span) {
         parser_bump(^state)
         member: parser_expect_name(^state, "a library marker path segment")
         path: "{parser_value(state, name)}.{parser_value(state, member)}"
@@ -3216,7 +3219,7 @@ parser_module_binding_def: fn(tables: ASTTables, statement: StmtNode, start: Spa
 // `jet dev` reload. A local `#Persist` never reaches here and keeps the
 // statement parser's E0145.
 parser_persist_binding_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Persist" && (parser_kind_at(^state, 2) == TOKEN_IDENT || parser_changeable_name_ahead(^state, 2))
+    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == MARKER_PERSIST && (parser_kind_at(^state, 2) == TOKEN_IDENT || parser_changeable_name_ahead(^state, 2))
 }
 
 // The marker, then one named module binding.
@@ -3240,7 +3243,7 @@ parser_parse_module_variable: fn(state: ^JetParserState, modifiers: ParsedItemMo
     definition.is_pub = modifiers.is_pub
     definition.is_package_pub = modifiers.is_package_pub
     loop marker in modifiers.markers {
-        if parser_name_text(state, marker.name) == "Persist" {
+        if parser_name_text(state, marker.name) == MARKER_PERSIST {
             definition.is_persist = true
             definition.persist_span = Val(marker.span)
             skip
@@ -3709,10 +3712,7 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     }
     // `impl Scores.Store<Int> {`: the arguments of a parameterized trait
     // join the trait's name.
-    ^trait_args: ""
-    if parser_current_kind(^state) == TOKEN_LT && !parser_aborting(^state) && (parts.len() >= 2 || head != None) {
-        trait_args = parser_parse_trait_args(^state)
-    }
+    trait_args: if parser_current_kind(^state) == TOKEN_LT && !parser_aborting(^state) && (parts.len() >= 2 || head != None) { parser_parse_trait_args(^state) } else { "" }
     first: parts[0]
     count: parts.len()
     is_protocol_impl: head == None && count == 2 && (parser_value(state, parts[1]) == "Client" || parser_value(state, parts[1]) == "Server") && parser_current_kind(^state) == TOKEN_LBRACE

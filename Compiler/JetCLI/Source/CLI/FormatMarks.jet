@@ -15,6 +15,7 @@ use {
         DiagnosticFixApplicability,
         DiagnosticOrigin,
         Span,
+        diagnostic_registry_row,
         foundation_byte_text,
         sha256_hex,
     ]
@@ -137,6 +138,14 @@ jet_cli_fmt_is_mark_diagnostic: fn(diagnostic: Diagnostic, codes: [String], text
     edit.span.start == edit.span.end && texts.contains(edit.new_text)
 }
 
+// Whether `diagnostic` is a parse diagnostic whose registry row states
+// `fmt_applies_fix`: the formatter makes that rewrite itself (Formatter.jet
+// jfmt_is_teaching_parse_diag), so it never refuses the format.
+jet_cli_fmt_is_formatter_fix: fn(diagnostic: Diagnostic) -> Bool {
+    row: diagnostic_registry_row(diagnostic.code) ?? return false
+    row.fmt_applies_fix
+}
+
 // Whether `diagnostic` is a receiver-mark E0228 (receivers are never marked in
 // Jet, so `jet fmt` never inserts a mark before a method receiver).
 jet_cli_fmt_is_receiver_call_mark: fn(diagnostic: Diagnostic) -> Bool {
@@ -188,7 +197,7 @@ jet_cli_fmt_checked_marks: fn(
     canonical: jet_cli_overlay_path(origin)
     ^blocking: [Diagnostic]{}
     loop diagnostic in jet_cli_errors(pkg.diagnostics) {
-        if !jet_cli_fmt_is_mark_diagnostic(diagnostic, codes, texts) {
+        if !jet_cli_fmt_is_mark_diagnostic(diagnostic, codes, texts) && !jet_cli_fmt_is_formatter_fix(diagnostic) {
             blocking.push(jet_cli_fmt_unshifted_diagnostic(^^diagnostic, pkg.shifts, pkg.sources))
         }
     }

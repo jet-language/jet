@@ -59,10 +59,10 @@ account_of: fn(who: db.Who) -> String? {
 }
 
 members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> {
-    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account} })
+    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account.copy()} })
 }
 
-member_may: fn(store: db.Store, project: Int, who: db.Who) -[DB.Read]> Bool db.DBError! {
+member_may: fn(store: db.Store, project: Int, who: db.Who) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     if members_in(store).get(MemberKey{project: project, account: account}) == {
         .Ok(found) -> Ok(found != None)
@@ -71,17 +71,17 @@ member_may: fn(store: db.Store, project: Int, who: db.Who) -[DB.Read]> Bool db.D
 }
 
 // Key-lookup policies: compile into the query as a SQL join on `members`.
-project_policy: fn(row: Project, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+project_policy: fn(row: Project, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     member_may(store, row.id, who)!
 }
 
-task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     member_may(store, row.project, who)!
 }
 
 // Non-joinable policy: inspects `member.owner` beyond key presence, so it
 // runs per row, memoized per key in the transaction.
-audit_policy: fn(row: Audit, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+audit_policy: fn(row: Audit, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     if members_in(store).get(MemberKey{project: row.project, account: account}) == {
         .Val(member) -> Ok(member.owner)
@@ -98,7 +98,7 @@ STORE: Shared{Stores{store: None}}
 
 the_store: fn() -> db.Store {
     stores: STORE.guard_read()
-    stores.value.store ?? panic("the store is open")
+    stores.value.store.copy() ?? panic("the store is open")
 }
 
 projects: fn() -> db.Table<Int, Project> {
@@ -119,7 +119,7 @@ open_store: fn() {
 }
 
 // Open task counts per project in one `GROUP BY` query, policy included.
-open_counts: fn() -[DB.Read, State.Read]> [Int:Int] db.DBError! {
+open_counts: fn() -[DB.Read, State]> [Int:Int] db.DBError! {
     query: tasks().query() !! return Err(err)
     counts: query.filter(fn(row: Task) { row.status != "done" }).count_by(fn(row: Task) { row.project }) !! return Err(db.DBError.Failed(err.reason))
     Ok(counts)
@@ -127,7 +127,7 @@ open_counts: fn() -[DB.Read, State.Read]> [Int:Int] db.DBError! {
 
 // Two queries whatever the number of projects: open task counts by project,
 // then the caller's projects.
-my_projects: fn() -[DB.Read, State.Read]> [String] db.DBError! {
+my_projects: fn() -[DB.Read, State]> [String] db.DBError! {
     counts: open_counts() !! return Err(err)
     project_query: projects().query() !! return Err(err)
     rows: project_query.collect() !! return Err(db.DBError.Failed(err.reason))
@@ -148,7 +148,7 @@ measure_my_projects: fn(who: auth.AccountID) -> {shown: String, statements: Int}
     {shown: "[{cards.join(", ")}]", statements: the_store().statements() - before}
 }
 
-read_audits: fn() -[DB.Read, State.Read]> [String] db.DBError! {
+read_audits: fn() -[DB.Read, State]> [String] db.DBError! {
     query: audits().query() !! return Err(err)
     rows: query.collect() !! return Err(db.DBError.Failed(err.reason))
     ^notes: [String]{}

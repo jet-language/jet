@@ -68,7 +68,7 @@ LuaRocksProvider: struct {
     plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -> DownloadPlan ProviderError! {
         ^plan: DownloadPlan.empty()
         loop spec in specs {
-            plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+            plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
         }
         Ok(plan)
     }
@@ -100,14 +100,14 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     fetch_authority: authority.provenance()
     root_ref: provider_luarocks_parse_ref(spec.package)!
     scratch: provider_registry_scratch(ctx.store_dir, "luarocks", "could not create LuaRocks scratch")!
-    guard: RegistryScratch{path: scratch}
+    guard: RegistryScratch{path: scratch.copy()}
     #Defer { close(guard) }
     manifest_path: files.join(scratch, "manifest-5.4")
     authority.to_path("{repository}/manifest-5.4", manifest_path, scratch)!
     manifest: provider_registry_read_text(manifest_path, "could not read LuaRocks manifest")!
     provider_luarocks_require_manifest_version(manifest, root_ref.name, root_ref.version)!
 
-    ^resolver: LuaRocksResolver{authority: authority, repository: repository, manifest: manifest, scratch: scratch, specs: [String:LuaRockspec]{}, active: [String]{}}
+    ^resolver: LuaRocksResolver{authority: authority.copy(), repository: repository.copy(), manifest: manifest, scratch: scratch.copy(), specs: [String:LuaRockspec]{}, active: [String]{}}
     resolver.resolve(root_ref.name, root_ref.version)!
     specs: resolver.specs
     order: provider_luarocks_dependency_order(root_ref.name, specs)!
@@ -175,15 +175,15 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     }
     edges: provider_registry_dependency_objects(root.name, objects)
     ^facts: edges.facts
-    facts["repository"] = repository
-    facts["fetch.authority"] = fetch_authority
+    facts["repository"] = repository.copy()
+    facts["fetch.authority"] = fetch_authority.copy()
     producer: provider_registry_producer("luarocks", "luarocks-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, LUAROCKS_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
             name: root.name,
             version: root.version,
-            reference: spec.raw,
-            out: out_dir,
+            reference: spec.raw.copy(),
+            out: out_dir.copy(),
             bin: files.join(out_dir, "bin"),
             rlib: "",
             envelope: envelope,
@@ -201,7 +201,7 @@ provider_luarocks_parse_ref: fn(raw: String) -> {name: String, version: String} 
     halves: raw.split_once("#")
     name: if halves == {
         .Val(pair) -> pair.before
-        .None -> raw
+        .None -> raw.copy()
     }
     selector: if halves == {
         .Val(pair) -> pair.after
@@ -243,7 +243,7 @@ LuaRocksResolver: struct {
     specs: [String:LuaRockspec],
     active: [String],
 
-    resolve: fn(^self, name: String, version: String) -[FS, Net, Time.Wait, Env, State]> RegistryError! {
+    resolve: fn(^self, name: String, version: String) -[FS, Net, Time, Env, Rand, State]> RegistryError! {
         if self.specs.get(name) == {
             .Val(existing) -> {
                 if existing.version != version {
@@ -349,8 +349,8 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
             requirement: piece.trim()
             if requirement == "" { skip }
             parts: provider_registry_words(requirement.copy())
-            operator: if parts.len() > 0 { parts[0] } else { "" }
-            wanted: if parts.len() > 1 { parts[1] } else { "" }
+            operator: if parts.len() > 0 { parts[0].copy() } else { "" }
+            wanted: if parts.len() > 1 { parts[1].copy() } else { "" }
             known: if operator == {
                 ">=" | ">" | "<=" | "<" | "=" | "==" | "~>" -> true
                 else -> false
@@ -360,7 +360,7 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
             }
             requirements.push({operator: operator, wanted: wanted})
         }
-        out.push(LuaRocksDependency{name: name, requirements: requirements})
+        out.push(LuaRocksDependency{name: name.copy(), requirements: requirements})
     }
     out.sort_by(fn(dependency) { dependency.name })
     Ok(out)
@@ -368,7 +368,7 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
 
 // Dependencies before dependents, each once, `lua` itself excluded.
 provider_luarocks_dependency_order: fn(root: String, specs: [String:LuaRockspec]) -> [String] RegistryError! {
-    ^walk: LuaRocksOrderWalk{specs: specs, active: [String]{}, done: [String]{}, out: [String]{}}
+    ^walk: LuaRocksOrderWalk{specs: specs.copy(), active: [String]{}, done: [String]{}, out: [String]{}}
     walk.visit(root)!
     Ok(walk.out)
 }
@@ -453,7 +453,7 @@ provider_luarocks_write_runtime_files: fn(out: String) -[FS, Env]> RegistryError
 // The last path segment of a source URL (query dropped), refused unless it
 // is one safe file name.
 provider_luarocks_safe_url_basename: fn(url: String) -> String RegistryError! {
-    path: url.split("?").to_list()[0]
+    path: url.split("?").to_list()[0].copy()
     segments: path.split("/").to_list()
     value: segments[segments.len() - 1]
     if !provider_luarocks_valid_component(value) && !value.ends_with(".tar.gz") {
@@ -462,7 +462,7 @@ provider_luarocks_safe_url_basename: fn(url: String) -> String RegistryError! {
     if value == "" || value == "." || value == ".." || value.contains("/") || value.contains("\\") {
         return Err(RegistryError.Reason("LuaRocks source URL has unsafe archive name `{value}`"))
     }
-    Ok(value)
+    Ok(value.copy())
 }
 
 // The closure identity: every rock's name, version, rockspec hash, and
@@ -470,10 +470,10 @@ provider_luarocks_safe_url_basename: fn(url: String) -> String RegistryError! {
 provider_luarocks_closure_hash: fn(artifacts: [LuaRocksArtifact]) -> String {
     ^values: [String]{}
     loop artifact in artifacts {
-        values.push(artifact.spec.name)
-        values.push(artifact.spec.version)
-        values.push(artifact.rockspec_hash)
-        values.push(artifact.source_hash)
+        values.push(artifact.spec.name.copy())
+        values.push(artifact.spec.version.copy())
+        values.push(artifact.rockspec_hash.copy())
+        values.push(artifact.source_hash.copy())
     }
     provider_registry_identity_hash("jet-luarocks-source-v1", values)
 }
@@ -538,8 +538,8 @@ provider_luarocks_compare_versions: fn(left: String, right: String) -> Ordering 
     right_parts: provider_registry_split_any(right, ".-_")
     count: if left_parts.len() > right_parts.len() { left_parts.len() } else { right_parts.len() }
     loop index in 0..<count {
-        a: if index < left_parts.len() { left_parts[index] } else { "0" }
-        b: if index < right_parts.len() { right_parts[index] } else { "0" }
+        a: if index < left_parts.len() { left_parts[index].copy() } else { "0" }
+        b: if index < right_parts.len() { right_parts[index].copy() } else { "0" }
         order: if provider_registry_parse_u64(a) == {
             .Val(x) -> if provider_registry_parse_u64(b) == {
                 .Val(y) -> x <=> y

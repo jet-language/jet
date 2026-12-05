@@ -146,24 +146,24 @@ run: fn() -> Never Err! {
     jet: args["jet"]
     if !jet.starts_with("/") { return Err("--jet takes the compiler's absolute path") }
     work: files.normalize(args["work"])
-    out: if args["out"] == "" { work } else { args["out"] }
+    out: if args["out"] == "" { work.copy() } else { args["out"].copy() }
     files.remove_all(work) !! ()
     hello: files.join(work, "hello")
-    files.create_dir_all(hello)
-    files.write(files.join(hello, "hello.jet"), "run: fn() {{\n    print(\"hello\")\n}}\n")
-    files.create_dir_all(out)
+    files.create_dir_all(hello)!
+    files.write(files.join(hello, "hello.jet"), "run: fn() {{\n    print(\"hello\")\n}}\n")!
+    files.create_dir_all(out)!
     probes: [Probe]{
         Probe{name: "out-of-tree", cwd: hello, entry: "hello.jet", shown: "jet run hello.jet", stdout: "hello\n"},
         Probe{name: "checkout", cwd: root, entry: "Examples/Basics/Hello.jet", shown: "jet run Examples/Basics/Hello.jet", stdout: "hello, world\n"},
     }
     ^traced: [Traced]{}
     loop probe in probes {
-        ran: trace(jet, work, probe)
+        ran: trace(jet, work, probe)!
         term.eprint("{probe.name}: {ran.calls} file calls, {ran.on_tree.len()} on the tree")
         traced.push(ran)
     }
     ^lines: [String]{"# Core source receipt", ""}
-    lines.extend(compiler_lines(jet))
+    lines.extend(compiler_lines(jet)!)
     lines.push("Each run had an empty XDG_CACHE_HOME, no JET_TOOLCHAIN_ROOT or JET_SEED, and NO_COLOR=1, under `jet perf attach --lens syscalls`, every thread and child traced. File calls are its calls that name a path or read a directory (getdents64); a call on the tree names a path holding `/Core/` or `/Compiler/Prelude/`. Produced by `jet Tools/Perf/CoreStrace/run.jet`.")
     lines.extend([String]{"", "| Run | Command | File calls | On the tree | Verdict |", "|---|---|---:|---:|---|"})
     ^failed: false
@@ -176,14 +176,14 @@ run: fn() -> Never Err! {
     loop (index, probe) in probes {
         ran: traced[index]
         lines.extend([String]{"", "## {probe.name}", "", "`{probe.shown}`, its statx, openat and getdents64 calls:", "", "| Call | Calls | Errors |", "|---|---:|---:|"})
-        lines.extend(ran.counted)
+        lines.extend(ran.counted.copy())
         if ran.on_tree.len() > 0 {
             lines.extend([String]{"", "Calls on the tree:", "", "```"})
             lines.push(ran.on_tree.join("\n"))
             lines.push("```")
         }
     }
-    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")
+    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")!
     print(files.join(out, "receipt.md"))
     process.exit(if failed { 1 } else { 0 })
 }
@@ -192,8 +192,8 @@ run: fn() -> Never Err! {
 // its `--version`.
 compiler_lines: fn(jet: String) -> [String] Err! {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    identity: if files.exists(identity_file) { files.read(identity_file).trim() } else { "none (no IDENTITY file beside it)" }
-    version: process.cmd([jet, "--version"]).output_limit(1048576).run()
+    identity: if files.exists(identity_file) { files.read(identity_file)!.trim() } else { "none (no IDENTITY file beside it)" }
+    version: process.cmd([jet, "--version"]).output_limit(1048576).run()!
     named: if version.output.trim() != "" { version.output.trim() } else { version.errors.trim() }
     [String]{"Compiler: identity `{identity}`, `jet --version`: `{named.partition("\n").head}`.", ""}
 }
@@ -202,14 +202,14 @@ compiler_lines: fn(jet: String) -> [String] Err! {
 // `jet perf view` prints them: `  <pid> <name>(<args>) = <result>`.
 trace: fn(jet: String, work: String, probe: Probe) -> Traced Err! {
     dir: files.join(work, "runs/{probe.name}")
-    files.create_dir_all(dir)
+    files.create_dir_all(dir)!
     saved: files.join(dir, "run.jettrace")
-    spawn(jet, dir, probe, [String]{jet, "perf", "attach", "--lens", "syscalls", "--out", saved, "--"})
-    viewed: process.cmd([jet, "perf", "view", saved]).env("NO_COLOR", "1").timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT).run()
+    spawn(jet, dir, probe, [String]{jet, "perf", "attach", "--lens", "syscalls", "--out", saved.copy(), "--"})!
+    viewed: process.cmd([jet, "perf", "view", saved]).env("NO_COLOR", "1").timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT).run()!
     if viewed.code != 0 {
         return Err("{probe.name}: jet perf view failed (exit {viewed.code}): {viewed.errors.trim()}")
     }
-    files.write(files.join(dir, "calls.txt"), viewed.output)
+    files.write(files.join(dir, "calls.txt"), viewed.output)!
     ^calls: 0
     ^on_tree: [String]{}
     ^counts: [Int]{0, 0, 0}
@@ -248,13 +248,13 @@ call_name: fn(line: String) -> String? {
 // <dir>.
 spawn: fn(jet: String, dir: String, probe: Probe, tracer: [String]) Err! {
     cache: files.join(dir, "cache")
-    files.create_dir_all(cache)
+    files.create_dir_all(cache)!
     ^argv: tracer
-    argv.extend([String]{jet, "run", probe.entry})
+    argv.extend([String]{jet, "run", probe.entry.copy()})
     spec: process.cmd(argv).cwd(probe.cwd).env_remove("JET_TOOLCHAIN_ROOT").env_remove("JET_SEED").env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
-    receipt: spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT).run()
-    files.write(files.join(dir, "run.stdout"), receipt.output)
-    files.write(files.join(dir, "run.stderr"), receipt.errors)
+    receipt: spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT).run()!
+    files.write(files.join(dir, "run.stdout"), receipt.output)!
+    files.write(files.join(dir, "run.stderr"), receipt.errors)!
     if receipt.timed_out || receipt.signal != None || receipt.code != 0 {
         return Err("{probe.name} failed (exit {receipt.code}, timed out {receipt.timed_out}); its output is in {dir}")
     }

@@ -78,7 +78,7 @@ TableError: struct {
     message: String,
 }
 
-fail: fn(message: String) -> TableError { TableError{message: message} }
+fail: fn(message: String) -> TableError { TableError{message: message.copy()} }
 
 // A scalar range and its label (0 where the range carries none).
 Span: struct {
@@ -123,7 +123,7 @@ Output: struct {
     bytes: [U8],
 }
 
-text_output: fn(path: String, text: String) -> Output { Output{path: path, bytes: text.bytes()} }
+text_output: fn(path: String, text: String) -> Output { Output{path: path.copy(), bytes: text.bytes()} }
 
 Asset: struct {
     symbol: String,
@@ -175,7 +175,7 @@ new_mapping: fn() -> Mapping { Mapping{cps: [Int]{}, seqs: [Int:[Int]]{}} }
 
 put: fn(mapping: ^Mapping, cp: Int, seq: [Int]) {
     if !mapping.seqs.has_key(cp) { mapping.cps.push(cp) }
-    mapping.seqs[cp] = seq
+    mapping.seqs[cp] = seq.copy()
 }
 
 entries: fn(mapping: Mapping) -> [MapEntry] {
@@ -569,9 +569,9 @@ table_digits: fn(out: ^[U8], value: Int, width: Int) TableError! {
 }
 
 // The fewest digits holding every value up to `max`.
-digits_for: fn(max: Int) -> Int {
+digits_for: fn(max_value: Int) -> Int {
     ^digits: 1
-    loop max >= 1 << (6 * digits) { digits += 1 }
+    loop max_value >= 1 << (6 * digits) { digits += 1 }
     digits
 }
 
@@ -678,14 +678,14 @@ mapping_lookup: fn(function: String, mapping: Mapping) -> String TableError! {
     table: mapping_table(mapping)!
     ^pool: [U8]{}
     loop packed in table.pool { table_digits(^pool, packed, POOL_DIGITS)! }
-    records: table_text(table.leaves, SCALAR_DIGITS, SCALAR_DIGITS)!
+    record_text: table_text(table.leaves, SCALAR_DIGITS, SCALAR_DIGITS)!
     ^ascii: [Int]{}
     loop cp in 0..<ASCII_SCALARS {
         seq: mapping.seqs.get(cp) ?? [Int]{cp}
         if seq.len() != 1 { return Err(fail("{function}: ASCII scalar {cp} has a full mapping")) }
         ascii.push(seq[0])
     }
-    Ok("{function}: fn(cp: I64) -> I64 {{\n{ascii_line(ascii, "")!}    unicode_table_mapping(rt_static_text(\"{records}\"), I64{{{table.leaves.len()}}}, rt_static_text(\"{String.from_bytes_lossy(pool)}\"), cp)\n}}\n")
+    Ok("{function}: fn(cp: I64) -> I64 {{\n{ascii_line(ascii, "")!}    unicode_table_mapping(rt_static_text(\"{record_text}\"), I64{{{table.leaves.len()}}}, rt_static_text(\"{String.from_bytes_lossy(pool)}\"), cp)\n}}\n")
 }
 
 jet_mapping: fn(name: String, mapping: Mapping) -> String TableError! {
@@ -806,7 +806,7 @@ runtime_outputs: fn(ucd: Ucd, sums: String) -> [Output] TableError! {
     loop lookup in lookups {
         n: units.len()
         if n > 0 && byte_len(units[n - 1]) + 1 + byte_len(lookup) <= limit {
-            units[n - 1] = [String]{units[n - 1], "\n", lookup}.join("")
+            units[n - 1] = [String]{units[n - 1].copy(), "\n", lookup}.join("")
             skip
         }
         text: "{text_header}{lookup}"
@@ -891,7 +891,7 @@ asset: fn(assets: ^[Asset], symbol: String, kind: Int, rows: [Int], widths: [Int
     bytes: jucd(kind, count, stride, records(rows, widths)!, pool)!
     size: bytes.len()
     digest: crypto.sha256(bytes).hex()
-    assets.push(Asset{symbol: symbol, unit: lower_ascii(symbol), kind: kind, count: count, stride: stride, bytes: size, sha256: digest, data: bytes})
+    assets.push(Asset{symbol: symbol.copy(), unit: lower_ascii(symbol), kind: kind, count: count, stride: stride, bytes: size, sha256: digest, data: bytes})
     Ok()
 }
 

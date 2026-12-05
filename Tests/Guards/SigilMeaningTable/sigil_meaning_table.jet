@@ -9,6 +9,7 @@
 // place, or a meaning for a free sigil fails here until its row changes.
 use jet_lexer.[
     lex,
+    token_is_authored_semicolon,
     TOKEN_AMP,
     TOKEN_AMP_EQ,
     TOKEN_AMP_TILDE,
@@ -104,12 +105,15 @@ SigilPlace: enum {
 }
 
 // One meaning of a sigil: its spelling, the token kind the lexer reads it as,
-// the place the meaning holds in, and the meaning.
+// the place the meaning holds in, and the meaning. `lead` is the source the
+// spelling is lexed after, for a sigil that only stands after other code;
+// empty means the spelling lexes alone.
 SigilMeaning: struct {
     spelling: String,
     kind: Int,
     place: SigilPlace,
     meaning: String,
+    lead: String{""},
 }
 
 SIGIL_MEANINGS: [SigilMeaning]{
@@ -120,7 +124,7 @@ SIGIL_MEANINGS: [SigilMeaning]{
     {spelling: "{{", kind: TOKEN_LBRACE, place: .Punctuation, meaning: "opens a block, a body, a table or a value's fields"},
     {spelling: "}}", kind: TOKEN_RBRACE, place: .Punctuation, meaning: "closes what `{{` opened"},
     {spelling: ",", kind: TOKEN_COMMA, place: .Punctuation, meaning: "separates the items of a list, a call, a parameter list or a value's fields"},
-    {spelling: ";", kind: TOKEN_SEMI, place: .Punctuation, meaning: "ends a statement; the lexer writes it at each line end, and source never does"},
+    {spelling: ";", kind: TOKEN_SEMI, place: .Punctuation, meaning: "means a line break: it ends the statement before it, so the next one can start on the same line; the lexer also writes one at each line end", lead: "x"},
     {spelling: ".", kind: TOKEN_DOT, place: .Infix, meaning: "reads a member: a field, a method or a module's item, or several at once with `.[`"},
     {spelling: ".", kind: TOKEN_DOT, place: .Prefix, meaning: "names an enum case where the type is known: `.Red`"},
     {spelling: ":", kind: TOKEN_COLON, place: .Statement, meaning: "binds or declares the name before it: `limit: 100`, `area: fn(r: Float) -> Float`"},
@@ -216,16 +220,22 @@ SIGIL_CHARACTERS: "!#$%&()*+,-./:;<=>?@[]^{{|}}~"
 // to this length, so a longer sigil needs it raised.
 SIGIL_LONGEST: 3
 
-// The one token the lexer reads `spelling` as, or None when it reads more or
-// fewer tokens than one or reports a problem. The terminators the lexer
-// writes have no width, so they never count.
-sigil_meaning_token: fn(spelling: String) -> Int? {
-    lexed: lex(spelling.bytes())
+// The one token the lexer reads `spelling` as when it follows `lead`, or None
+// when it reads more or fewer tokens than one there or reports a problem. The
+// tokens of `lead` and the terminators the lexer writes at line ends never
+// count. An accepted authored `;` lands with no width at its own place, so it
+// counts at the spelling's start.
+sigil_meaning_token: fn(lead: String, spelling: String) -> Int? {
+    start: lead.bytes().len()
+    end: start + spelling.bytes().len()
+    lexed: lex("{lead}{spelling}".bytes())
     if !lexed.diagnostics.is_empty() { return None }
     ^found: [Int]{}
     loop token in lexed.tokens {
-        if token.span.end > token.span.start {
-            if token.span.start != 0 || token.span.end != spelling.bytes().len() { return None }
+        authored: token_is_authored_semicolon(token)
+        if token.span.end > token.span.start || authored {
+            if token.span.start < start && token.span.end <= start { skip }
+            if token.span.start != start || (token.span.end != end && !authored) { return None }
             found.push(token.kind)
         }
     }
@@ -266,7 +276,7 @@ sigil_meaning_rows: fn(spelling: String) -> Int {
             failures.push("`{row.spelling}` is longer than SIGIL_LONGEST")
         }
         if row.meaning.is_empty() { failures.push("`{row.spelling}` has an empty meaning") }
-        if (sigil_meaning_token(row.spelling) ?? -1) != row.kind {
+        if (sigil_meaning_token(row.lead, row.spelling) ?? -1) != row.kind {
             failures.push("the lexer does not read `{row.spelling}` as the one token its row names")
         }
     }
@@ -276,7 +286,7 @@ sigil_meaning_rows: fn(spelling: String) -> Int {
 #Test("sigil_meaning_table has a row for every sigil the lexer reads") {
     ^failures: [String]{}
     loop spelling in sigil_meaning_spellings() {
-        kind: sigil_meaning_token(spelling) ?? skip
+        kind: sigil_meaning_token("", spelling) ?? skip
         if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT { skip }
         if sigil_meaning_rows(spelling) == 0 {
             failures.push("`{spelling}` lexes as token kind {kind} and has no row")

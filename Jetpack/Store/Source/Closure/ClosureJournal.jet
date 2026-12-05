@@ -52,7 +52,7 @@ store_journal_refuse_partial: fn(roots: HangarRoots) -> Bool StoreError! {
     entries: if files.list_dir(store_journal_dir(roots)) == {
         .Ok(entries) -> entries
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() { return Ok(false) }
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -182,7 +182,7 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
                     return Err(StoreError.Other("closure object `{object.digest}` changed immutable descriptor"))
                 }
             }
-            .None -> graph.objects[object.digest] = object
+            .None -> graph.objects[object.digest] = object.copy()
         }
     }
     ^actions: [String:CanonicalActionRecord]{}
@@ -194,7 +194,7 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
             if id != record.id { remaining.push(id.copy()) }
         }
         graph.deleted_records = remaining
-        graph.records[record.id] = record
+        graph.records[record.id] = record.copy()
     }
 }
 
@@ -338,7 +338,7 @@ store_validate_receipt_projection: fn(roots: HangarRoots, id: String, meta: Pars
         .Err(error) -> {
             // Locked recovery materializes a missing immutable object from
             // the authoritative closure record immediately after loading.
-            if StoreError.IO(error).is_not_found() && allow_legacy {
+            if StoreError.IO(error.copy()).is_not_found() && allow_legacy {
                 return
             }
             return Err(StoreError.Other("closure record `{id}` cannot read Hangar receipt `{path}`: {error:Debug}"))
@@ -381,18 +381,18 @@ store_merge_action_record: fn(actions: ^[String:CanonicalActionRecord], record: 
 
 store_canonical_action_projection: fn(record: ClosureRecord) -> CanonicalActionRecord StoreError! {
     if record.producer_record == "" {
-        return Ok(CanonicalActionRecord{outputs: record.outputs, references: record.references})
+        return Ok(CanonicalActionRecord{outputs: record.outputs.copy(), references: record.references.copy()})
     }
     producer: ProducerRecord.decode(record.producer_record) !! return Err(StoreError.Other("closure record `{record.id}` has invalid producer record: {err.message()}"))
     ^outputs: [String:String]{}
     if {
         producer.provider == "nix" -> outputs = store_nix_action_outputs(producer, record)
-        else -> outputs = record.outputs
+        else -> outputs = record.outputs.copy()
     }
     if outputs.len() == 0 {
         return Err(StoreError.Other("closure record `{record.id}` has no canonical action output projection"))
     }
-    Ok(CanonicalActionRecord{outputs: outputs, references: record.references})
+    Ok(CanonicalActionRecord{outputs: outputs, references: record.references.copy()})
 }
 
 // The canonical outputs of a Nix record: only outputs its producer names.
@@ -427,7 +427,7 @@ store_merge_action_projection: fn(action: ^CanonicalActionRecord, projection: Ca
                     return Err(StoreError.Other("action `{action_key}` output `{name}` maps to conflicting bytes `{existing}` and `{digest}`"))
                 }
             }
-            .None -> action.outputs[name] = digest
+            .None -> action.outputs[name] = digest.copy()
         }
     }
 }
@@ -469,20 +469,20 @@ store_rehashes_as_recorded: fn(verification: StoreVerification, roots: HangarRoo
 // A package record rebuilt from its parsed `meta.json`.
 store_entry_from_meta: fn(id: String, meta: ParsedMeta) -> StoreEntry {
     StoreEntry{
-        id: id,
-        name: meta.name,
-        version: meta.version,
-        reference: meta.reference,
-        out: meta.out,
-        bin: meta.bin,
-        rlib: meta.rlib,
-        envelope: meta.envelope,
-        cache_identity: meta.cache_identity,
-        references: meta.references,
-        named_outputs: meta.named_outputs,
-        platform_artifact_kind: meta.platform_artifact_kind,
-        producer_record: meta.producer_record,
-        receipt: meta.receipt,
+        id: id.copy(),
+        name: meta.name.copy(),
+        version: meta.version.copy(),
+        reference: meta.reference.copy(),
+        out: meta.out.copy(),
+        bin: meta.bin.copy(),
+        rlib: meta.rlib.copy(),
+        envelope: meta.envelope.copy(),
+        cache_identity: meta.cache_identity.copy(),
+        references: meta.references.copy(),
+        named_outputs: meta.named_outputs.copy(),
+        platform_artifact_kind: meta.platform_artifact_kind.copy(),
+        producer_record: meta.producer_record.copy(),
+        receipt: meta.receipt.copy(),
         realized_at: meta.realized_at ?? 0,
         last_used_at: meta.last_used_at ?? 0,
     }
@@ -510,7 +510,7 @@ store_compact_if_needed: fn(verification: StoreVerification, roots: HangarRoots)
     }
     graph: store_load_graph_structure_mode(verification, roots, false)!
     ^objects: [ClosureObject]{}
-    loop digest in store_sorted_object_keys(graph.objects) { objects.push(graph.objects[digest]) }
+    loop digest in store_sorted_object_keys(graph.objects) { objects.push(graph.objects[digest].copy()) }
     snapshot: ClosureJournalEntry{kind: ClosureJournalKind.Snapshot, objects: objects, records: graph.sorted_records(), deleted_records: graph.deleted_records}
     sequence: store_journal_next_sequence(journal)!
     _: store_journal_write_entry(journal, sequence, snapshot)!
@@ -636,7 +636,7 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
                 action_key: store_journal_unhex(fields[3])!
                 producer_record: if fields.len() == 6 { store_journal_unhex(fields[4])! } else { "" }
                 package_meta: if fields.len() == 6 { store_journal_unhex(fields[5])! } else { "" }
-                records[id] = ClosureRecord{id: id, primary: primary, action_key: action_key, outputs: [String:String]{}, references: [String]{}, producer_record: producer_record, package_meta: package_meta}
+                records[id] = ClosureRecord{id: id.copy(), primary: primary, action_key: action_key, outputs: [String:String]{}, references: [String]{}, producer_record: producer_record, package_meta: package_meta}
             }
             field_kind == "output" && fields.len() == 4 -> {
                 id: store_journal_unhex(fields[1])!
@@ -668,7 +668,7 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
     ^ordered: [ClosureRecord]{}
     ^ids: records.keys().to_list()
     ids.sort()
-    loop id in ids { ordered.push(records[id]) }
+    loop id in ids { ordered.push(records[id].copy()) }
     Ok(ClosureJournalEntry{kind: kind, objects: objects, records: ordered, deleted_records: deleted_records})
 }
 
@@ -727,7 +727,7 @@ store_journal_ensure_directory_durable: fn(path: String) StoreError! {
             store_sync_store_directory(parent)!
         }
         .Err(error) -> {
-            if StoreError.IO(error).is_already_exists() && files.is_dir(path) {
+            if StoreError.IO(error.copy()).is_already_exists() && files.is_dir(path) {
                 return
             }
             return Err(StoreError.IO(error))

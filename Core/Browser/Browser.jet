@@ -297,12 +297,12 @@ Browser: struct {
         Ok()
     }
 
-    next_event: fn(self, timeout: BrowserTimeout) -[Net, Time, State.Replace]> BrowserEvent BrowserError! {
+    next_event: fn(self, time_limit: BrowserTimeout) -[Net, Time, State.Replace]> BrowserEvent BrowserError! {
         if browser_closed(self) { return Err(BrowserError{kind: "closed"}) }
         if browser_pop_event(self) == .Val(queued) { return Ok(queued) }
         started: time.instant()
         loop {
-            value: browser_recv_json(self, started, timeout.milliseconds)!
+            value: browser_recv_json(self, started, time_limit.milliseconds)!
             if browser_late_reply(value, browser_peek_id(self)) { skip }
             if !browser_capture_event(self, value)! { return Err(BrowserError{kind: "protocol"}) }
             event: browser_pop_event(self) ?? return Err(BrowserError{kind: "protocol"})
@@ -626,19 +626,19 @@ BrowserLocator: struct {
     __name: String,
     __value: String,
 
-    wait: fn(self, timeout: BrowserTimeout) -[Net, Time, Time.Wait, State.Replace]> BrowserError! {
+    wait: fn(self, time_limit: BrowserTimeout) -[Net, Time, Time.Wait, State.Replace]> BrowserError! {
         started: time.instant()
         loop {
-            remaining: remaining_ms(started, timeout.milliseconds)!
+            remaining: remaining_ms(started, time_limit.milliseconds)!
             if locator_query(self, remaining)! != None { return Ok() }
             time.sleep(10ms)
         }
     }
 
-    wait_gone: fn(self, timeout: BrowserTimeout) -[Net, Time, Time.Wait, State.Replace]> BrowserError! {
+    wait_gone: fn(self, time_limit: BrowserTimeout) -[Net, Time, Time.Wait, State.Replace]> BrowserError! {
         started: time.instant()
         loop {
-            remaining: remaining_ms(started, timeout.milliseconds)!
+            remaining: remaining_ms(started, time_limit.milliseconds)!
             if locator_query(self, remaining)! == None { return Ok() }
             time.sleep(10ms)
         }
@@ -778,14 +778,14 @@ BrowserProtocol: struct {
 
     // A page's handle waits for the next event of its own CDP session and
     // leaves every other event queued.
-    next_event: fn(self, timeout: BrowserTimeout) -[Net, Time, State.Replace]> BrowserEvent BrowserError! {
+    next_event: fn(self, time_limit: BrowserTimeout) -[Net, Time, State.Replace]> BrowserEvent BrowserError! {
         page_session: protocol_session(self)!
-        session: page_session ?? return self.__browser.next_event(timeout)!
+        session: page_session ?? return self.__browser.next_event(time_limit)!
         if browser_closed(self.__browser) { return Err(BrowserError{kind: "closed"}) }
         if browser_pop_session_event(self.__browser, session) == .Val(queued) { return Ok(queued) }
         started: time.instant()
         loop {
-            value: browser_recv_json(self.__browser, started, timeout.milliseconds)!
+            value: browser_recv_json(self.__browser, started, time_limit.milliseconds)!
             if browser_late_reply(value, browser_peek_id(self.__browser)) { skip }
             if !browser_capture_event(self.__browser, value)! {
                 return Err(BrowserError{kind: "protocol"})
@@ -1435,9 +1435,9 @@ priv browser_ws_timeout: fn(browser: Browser, timeout_ms: Int) -[State.Replace]>
     Ok()
 }
 
-priv browser_ws_send: fn(browser: Browser, text: String) -[Net, State.Replace]> BrowserError! {
+priv browser_ws_send: fn(browser: Browser, payload: String) -[Net, State.Replace]> BrowserError! {
     state: browser.__state.guard_read()
-    state.value.conn.send_text(text) !! return Err(browser_ws_error(err))
+    state.value.conn.send_text(payload) !! return Err(browser_ws_error(err))
     Ok()
 }
 
@@ -1948,13 +1948,13 @@ priv C_FILL_FUNCTION: "function(el, value) {{el.focus();if ('value' in el) {{ el
 
 // ---- Browser tests ----------------------------------------------------------
 
-selected: fn(config: BrowserTestConfig, name: String) -> Bool {
+selected: fn(test_config: BrowserTestConfig, name: String) -> Bool {
     // An empty filter selects everything; otherwise any comma- or
     // ASCII-whitespace-separated glob pattern may match the name.
-    if config.filter.trim().len() == 0 { return true }
+    if test_config.filter.trim().len() == 0 { return true }
     value: name.bytes()
     ^pattern: [U8]{}
-    loop b in config.filter.bytes() {
+    loop b in test_config.filter.bytes() {
         n: Int{b}
         if n == 44 || n == 32 || n == 9 || n == 10 || n == 12 || n == 13 {
             if pattern.len() > 0 && glob_match(pattern, value) { return true }
@@ -2005,12 +2005,12 @@ priv test_endpoint: fn(engine: String) -[Env]> String? BrowserError! {
 // events a report records. Every command, the BiDi handshake's included,
 // waits up to the run's own `timeout-ms`. A failed page open closes the
 // context and browser it opened.
-begin_named: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source_path: String, line: Int, column: Int) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestFixture BrowserError! {
+begin_named: fn(test_config: BrowserTestConfig, test: String, engine: String, attempt: Int, source_path: String, line: Int, column: Int) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestFixture BrowserError! {
     entry: locked(engine)!
     if test_endpoint(engine)! == .Val(endpoint) {
-        return fixture_open(connect_profile(endpoint, profile(if entry.protocol.starts_with("bidi-") { entry.protocol } else { "bidi-2025.5" })!, config.timeout)!)!
+        return fixture_open(connect_profile(endpoint, profile(if entry.protocol.starts_with("bidi-") { entry.protocol } else { "bidi-2025.5" })!, test_config.timeout)!)!
     }
-    fixture_open(launch_within(engine, config.timeout)!)!
+    fixture_open(launch_within(engine, test_config.timeout)!)!
 }
 
 priv fixture_open: fn(b: Browser) -[Net, Time, State.Replace]> BrowserTestFixture BrowserError! {
@@ -2041,13 +2041,13 @@ fixture_page: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture.__page.co
 // `config.retries` more times. The test's source position is the call's. A
 // test the filter doesn't select, or any test of a run with the browser
 // tests off, runs nothing.
-run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!, at: SourceLocation{#caller}) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestCase {
-    ^case: BrowserTestCase{name: test.copy(), selected: config.enabled && selected(config, test), attempts: [BrowserTestAttempt]{}}
+run_case: fn(test_config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!, at: SourceLocation{#caller}) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestCase {
+    ^case: BrowserTestCase{name: test.copy(), selected: test_config.enabled && selected(test_config, test), attempts: [BrowserTestAttempt]{}}
     if !case.selected { return case }
     source: BrowserTestSource{path: at.file.copy(), line: source_position(at.line), column: source_position(at.column)}
-    loop engine in config.engines {
-        loop attempt in 0..<config.retries + 1 {
-            tried: run_attempt(config, test, engine, attempt, source, body)
+    loop engine in test_config.engines {
+        loop attempt in 0..<test_config.retries + 1 {
+            tried: run_attempt(test_config, test, engine, attempt, source, body)
             passed: tried.passed
             case.attempts.push(tried)
             if passed { break }
@@ -2058,10 +2058,10 @@ run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[En
 
 // One attempt on a fresh page: whether `body` passed, what failed, and, when
 // the attempt records, what it recorded.
-priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source: BrowserTestSource, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestAttempt {
+priv run_attempt: fn(test_config: BrowserTestConfig, test: String, engine: String, attempt: Int, source: BrowserTestSource, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestAttempt {
     started: time.instant()
     ^out: BrowserTestAttempt{test: test.copy(), engine: engine.copy(), attempt: attempt, passed: false, expected_failure: false, duration_ms: 0, source: source.copy(), actions: [BrowserTestAction]{}, snapshots: [BrowserTestSnapshot]{}, events: [BrowserTestEventFact]{}, artifacts: [BrowserTestArtifact]{}, trace: [String]{}, error: ""}
-    fixture: begin_named(config, test, engine, attempt, source.path, source.line, source.column) !! {
+    fixture: begin_named(test_config, test, engine, attempt, source.path, source.line, source.column) !! {
         out.error = "{err:Debug}"
         out.duration_ms = started.elapsed_millis()
         return out
@@ -2072,7 +2072,7 @@ priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, at
     }
     out.passed = out.error == ""
     out.duration_ms = started.elapsed_millis()
-    if attempt_records(config, attempt) { record_attempt(config, fixture, ^out) }
+    if attempt_records(test_config, attempt) { record_attempt(test_config, fixture, ^out) }
     // The attempt's outcome is the one reported; closing is best effort.
     fixture.__page.close() !! ()
     fixture.__context.close() !! ()
@@ -2082,8 +2082,8 @@ priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, at
 
 // A retry records by default (`trace_on_retry`); under `trace_all` and in UI
 // mode every attempt records.
-priv attempt_records: fn(config: BrowserTestConfig, attempt: Int) -> Bool {
-    config.ui || config.trace_all || (config.trace_on_retry && attempt > 0)
+priv attempt_records: fn(test_config: BrowserTestConfig, attempt: Int) -> Bool {
+    test_config.ui || test_config.trace_all || (test_config.trace_on_retry && attempt > 0)
 }
 
 // What a recording attempt keeps, read after `body` and before the page
@@ -2093,15 +2093,15 @@ priv attempt_records: fn(config: BrowserTestConfig, attempt: Int) -> Bool {
 // screenshot bytes are page payloads: a snapshot keeps only their hash and
 // size, unless UI mode or `trace_payloads` asks for them; then each is
 // written under the artifact folder and attached.
-priv record_attempt: fn(config: BrowserTestConfig, fixture: BrowserTestFixture, out: ^BrowserTestAttempt) -[FS, Net, Time, State.Replace]> {
+priv record_attempt: fn(test_config: BrowserTestConfig, fixture: BrowserTestFixture, out: ^BrowserTestAttempt) -[FS, Net, Time, State.Replace]> {
     out.trace = fixture.__browser.trace().entries
     out.actions = trace_actions(out.trace)
     loop {
         event: browser_pop_event(fixture.__browser) ?? break
         out.events.push(event_fact(event))
     }
-    payloads: config.ui || config.trace_payloads
-    stem: files.join(config.artifact_dir, "{source_name(out.test)}-{out.engine}-{out.attempt}")
+    payloads: test_config.ui || test_config.trace_payloads
+    stem: files.join(test_config.artifact_dir, "{source_name(out.test)}-{out.engine}-{out.attempt}")
     if fixture.__page.dom() == .Ok(dom) {
         record_snapshot(^out, "dom", dom.bytes(), if payloads { "{stem}.html" } else { "" }, "text/html")
     }
@@ -2174,8 +2174,8 @@ generate_source: fn(name: String, body: String, base_url: String) -> String Brow
     Ok(out)
 }
 
-report_new: fn(config: BrowserTestConfig) -> BrowserTestReport {
-    BrowserTestReport{source_root: config.source_root.copy(), reporter: config.reporter.copy(), ui: config.ui, watch: config.watch, cases: [BrowserTestCase]{}}
+report_new: fn(test_config: BrowserTestConfig) -> BrowserTestReport {
+    BrowserTestReport{source_root: test_config.source_root.copy(), reporter: test_config.reporter.copy(), ui: test_config.ui, watch: test_config.watch, cases: [BrowserTestCase]{}}
 }
 
 report_add_case: fn(report: BrowserTestReport, case: BrowserTestCase) -> BrowserTestReport {
@@ -2401,19 +2401,19 @@ priv write_report_bytes: fn(path: String, bytes: [U8]) -[FS]> BrowserError! {
 
 // Reuse a listening server when configured; otherwise spawn the server
 // command and wait for its port. A server that never listens is stopped.
-server_start: fn(config: BrowserTestConfig) -[Exec, Net, Time, Time.Wait, State.Replace]> BrowserTestServer BrowserError! {
-    if config.server_url.len() == 0 { return Err(BrowserError{kind: "transport"}) }
-    reusable: config.server_reuse && server_wait_ready(config.server_url, 100) == .Ok(_)
-    server: BrowserTestServer{__url: config.server_url.copy(), __state: Shared{BrowserServerState{child: None, logs: ""}}}
+server_start: fn(test_config: BrowserTestConfig) -[Exec, Net, Time, Time.Wait, State.Replace]> BrowserTestServer BrowserError! {
+    if test_config.server_url.len() == 0 { return Err(BrowserError{kind: "transport"}) }
+    reusable: test_config.server_reuse && server_wait_ready(test_config.server_url, 100) == .Ok(_)
+    server: BrowserTestServer{__url: test_config.server_url.copy(), __state: Shared{BrowserServerState{child: None, logs: ""}}}
     if reusable { return Ok(server) }
-    if config.server_command.len() > 0 {
-        ^spec: process.cmd(config.server_command).stdout(.Capture).stderr(.Capture)
-        if config.server_cwd.len() > 0 { spec = spec.cwd(config.server_cwd) }
+    if test_config.server_command.len() > 0 {
+        ^spec: process.cmd(test_config.server_command).stdout(.Capture).stderr(.Capture)
+        if test_config.server_cwd.len() > 0 { spec = spec.cwd(test_config.server_cwd) }
         child: spec.spawn() !! return Err(BrowserError{kind: "transport"})
         ^guard: server.__state.guard_edit()
         guard.value.child = Val(child)
     }
-    if server_wait_ready(config.server_url, config.timeout.milliseconds) == .Err(error) {
+    if server_wait_ready(test_config.server_url, test_config.timeout.milliseconds) == .Err(error) {
         server.stop()
         return Err(error)
     }
@@ -2472,8 +2472,8 @@ priv push_str: fn(out: ^[U8], s: String) {
     loop b in s.bytes() { out.push(b) }
 }
 
-priv source_name: fn(text: String) -> String {
-    raw: text.bytes()
+priv source_name: fn(source: String) -> String {
+    raw: source.bytes()
     ^out: [U8]{}
     loop i in 0..<raw.len() {
         n: raw[i]
@@ -2487,8 +2487,8 @@ priv source_name: fn(text: String) -> String {
     String.from_bytes(out) !! "generated_browser_test"
 }
 
-priv esc_source: fn(text: String) -> String {
-    raw: text.bytes()
+priv esc_source: fn(source_text: String) -> String {
+    raw: source_text.bytes()
     ^out: [U8]{}
     loop b in raw {
         if b == (U8{92}) || b == (U8{34}) {
@@ -2842,7 +2842,7 @@ priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[
     }
     artifacts: setting(root, env, "JET_TEST_ARTIFACTS", "artifacts") ?? files.join(root, ".jet/browser-tests/artifacts")
     report_path: setting(root, env, "JET_TEST_REPORT", "report") ?? files.join(root, ".jet/browser-tests/report.json")
-    server_url: env_value(env, "JET_TEST_WEB_SERVER_URL") ?? setting(root, env, "JET_BROWSER_TEST_SERVER_URL", "server-url") ?? ""
+    server_address: env_value(env, "JET_TEST_WEB_SERVER_URL") ?? setting(root, env, "JET_BROWSER_TEST_SERVER_URL", "server-url") ?? ""
     command: env_value(env, "JET_TEST_WEB_SERVER_CMD") ?? env_value(env, "JET_BROWSER_TEST_SERVER_CMD") ?? config_value(root, "webServer") ?? config_value(root, "web_server") ?? ""
     reuse: if env_value(env, "JET_TEST_WEB_SERVER_REUSE") != None { env_bool(env, "JET_TEST_WEB_SERVER_REUSE", false) } else { parse.lower(config_value(root, "server") ?? "") == "reuse" }
     cwd: setting(root, env, "JET_TEST_WEB_SERVER_CWD", "server-cwd") ?? root.copy()
@@ -2862,7 +2862,7 @@ priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[
             trace_on_retry: env_bool(env, "JET_TEST_TRACE_ON_RETRY", true),
             trace_all: env_bool(env, "JET_TEST_TRACE", false),
             trace_payloads: env_bool(env, "JET_TEST_TRACE_PAYLOADS", false),
-            server_url: server_url,
+            server_url: server_address,
             server_command: split_command(command),
             server_cwd: cwd,
             artifact_dir: artifacts,

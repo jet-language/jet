@@ -113,15 +113,15 @@ scope_row: fn(scope: String, status: String) -> Dyn {
     object([String:Dyn]{"scope": Dyn.Text(scope.copy()), "status": Dyn.Text(status.copy())})
 }
 
-counted: fn(scope: String, total: Int, passed: Int) -> Dyn {
+counted_row: fn(scope: String, total: Int, passed: Int) -> Dyn {
     object([String:Dyn]{"scope": Dyn.Text(scope.copy()), "status": Dyn.Text("PASS"), "total": Dyn.Int(total), "passed": Dyn.Int(passed)})
 }
 
 passing_rows: fn() -> [Dyn] {
-    [Dyn]{scope_row("gates", "PASS"), counted("Tests/golden", 3, 3)}
+    [Dyn]{scope_row("gates", "PASS"), counted_row("Tests/golden", 3, 3)}
 }
 
-jet_sha: fn(dir: String) -[FS]> String {
+jet_sha_of: fn(dir: String) -[FS]> String {
     sha256_hex(files.read_bytes(files.join(dir, "jet")) !! panic("read jet: {err:Debug}"))
 }
 
@@ -133,7 +133,7 @@ runner: fn(scratch: String, name: String, dir: String, shard: Int, count: Int, s
         object(
             [String:Dyn]{
                 "head": Dyn.Text(COMMIT),
-                "jet_sha256": Dyn.Text(jet_sha(dir)),
+                "jet_sha256": Dyn.Text(jet_sha_of(dir)),
                 "rows": Dyn.Array(rows.copy()),
                 "shard": object([String:Dyn]{"count": Dyn.Int(count), "index": Dyn.Int(shard)}),
                 "status": Dyn.Text(status.copy()),
@@ -164,7 +164,7 @@ write_build: fn(dir: String, s2: String, s3: String) -[FS]> {
 make_build: fn(dir: String, jet: String) -[FS]> {
     put(files.join(dir, "jet"), jet)
     files.set_mode(files.join(dir, "jet"), 493) !! panic("chmod jet: {err:Debug}")
-    sha: jet_sha(dir)
+    sha: jet_sha_of(dir)
     identity: "jet@a0.0.26#{sha}"
     put(files.join(dir, "jet-runtime/native.key"), "runtime-key-1\n")
     put_json(files.join(dir, "jet-runtime/provenance.json"), object([String:Dyn]{"compilerSha256": Dyn.Text(sha)}))
@@ -201,7 +201,7 @@ new_fixture: fn(label: String) -[FS, Env]> Fixture {
     }
 }
 
-candidate: fn(fixture: Fixture) -[FS, Env, Exec, Time, Time.Wait]> Outcome {
+run_candidate: fn(fixture: Fixture) -[FS, Env, Exec, Time, Time.Wait]> Outcome {
     candidate_step(fixture.dir, repo_root(), fixture.evidence, fixture.signer, fixture.remote, fixture.programs)
 }
 
@@ -253,7 +253,7 @@ gh_log: fn(fixture: Fixture) -[FS]> [String] {
     lines
 }
 
-released: fn(fixture: Fixture, name: String) -> Fixture {
+with_released: fn(fixture: Fixture, name: String) -> Fixture {
     ^out: fixture.copy()
     out.remote.released.push(name.copy())
     out
@@ -266,7 +266,7 @@ shipped_sha: fn(record: Dyn, path: String) -> String {
     ""
 }
 
-texts: fn(items: [Dyn]) -> [String] {
+text_items: fn(items: [Dyn]) -> [String] {
     ^out: [String]{}
     loop item in items {
         if item == .Text(value) { out.push(value.copy()) }
@@ -278,10 +278,10 @@ texts: fn(items: [Dyn]) -> [String] {
 
 #Test("the candidate record binds source, toolchain, artifacts, signature, tests, support matrix, provenance and metadata") {
     fixture: new_fixture("bind")
-    expect_clean(candidate(fixture), "CANDIDATE")
+    expect_clean(run_candidate(fixture), "CANDIDATE")
     dir: fixture.dir
     record: read_tree(files.join(dir, CANDIDATE_FILE))
-    sha: jet_sha(dir)
+    sha: jet_sha_of(dir)
     identity: "jet@a0.0.26#{sha}"
     asset: "jet-a0.0.26-{TARGET}.tar.gz"
     assert_eq(text_field(record, "schema"), CANDIDATE_SCHEMA)
@@ -314,13 +314,13 @@ texts: fn(items: [Dyn]) -> [String] {
     assert_eq(matrix.len(), 1)
     assert_eq(text_field(matrix[0], "target"), TARGET)
     assert_eq(text_field(matrix[0], "asset"), asset)
-    assert_eq(texts(array_field(matrix[0], "receipts")), [String]{"receipts/001-verify-full.json"})
+    assert_eq(text_items(array_field(matrix[0], "receipts")), [String]{"receipts/001-verify-full.json"})
     provenance: field(record, "provenance")
     assert_eq(text_field(provenance, "runtime_packed_by"), sha)
     assert_eq(text_field(provenance, "runtime_key"), "runtime-key-1")
     assert_eq(text_field(provenance, "gate"), "verify-full")
     metadata: field(record, "metadata")
-    assert_eq(texts(array_field(metadata, "assets")), [String]{asset.copy(), "{asset}.sha256", "jet", "IDENTITY", "SHA256SUMS", CANDIDATE_FILE, SIGNATURE_FILE})
+    assert_eq(text_items(array_field(metadata, "assets")), [String]{asset.copy(), "{asset}.sha256", "jet", "IDENTITY", "SHA256SUMS", CANDIDATE_FILE, SIGNATURE_FILE})
     assert_eq(text_field(metadata, "tag"), "target")
     notes: files.read(files.join(files.join(dir, STAGE_DIR), NOTES_FILE)) !! panic("notes {err:Debug}")
     assert_eq(text_field(metadata, "notes_sha256"), sha256_hex(notes.bytes()))
@@ -351,7 +351,7 @@ texts: fn(items: [Dyn]) -> [String] {
             put(path, "{stamp}\n")
         }
         write_sums(fixture.dir)
-        expect(candidate(fixture), "BLOCKED", STALE, "does not name release a0.0.26 of {COMMIT}")
+        expect(run_candidate(fixture), "BLOCKED", STALE, "does not name release a0.0.26 of {COMMIT}")
     }
 }
 
@@ -361,7 +361,7 @@ texts: fn(items: [Dyn]) -> [String] {
     edits: [String]{"commit", "receipt", "asset", "toolchain"}
     loop edit in edits {
         fixture: new_fixture("mismatch-{edit}")
-        expect_clean(candidate(fixture), "CANDIDATE")
+        expect_clean(run_candidate(fixture), "CANDIDATE")
         dir: fixture.dir
         ^section: ""
         if {
@@ -392,7 +392,7 @@ texts: fn(items: [Dyn]) -> [String] {
 
 #Test("publish refuses an edited record, whether or not its digest was recomputed") {
     fixture: new_fixture("edited")
-    expect_clean(candidate(fixture), "CANDIDATE")
+    expect_clean(run_candidate(fixture), "CANDIDATE")
     path: files.join(fixture.dir, CANDIDATE_FILE)
     original: files.read(path) !! panic("record {err:Debug}")
     put(path, original.replace("\"latest\":true", "\"latest\":false"))
@@ -410,21 +410,21 @@ texts: fn(items: [Dyn]) -> [String] {
 #Test("a missing runner blocks the candidate: an unreported shard or a runner that never wrote its receipt") {
     ^fixture: new_fixture("runner")
     fixture.evidence = [String]{runner(fixture.scratch, "ev-half", fixture.dir, 0, 2, "PASS", passing_rows())}
-    outcome: candidate(fixture)
+    outcome: run_candidate(fixture)
     expect(outcome, "BLOCKED", MISSING_RUNNER, "shard 2 of 2 for {TARGET}")
     assert(!files.exists(files.join(fixture.dir, CANDIDATE_FILE)))
     ^absent: new_fixture("runner-absent")
     absent.evidence.push(files.join(absent.scratch, "never-ran"))
-    expect(candidate(absent), "BLOCKED", MISSING_RUNNER, "never reported")
+    expect(run_candidate(absent), "BLOCKED", MISSING_RUNNER, "never reported")
     ^none: new_fixture("runner-none")
     none.evidence = [String]{}
-    expect(candidate(none), "BLOCKED", MISSING_RUNNER, "--evidence")
+    expect(run_candidate(none), "BLOCKED", MISSING_RUNNER, "--evidence")
 }
 
 #Test("a check that passed in one run and failed in another blocks as flaky") {
     ^fixture: new_fixture("flaky")
     fixture.evidence.push(runner(fixture.scratch, "ev-rerun", fixture.dir, 0, 1, "FAIL", [Dyn]{scope_row("gates", "PASS"), scope_row("Tests/golden", "FAIL")}))
-    outcome: candidate(fixture)
+    outcome: run_candidate(fixture)
     expect(outcome, "BLOCKED", FLAKY, "Tests/golden on {TARGET} was PASS in one run and FAIL")
     expect(outcome, "BLOCKED", FLAKY, "a flaky gate")
     assert(!files.exists(files.join(fixture.dir, CANDIDATE_FILE)))
@@ -433,13 +433,13 @@ texts: fn(items: [Dyn]) -> [String] {
 #Test("a skipped check blocks: a blocked row, a partial case count, or a gate that ran nothing") {
     cases: [{label: String, rows: [Dyn], part: String}]{
         {label: "blocked", rows: [Dyn]{scope_row("gates", "PASS"), scope_row("Tests/Cases", "BLOCKED")}, part: "Tests/Cases is BLOCKED"},
-        {label: "count", rows: [Dyn]{scope_row("gates", "PASS"), counted("Tests/golden", 3, 2)}, part: "passed 2 of 3 cases"},
+        {label: "count", rows: [Dyn]{scope_row("gates", "PASS"), counted_row("Tests/golden", 3, 2)}, part: "passed 2 of 3 cases"},
         {label: "empty", rows: [Dyn]{}, part: "the gate ran nothing"},
     }
     loop item in cases {
         ^fixture: new_fixture("skip-{item.label}")
         fixture.evidence = [String]{runner(fixture.scratch, "ev-skip", fixture.dir, 0, 1, "PASS", item.rows)}
-        outcome: candidate(fixture)
+        outcome: run_candidate(fixture)
         expect(outcome, "BLOCKED", SKIPPED, item.part)
         assert(!files.exists(files.join(fixture.dir, CANDIDATE_FILE)))
     }
@@ -454,7 +454,7 @@ texts: fn(items: [Dyn]) -> [String] {
         ^fixture: new_fixture("leak-{leak.label}")
         make_build(fixture.dir, leak.jet)
         fixture.evidence = [String]{runner(fixture.scratch, "ev-leak", fixture.dir, 0, 1, "PASS", passing_rows())}
-        outcome: candidate(fixture)
+        outcome: run_candidate(fixture)
         expect(outcome, "BLOCKED", PERSONAL, "jet names personal information")
         assert(!files.exists(files.join(fixture.dir, CANDIDATE_FILE)))
     }
@@ -464,16 +464,16 @@ texts: fn(items: [Dyn]) -> [String] {
     runtime: new_fixture("stale-runtime")
     put_json(files.join(runtime.dir, "jet-runtime/provenance.json"), object([String:Dyn]{"compilerSha256": Dyn.Text("6".repeat(64))}))
     write_sums(runtime.dir)
-    expect(candidate(runtime), "BLOCKED", STALE, "packed by jet {"6".repeat(64)}")
+    expect(run_candidate(runtime), "BLOCKED", STALE, "packed by jet {"6".repeat(64)}")
     receipt: new_fixture("stale-receipt")
     path: files.join(receipt.evidence[0], "verify-full.json")
     put(path, (files.read(path) !! panic("receipt {err:Debug}")).replace(COMMIT, OTHER_COMMIT))
-    expect(candidate(receipt), "BLOCKED", STALE, "is pinned to {OTHER_COMMIT}")
+    expect(run_candidate(receipt), "BLOCKED", STALE, "is pinned to {OTHER_COMMIT}")
     sums: new_fixture("stale-sums")
     put(files.join(sums.dir, "jet-runtime/native.key"), "runtime-key-2\n")
-    expect(candidate(sums), "BLOCKED", STALE, "SHA256SUMS does not match")
+    expect(run_candidate(sums), "BLOCKED", STALE, "SHA256SUMS does not match")
     rebuilt: new_fixture("stale-jet")
-    expect_clean(candidate(rebuilt), "CANDIDATE")
+    expect_clean(run_candidate(rebuilt), "CANDIDATE")
     put(files.join(rebuilt.dir, "jet"), "#!/bin/sh\necho rebuilt\n")
     outcome: publish(rebuilt, dry_run: true)
     expect(outcome, "BLOCKED", STALE, "does not name jet")
@@ -524,31 +524,31 @@ put_le: fn(bytes: ^[U8], at: Int, value: Int, count: Int) {
 #Test("a signing failure blocks: no key, a key pair that does not match, a record signed by another key") {
     ^missing: new_fixture("sign-missing")
     missing.signer.seed_path = files.join(missing.scratch, "keys/absent.ed25519")
-    expect(candidate(missing), "BLOCKED", SIGNING, "signing with")
+    expect(run_candidate(missing), "BLOCKED", SIGNING, "signing with")
     assert(!files.exists(files.join(missing.dir, CANDIDATE_FILE)))
     assert(!files.exists(files.join(missing.dir, SIGNATURE_FILE)))
     ^pair: new_fixture("sign-pair")
     pair.signer.public_key = public_of(seed_bytes(8))
-    expect(candidate(pair), "BLOCKED", SIGNING, "the key pair does not match")
+    expect(run_candidate(pair), "BLOCKED", SIGNING, "the key pair does not match")
     ^unkeyed: new_fixture("sign-unkeyed")
     unkeyed.signer.public_key = ""
-    expect(candidate(unkeyed), "BLOCKED", SIGNING, "jet registry keygen")
+    expect(run_candidate(unkeyed), "BLOCKED", SIGNING, "jet registry keygen")
     ^other: new_fixture("sign-other")
-    expect_clean(candidate(other), "CANDIDATE")
+    expect_clean(run_candidate(other), "CANDIDATE")
     other.signer.public_key = public_of(seed_bytes(8))
     expect(publish(other, dry_run: true), "BLOCKED", SIGNING, "not the trusted key")
 }
 
 #Test("nondeterminism blocks: a chain without a fixed point, an archive that packs differently") {
     chain: new_fixture("chain")
-    identity: "jet@a0.0.26#{jet_sha(chain.dir)}"
+    identity: "jet@a0.0.26#{jet_sha_of(chain.dir)}"
     write_build(chain.dir, identity, "jet@a0.0.26#{"7".repeat(64)}")
-    expect(candidate(chain), "BLOCKED", NONDETERMINISM, "no fixed point")
+    expect(run_candidate(chain), "BLOCKED", NONDETERMINISM, "no fixed point")
     unrecorded: new_fixture("chain-missing")
     write_build(unrecorded.dir, "", "")
-    expect(candidate(unrecorded), "BLOCKED", NONDETERMINISM, "no record of the chain's fixed point")
+    expect(run_candidate(unrecorded), "BLOCKED", NONDETERMINISM, "no record of the chain's fixed point")
     archive: new_fixture("pack")
-    expect_clean(candidate(archive), "CANDIDATE")
+    expect_clean(run_candidate(archive), "CANDIDATE")
     staged: files.join(files.join(archive.dir, STAGE_DIR), "jet-a0.0.26-{TARGET}.tar.gz")
     first: files.read_bytes(staged) !! panic("archive {err:Debug}")
     assert_eq(repack_problems(archive.dir, staged, 90).len(), 0)
@@ -563,7 +563,7 @@ put_le: fn(bytes: ^[U8], at: Int, value: Int, count: Int) {
 
 #Test("a partial publication blocks, keeps the stage and the audit, and a rerun refuses to create again") {
     fixture: new_fixture("partial")
-    expect_clean(candidate(fixture), "CANDIDATE")
+    expect_clean(run_candidate(fixture), "CANDIDATE")
     put(files.join(fixture.scratch, "gh/mode"), "partial\n")
     outcome: publish(fixture)
     expect(outcome, "PARTIAL", PARTIAL, "GitHub lacks jet-a0.0.26-{TARGET}.tar.gz.sha256")
@@ -573,7 +573,7 @@ put_le: fn(bytes: ^[U8], at: Int, value: Int, count: Int) {
     assert_eq(calls.len(), 2)
     assert(calls[0].starts_with("release create a0.0.26 -R example/jet --target {COMMIT}"))
     assert(calls[1].starts_with("release view a0.0.26"))
-    rerun: publish(released(fixture, "a0.0.26"))
+    rerun: publish(with_released(fixture, "a0.0.26"))
     expect(rerun, "PARTIAL", PARTIAL, "GitHub lacks")
     assert(rerun.report.join("\n").contains("gh release upload a0.0.26"))
     again: gh_log(fixture)
@@ -585,13 +585,13 @@ put_le: fn(bytes: ^[U8], at: Int, value: Int, count: Int) {
 
 #Test("a failed create blocks; a complete upload publishes once and a rerun only confirms it") {
     failed: new_fixture("create-failed")
-    expect_clean(candidate(failed), "CANDIDATE")
+    expect_clean(run_candidate(failed), "CANDIDATE")
     put(files.join(failed.scratch, "gh/mode"), "fail\n")
     expect(publish(failed), "FAILED", PARTIAL, "gh release create exited 1: HTTP 502")
     complete: new_fixture("complete")
-    expect_clean(candidate(complete), "CANDIDATE")
+    expect_clean(run_candidate(complete), "CANDIDATE")
     expect_clean(publish(complete), "PUBLISHED")
-    expect_clean(publish(released(complete, "a0.0.26")), "PUBLISHED")
+    expect_clean(publish(with_released(complete, "a0.0.26")), "PUBLISHED")
     calls: gh_log(complete)
     ^creates: 0
     loop call in calls {
@@ -602,9 +602,9 @@ put_le: fn(bytes: ^[U8], at: Int, value: Int, count: Int) {
 
 #Test("rerunning candidate keeps every earlier stage, record and audit entry") {
     fixture: new_fixture("rerun")
-    expect_clean(candidate(fixture), "CANDIDATE")
+    expect_clean(run_candidate(fixture), "CANDIDATE")
     first: files.read(files.join(fixture.dir, CANDIDATE_FILE)) !! panic("record {err:Debug}")
-    expect_clean(candidate(fixture), "CANDIDATE")
+    expect_clean(run_candidate(fixture), "CANDIDATE")
     audit: files.join(fixture.dir, AUDIT_DIR)
     assert(files.exists(files.join(audit, "001-candidate.json")))
     assert(files.exists(files.join(audit, "002-candidate.json")))
@@ -616,18 +616,18 @@ put_le: fn(bytes: ^[U8], at: Int, value: Int, count: Int) {
 
 #Test("publish needs the candidate's audit entry, and its own entry on disk before gh runs") {
     unaudited: new_fixture("unaudited")
-    expect_clean(candidate(unaudited), "CANDIDATE")
+    expect_clean(run_candidate(unaudited), "CANDIDATE")
     entry: files.join(unaudited.dir, "{AUDIT_DIR}/001-candidate.json")
     files.rename(entry, "{entry}.moved") !! panic("move {err:Debug}")
     expect(publish(unaudited, dry_run: true), "BLOCKED", MISMATCH, "holds no candidate entry")
     assert_eq(gh_log(unaudited), [String]{})
     // The fake gh refuses to create unless audit/NNN-publishing.json exists.
     ordered: new_fixture("ordered")
-    expect_clean(candidate(ordered), "CANDIDATE")
+    expect_clean(run_candidate(ordered), "CANDIDATE")
     expect_clean(publish(ordered), "PUBLISHED")
     assert_eq(text_field(read_tree(files.join(ordered.dir, "{AUDIT_DIR}/002-publishing.json")), "verdict"), "PUBLISHING")
     sealed: new_fixture("sealed")
-    expect_clean(candidate(sealed), "CANDIDATE")
+    expect_clean(run_candidate(sealed), "CANDIDATE")
     audit: files.join(sealed.dir, AUDIT_DIR)
     files.set_mode(audit, 365) !! panic("chmod audit: {err:Debug}")
     outcome: publish(sealed)

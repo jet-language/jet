@@ -176,6 +176,36 @@ Regex: struct {
         }
         String.from_bytes(out) !! panic("core.regex.regex.replace_all_with: Core-built text is not UTF-8: {err:Debug}")
     }
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: String,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? {
+            regex_dsl_scan_end(source, start)
+        }
+
+        parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
+            tokens: regex_dsl_tokens(raw)
+            _: compile(raw) !! {
+                byte_off: regex_dsl_char_to_byte(raw, err.offset)
+                raw_len: raw.count_bytes()
+                end_off: if byte_off < raw_len { byte_off + 1 } else { byte_off }
+                return DSLParseResult{
+                    shape: String?{None},
+                    holes: [DSLHoleSpec<DSLSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: byte_off, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the regular expression pattern inside `Regex{{...}}`"}},
+                }
+            }
+            DSLParseResult{shape: Val(raw.copy()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
+        }
+
+        build: fn(shape: String, _holes: [String]) -[]> Regex {
+            compile(shape) !! panic("a checked Regex literal failed to compile: {err:Debug}")
+        }
+    }
 }
 
 /// `start` and `end` are character (Unicode scalar) positions in the text.
@@ -231,36 +261,6 @@ Match: struct {
     group_float: fn(self, n: Int) -> Float? {
         text: self.group(n) ?? return None
         Val(Float.parse(text) !! return None)
-    }
-}
-
-impl Regex.DSL {
-    Hole: String,
-    Slot: DSLSlot,
-    Shape: String,
-
-    scan_end: fn(source: String, start: Int) -[]> Int? {
-        regex_dsl_scan_end(source, start)
-    }
-
-    parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
-        tokens: regex_dsl_tokens(raw)
-        _: compile(raw) !! {
-            byte_off: regex_dsl_char_to_byte(raw, err.offset)
-            raw_len: raw.count_bytes()
-            end_off: if byte_off < raw_len { byte_off + 1 } else { byte_off }
-            return DSLParseResult{
-                shape: String?{None},
-                holes: [DSLHoleSpec<DSLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: byte_off, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the regular expression pattern inside `Regex{{...}}`"}},
-            }
-        }
-        DSLParseResult{shape: Val(raw.copy()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
-    }
-
-    build: fn(shape: String, _holes: [String]) -[]> Regex {
-        compile(shape) !! panic("a checked Regex literal failed to compile: {err:Debug}")
     }
 }
 
@@ -401,13 +401,13 @@ compile: fn(pattern: String) -> Regex RegexError! {
     compile_with(pattern, flags(false, false, false))!
 }
 
-compile_with: fn(pattern: String, flags: RegexFlags) -> Regex RegexError! {
-    compile_program(pattern, flags, true)!
+compile_with: fn(pattern: String, regex_flags: RegexFlags) -> Regex RegexError! {
+    compile_program(pattern, regex_flags, true)!
 }
 
 /// `with_dfa` is false for a pattern used once, where building the DFA would
 /// cost more than the one scan it could speed up.
-priv compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> Regex RegexError! {
+priv compile_program: fn(pattern: String, regex_flags: RegexFlags, with_dfa: Bool) -> Regex RegexError! {
     ast: regex_syntax.regex_parse_ast(pattern) !! return Err(RegexError{offset: err.offset, reason: err.reason})
     ^nodes: [Node]{}
     loop i in 0..<ast.node_kinds.len() {
@@ -433,7 +433,7 @@ priv compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> 
     root: ast.root
     // Case folding lets other scalars stand for a literal, so the literal
     // pre-checks only run on case-sensitive patterns.
-    facts: if flags.ignore_case { no_facts() } else { literal_facts(nodes, kids, root) }
+    facts: if regex_flags.ignore_case { no_facts() } else { literal_facts(nodes, kids, root) }
     ^c: PatternCompiler{
         nodes: nodes,
         kids: kids.copy(),
@@ -464,10 +464,10 @@ priv compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> 
     }
     first: frag.start
     // Only an absolute start anchor pins every match to position 0.
-    anchored: c.ops[first] == OP_ASSERT && (c.args[first] == A_TEXT_START || (c.args[first] == A_LINE_START && !flags.multiline))
+    anchored: c.ops[first] == OP_ASSERT && (c.args[first] == A_TEXT_START || (c.args[first] == A_LINE_START && !regex_flags.multiline))
     ^re: Regex{
         pattern: pattern.copy(),
-        flags: flags,
+        flags: regex_flags,
         ops: c.ops,
         args: c.args,
         ends: c.ends,
@@ -912,30 +912,30 @@ priv PatternCompiler: struct {
 
     /// A Split whose preferred branch enters `body` (the later one when
     /// `lazy`); returns the exit code of the other branch.
-    prefer: fn(^self, split: Int, body: Int, lazy: Bool) -> Int {
+    prefer: fn(^self, split_pc: Int, body: Int, lazy: Bool) -> Int {
         if lazy {
-            self.ys[split] = body
-            return split
+            self.ys[split_pc] = body
+            return split_pc
         }
-        self.xs[split] = body
-        return -split - 1
+        self.xs[split_pc] = body
+        return -split_pc - 1
     }
 
     star: fn(^self, node: Int, lazy: Bool) -> Frag {
         atom: self.compile(node)
-        split: self.push(OP_SPLIT, 0, 0, false)
-        exit: self.prefer(split, atom.start, lazy)
-        self.patch(atom.outs, split)
-        Frag{start: split, outs: [Int]{exit}}
+        split_pc: self.push(OP_SPLIT, 0, 0, false)
+        exit: self.prefer(split_pc, atom.start, lazy)
+        self.patch(atom.outs, split_pc)
+        Frag{start: split_pc, outs: [Int]{exit}}
     }
 
     optional: fn(^self, node: Int, lazy: Bool) -> Frag {
         atom: self.compile(node)
-        split: self.push(OP_SPLIT, 0, 0, false)
-        exit: self.prefer(split, atom.start, lazy)
+        split_pc: self.push(OP_SPLIT, 0, 0, false)
+        exit: self.prefer(split_pc, atom.start, lazy)
         ^outs: atom.outs
         outs.push(exit)
-        Frag{start: split, outs: outs}
+        Frag{start: split_pc, outs: outs}
     }
 
     // Recursion here follows group and quantifier nesting, never the text
@@ -1310,17 +1310,17 @@ priv build_dfa: fn(re: Regex) -> Dfa {
     ^class: filled(128, 0)
     ^width: 1
     loop at in consuming {
-        ^split: filled(2 * width, -1)
+        ^split_cols: filled(2 * width, -1)
         ^grown: 0
         ^byte: 0
         loop byte < 128 {
             ^slot: 2 * class[byte]
             if consumes(re, at, byte) { slot += 1 }
-            if split[slot] < 0 {
-                split[slot] = grown
+            if split_cols[slot] < 0 {
+                split_cols[slot] = grown
                 grown += 1
             }
-            class[byte] = split[slot]
+            class[byte] = split_cols[slot]
             byte += 1
         }
         width = grown
@@ -1354,7 +1354,7 @@ priv build_dfa: fn(re: Regex) -> Dfa {
         budget: budget,
         too_big: false,
     }
-    search: builder.state(re, true, true, !re.anchored_start)
+    search_state: builder.state(re, true, true, !re.anchored_start)
     pinned: builder.state(re, true, true, false)
     ^next: [Int]{}
     ^from: 0
@@ -1409,7 +1409,7 @@ priv build_dfa: fn(re: Regex) -> Dfa {
         match_now: builder.match_now,
         match_end: builder.match_end,
         dead: dead,
-        search: search,
+        search: search_state,
         pinned: pinned,
         scan_next: [I64]{},
         scan_match_now: [Bool]{},
@@ -2669,7 +2669,7 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
             raw: text.bytes()
             ^looks: [Bool]{}
             ^steps: 0
-            loop look in 0..<re.look_starts.len() { steps += look_pass(re, raw, look, looks) }
+            loop look in 0..<re.look_starts.len() { steps += look_pass(re, raw, look, ^looks) }
             if last > 0 && steps > 2 * last + 64 {
                 panic("{patterns[k]}: {n} scalars took {steps} steps, half as many took {last}")
             }

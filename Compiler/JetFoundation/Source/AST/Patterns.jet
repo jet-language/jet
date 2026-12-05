@@ -106,54 +106,54 @@ OrFallback: enum {
 // The capture names a successful match introduces. The parser turns a pattern
 // test with a diverging fallback into a binding of exactly these names sema
 // types each one.
-pattern_binding_names: fn(tables: ASTTables, pattern: PatternNode) -> [BindName] {
+pattern_binding_names: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode) -> [BindName] {
     ^names: [BindName]{}
-    pattern_collect_binding_names(tables, pattern, ^names)
+    pattern_collect_binding_names(tables, own, pattern, ^names)
     names
 }
 
-pattern_collect_binding_names: fn(tables: ASTTables, pattern: PatternNode, names: ^[BindName]) {
-    if ast_pattern_kind(tables, pattern) == {
+pattern_collect_binding_names: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, names: ^[BindName]) {
+    if ast_over_pattern_kind(tables, own, pattern) == {
         .Variant -> {
-            v: ast_pattern_variant(tables, pattern)
-            loop slot in v.bindings { pattern_collect_slot_names(tables, slot, ^names) }
+            v: ast_over_pattern_variant(tables, own, pattern)
+            loop slot in v.bindings { pattern_collect_slot_names(tables, own, slot, ^names) }
         }
         .Present -> {
-            v: ast_pattern_present(tables, pattern)
-            pattern_collect_payload_names(tables, v.binding, v.binding_span, v.inner, ^names)
+            v: ast_over_pattern_present(tables, own, pattern)
+            pattern_collect_payload_names(tables, own, v.binding, v.binding_span, v.inner, ^names)
         }
         .Ok -> {
-            v: ast_pattern_ok(tables, pattern)
-            pattern_collect_payload_names(tables, v.binding, v.binding_span, v.inner, ^names)
+            v: ast_over_pattern_ok(tables, own, pattern)
+            pattern_collect_payload_names(tables, own, v.binding, v.binding_span, v.inner, ^names)
         }
         .Err -> {
-            v: ast_pattern_err(tables, pattern)
-            pattern_collect_payload_names(tables, v.binding, v.binding_span, v.inner, ^names)
+            v: ast_over_pattern_err(tables, own, pattern)
+            pattern_collect_payload_names(tables, own, v.binding, v.binding_span, v.inner, ^names)
         }
         .Or -> {
-            v: ast_pattern_or(tables, pattern)
-            if v.alternatives.len() > 0 { pattern_collect_binding_names(tables, v.alternatives[0], ^names) }
+            v: ast_over_pattern_or(tables, own, pattern)
+            if v.alternatives.len() > 0 { pattern_collect_binding_names(tables, own, v.alternatives[0], ^names) }
         }
         .Struct -> {
-            v: ast_pattern_struct(tables, pattern)
+            v: ast_over_pattern_struct(tables, own, pattern)
             loop field in v.fields {
                 if field == .Bind(name, field_span, local, local_span) {
                     names.push(BindName{name: name, span: field_span, rename: Val(BindNameRename{name: local, span: local_span})})
                 }
-                if field == .Nested(_, _, nested) { pattern_collect_binding_names(tables, nested, ^names) }
+                if field == .Nested(_, _, nested) { pattern_collect_binding_names(tables, own, nested, ^names) }
             }
         }
         .List -> {
-            v: ast_pattern_list(tables, pattern)
-            loop item in v.items { pattern_collect_slot_names(tables, item, ^names) }
+            v: ast_over_pattern_list(tables, own, pattern)
+            loop item in v.items { pattern_collect_slot_names(tables, own, item, ^names) }
             if v.rest == .Val(tail) && tail.name == .Val(name) { names.push(name.copy()) }
         }
         .Map -> {
-            v: ast_pattern_map(tables, pattern)
-            loop entry in v.entries { pattern_collect_slot_names(tables, entry.slot, ^names) }
+            v: ast_over_pattern_map(tables, own, pattern)
+            loop entry in v.entries { pattern_collect_slot_names(tables, own, entry.slot, ^names) }
         }
         .StrMatch -> {
-            v: ast_pattern_str_match(tables, pattern)
+            v: ast_over_pattern_str_match(tables, own, pattern)
             loop part in v.parts {
                 if part == .Hole(name, _, span) {
                     names.push(BindName{name: name, span: span, rename: None})
@@ -161,7 +161,7 @@ pattern_collect_binding_names: fn(tables: ASTTables, pattern: PatternNode, names
             }
         }
         .BinMatch -> {
-            v: ast_pattern_bin_match(tables, pattern)
+            v: ast_over_pattern_bin_match(tables, own, pattern)
             loop part in v.parts {
                 if part == .Hole(name, spec, span) {
                     if spec == .Bits(_, _) {
@@ -175,19 +175,19 @@ pattern_collect_binding_names: fn(tables: ASTTables, pattern: PatternNode, names
 }
 
 // A payload pattern binds its nested pattern's names, else its own name.
-pattern_collect_payload_names: fn(tables: ASTTables, binding: Name, binding_span: Span, inner: PatternNode?, names: ^[BindName]) {
+pattern_collect_payload_names: fn(tables: ASTTables, own: ASTTables, binding: Name, binding_span: Span, inner: PatternNode?, names: ^[BindName]) {
     if inner == .Val(nested) {
-        pattern_collect_binding_names(tables, nested, ^names)
+        pattern_collect_binding_names(tables, own, nested, ^names)
         return
     }
     names.push(BindName{name: binding, span: binding_span, rename: None})
 }
 
-pattern_collect_slot_names: fn(tables: ASTTables, slot: PatSlot, names: ^[BindName]) {
+pattern_collect_slot_names: fn(tables: ASTTables, own: ASTTables, slot: PatSlot, names: ^[BindName]) {
     if slot == {
         .Bind(name, span) -> { names.push(BindName{name: name, span: span, rename: None}) }
-        .Nested(pattern) -> { pattern_collect_binding_names(tables, pattern, ^names) }
-        .Named(_, _, inner) -> pattern_collect_slot_names(tables, inner, ^names)
+        .Nested(pattern) -> { pattern_collect_binding_names(tables, own, pattern, ^names) }
+        .Named(_, _, inner) -> pattern_collect_slot_names(tables, own, inner, ^names)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
     }
 }

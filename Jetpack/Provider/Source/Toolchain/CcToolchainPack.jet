@@ -203,8 +203,8 @@ provider_cc_pack_release_name: fn(sources: CcPackSources) -[FS]> String? {
     bytes: provider_cc_read_bounded_file(files.join(dir, CC_PACK_RELEASE_FILE), CC_PACK_MAX_RELEASE_BYTES, "jet release name") !! return None
     text: String.from_bytes(bytes) !! return None
     name: text.trim()
-    if !provider_cc_is_target_token(name) { return None }
-    Val(name)
+    if !provider_cc_is_target_token(name.copy()) { return None }
+    Val(name.copy())
 }
 
 // The two ways to get a pack without downloading it now.
@@ -218,7 +218,7 @@ provider_cc_pack_fixes: fn(asset: CcPackAsset, release: String?) -> String {
 
 // The verified pack in the Hangar; a missing pack is fetched, verified,
 // unpacked and recorded first. A Hangar hit never touches the network.
-provider_cc_pack_ensure: fn(verification: StoreVerification, roots: HangarRoots, asset: CcPackAsset, sources: CcPackSources, offline: Bool) -[IO, FS, Env, Net, Time, Time.Wait, State]> CcPackTools ProviderError! {
+provider_cc_pack_ensure: fn(verification: StoreVerification, roots: HangarRoots, asset: CcPackAsset, sources: CcPackSources, offline: Bool) -[IO, FS, Env, Net, Time, Time.Wait, Rand, State]> CcPackTools ProviderError! {
     ^found: CcPackTools?{None}
     if provider_cc_pack_lookup(verification, roots, asset) == {
         .Ok(value) -> found = value
@@ -278,12 +278,12 @@ CcPackArchive: struct {
 // The pack archive to unpack: the copy beside jetpack, else the
 // `JET_CC_PACK_URL` pack, else the release download. A local pack is read
 // where it lies; a download lands at `destination`. Install verifies it.
-provider_cc_pack_obtain: fn(asset: CcPackAsset, sources: CcPackSources, offline: Bool, destination: String) -[IO, FS, Env, Net, Time.Wait, State]> CcPackArchive ProviderError! {
+provider_cc_pack_obtain: fn(asset: CcPackAsset, sources: CcPackSources, offline: Bool, destination: String) -[IO, FS, Env, Net, Time, Rand, State]> CcPackArchive ProviderError! {
     release: provider_cc_pack_release_name(sources)
     if sources.beside == .Val(dir) {
         local: files.join(dir, asset.file)
         if provider_cc_is_regular_file(local) {
-            return Ok(CcPackArchive{path: local, origin: "`{local}`"})
+            return Ok(CcPackArchive{path: local.copy(), origin: "`{local}`"})
         }
     }
     if sources.url == .Val(url) {
@@ -297,7 +297,7 @@ provider_cc_pack_obtain: fn(asset: CcPackAsset, sources: CcPackSources, offline:
 
 // The pack at `url`. A `file://` URL is a local file, so it works offline;
 // any other URL is downloaded into `destination`.
-provider_cc_pack_fetch: fn(url: String, asset: CcPackAsset, release: String?, offline: Bool, destination: String) -[IO, FS, Env, Net, Time.Wait, State]> CcPackArchive ProviderError! {
+provider_cc_pack_fetch: fn(url: String, asset: CcPackAsset, release: String?, offline: Bool, destination: String) -[IO, FS, Env, Net, Time, Rand, State]> CcPackArchive ProviderError! {
     label: if release == {
         .Val(name) -> "jet {name}"
         .None -> "this jet"
@@ -307,14 +307,14 @@ provider_cc_pack_fetch: fn(url: String, asset: CcPackAsset, release: String?, of
         return Err(ProviderError.Offline("the C toolchain pack for {label} is not in the Hangar and cannot be downloaded offline; {provider_cc_pack_fixes(asset, release)}"))
     }
     term.eprint("first use: fetching the C toolchain for {label} ({terminal_human_size(asset.size)})")
-    if local { return Ok(CcPackArchive{path: url.removeprefix("file://"), origin: url}) }
+    if local { return Ok(CcPackArchive{path: url.removeprefix("file://"), origin: url.copy()}) }
     provider_cc_pack_download(url, destination, asset) !! return Err(ProviderError.BadOutput(err.message()))
-    Ok(CcPackArchive{path: destination, origin: url})
+    Ok(CcPackArchive{path: destination.copy(), origin: url.copy()})
 }
 
 // Download the pack through the native release client. The file is scratch
 // that install verifies and deletes, so it is never flushed.
-provider_cc_pack_download: fn(url: String, destination: String, asset: CcPackAsset) -[FS, Env, Net, Time.Wait, State]> CcToolchainError! {
+provider_cc_pack_download: fn(url: String, destination: String, asset: CcPackAsset) -[FS, Env, Net, Time, Rand, State]> CcToolchainError! {
     response: provider_native_get_within(url, "C toolchain pack", CC_PACK_FETCH_TIMEOUT_MS) !! return Err(CcToolchainError.Invalid(err.message()))
     ^output: files.create_new(destination) !! return Err(CcToolchainError.Invalid("create C toolchain pack staging file: {err:Debug}"))
     ^total: 0
@@ -344,7 +344,7 @@ provider_cc_pack_verify_archive: fn(file: ^files.FileReader, asset: CcPackAsset,
     }
     actual: hasher.finalize_hex()
     if actual != asset.sha256 {
-        return Err(CcToolchainError.PackHashMismatch{origin: origin, expected: asset.sha256, actual: actual})
+        return Err(CcToolchainError.PackHashMismatch{origin: origin.copy(), expected: asset.sha256.copy(), actual: actual})
     }
     file.seek(0) !! return Err(CcToolchainError.Invalid("rewind C toolchain pack from {origin}: {err:Debug}"))
 }
@@ -377,16 +377,16 @@ provider_cc_pack_install: fn(verification: StoreVerification, roots: HangarRoots
         "cc.schema": CC_TOOLCHAIN_SCHEMA,
         "cc.producer": CC_TOOLCHAIN_PRODUCER,
         "cc.layout": CC_PACK_LAYOUT,
-        "cc.host": asset.host,
-        "cc.pack.file": asset.file,
-        "cc.pack.sha256": asset.sha256,
+        "cc.host": asset.host.copy(),
+        "cc.pack.file": asset.file.copy(),
+        "cc.pack.sha256": asset.sha256.copy(),
         "cc.pack.llvm": manifest.llvm,
         "cc.pack.musl": manifest.musl,
         "cc.pack.glibc": manifest.glibc,
         "cc.pack.clang.sha256": clang_sha256,
         "cc.pack.lld.sha256": lld_sha256,
         "cc.pack.ar.sha256": ar_sha256,
-        "cache.output": digest,
+        "cache.output": digest.copy(),
     }
     plan: ProviderPlanFacts.from_facts(
         [String:String]{
@@ -400,11 +400,11 @@ provider_cc_pack_install: fn(verification: StoreVerification, roots: HangarRoots
     ^realized: Realized{
         name: CC_PACK_PACKAGE,
         version: manifest.llvm,
-        reference: reference,
-        out: staging,
+        reference: reference.copy(),
+        out: staging.copy(),
         bin: files.join(staging, "bin"),
         rlib: "",
-        envelope: Envelope{output_hash: digest, platform: pkg_host_platform(), signature: "", provenance: "{reference} via {CC_PACK_RECIPE_ID}"},
+        envelope: Envelope{output_hash: digest.copy(), platform: pkg_host_platform(), signature: "", provenance: "{reference} via {CC_PACK_RECIPE_ID}"},
         cache_identity: CacheIdentity{
             source_fingerprint: source,
             recipe_fingerprint: pkg_sha256_hex(CC_PACK_RECIPE_ID.bytes()),
@@ -419,7 +419,7 @@ provider_cc_pack_install: fn(verification: StoreVerification, roots: HangarRoots
     provider_refresh_provider_facts(^realized.producer, reference) !! return Err(CcToolchainError.Invalid(err.message()))
     store_record_realized_mode(verification, roots, realized) !! return Err(CcToolchainError.Invalid("record C toolchain pack in the Hangar: {err.message()}"))
     root: provider_cc_checked_object_digest_path(roots.hangar_dir(), digest, "C toolchain pack")!
-    Ok(CcPackTools{digest: digest, root: root, asset: asset, manifest: manifest, clang_sha256: clang_sha256, lld_sha256: lld_sha256, ar_sha256: ar_sha256})
+    Ok(CcPackTools{digest: digest.copy(), root: root, asset: asset.copy(), manifest: manifest, clang_sha256: clang_sha256, lld_sha256: lld_sha256, ar_sha256: ar_sha256})
 }
 
 // The pack tree's canonical digest and every file's content SHA-256.
@@ -435,7 +435,7 @@ provider_cc_pack_digests: fn(staging: String) -[FS, Env]> CcPackDigests CcToolch
     provider_cc_pack_collect_files(staging, ^paths, ^sizes)!
     hashed: store_hash_tree_and_files(staging, paths, sizes) !! return Err(CcToolchainError.Invalid("hash C toolchain pack: {err.message()}"))
     ^file_digests: [String:String]{}
-    loop index in 0..<paths.len() { file_digests[paths[index]] = hashed.files[index] }
+    loop index in 0..<paths.len() { file_digests[paths[index]] = hashed.files[index].copy() }
     Ok(CcPackDigests{tree: hashed.tree, files: file_digests})
 }
 
@@ -502,7 +502,7 @@ provider_cc_pack_tools_from_entry: fn(roots: HangarRoots, entry: StoreEntry, pro
     provider_cc_verify_file(root, CC_PACK_CLANG, clang_sha256, "pack clang")!
     provider_cc_verify_file(root, CC_PACK_LLD, lld_sha256, "pack lld")!
     provider_cc_verify_file(root, CC_PACK_AR, ar_sha256, "pack llvm-ar")!
-    Ok(CcPackTools{digest: digest, root: root, asset: asset, manifest: manifest, clang_sha256: clang_sha256, lld_sha256: lld_sha256, ar_sha256: ar_sha256})
+    Ok(CcPackTools{digest: digest.copy(), root: root, asset: asset.copy(), manifest: manifest, clang_sha256: clang_sha256, lld_sha256: lld_sha256, ar_sha256: ar_sha256})
 }
 
 // The pack manifest: schema 1, this asset's host, and every covered target.
@@ -656,7 +656,7 @@ provider_cc_pack_untar: fn(file: ^^files.FileReader, destination: String) -[FS]>
 
 // Realize the target entry for `target` from the pack: fetch the pack on
 // first use, then lay out the target's sysroot (building musl if needed).
-provider_cc_realize_pack: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx, target: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Realized ProviderError! {
+provider_cc_realize_pack: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx, target: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
     covered: provider_cc_pack_covered_target(target) !! return Err(ProviderError.Unsupported(err.message()))
     asset: provider_cc_pack_asset_for_host() !! return Err(ProviderError.Unsupported(err.message()))
     roots: ctx.nix_roots ?? return Err(ProviderError.BadOutput("C toolchain realization has no Hangar roots"))
@@ -691,28 +691,28 @@ provider_cc_pack_publish_target: fn(spec: RefSpec, ctx: ProviderCtx, tools: CcPa
     files.rename(staging, output) !! return Err(CcToolchainError.Invalid("publish C toolchain target `{target.triple}`: {err:Debug}"))
     bundle_sha256: pkg_try_output_hash_of(output) !! return Err(CcToolchainError.Invalid("hash C toolchain target: {err.message()}"))
     sysroot_sha256: pkg_try_output_hash_of(files.join(output, "sysroot")) !! return Err(CcToolchainError.Invalid("hash C toolchain sysroot: {err.message()}"))
-    libc_version: if target.libc == "glibc" { tools.manifest.glibc } else { tools.manifest.musl }
+    libc_version: if target.libc == "glibc" { tools.manifest.glibc.copy() } else { tools.manifest.musl.copy() }
     facts: [String:String]{
         "cc.schema": CC_TOOLCHAIN_SCHEMA,
         "cc.producer": CC_TOOLCHAIN_PRODUCER,
         "cc.layout": CC_TOOLCHAIN_PACK_LAYOUT,
-        "cc.host": tools.asset.host,
-        "cc.target": target.triple,
+        "cc.host": tools.asset.host.copy(),
+        "cc.target": target.triple.copy(),
         "cc.version": "clang-{tools.manifest.llvm}+lld-{tools.manifest.llvm}",
         "cc.abi": target.abi(),
         "cc.libc": "{target.libc}-{libc_version}",
         "cc.compiler": CC_PACK_CLANG,
-        "cc.compiler.sha256": tools.clang_sha256,
+        "cc.compiler.sha256": tools.clang_sha256.copy(),
         "cc.cxx": CC_PACK_CLANG,
-        "cc.cxx.sha256": tools.clang_sha256,
+        "cc.cxx.sha256": tools.clang_sha256.copy(),
         "cc.linker": CC_PACK_LLD,
-        "cc.linker.sha256": tools.lld_sha256,
+        "cc.linker.sha256": tools.lld_sha256.copy(),
         "cc.sysroot": "sysroot",
         "cc.sysroot.sha256": sysroot_sha256,
         "cc.bundle.sha256": bundle_sha256,
-        "cc.compiler.root.sha256": tools.digest,
+        "cc.compiler.root.sha256": tools.digest.copy(),
         "cc.manifest": "pack:{tools.asset.file}",
-        "cc.pack.sha256": tools.asset.sha256,
+        "cc.pack.sha256": tools.asset.sha256.copy(),
         "cache.output": bundle_sha256,
     }
     plan: ProviderPlanFacts.from_facts(
@@ -722,15 +722,15 @@ provider_cc_pack_publish_target: fn(spec: RefSpec, ctx: ProviderCtx, tools: CcPa
         },
     ) !! return Err(CcToolchainError.Invalid(err.message()))
     producer: ProducerRecord.new(CC_TOOLCHAIN_PRODUCER, provider_cc_pack_immutable_source(tools.asset), bundle_sha256, plan, CC_TOOLCHAIN_RECIPE_ID, "policy=content-addressed\nplatform=host", facts) !! return Err(CcToolchainError.Invalid(err.message()))
-    references: [String]{tools.digest}
+    references: [String]{tools.digest.copy()}
     envelope: Envelope.for_output(output, spec.raw, CC_TOOLCHAIN_RECIPE_ID)
     descriptor: provider_cc_pack_descriptor(output, output, tools.root, references, envelope, producer)!
     Ok(
         Realized{
             name: CC_TOOLCHAIN_PACKAGE,
             version: descriptor.version,
-            reference: spec.raw,
-            out: output,
+            reference: spec.raw.copy(),
+            out: output.copy(),
             bin: files.join(output, "bin"),
             rlib: "",
             envelope: envelope,
@@ -755,8 +755,8 @@ provider_cc_pack_descriptor: fn(entry_id: String, root: String, pack_root: Strin
     virtual: files.join(CC_TOOLCHAIN_VIRTUAL_BASE, bundle_sha256)
     Ok(
         CcToolchainDescriptor{
-            entry_id: entry_id,
-            root: root,
+            entry_id: entry_id.copy(),
+            root: root.copy(),
             host: provider_cc_fact(producer, entry_id, "cc.host")!,
             target: provider_cc_fact(producer, entry_id, "cc.target")!,
             version: provider_cc_fact(producer, entry_id, "cc.version")!,
@@ -768,20 +768,20 @@ provider_cc_pack_descriptor: fn(entry_id: String, root: String, pack_root: Strin
             linker: provider_cc_fact(producer, entry_id, "cc.linker")!,
             linker_sha256: provider_cc_fact(producer, entry_id, "cc.linker.sha256")!,
             sysroot: sysroot,
-            sysroot_sha256: sysroot_sha256,
+            sysroot_sha256: sysroot_sha256.copy(),
             bundle_sha256: bundle_sha256,
             layout: CcToolchainLayout.Pack,
-            compiler_root: pack_root,
-            cxx_root: pack_root,
-            linker_root: pack_root,
-            sysroot_root: sysroot_root,
+            compiler_root: pack_root.copy(),
+            cxx_root: pack_root.copy(),
+            linker_root: pack_root.copy(),
+            sysroot_root: sysroot_root.copy(),
             mounts: [CcMount]{
-                CcMount{store_path: "", digest: pack_digest, source: pack_root, destination: files.join(virtual, CcToolchainRole.Compiler.label())},
+                CcMount{store_path: "", digest: pack_digest, source: pack_root.copy(), destination: files.join(virtual, CcToolchainRole.Compiler.label())},
                 CcMount{store_path: "", digest: sysroot_sha256, source: sysroot_root, destination: files.join(virtual, CcToolchainRole.Sysroot.label())},
             },
-            references: references,
-            envelope: envelope,
-            producer: producer,
+            references: references.copy(),
+            envelope: envelope.copy(),
+            producer: producer.copy(),
         },
     )
 }

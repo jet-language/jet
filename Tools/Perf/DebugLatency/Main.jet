@@ -331,7 +331,7 @@ latency_version: fn(tool: String) -[Exec, Time.Wait]> String Err! {
     if !receipt.success {
         return Err("`{tool} --version` failed with {receipt.code}: {receipt.errors}")
     }
-    Ok(receipt.output.trim().split("\n").to_list()[0])
+    Ok(receipt.output.trim().split("\n").to_list()[0].copy())
 }
 
 // The build that writes the image: `jet debug`'s own O0 build.
@@ -422,7 +422,7 @@ latency_jet_ask: fn(child: ProcessChild, command: String, expect: String, count:
 
 // LLDB's answer to `command`: a line holding `marker`, `count` times.
 latency_lldb_ask: fn(child: ProcessChild, command: String, marker: String, count: Int) -[Exec, Time]> LatencyAnswer Err! {
-    latency_ask(child, command, LatencyUntil{marker: marker, count: count, line: true, refused: "error: "})!
+    latency_ask(child, command, LatencyUntil{marker: marker.copy(), count: count, line: true, refused: "error: "})!
 }
 
 // The process under the debugger `pid` (its child, or a child's child)
@@ -634,7 +634,7 @@ latency_measure: fn(options: LatencyOptions, work: String) -[Exec, FS, Time, Tim
     file: latency_break_file(nested: options.nested)
     line: latency_break_line(options.functions, nested: options.nested)
     tally: latency_tally_line(entry)
-    debug: latency_debug_argv(options.jet, file, line)
+    debug_argv: latency_debug_argv(options.jet, file, line)
     ^jet_samples: [LatencySample]{}
     ^jet_target: LatencyTarget?{None}
     loop _ in 0..<options.runs {
@@ -662,7 +662,7 @@ latency_measure: fn(options: LatencyOptions, work: String) -[Exec, FS, Time, Tim
             image_sha256: crypto.sha256(image).hex(),
             jet_version: latency_version(options.jet) !! return Err(err),
             build: latency_median_time(build, work, "", "", options.runs) !! return Err(err),
-            debug_stop: latency_median_time(debug, work, "", "Breakpoint hit  {file}:{line}", options.runs) !! return Err(err),
+            debug_stop: latency_median_time(debug_argv, work, "", "Breakpoint hit  {file}:{line}", options.runs) !! return Err(err),
             lldb: lldb,
             rows: latency_medians(jet_samples, lldb_samples),
             jet_target: jet_target,
@@ -700,7 +700,7 @@ latency_rows: fn(options: LatencyOptions, runs: LatencyRuns) -> [String] {
     rows.push("# jet_debug session: {latency_command_text(latency_debug_argv(options.jet, file, line))}, one command at a time")
     if options.lldb == .Val(tool) {
         rows.push("# lldb first_stop: {latency_command_text(latency_lldb_argv(tool, file, line))}")
-        rows.push("# lldb session: {latency_command_text([String]{tool, LATENCY_IMAGE})}, one command at a time")
+        rows.push("# lldb session: {latency_command_text([String]{tool.copy(), LATENCY_IMAGE})}, one command at a time")
     }
     stop: if options.nested { ", the stop two calls deep in lib.jet" } else { "" }
     rows.push("# {options.functions} functions, {latency_source_lines(options)} lines{stop}, {options.steps} steps, {LATENCY_HITS} hits, {options.runs} runs, milliseconds: build and first_stop the median run, the rest the median sample")
@@ -750,7 +750,7 @@ latency_bar_missed: fn(options: LatencyOptions, runs: LatencyRuns) -> Bool {
     false
 }
 
-debug_latency: fn() -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+debug_latency: fn() -[Env, Exec, FS, IO, State.Read, State.Replace, Time, Time.Wait]> Int {
     args: process.args()
     ^options: LatencyOptions{jet: process.which("jet") ?? "jet", lldb: process.which("lldb"), functions: 2000, steps: 20, runs: 5, bar: None}
     ^at: 0
@@ -886,7 +886,7 @@ run: fn() {
         LatencyRow{measure: "condition_per_hit", jet: 2400, lldb: Val(300)},
     }
     target: LatencyTarget{resident_kib: 1532, huge_kib: 0, load: "1.00 2.00 3.00"}
-    rows: latency_rows(options, LatencyRuns{image_sha256: "ab12", jet_version: "jet 0.1", build: 300, debug_stop: 900, lldb: Val(lldb), rows: measured, jet_target: Val(target)})
+    rows: latency_rows(options, LatencyRuns{image_sha256: "ab12", jet_version: "jet 0.1", build: 300, debug_stop: 900, lldb: Val(lldb.copy()), rows: measured, jet_target: Val(target)})
     text: rows.join("\n")
     assert_eq(rows[0], "# image out/prog sha256 ab12")
     assert_eq(rows[4], "# jet_debug first_stop: jet debug --break prog.jet:53 out/prog < /dev/null")

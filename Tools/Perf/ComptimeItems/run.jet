@@ -152,7 +152,7 @@ parse_args: fn(argv: [String]) -> Options Refusal! {
 // The trace is a JSON array the compiler streams, possibly unterminated.
 events_from: fn(text: String) -> [Event] [FieldError]! {
     body: text.trim().removesuffix(",")
-    json.decode<[Event]>(if body.ends_with("]") { body } else { "{body}]" })
+    json.decode<[Event]>(if body.ends_with("]") { body } else { "{body}]" })!
 }
 
 // Closed spans: each `E` closes the innermost open `B` of its kind on its
@@ -168,9 +168,9 @@ closed_spans: fn(events: [Event]) -[Exec, IO]> [Span] {
             open.push([Open]{})
             lanes.len() - 1
         }
-        kind: if event.cat == .Val(cat) { Val(cat) } else { event.name }
+        kind: if event.cat == .Val(cat) { Val(cat) } else { event.name.copy() }
         if event.ph == "B" {
-            open[lane].push(Open{kind: kind, label: event.name, args: event.args, ts: event.ts})
+            open[lane].push(Open{kind: kind, label: event.name.copy(), args: event.args.copy(), ts: event.ts})
             skip
         }
         ^at: open[lane].len() - 1
@@ -222,14 +222,14 @@ summarize: fn(spans: [Span]) -> Summary {
         kinds[k].wall += span.wall
         kinds[k].cpu += span.cpu
         step: STEPS.index_of(span.kind.removeprefix("comptime.")) ?? skip
-        item: span.args?.item ?? skip
-        file: span.args?.file ?? ""
+        item: span.args?.item.copy() ?? skip
+        file: span.args?.file.copy() ?? ""
         names: if STEPS[step] == "build" { item.split(", ").to_list() } else { [String]{item} }
         share: Float.from_int(names.len())
         counted: if STEPS[step] == "check" { 1 } else { 0 }
         loop name in names {
-            add(by_file, file_at, file, step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
-            add(by_item, item_at, "{file} {name}", step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
+            add(^by_file, ^file_at, file, step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
+            add(^by_item, ^item_at, "{file} {name}", step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
         }
     }
     kinds.sort_by_desc(fn(kind) { kind.wall })
@@ -307,7 +307,7 @@ run: fn() {
 #Test("--top takes only a non-negative decimal count") {
     assert((parse_args(["t.trace", "--top", "2"]) !! panic(err.message)).top == 2)
     loop given in ["0x2", "1.5", "-1", "1e1", ""] {
-        if parse_args(["t.trace", "--top", given]) == {
+        if parse_args(["t.trace", "--top", given.copy()]) == {
             .Ok(_) -> { panic("--top {given} was accepted") }
             .Err(refusal) -> assert(refusal.message == "--top takes a decimal count")
         }

@@ -62,15 +62,15 @@ PackageIndexEntry: struct {
 
     // Fill what this record lacks from a later record of the same package.
     merge_from: fn(^self, other: PackageIndexEntry) {
-        if self.version == "" && other.version != "" { self.version = other.version }
+        if self.version == "" && other.version != "" { self.version = other.version.copy() }
         if self.provenance == "declared" && other.provenance != "declared" {
-            self.provenance = other.provenance
+            self.provenance = other.provenance.copy()
         }
         if self.tier == "not-registry" && other.tier != "not-registry" {
-            self.tier = other.tier
-            self.gate_status = other.gate_status
+            self.tier = other.tier.copy()
+            self.gate_status = other.gate_status.copy()
         }
-        if self.docs == "" && other.docs != "" { self.docs = other.docs }
+        if self.docs == "" && other.docs != "" { self.docs = other.docs.copy() }
         loop platform in other.platforms {
             if !self.platforms.contains(platform) { self.platforms.push(platform.copy()) }
         }
@@ -112,7 +112,7 @@ PackageIndex: struct {
         ^scored: [{score: Int, record: PackageIndexEntry}]{}
         loop record in self.packages {
             score: env_discovery_score(record, q) ?? skip
-            scored.push({score: score, record: record})
+            scored.push({score: score, record: record.copy()})
         }
         // Stable passes from the least significant key.
         scored.sort_by(fn(item) { item.record.name })
@@ -135,7 +135,7 @@ PackageIndex: struct {
             }
             if matched { matches.push(record.copy()) }
         }
-        if matches.len() == 1 { return Val(matches[0]) }
+        if matches.len() == 1 { return Val(matches[0].copy()) }
         None
     }
 
@@ -143,7 +143,7 @@ PackageIndex: struct {
     package_completions: fn(self, source: String, prefix: String) -> [String] {
         ^out: [String]{}
         loop record in self.packages {
-            if record.source == source && record.name.starts_with(prefix) { out.push(record.name) }
+            if record.source == source && record.name.starts_with(prefix) { out.push(record.name.copy()) }
         }
         provider_sorted_unique(out)
     }
@@ -256,7 +256,7 @@ env_discovery_merge_store_entries: fn(index: ^PackageIndex, store_entries: [Stor
         if canonical.cut_last(REF_PROVIDER_AT) == {
             .Val(halves) -> {
                 source_with_selector: halves.after
-                raw_source: source_with_selector.split_once(REF_CHANNEL_MARKER)?.before ?? source_with_selector
+                raw_source: source_with_selector.split_once(REF_CHANNEL_MARKER)?.before ?? source_with_selector.copy()
                 source = env_discovery_published_source(raw_source)
                 name = halves.before
                 reference = canonical
@@ -275,7 +275,7 @@ env_discovery_merge_store_entries: fn(index: ^PackageIndex, store_entries: [Stor
                 source: source,
                 name: name,
                 reference: reference,
-                version: entry.version,
+                version: entry.version.copy(),
                 platforms: TIER_ONE_OSES,
                 docs: "{entry.reference} from hangar metadata",
                 provenance: "hangar:{entry.id}",
@@ -293,7 +293,7 @@ env_discovery_merge_adapters: fn(index: ^PackageIndex, adapters: [AdapterPlan]) 
         index.add_package(
             PackageIndexEntry{
                 source: "adapt",
-                name: adapter.name,
+                name: adapter.name.copy(),
                 reference: "adapt:{adapter.name}",
                 version: "",
                 platforms: TIER_ONE_OSES,
@@ -316,15 +316,15 @@ env_discovery_merge_lock: fn(index: ^PackageIndex, lock: LockFile) {
             .Registry(registry, reference, _, _, _, authority, tier, gate_status) -> {
                 index.add_package(
                     PackageIndexEntry{
-                        source: registry,
-                        name: package.name,
-                        reference: reference,
-                        version: package.version,
+                        source: registry.copy(),
+                        name: package.name.copy(),
+                        reference: reference.copy(),
+                        version: package.version.copy(),
                         platforms: TIER_ONE_OSES,
                         docs: "package resolved from the Jet registry",
                         provenance: "registry:{authority}",
-                        tier: tier,
-                        gate_status: gate_status,
+                        tier: tier.copy(),
+                        gate_status: gate_status.copy(),
                         options: env_discovery_service_option_fields(),
                     },
                 )
@@ -363,12 +363,12 @@ env_discovery_record_for_ref: fn(spec: RefSpec, version: String, provenance: Str
     reference: pkg_canonical_locked_ref(spec.raw)
     PackageIndexEntry{
         source: env_discovery_published_source(spec.source.label()),
-        name: spec.package,
-        reference: reference,
-        version: version,
+        name: spec.package.copy(),
+        reference: reference.copy(),
+        version: version.copy(),
         platforms: TIER_ONE_OSES,
         docs: "{reference} from local Jetpack metadata",
-        provenance: provenance,
+        provenance: provenance.copy(),
         tier: "not-registry",
         gate_status: "not-applicable",
         options: env_discovery_service_option_fields(),
@@ -377,12 +377,12 @@ env_discovery_record_for_ref: fn(spec: RefSpec, version: String, provenance: Str
 
 // The retired `nixpkgs` source is published as `jetpack`.
 env_discovery_published_source: fn(source: String) -> String {
-    if source == REF_SOURCE_NIXPKGS { REF_SOURCE_JETPACK } else { source }
+    if source == REF_SOURCE_NIXPKGS { REF_SOURCE_JETPACK } else { source.copy() }
 }
 
 // A version read from the ref's offline provider fixture.
 env_discovery_fixture_version: fn(fixtures: String?, spec: RefSpec) -[FS]> {version: String, provenance: String}? {
-    dir: fixtures ?? return None
+    dir: fixtures.copy() ?? return None
     path: files.join(dir, provider_fixture_name(spec))
     text: files.read(path) !! return None
     out: env_discovery_provider_output_path(text) ?? return None
@@ -393,7 +393,7 @@ env_discovery_fixture_version: fn(fixtures: String?, spec: RefSpec) -[FS]> {vers
 env_discovery_store_version: fn(entries: [StoreEntry], spec: RefSpec) -> {version: String, provenance: String}? {
     loop entry in entries {
         if entry.reference == spec.raw {
-            return Val({version: entry.version, provenance: "hangar:{entry.id}"})
+            return Val({version: entry.version.copy(), provenance: "hangar:{entry.id}"})
         }
     }
     None
@@ -525,7 +525,7 @@ env_discovery_required_text: fn(object: [String:Dyn], key: String) -> String Pro
 
 env_discovery_optional_text: fn(object: [String:Dyn], key: String, fallback: String) -> String {
     value: object.get(key) ?? return fallback
-    pkg_json_text(value) ?? fallback
+    pkg_json_text(value) ?? fallback.copy()
 }
 
 env_discovery_string_array: fn(value: Dyn?) -> [String] {

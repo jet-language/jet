@@ -104,8 +104,8 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
     if !publication_addresses_public(answers) {
         return Err(pkg_fetch_git_bad("the destination resolves to a non-public address"))
     }
-    transport: PublicationRegistryTransport.Network{scheme: scheme, host: parsed.host, port: port, explicit_port: parsed.port != None, address: answers[0]}
-    Ok(PackageFetchGitTransport{network: Val(transport), local: None, remote: transport.remote(url)})
+    transport: PublicationRegistryTransport.Network{scheme: scheme, host: parsed.host, port: port, explicit_port: parsed.port != None, address: answers[0].copy()}
+    Ok(PackageFetchGitTransport{network: Val(transport.copy()), local: None, remote: transport.remote(url)})
 }
 
 pkg_fetch_git_command: fn(transport: PackageFetchGitTransport) -[FS, Env, Exec]> ProcessSpec PackageFetchError! {
@@ -118,14 +118,14 @@ pkg_fetch_git_command: fn(transport: PackageFetchGitTransport) -[FS, Env, Exec]>
 
 pkg_fetch_git_resolve_ref: fn(transport: PackageFetchGitTransport, selector: String) -[FS, Env, Exec, Time.Wait]> String PackageFetchError! {
     pkg_fetch_git_revision(selector, false)!
-    receipt: pkg_fetch_git_command(transport)!.args_extend([String]{"ls-remote", "--exit-code", "--", transport.remote, selector}).run() !! return Err(pkg_fetch_git_bad("couldn't resolve Git ref: {err:Debug}"))
+    receipt: pkg_fetch_git_command(transport)!.args_extend([String]{"ls-remote", "--exit-code", "--", transport.remote.copy(), selector}).run() !! return Err(pkg_fetch_git_bad("couldn't resolve Git ref: {err:Debug}"))
     if !receipt.success {
         return Err(pkg_fetch_git_bad("couldn't resolve git ref `{selector}` at `{transport.remote}`"))
     }
     fields: trust_text_words(receipt.output)
     if fields.len() == 0 { return Err(pkg_fetch_git_bad("git ref `{selector}` not found")) }
     pkg_fetch_git_revision(fields[0], true)!
-    Ok(fields[0])
+    Ok(fields[0].copy())
 }
 
 pkg_fetch_git_snapshot: fn(transport: PackageFetchGitTransport, url: String, revision: String) -[FS, Env, Exec, Time, Time.Wait]> PackageSourceSnapshot PackageFetchError! {
@@ -175,7 +175,7 @@ pkg_fetch_git_populate: fn(transport: PackageFetchGitTransport, stage: Foundatio
     clone: stage.run_in(pkg_fetch_git_command(transport)!) !! return Err(pkg_fetch_git_bad("couldn't retain Git cache authority: {err:Debug}"))
     // A local clone would hardlink the source's objects, and Jet refuses a
     // local Git source whose files are multiply linked.
-    receipt: clone.args_extend([String]{"clone", "--quiet", "--no-hardlinks", "--", transport.remote, "."}).run() !! return Err(pkg_fetch_git_bad("failed to clone: {err:Debug}"))
+    receipt: clone.args_extend([String]{"clone", "--quiet", "--no-hardlinks", "--", transport.remote.copy(), "."}).run() !! return Err(pkg_fetch_git_bad("failed to clone: {err:Debug}"))
     if !receipt.success { return Err(pkg_fetch_git_bad("failed to clone `{transport.remote}`")) }
     checkout: stage.run_in(foundation_hardened_git_command()) !! return Err(pkg_fetch_git_bad("couldn't retain Git checkout authority: {err:Debug}"))
     checked: checkout.args_extend([String]{"checkout", "--quiet", revision}).run() !! return Err(pkg_fetch_git_bad("couldn't check out revision: {err:Debug}"))
@@ -193,7 +193,7 @@ pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, cont
     ^revision: String?{None}
     if selector == .Rev(value) {
         pkg_fetch_git_revision(value, true)!
-        revision = Val(value)
+        revision = Val(value.copy())
     }
     if revision == None && !pkg_fetch_update_requested(resolver, name) {
         if pkg_fetch_previous_package(resolver, name) == .Val(package) {
@@ -209,8 +209,8 @@ pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, cont
     }
     rev: revision ?? panic("Git revision resolution is exhaustive")
     snapshot: pkg_fetch_git_snapshot(transport, url, rev)!
-    locked: LockedRevision{rev: rev, tree_hash: snapshot.content_hash, last_modified: pkg_fetch_git_last_modified(resolver, name, rev, snapshot.content_hash)}
-    result: pkg_fetch_source_node(verification, roots, context, ^resolver, name, .Git{url: url, selector: pkg_lock_git_selector_str(selector)}, Val(locked), snapshot, chain)!
+    locked: LockedRevision{rev: rev.copy(), tree_hash: snapshot.content_hash, last_modified: pkg_fetch_git_last_modified(resolver, name, rev, snapshot.content_hash)}
+    result: pkg_fetch_source_node(verification, roots, context, ^resolver, name, .Git{url: url.copy(), selector: pkg_lock_git_selector_str(selector)}, Val(locked), snapshot, chain)!
     close(snapshot)
     result
 }

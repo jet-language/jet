@@ -46,7 +46,7 @@ ScriptRegistryKind: struct {
         }
     }
 
-    error_kind: fn(self) -> RegistryErrorKind { RegistryErrorKind.Registry(self.title) }
+    error_kind: fn(self) -> RegistryErrorKind { RegistryErrorKind.Registry(self.title.copy()) }
 }
 
 SCRIPT_REGISTRY_KINDS: [ScriptRegistryKind]{
@@ -120,7 +120,7 @@ ScriptRegistryProvider: struct {
     plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -> DownloadPlan ProviderError! {
         ^plan: DownloadPlan.empty()
         loop spec in specs {
-            plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+            plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
         }
         Ok(plan)
     }
@@ -149,7 +149,7 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
     repository: authority.registry()
     fetch_authority: authority.provenance()
     scratch: provider_registry_scratch(ctx.store_dir, kind.label(), "could not create provider scratch")!
-    guard: RegistryScratch{path: scratch}
+    guard: RegistryScratch{path: scratch.copy()}
     #Defer { close(guard) }
     packages: provider_script_resolve_closure(kind, authority, scratch, root_ref.name, root_ref.version, [String:[RegistryPackage]]{})!
     ^artifacts: [RegistryArtifact]{}
@@ -207,16 +207,16 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
     }
     edges: provider_registry_dependency_objects(root.package.name, objects)
     ^facts: edges.facts
-    facts["repository"] = repository
-    facts["fetch.authority"] = fetch_authority
+    facts["repository"] = repository.copy()
+    facts["fetch.authority"] = fetch_authority.copy()
     extra: [String:String]{"scripts": "disabled", "plugins": "disabled"}
     producer: provider_registry_producer(kind.label(), "{kind.label()}-install", source_hash, repository, fetch_authority, root.package.version, extra, kind.recipe, identity, facts)!
     Ok(
         Realized{
             name: provider_script_safe_filename(root.package.name),
-            version: root.package.version,
-            reference: spec.raw,
-            out: out_dir,
+            version: root.package.version.copy(),
+            reference: spec.raw.copy(),
+            out: out_dir.copy(),
             bin: "",
             rlib: "",
             envelope: envelope,
@@ -234,7 +234,7 @@ provider_script_parse_ref: fn(kind: ScriptRegistryKind, raw: String) -> {name: S
     halves: raw.split_once("#")
     name: if halves == {
         .Val(pair) -> pair.before
-        .None -> raw
+        .None -> raw.copy()
     }
     selector: if halves == {
         .Val(pair) -> pair.after
@@ -256,8 +256,8 @@ provider_script_parse_ref: fn(kind: ScriptRegistryKind, raw: String) -> {name: S
 // and order it dependencies first. `candidates` pre-seeds per-name release
 // lists already in solver order (`provider_script_sorted_candidates`);
 // missing names are fetched from the registry.
-provider_script_resolve_closure: fn(kind: ScriptRegistryKind, authority: RegistryAuthority, scratch: String, root: String, version: String, candidates: [String:[RegistryPackage]]) -[FS, Env, Net, Time.Wait, State]> [RegistryPackage] RegistryError! {
-    ^solver: ScriptRegistrySolver{kind: kind, authority: authority, scratch: scratch, candidates: candidates}
+provider_script_resolve_closure: fn(kind: ScriptRegistryKind, authority: RegistryAuthority, scratch: String, root: String, version: String, candidates: [String:[RegistryPackage]]) -[FS, Env, Net, Time, Rand, State]> [RegistryPackage] RegistryError! {
+    ^solver: ScriptRegistrySolver{kind: kind.copy(), authority: authority.copy(), scratch: scratch.copy(), candidates: candidates.copy()}
     ^constraints: [String:[String]]{}
     constraints[root] = [String]{"={version}"}
     solution: solver.solve(constraints, [String:RegistryPackage]{})!
@@ -276,7 +276,7 @@ ScriptRegistrySolver: struct {
     scratch: String,
     candidates: [String:[RegistryPackage]],
 
-    solve: fn(^self, constraints: [String:[String]], selected: [String:RegistryPackage]) -[FS, Env, Net, Time.Wait, State]> [String:RegistryPackage]? RegistryError! {
+    solve: fn(^self, constraints: [String:[String]], selected: [String:RegistryPackage]) -[FS, Env, Net, Time, Rand, State]> [String:RegistryPackage]? RegistryError! {
         loop entry in selected {
             requirements: constraints.get(entry.key) ?? skip
             if !provider_script_meets_all(self.kind, entry.value.version, requirements) {
@@ -355,7 +355,7 @@ ScriptRegistryOrderWalk: struct {
     }
 }
 
-provider_script_fetch_candidates: fn(kind: ScriptRegistryKind, authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time.Wait, State]> [RegistryPackage] RegistryError! {
+provider_script_fetch_candidates: fn(kind: ScriptRegistryKind, authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time, Rand, State]> [RegistryPackage] RegistryError! {
     if kind.family == {
         .RubyGems -> provider_rubygems_fetch(authority, scratch, name)
         .Cpan -> provider_cpan_fetch(authority, scratch, name)
@@ -459,9 +459,9 @@ provider_script_check_digest: fn(algorithm: String, package: RegistryPackage, ex
 provider_script_closure_hash: fn(kind: ScriptRegistryKind, artifacts: [RegistryArtifact]) -> String {
     ^values: [String]{}
     loop artifact in artifacts {
-        values.push(artifact.package.name)
-        values.push(artifact.package.version)
-        values.push(artifact.sha256)
+        values.push(artifact.package.name.copy())
+        values.push(artifact.package.version.copy())
+        values.push(artifact.sha256.copy())
     }
     provider_registry_identity_hash("jet-{kind.label()}-source-v1", values)
 }
@@ -590,14 +590,14 @@ provider_script_constraint_at: fn(tokens: [String], index: Int, operators: [Stri
     token: tokens[index]
     if provider_script_is_operator(token) {
         if index + 1 >= tokens.len() { return None }
-        return Val({operator: token, wanted: tokens[index + 1], consumed: 2})
+        return Val({operator: token.copy(), wanted: tokens[index + 1].copy(), consumed: 2})
     }
     loop operator in operators {
         if token.starts_with(operator) {
-            return Val({operator: operator, wanted: token.removeprefix(operator), consumed: 1})
+            return Val({operator: operator.copy(), wanted: token.removeprefix(operator), consumed: 1})
         }
     }
-    Val({operator: "=", wanted: token, consumed: 1})
+    Val({operator: "=", wanted: token.copy(), consumed: 1})
 }
 
 // RubyGems/CPAN requirements: `||` alternatives of comma- or space-separated
@@ -731,7 +731,7 @@ provider_script_partial_upper_bound: fn(version: String) -> String? {
 provider_script_cpan_requirement: fn(raw: String) -> String {
     requirement: raw.trim()
     if requirement == "" || requirement == "0" { return ">= 0" }
-    if provider_script_is_operator(requirement) { return requirement }
+    if provider_script_is_operator(requirement.copy()) { return requirement.copy() }
     loop operator in SCRIPT_REGISTRY_OPERATORS {
         if requirement.starts_with(operator) { return requirement.copy() }
     }
@@ -828,8 +828,8 @@ provider_script_compare_versions: fn(raw_left: String, raw_right: String) -> Ord
     right: provider_registry_split_any(provider_script_trim_v(raw_right), ".-+")
     count: if left.len() > right.len() { left.len() } else { right.len() }
     loop index in 0..<count {
-        a: if index < left.len() { left[index] } else { "0" }
-        b: if index < right.len() { right[index] } else { "0" }
+        a: if index < left.len() { left[index].copy() } else { "0" }
+        b: if index < right.len() { right[index].copy() } else { "0" }
         a_number: provider_registry_parse_u64(a)
         b_number: provider_registry_parse_u64(b)
         order: if a_number == {

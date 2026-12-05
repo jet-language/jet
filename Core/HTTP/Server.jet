@@ -458,10 +458,10 @@ priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler
 // `spool` piece by piece as it reads it, never holding it whole: the request
 // the handler gets has an empty body, and `__spooled` names the place the
 // spool opened for it.
-priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
+priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit_check: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
     route_add(mux, method, pattern, handler, "", at)
     ^guard: mux.__state.guard_edit()
-    guard.value.admits.push(HTTPAdmitRow{method: method.copy(), pattern: pattern.copy(), cell: Shared{HTTPAdmitCell{check: admit.move(), spool: spool.move()}}})
+    guard.value.admits.push(HTTPAdmitRow{method: method.copy(), pattern: pattern.copy(), cell: Shared{HTTPAdmitCell{check: admit_check.move(), spool: spool.move()}}})
 }
 
 // A middleware layer: the first registered layer is the outermost.
@@ -866,8 +866,8 @@ priv peer_leave: fn(state: ^HTTPServerState, peer: String) {
 // One admitted connection's task: the TLS handshake and its request, then its
 // count given back, all shielded from cancellation so a signal lets the
 // request finish and the count reach the drain.
-priv serve_admitted: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time, Rand, State]> {
-    #Shield { serve_taken(state, handoff, peer, tls, mux, deadline, false) }
+priv serve_admitted: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls_settings: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time, Rand, State]> {
+    #Shield { serve_taken(state, handoff, peer, tls_settings, mux, deadline, false) }
 }
 
 // A connection taken once accepting work stopped: within the limits, its own
@@ -887,19 +887,19 @@ priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.
 
 // A connection taken while draining: its request is answered 503, or by the
 // readiness probe, and its count given back.
-priv serve_refusing: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time, Rand, State]> {
-    #Shield { serve_taken(state, handoff, peer, tls, mux, deadline, true) }
+priv serve_refusing: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls_settings: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time, Rand, State]> {
+    #Shield { serve_taken(state, handoff, peer, tls_settings, mux, deadline, true) }
 }
 
 // The handed-off stream's handshake and request, then its count given back
 // (settle), and only then its plain socket's lingering close. A `refusing`
 // connection, taken while draining, is answered 503.
-priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?, refusing: Bool) -[Net, FS.Read, Time, Rand, State]> {
+priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls_settings: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?, refusing: Bool) -[Net, FS.Read, Time, Rand, State]> {
     stream: taken_stream(handoff) ?? {
         settle(state, peer, refusing, false)
         return
     }
-    conn: accept_conn(stream, tls, deadline) ?? {
+    conn: accept_conn(stream, tls_settings, deadline) ?? {
         settle(state, peer, refusing, false)
         return
     }
@@ -923,8 +923,8 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
 }
 
 // A connection over the limits: a plain one is told 503, then closed.
-priv refuse: fn(stream: ^^TCPStream, tls: HTTPServerTLS?) -[Net, Time]> {
-    plain: tls == None
+priv refuse: fn(stream: ^^TCPStream, tls_settings: HTTPServerTLS?) -[Net, Time]> {
+    plain: tls_settings == None
     if plain {
         if stream.write_bytes(error_wire(503), deadline: Duration{ns: C_ACCEPT_POLL_NS}) == {
             .Ok(_) -> {}
@@ -1077,26 +1077,26 @@ priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, 
 // Docs/Spec/spec.md:1928-1931): the labeled `tls:` option serves HTTPS. Its
 // identity is checked here, so an unusable certificate or key fails the bind
 // instead of every handshake.
-priv server_bind: fn(addr: String, mux: HTTPMux, tls: HTTPServerTLS?, deadline: Duration?) -[Net]> HTTPServer HTTPError! {
-    if tls == .Val(identity) {
+priv server_bind: fn(addr: String, mux: HTTPMux, tls_settings: HTTPServerTLS?, deadline: Duration?) -[Net]> HTTPServer HTTPError! {
+    if tls_settings == .Val(identity) {
         ops: identity.__ops.guard_read()
         problem: ops.value.check(identity.cert_pem, identity.key_pem)
         if problem != "" { return Err(.IO{operation: problem}) }
     }
     listener: core.net.tcp_listen(addr) !! return Err(.IO{operation: "bind on `{addr}` failed: {err:Debug}"})
-    Ok(server_on(listener, mux, tls, deadline))
+    Ok(server_on(listener, mux, tls_settings, deadline))
 }
 
 // A server over a listener its caller bound (core.web's app listen step,
 // which tells a busy port from other bind failures).
-priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls: HTTPServerTLS?, deadline: Duration?) -> HTTPServer {
+priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls_settings: HTTPServerTLS?, deadline: Duration?) -> HTTPServer {
     pair: channel<Int>(capacity: 1)
     HTTPServer{
         __state: Shared{HTTPServerState{phase: 0, stopping: false, report: None}},
         __listener: Shared{[TCPListener]{listener}},
         __mux: mux.copy(),
         __deadline: deadline.copy(),
-        __tls: tls.copy(),
+        __tls: tls_settings.copy(),
         __done: pair.sender,
         __finished: pair.receiver,
     }
@@ -2232,9 +2232,9 @@ priv HTTPConn: struct {
 // The accepted stream, which the connection now owns, after the server
 // handshake within the connection budget when the server has a TLS identity;
 // None drops a failed handshake.
-priv accept_conn: fn(stream: ^^TCPStream, tls: HTTPServerTLS?, deadline: Duration?) -[Net, Time, Rand, State.Replace]> HTTPConn? {
+priv accept_conn: fn(stream: ^^TCPStream, tls_settings: HTTPServerTLS?, deadline: Duration?) -[Net, Time, Rand, State.Replace]> HTTPConn? {
     peer: peer_host(stream)
-    if tls == .Val(identity) {
+    if tls_settings == .Val(identity) {
         budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
         ops: identity.__ops.guard_read()
         accepted: Shared{[TCPStream]{stream.move()}}

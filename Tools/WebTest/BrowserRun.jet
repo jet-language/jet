@@ -47,7 +47,7 @@ run: fn() {
     args: process.args()
     if args.len() != 4 { fail("usage: BrowserRun.jet <jet> <Serve.jet> <build-dir> <expected>") }
     expected: files.read(args[3]) !! fail("cannot read the expected output `{args[3]}`: {err}")
-    server: process.cmd([String]{args[0], "run", "--allow", "Env,FS,IO,Net,Time", args[1], "--", "--port", "0", "--root", args[2]})
+    server: process.cmd([String]{args[0].copy(), "run", "--allow", "Env,FS,IO,Net,Time", args[1].copy(), "--", "--port", "0", "--root", args[2].copy()})
         .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start the web server: {err}")
     ^port: ""
     loop line in server.stdout.lines() {
@@ -70,14 +70,13 @@ run: fn() {
 }
 
 // Drive the page and compare; "" on a match, else the failure.
-drive: fn(url: String, expected: String) -[Env.Read, Exec, FS, IO, Net, Rand, Time]> String {
+drive: fn(url: String, expected: String) -[Env.Read, Exec, FS, IO, Net, Rand, State.Read, State.Replace, Time]> String {
     session: browser.launch("chromium") !! return "Chromium did not launch: {err}"
     bidi: session.protocol("bidi") !! return "BiDi is unavailable: {err}"
     tree: bidi.send("browsingContext.getTree", "{{\"maxDepth\":0}}") !! return "browsingContext.getTree failed: {err}"
     parsed: json.parse(tree) !! return "browsingContext.getTree replied with bad JSON"
     contexts: field(parsed, "contexts") ?? return "browsingContext.getTree has no contexts"
-    ^context: ""
-    if contexts == .Array(items) && items.len() > 0 { context = text_of(field(items[0], "context")) }
+    context: if contexts == .Array(items) && items.len() > 0 { text_of(field(items[0], "context")) } else { "" }
     if context == "" { return "Chromium has no top-level browsing context" }
     bidi.send("script.addPreloadScript", "{{\"functionDeclaration\":{json_text(C_HOOK)}}}") !! return "the console hook was refused: {err}"
     bidi.send("browsingContext.navigate", "{{\"context\":{json_text(context)},\"url\":{json_text(url)},\"wait\":\"complete\"}}") !! return "navigation failed: {err}"

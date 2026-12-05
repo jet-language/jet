@@ -585,18 +585,18 @@ has_canonical_xml_shape: fn(value: Dyn) -> Bool {
     }
 }
 
-lexical_evidence_matches: fn(lexical: Dyn, expected: Dyn) -> Bool {
-    if lexical == .Object(_) {
+lexical_evidence_matches: fn(lexical_value: Dyn, expected: Dyn) -> Bool {
+    if lexical_value == .Object(_) {
 
     } else { return false }
-    entries: stream.object_entries(lexical)
+    entries: stream.object_entries(lexical_value)
     if entries.len() != 3 || entries[0].key != "raw_text" || entries[1].key != "raw_bytes" || entries[2].key != "semantic" || !has_canonical_xml_shape(expected) {
         return false
     }
-    semantic: field(lexical, "semantic") ?? return false
+    semantic: field(lexical_value, "semantic") ?? return false
     if !has_canonical_xml_shape(semantic) || semantic != expected { return false }
-    raw_text: field(lexical, "raw_text")
-    raw_bytes: field(lexical, "raw_bytes")
+    raw_text: field(lexical_value, "raw_text")
+    raw_bytes: field(lexical_value, "raw_bytes")
     if field_kind(raw_text) == "text" && field_kind(raw_bytes) == "null" { return true }
     if field_kind(raw_text) != "null" { return false }
     if field_kind(raw_bytes) == "null" { return true }
@@ -713,13 +713,13 @@ attribute_value: fn(attribute: Attribute) -> Dyn {
     leaf("attribute", [{key: "name", value: name_value(attribute.name)}, {key: "parts", value: Dyn.Array(parts)}, {key: "normalized_value", value: optional_text(attribute.normalized)}, {key: "quote", value: text(if attribute.quote == "'" { "single" } else { "double" })}], attribute.raw)
 }
 
-wire_bytes: fn(text: String, encoding: WireEncoding) -> [U8] {
-    target: if encoding == {
+wire_bytes: fn(source_text: String, wire_encoding: WireEncoding) -> [U8] {
+    target: if wire_encoding == {
         .UTF8 -> RenderEncoding.UTF8
         .UTF16Le -> RenderEncoding.UTF16Le
         .UTF16Be -> RenderEncoding.UTF16Be
     }
-    encode_text(text, target)
+    encode_text(source_text, target)
 }
 
 byte_lexical: fn(raw: ^^[U8], semantic: ^^Dyn) -> Dyn {
@@ -728,7 +728,7 @@ byte_lexical: fn(raw: ^^[U8], semantic: ^^Dyn) -> Dyn {
     object([{key: "raw_text", value: Dyn.Null}, {key: "raw_bytes", value: Dyn.Array(bytes)}, {key: "semantic", value: semantic}])
 }
 
-lexical_value_to_wire: fn(value: ^^Dyn, encoding: WireEncoding) -> Dyn {
+lexical_value_to_wire: fn(value: ^^Dyn, wire_encoding: WireEncoding) -> Dyn {
     if value == .Object(_) {
 
     } else { return value.move() }
@@ -738,7 +738,7 @@ lexical_value_to_wire: fn(value: ^^Dyn, encoding: WireEncoding) -> Dyn {
         if entry.key == "lexical" && item == .Object(_) {
             raw: field(item, "raw_text") ?? Dyn.Null
             if raw == .Text(text) {
-                bytes: wire_bytes(text, encoding)
+                bytes: wire_bytes(text, wire_encoding)
                 ^payload: [Dyn]{}
                 loop byte in bytes { payload.push(Dyn.Int(Int{byte})) }
                 ^lexical: [{key: String, value: Dyn}]{}
@@ -755,12 +755,12 @@ lexical_value_to_wire: fn(value: ^^Dyn, encoding: WireEncoding) -> Dyn {
 }
 
 stream_event_value: fn(item: StreamEvent) -> Dyn {
-    encoding: item.encoding
+    item_encoding: item.encoding
     if item.event == {
         .DocumentStart -> {
             ^bom: [Dyn]{}
             loop byte in item.bom { bom.push(Dyn.Int(Int{byte})) }
-            label: if encoding == {
+            label: if item_encoding == {
                 .UTF8 -> "UTF-8"
                 .UTF16Le -> "UTF-16LE"
                 .UTF16Be -> "UTF-16BE"
@@ -793,11 +793,11 @@ stream_event_value: fn(item: StreamEvent) -> Dyn {
         .ElementStart(name, namespaces, attributes, empty, _) -> {
             ^ns_values: [Dyn]{}
             loop ns in namespaces {
-                ns_values.push(lexical_value_to_wire(namespace_value(ns), encoding))
+                ns_values.push(lexical_value_to_wire(namespace_value(ns), item_encoding))
             }
             ^attr_values: [Dyn]{}
             loop attr in attributes {
-                attr_values.push(lexical_value_to_wire(attribute_value(attr), encoding))
+                attr_values.push(lexical_value_to_wire(attribute_value(attr), item_encoding))
             }
             ns: Dyn.Array(ns_values)
             attrs: Dyn.Array(attr_values)
@@ -1357,10 +1357,10 @@ StreamWriter: struct {
     stack: [Name],
     namespaces: [NamespaceScope],
 
-    new: fn(encoding: RenderEncoding, lexical: LexicalPolicy) -> StreamWriter {
+    new: fn(render_encoding: RenderEncoding, lexical_policy: LexicalPolicy) -> StreamWriter {
         StreamWriter{
-            encoding: encoding,
-            lexical: lexical,
+            encoding: render_encoding,
+            lexical: lexical_policy,
             started: false,
             declaration: false,
             doctype: false,
@@ -1526,9 +1526,9 @@ StreamWriter: struct {
     }
 }
 
-render_document_bytes: fn(value: Dyn, encoding: RenderEncoding, lexical: LexicalPolicy) -> [U8] XMLFault! {
+render_document_bytes: fn(value: Dyn, render_encoding: RenderEncoding, lexical_policy: LexicalPolicy) -> [U8] XMLFault! {
     events: unfold_events(value) !! return Err(err)
-    ^writer: StreamWriter.new(encoding, lexical)
+    ^writer: StreamWriter.new(render_encoding, lexical_policy)
     ^output: [U8]{}
     loop event in events {
         bytes: writer.write(event) !! return Err(err)
@@ -1717,10 +1717,10 @@ valid_event_raw_bytes: fn(event: Dyn, kind: String) -> [U8]? {
         }
         else -> "lexical"
     }
-    lexical: field(event, key) ?? return None
+    lexical_value: field(event, key) ?? return None
     expected: lexical_semantic(event, key) ?? return None
-    if !lexical_evidence_matches(lexical, expected) { return None }
-    bytes: byte_array(field(lexical, "raw_bytes") ?? return None) !! return None
+    if !lexical_evidence_matches(lexical_value, expected) { return None }
+    bytes: byte_array(field(lexical_value, "raw_bytes") ?? return None) !! return None
     Val(bytes)
 }
 
@@ -2499,10 +2499,10 @@ ByteLexer: struct {
     }
 
     decode_pending: fn(self: ^ByteLexer, final_input: Bool) XMLFault! {
-        encoding: self.encoding ?? return
+        stream_encoding: self.encoding ?? return
         loop {
             if self.boundary() != None { break }
-            if encoding == {
+            if stream_encoding == {
                 .UTF8 -> {
                     if self.pending.is_empty() { break }
                     first: Int{self.pending[0]}
@@ -2516,7 +2516,7 @@ ByteLexer: struct {
                 }
                 .UTF16Le | .UTF16Be -> {
                     if self.pending.len() < 2 { break }
-                    little: encoding == WireEncoding.UTF16Le
+                    little: stream_encoding == WireEncoding.UTF16Le
                     unit: read_word(self.pending[0..<self.pending.len()], 0, little)
                     width: if unit >= 0xd800 && unit <= 0xdbff { 4 } else { 2 }
                     if self.pending.len() < width { break }
@@ -2606,18 +2606,18 @@ ByteLexer: struct {
         count: boundary.count
         if count == 0 { return None }
         ^scalar_bytes: [Int]{}
-        ^text: ""
+        ^token_text: ""
         ^raw_bytes: [U8]{}
         scalar_bytes.try_reserve(count) !! return Err(XMLFault.limit("XML token scalar allocation failed"))
         loop index in 0..<count {
             scalar: self.units[index].scalar
             scalar_bytes.push(self.units[index].raw.len())
-            text += unicode.encode_cp(scalar) !! return Err(self.fail(Reason.InvalidEncoding, "invalid Unicode scalar in decoded XML token"))
+            token_text += unicode.encode_cp(scalar) !! return Err(self.fail(Reason.InvalidEncoding, "invalid Unicode scalar in decoded XML token"))
             loop byte in self.units[index].raw { raw_bytes.push(byte) }
         }
         self.retained_bytes -= raw_bytes.len()
         drop_prefix(^self.units, count)
-        Val(ByteToken{kind: boundary.kind, text: text, raw_bytes: raw_bytes, scalar_bytes: scalar_bytes.move()})
+        Val(ByteToken{kind: boundary.kind, text: token_text, raw_bytes: raw_bytes, scalar_bytes: scalar_bytes.move()})
     }
 }
 
@@ -2706,12 +2706,12 @@ StreamScanner: struct {
 
     next: fn(self: ^StreamScanner) -> StreamEvent? XMLFault! {
         if self.terminal == .Val(error) { return Err(error.copy()) }
-        encoding: self.lexer.encoding() ?? return None
+        lexer_encoding: self.lexer.encoding() ?? return None
         if !self.started {
             self.started = true
             self.nodes = 1
             self.wire_consumed = self.lexer.bom().len()
-            return Val(StreamEvent{event: ScanEvent.DocumentStart, raw_bytes: [], encoding: encoding, bom: self.lexer.bom.copy()})
+            return Val(StreamEvent{event: ScanEvent.DocumentStart, raw_bytes: [], encoding: lexer_encoding, bom: self.lexer.bom.copy()})
         }
         token: if self.lexer.next_token() == {
             .Val(value) -> value.move()
@@ -2724,7 +2724,7 @@ StreamScanner: struct {
                     return Err(self.fail(XMLFault.at_kind(self.wire_consumed, Reason.Malformed, "empty XML document")))
                 }
                 self.ended = true
-                return Val(StreamEvent{event: ScanEvent.DocumentEnd, raw_bytes: [], encoding: encoding, bom: self.lexer.bom.copy()})
+                return Val(StreamEvent{event: ScanEvent.DocumentEnd, raw_bytes: [], encoding: lexer_encoding, bom: self.lexer.bom.copy()})
             }
             .Err(error) -> {
                 self.terminal = Val(error.copy())
@@ -2734,7 +2734,7 @@ StreamScanner: struct {
         if token.text.starts_with("<?xml") && self.wire_consumed != self.lexer.bom().len() {
             return Err(self.fail(XMLFault.at_kind(self.wire_consumed, Reason.Malformed, "XML declaration is out of order")))
         }
-        ^scanner: Scanner{source: token.text.bytes(), wire_encoding: Val(encoding), offset: 0, started: true, ended: false, root_seen: self.root_seen, root_closed: self.root_closed, declaration_seen: self.declaration_seen, doctype_seen: self.doctype_seen, declared_entities: self.declared_entities.copy(), stack: self.stack.copy(), options: self.options.copy(), nodes: self.nodes, text_bytes: self.text_bytes, entity_replacement_bytes: self.entity_replacement_bytes}
+        ^scanner: Scanner{source: token.text.bytes(), wire_encoding: Val(lexer_encoding), offset: 0, started: true, ended: false, root_seen: self.root_seen, root_closed: self.root_closed, declaration_seen: self.declaration_seen, doctype_seen: self.doctype_seen, declared_entities: self.declared_entities.copy(), stack: self.stack.copy(), options: self.options.copy(), nodes: self.nodes, text_bytes: self.text_bytes, entity_replacement_bytes: self.entity_replacement_bytes}
         event: if scanner.next() == {
             .Val(value) -> value.move()
             .None -> {
@@ -2768,7 +2768,7 @@ StreamScanner: struct {
                 self.column = 1
             } else { self.column += 1 }
         }
-        Val(StreamEvent{event: event.move(), raw_bytes: token.raw_bytes.move(), encoding: encoding, bom: self.lexer.bom.copy()})
+        Val(StreamEvent{event: event.move(), raw_bytes: token.raw_bytes.move(), encoding: lexer_encoding, bom: self.lexer.bom.copy()})
     }
 }
 
@@ -3702,16 +3702,16 @@ declaration_fields: fn(data: String) -> DeclarationFields XMLFault! {
     }
     version: fields[0].value.copy()
     if version != "1.0" { return Err(XMLFault.at(0, "only XML version 1.0 is supported")) }
-    ^encoding: String?{None}
+    ^declared_encoding: String?{None}
     ^standalone: Bool?{None}
     loop index in 1..<fields.len() {
         key: fields[index].key
         value: fields[index].value
-        if key == "encoding" && encoding == None && standalone == None {
+        if key == "encoding" && declared_encoding == None && standalone == None {
             if !ascii_equal(value, "UTF-8") && !ascii_equal(value, "UTF-16") && !ascii_equal(value, "UTF-16LE") && !ascii_equal(value, "UTF-16BE") {
                 return Err(XMLFault.at_kind(0, Reason.InvalidEncoding, "unsupported XML declaration encoding"))
             }
-            encoding = Val(value.copy())
+            declared_encoding = Val(value.copy())
         } else if key == "standalone" && standalone == None {
             if value == {
                 "yes" -> standalone = Val(true)
@@ -3720,11 +3720,11 @@ declaration_fields: fn(data: String) -> DeclarationFields XMLFault! {
             }
         } else { return Err(XMLFault.at(0, "invalid or duplicate XML declaration field")) }
     }
-    DeclarationFields{version: version.move(), encoding: encoding, standalone: standalone}
+    DeclarationFields{version: version.move(), encoding: declared_encoding, standalone: standalone}
 }
 
-declaration_matches_input: fn(name: String, encoding: WireEncoding?) -> Bool {
-    input: encoding.copy() ?? WireEncoding.UTF8
+declaration_matches_input: fn(name: String, wire_encoding: WireEncoding?) -> Bool {
+    input: wire_encoding.copy() ?? WireEncoding.UTF8
     if input == {
         .UTF8 -> ascii_equal(name, "UTF-8")
         .UTF16Le | .UTF16Be -> ascii_equal(name, "UTF-16") || ascii_equal(name, "UTF-16LE") || ascii_equal(name, "UTF-16BE")

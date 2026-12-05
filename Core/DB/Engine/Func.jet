@@ -228,24 +228,24 @@ minmax_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
 // typeofFunc.
 typeof_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
     names: [String]{"integer", "real", "text", "blob", "null"}
-    t: arg_type(v, 0)
-    api.result_text(db, ^v, names[t - 1].bytes(), -1)
+    arg_kind: arg_type(v, 0)
+    api.result_text(db, ^v, names[arg_kind - 1].bytes(), -1)
 }
 
 // subtypeFunc.
 subtype_func: fn(v: ^conn.Vdbe) {
-    t: mem.value_subtype(v.mem[arg_reg(v, 0)])
-    api.result_int(^v, t)
+    subtype: mem.value_subtype(v.mem[arg_reg(v, 0)])
+    api.result_int(^v, subtype)
 }
 
 // lengthFunc: characters of a text up to its first 0x00, bytes of a blob
 // or number.
 length_func: fn(v: ^conn.Vdbe) {
-    t: arg_type(v, 0)
-    if t == base.SQL_BLOB || t == base.SQL_INTEGER || t == base.SQL_FLOAT {
+    arg_kind: arg_type(v, 0)
+    if arg_kind == base.SQL_BLOB || arg_kind == base.SQL_INTEGER || arg_kind == base.SQL_FLOAT {
         n: arg_bytes(^v, 0)
         api.result_int(^v, n)
-    } else if t == base.SQL_TEXT {
+    } else if arg_kind == base.SQL_TEXT {
         z: arg_text(^v, 0) ?? return
         ^n: 0
         ^i: 0
@@ -263,15 +263,15 @@ length_func: fn(v: ^conn.Vdbe) {
 
 // bytelengthFunc (octet_length).
 bytelength_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
-    t: arg_type(v, 0)
-    if t == base.SQL_BLOB {
+    arg_kind: arg_type(v, 0)
+    if arg_kind == base.SQL_BLOB {
         n: arg_bytes(^v, 0)
         api.result_int(^v, n)
-    } else if t == base.SQL_INTEGER || t == base.SQL_FLOAT {
+    } else if arg_kind == base.SQL_INTEGER || arg_kind == base.SQL_FLOAT {
         m: if db.enc <= base.UTF8 { 1 } else { 2 }
         n: arg_bytes(^v, 0)
         api.result_int64(^v, n * m)
-    } else if t == base.SQL_TEXT {
+    } else if arg_kind == base.SQL_TEXT {
         k: arg_reg(v, 0)
         enc: if v.mem[k].enc <= base.UTF8 { base.UTF8 } else { base.UTF16NATIVE }
         n: mem.value_bytes(^v.mem[k], enc)
@@ -281,15 +281,15 @@ bytelength_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
 
 // absFunc.
 abs_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
-    t: arg_type(v, 0)
-    if t == base.SQL_INTEGER {
+    arg_kind: arg_type(v, 0)
+    if arg_kind == base.SQL_INTEGER {
         x: arg_int64(v, 0)
         if x == base.I64_MIN {
             api.result_error(db, ^v, "integer overflow".bytes(), -1)
             return
         }
         api.result_int64(^v, if x < 0 { -x } else { x })
-    } else if t == base.SQL_NULL { api.result_null(^v) } else {
+    } else if arg_kind == base.SQL_NULL { api.result_null(^v) } else {
         r: arg_double(v, 0)
         api.result_double(^v, if r < 0.0 { -r } else { r })
     }
@@ -708,8 +708,8 @@ compileoption_get: fn(n: Int) -> [U8]? {
 // sqlite3QuoteValue: append to the empty accumulator acc the SQL literal
 // of value m.
 quote_value: fn(acc: ^printf.StrAccum, m: ^Mem) {
-    t: base.value_type(m)
-    if t == base.SQL_FLOAT {
+    value_kind: base.value_type(m)
+    if value_kind == base.SQL_FLOAT {
         r1: mem.real_value(m)
         ^list: printf.new_mem_list([Mem]{base.mem_real(r1)})
         printf.str_vappendf(^acc, "%!.15g".bytes(), ^list)
@@ -721,10 +721,10 @@ quote_value: fn(acc: ^printf.StrAccum, m: ^Mem) {
                 printf.str_vappendf(^acc, "%!.20e".bytes(), ^again)
             }
         }
-    } else if t == base.SQL_INTEGER {
+    } else if value_kind == base.SQL_INTEGER {
         ^list: printf.new_mem_list([Mem]{base.mem_int(mem.int_value(m))})
         printf.str_vappendf(^acc, "%lld".bytes(), ^list)
-    } else if t == base.SQL_BLOB {
+    } else if value_kind == base.SQL_BLOB {
         _: mem.value_blob(^m)
         blob: m.z.copy()
         n: blob.len()
@@ -740,7 +740,7 @@ quote_value: fn(acc: ^printf.StrAccum, m: ^Mem) {
             }
             acc.text.push(U8{39})
         }
-    } else if t == base.SQL_TEXT {
+    } else if value_kind == base.SQL_TEXT {
         _: mem.value_text(^m, base.UTF8)
         ^list: printf.new_mem_list([Mem]{base.mem_text(m.z.copy(), base.UTF8)})
         printf.str_vappendf(^acc, "%Q".bytes(), ^list)
@@ -1173,8 +1173,8 @@ invalid_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
 
 // signFunc.
 sign_func: fn(v: ^conn.Vdbe) {
-    t: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
-    if t != base.SQL_INTEGER && t != base.SQL_FLOAT {
+    numeric_kind: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
+    if numeric_kind != base.SQL_INTEGER && numeric_kind != base.SQL_FLOAT {
         return
     }
     x: arg_double(v, 0)
@@ -1187,11 +1187,11 @@ sign_func: fn(v: ^conn.Vdbe) {
 // kahanBabuskaNeumaierStep.
 kbn_step: fn(p: ^conn.AggState, r: Float) {
     s: p.r
-    t: s + r
-    if math.abs_float(s) > math.abs_float(r) { p.r_err += ((s - t) + r) } else {
-        p.r_err += ((r - t) + s)
+    sum: s + r
+    if math.abs_float(s) > math.abs_float(r) { p.r_err += ((s - sum) + r) } else {
+        p.r_err += ((r - sum) + s)
     }
-    p.r = t
+    p.r = sum
 }
 
 // kahanBabuskaNeumaierStepInt64: a large integer goes in two parts.
@@ -1219,14 +1219,14 @@ kbn_init: fn(p: ^conn.AggState, x: Int) {
 // then the sum is approximate.
 sum_step: fn(v: ^conn.Vdbe) {
     k: api.aggregate_context(^v, 48)
-    t: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
-    if k < 0 || t == base.SQL_NULL {
+    numeric_kind: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
+    if k < 0 || numeric_kind == base.SQL_NULL {
         return
     }
     v.aggs[k].n += 1
     x: arg_int64(v, 0)
     if !v.aggs[k].approx {
-        if t != base.SQL_INTEGER {
+        if numeric_kind != base.SQL_INTEGER {
             kbn_init(^v.aggs[k], v.aggs[k].i)
             v.aggs[k].approx = true
             r: arg_double(v, 0)
@@ -1237,7 +1237,7 @@ sum_step: fn(v: ^conn.Vdbe) {
             v.aggs[k].approx = true
             kbn_step_int64(^v.aggs[k], x)
         }
-    } else if t == base.SQL_INTEGER { kbn_step_int64(^v.aggs[k], x) } else {
+    } else if numeric_kind == base.SQL_INTEGER { kbn_step_int64(^v.aggs[k], x) } else {
         v.aggs[k].overflow = false
         r: arg_double(v, 0)
         kbn_step(^v.aggs[k], r)
@@ -1247,13 +1247,13 @@ sum_step: fn(v: ^conn.Vdbe) {
 // sumInverse.
 sum_inverse: fn(v: ^conn.Vdbe) {
     k: api.aggregate_context(^v, 48)
-    t: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
-    if k < 0 || t == base.SQL_NULL {
+    numeric_kind: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
+    if k < 0 || numeric_kind == base.SQL_NULL {
         return
     }
     v.aggs[k].n -= 1
     x: arg_int64(v, 0)
-    if !v.aggs[k].approx { v.aggs[k].i = util.wrap_i64(v.aggs[k].i - x) } else if t == base.SQL_INTEGER {
+    if !v.aggs[k].approx { v.aggs[k].i = util.wrap_i64(v.aggs[k].i - x) } else if numeric_kind == base.SQL_INTEGER {
         if x != base.I64_MIN { kbn_step_int64(^v.aggs[k], -x) } else {
             kbn_step_int64(^v.aggs[k], base.I64_MAX)
             kbn_step_int64(^v.aggs[k], 1)
@@ -1471,8 +1471,8 @@ group_concat_finalize: fn(db: conn.Conn, v: ^conn.Vdbe) {
     if k < 0 || v.aggs[k].ints.len() == 0 {
         return
     }
-    err: v.aggs[k].ints[GC_ACC_ERROR]
-    if err != 0 { api.result_error_code(db, ^v, err) } else if v.aggs[k].ints[GC_N_ALLOC] > 0 {
+    error_code: v.aggs[k].ints[GC_ACC_ERROR]
+    if error_code != 0 { api.result_error_code(db, ^v, error_code) } else if v.aggs[k].ints[GC_N_ALLOC] > 0 {
         text: v.aggs[k].acc.copy()
         api.result_text(db, ^v, text, text.len())
     } else { api.result_text(db, ^v, [U8]{}, 0) }
@@ -1487,8 +1487,8 @@ group_concat_value: fn(db: ^conn.Conn, v: ^conn.Vdbe) {
     if k < 0 || v.aggs[k].ints.len() == 0 {
         return
     }
-    err: v.aggs[k].ints[GC_ACC_ERROR]
-    if err == base.TOOBIG { api.result_error_toobig(^v) } else if err == base.NOMEM {
+    error_code: v.aggs[k].ints[GC_ACC_ERROR]
+    if error_code == base.TOOBIG { api.result_error_toobig(^v) } else if error_code == base.NOMEM {
         api.result_error_nomem(^db, ^v)
     } else if v.aggs[k].acc.len() == 0 { api.result_null(^v) } else {
         text: v.aggs[k].acc.copy()
@@ -1858,8 +1858,8 @@ json_parse_object: fn(p: ^JSONParse, i: Int) -> Int {
             p.has_nonstd = true
             x = k
         }
-        t: Int{p.blob[i_blob]} & 15
-        if t < JSONB_TEXT || t > JSONB_TEXTRAW {
+        node_type: Int{p.blob[i_blob]} & 15
+        if node_type < JSONB_TEXT || node_type > JSONB_TEXTRAW {
             p.i_err = j
             return -1
         }
@@ -2030,7 +2030,7 @@ json_parse_string: fn(p: ^JSONParse, i: Int) -> Int {
 json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
     ^i: i_in
     c0: json_byte(p, i)
-    ^t: 0
+    ^number_type: 0
     ^seen_e: false
     ^j: 0
     // 1: parse_number, 2: parse_number_2, 3: parse_number_finish.
@@ -2041,7 +2041,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
             return -1
         }
         p.has_nonstd = true
-        t = 3
+        number_type = 3
         stage = 2
     }
     if stage == 1 && c0 <= 48 {
@@ -2049,7 +2049,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
         if c0 == 48 {
             if (c1 == 120 || c1 == 88) && util.is_xdigit(json_byte(p, i + 2)) {
                 p.has_nonstd = true
-                t = 1
+                number_type = 1
                 j = i + 3
                 loop util.is_xdigit(json_byte(p, j)) { j += 1 }
                 stage = 3
@@ -2069,7 +2069,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
             }
             if c1 == 46 {
                 p.has_nonstd = true
-                t |= 1
+                number_type |= 1
                 stage = 2
             } else {
                 p.i_err = i
@@ -2083,7 +2083,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
             }
             if (c2 == 120 || c2 == 88) && util.is_xdigit(json_byte(p, i + 3)) {
                 p.has_nonstd = true
-                t |= 1
+                number_type |= 1
                 j = i + 4
                 loop util.is_xdigit(json_byte(p, j)) { j += 1 }
                 stage = 3
@@ -2099,11 +2099,11 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
                 skip
             }
             if c == 46 {
-                if t & 2 != 0 {
+                if number_type & 2 != 0 {
                     p.i_err = j
                     return -1
                 }
-                t |= 2
+                number_type |= 2
                 j += 1
                 skip
             }
@@ -2111,7 +2111,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
                 if json_byte(p, j - 1) < 48 {
                     if json_byte(p, j - 1) == 46 && j - 2 >= i && util.is_digit(json_byte(p, j - 2)) {
                         p.has_nonstd = true
-                        t |= 1
+                        number_type |= 1
                     } else {
                         p.i_err = j
                         return -1
@@ -2121,7 +2121,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
                     p.i_err = j
                     return -1
                 }
-                t |= 2
+                number_type |= 2
                 seen_e = true
                 c = json_byte(p, j + 1)
                 if c == 43 || c == 45 {
@@ -2140,7 +2140,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
         if json_byte(p, j - 1) < 48 {
             if json_byte(p, j - 1) == 46 && j - 2 >= i && util.is_digit(json_byte(p, j - 2)) {
                 p.has_nonstd = true
-                t |= 1
+                number_type |= 1
             } else {
                 p.i_err = j
                 return -1
@@ -2148,7 +2148,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
         }
     }
     if json_byte(p, i) == 43 { i += 1 }
-    json_blob_append_text(^p, JSONB_INT + t, i, j - i)
+    json_blob_append_text(^p, JSONB_INT + number_type, i, j - i)
     j
 }
 
@@ -2765,18 +2765,18 @@ pragma_synchronous: fn(p: ^cg.Parse, i_db: Int, z_right: [U8]?) {
 // for table_xinfo, hidden.
 pragma_table_info: fn(p: ^cg.Parse, a: ^ast.AST, table_name: [U8], z_db: [U8]?, i_arg: Int) -[DB]> {
     cg.code_verify_named_schema(^p, ^a, z_db)
-    t: cat.locate_table(^p, ^a, cat.LOCATE_NOERR, table_name, z_db)
-    if t < 0 {
+    table: cat.locate_table(^p, ^a, cat.LOCATE_NOERR, table_name, z_db)
+    if table < 0 {
         return
     }
-    pk: cat.primary_key_index(p.db, t)
+    pk: cat.primary_key_index(p.db, table)
     p.f.n_mem = 7
     g: p.up
-    _: g.view_get_column_names(^p, ^a, t)
+    _: g.view_get_column_names(^p, ^a, table)
     ^n_hidden: 0
-    n_tab_col: p.db.tables[t].cols.len()
+    n_tab_col: p.db.tables[table].cols.len()
     loop i in 0..<n_tab_col {
-        col: p.db.tables[t].cols[i]
+        col: p.db.tables[table].cols[i]
         ^is_hidden: 0
         if col.col_flags & conn.COLFLAG_NOINSERT != 0 {
             if i_arg == 0 {
@@ -2799,7 +2799,7 @@ pragma_table_info: fn(p: ^cg.Parse, a: ^ast.AST, table_name: [U8], z_db: [U8]?, 
                 loop k <= n_tab_col && k - 1 < ai.len() && ai[k - 1] != i { k += 1 }
             }
         }
-        ce: cat.column_expr(p.db, a, t, i)
+        ce: cat.column_expr(p.db, a, table, i)
         ^dflt: base.mem_null()
         if is_hidden < 2 && ce >= 0 {
             if a.exprs[ce].token == .Val(z) { dflt = printf.txt(z) }

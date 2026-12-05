@@ -133,8 +133,8 @@ decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
         text += line
         text += "\n"
     }
-    rows: decode<Row>(text) !! return Err(encoding.__input_failure("CSV", err))
-    Ok(rows)
+    records: decode<Row>(text) !! return Err(encoding.__input_failure("CSV", err))
+    Ok(records)
 }
 
 // A record whose cell count differs from the header's is malformed: no cell is
@@ -567,13 +567,13 @@ priv RowsWanted: struct {
 
 // Whether `rows` is a type `to_string` writes: a list whose rows are lists or
 // records, the `Dyn` tree, or a type not bound yet.
-priv rows_written: fn(rows: Type) -> Bool {
-    if rows.kind == .List || rows.kind == .FixedList {
-        if rows.generic_bindings.len() == 0 { return true }
-        row: rows.generic_bindings[0].type
+priv rows_written: fn(row_type: Type) -> Bool {
+    if row_type.kind == .List || row_type.kind == .FixedList {
+        if row_type.generic_bindings.len() == 0 { return true }
+        row: row_type.generic_bindings[0].type
         return row.kind == .List || row.kind == .FixedList || row.kind == .Struct || unbound(row)
     }
-    rows.name == "Dyn" || rows.name.ends_with(".Dyn") || unbound(rows)
+    row_type.name == "Dyn" || row_type.name.ends_with(".Dyn") || unbound(row_type)
 }
 
 // Whether type `id` is not bound yet: a type parameter, or `_` where the
@@ -599,8 +599,8 @@ priv type_shown: fn(id: Type) -> String {
 // returns; each encodes to one array of rows, so `parse` round-trips.
 // `formulas` says what a text cell that opens a formula is written as. Other
 // `rows` are refused where they are written (CSVRows).
-#CSVRows to_string: fn<T: Encode>(rows: T, formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
-    encoded: rows.encode()
+#CSVRows to_string: fn<T: Encode>(records: T, formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
+    encoded: records.encode()
     items: if encoded == {
         .Array(values) -> values
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> panic("csv.to_string needs rows or records")
@@ -726,7 +726,7 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
         }
     }
     name: if width == 1 && first == 44 { "comma" } else { "delimiter" }
-    ^rows: [CSVRow]{}
+    ^records: [CSVRow]{}
     ^fields: [String]{}
     ^field: [U8]{}
     ^start: 0
@@ -813,7 +813,7 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
         }
         // LF or CRLF ends the record.
         if kept_record(fields, record, header, skip_blank) {
-            rows.push(CSVRow{line: row_line, fields: fields.move()})
+            records.push(CSVRow{line: row_line, fields: fields.move()})
         }
         fields = [String]{}
         record += 1
@@ -831,10 +831,10 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
             fields.push(field_text(raw.slice(start, i)))
         }
         if kept_record(fields, record, header, skip_blank) {
-            rows.push(CSVRow{line: row_line, fields: fields.move()})
+            records.push(CSVRow{line: row_line, fields: fields.move()})
         }
     }
-    Ok(rows)
+    Ok(records)
 }
 
 priv kept_record: fn(fields: [String], record: Int, header: Bool, skip_blank: Bool) -> Bool {
@@ -946,10 +946,10 @@ dict_get_or: fn(row: DictRow, key: String, fallback: String) -> String {
 /// write_dict(table) == "id,name\n1,\"A,da\"\n" // => true
 /// write_dict([DictRow]{}) == "" // => true
 /// ```
-write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
-    if rows.len() == 0 { return "" }
-    ^out: "{encode_row(rows[0].fields, formulas)}\n"
-    loop row in rows { out = "{out}{encode_row(row.values, formulas)}\n" }
+write_dict: fn(records: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
+    if records.len() == 0 { return "" }
+    ^out: "{encode_row(records[0].fields, formulas)}\n"
+    loop row in records { out = "{out}{encode_row(row.values, formulas)}\n" }
     out
 }
 
@@ -959,9 +959,9 @@ write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> St
 /// fieldnames(dict_rows("id,name\n1,Ada\n") !! panic("{err}")) == [String]{"id", "name"} // => true
 /// fieldnames([DictRow]{}).len() // => 0
 /// ```
-fieldnames: fn(rows: [DictRow]) -> [String] {
-    if rows.len() == 0 { return [String]{} }
-    rows[0].fields.copy()
+fieldnames: fn(records: [DictRow]) -> [String] {
+    if records.len() == 0 { return [String]{} }
+    records[0].fields.copy()
 }
 
 #Test("CSV typed renderer retains whole-value wire layout") {

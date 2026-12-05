@@ -156,7 +156,7 @@ run: fn() {
         return
     }
     if args.len() > 1 { usage() }
-    mode: if args.len() == 1 { args[0] } else { "check" }
+    mode: if args.len() == 1 { args[0].copy() } else { "check" }
     config: env_config(mode, root, cwd) !! refuse_as("jetpack-bootstrap", err.message)
     members: compiler_members(root, checkout_root(cwd)) !! refuse_as("jetpack-bootstrap", err.message)
     done: assemble(config, members) !! refuse_as("jetpack-bootstrap", err.message)
@@ -224,8 +224,8 @@ env_config: fn(mode: String, root: String, cwd: String) -> Config Err! {
     tests: process.env_get("JETPACK_BOOTSTRAP_TEST_AREAS") ?? ""
     test_sections: if mode == "hosted" || tests == "" { [String]?{None} } else { Val(comma_list(tests)) }
     Config{
-        mode: mode,
-        root: root,
+        mode: mode.copy(),
+        root: root.copy(),
         areas: areas,
         own: process.env_nonempty("JETPACK_BOOTSTRAP_OWN_AREA"),
         test_sections: test_sections,
@@ -383,7 +383,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
         path: "Jetpack/run.jet"
         bytes: files.read_bytes("{config.root}/{path}") !! return Err("cannot read {path}: {err:Debug}")
         text: String.from_bytes(bytes) !! return Err("{path}: source is not valid UTF-8")
-        units.push(Entry{path: path, bytes: bytes, text: text, place: path, section: ""})
+        units.push(Entry{path: path.copy(), bytes: bytes, text: text, place: path, section: ""})
     }
     if units.len() == 0 { return Err("Jetpack/Bootstrap/sources.list contains no sources") }
 
@@ -462,7 +462,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
 
     project: "{config.scratch}/project"
     source_dir: "{project}/src"
-    protected: [String]{config.root, process.env_get("JET_TOOLCHAIN_ROOT") ?? "", files.cwd() !! "", process.env_get("HOME") ?? ""}
+    protected: [String]{config.root.copy(), process.env_get("JET_TOOLCHAIN_ROOT") ?? "", files.cwd() !! "", process.env_get("HOME") ?? ""}
     if files.exists(project) || files.is_symlink(project) {
         if project_removal_refusal(project, protected) == .Val(why) {
             return Err("refusing to remove {project}: {why}")
@@ -616,7 +616,7 @@ listed_problems: fn(root: String) -> [String] Err! {
         loop (index, line) in split_lines(text) {
             path: line.trim()
             if path == "" || path.starts_with("#") { skip }
-            seen[path] = true
+            seen[path.copy()] = true
             if !files.is_file("{root}/{path}") {
                 problems.push("{label}:{index + 1}: {path} is listed but is not a file")
             }
@@ -695,7 +695,7 @@ comma_list: fn(text: String) -> [String] {
     ^out: [String]{}
     loop part in text.split(",") {
         name: part.trim()
-        if name != "" && !has(out, name) { out.push(name) }
+        if name != "" && !has(out, name.copy()) { out.push(name.copy()) }
     }
     out
 }
@@ -750,7 +750,7 @@ section_header: fn(line: String) -> Header? {
 // lines live, when JETPACK_BOOTSTRAP_DEPS_FROM_HEAD is set.
 merged_manifest: fn(config: Config, working: String, name: String) -> String Err! {
     if !config.deps_from_head { return working.copy() }  // copy: the working text is the manifest
-    own: config.own ?? ""
+    own: config.own.copy() ?? ""
     head_bytes: head_file(config.root, "Jetpack/Bootstrap/{name}") !! return Err(err.message)
     head_text: String.from_bytes(head_bytes) !! return Err("Jetpack/Bootstrap/{name} at HEAD is not valid UTF-8")
     ^head_sections: [String:[String]]{}
@@ -809,7 +809,7 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
     ^folders: [String]{}
     loop (index, raw) in split_lines(text) {
         source_path: raw.trim()
-        if section_header(source_path) == .Val(header) {
+        if section_header(source_path.copy()) == .Val(header) {
             section = header.name
             in_section = true
             detail: header.detail.trim()
@@ -818,7 +818,7 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
         }
         if source_path == "" || source_path.starts_with("#") { skip }
         place: "{label}:{index + 1}"
-        normalized: normalize_join(".", source_path)
+        normalized: normalize_join(".", source_path.copy())
         if source_path.starts_with("/") || normalized == "" || !source_path.ends_with(".jet") {
             return Err("{place}: expected a repository-relative .jet source path")
         }
@@ -826,7 +826,7 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
         if !ALLOWED_PREFIXES.any(fn(prefix) { source_path.starts_with(prefix) }) {
             return Err("{place}: sources must live under {ALLOWED_PREFIXES.join(" or ")}")
         }
-        area: jetpack_area(source_path)
+        area: jetpack_area(source_path.copy())
         if area != "" && !has(folders, area) {
             misplaced.push("{place}: {source_path} belongs under the `# == {area} ==` section")
         }
@@ -835,10 +835,10 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
         // Dependency references have the same live/HEAD rule, never a
         // per-file fallback to a different implementation.
         owned: if config.own == .Val(own) { section == own } else { false }
-        bytes: if config.deps_from_head && !owned { head_file(config.root, source_path) !! return Err(err.message) } else { live_source(config.root, source_path, place) !! return Err(err.message) }
+        bytes: if config.deps_from_head && !owned { head_file(config.root, source_path.copy()) !! return Err(err.message) } else { live_source(config.root, source_path.copy(), place) !! return Err(err.message) }
         source_text: String.from_bytes(bytes) !! return Err("{source_path}: source is not valid UTF-8")
-        rebased: rebase_embeds(config.root, source_text, source_path, place, ^embeds) !! return Err(err.message)
-        entries.push(Entry{path: source_path, bytes: bytes, text: rebased, place: place, section: section.copy()})  // copy: every entry of the section records it
+        rebased: rebase_embeds(config.root, source_text, source_path.copy(), place, ^embeds) !! return Err(err.message)
+        entries.push(Entry{path: source_path.copy(), bytes: bytes, text: rebased, place: place, section: section.copy()})  // copy: every entry of the section records it
     }
     if misplaced.len() > 0 { return Err(misplaced.join("\njetpack-bootstrap: ")) }
     Ok(entries)
@@ -1041,7 +1041,7 @@ relative_to: fn(root: String, path: String) -> String {
 }
 
 normalize_join: fn(directory: String, path: String) -> String {
-    whole: if path.starts_with("/") { path } else { "{directory}/{path}" }
+    whole: if path.starts_with("/") { path.copy() } else { "{directory}/{path}" }
     ^parts: [String]{}
     loop part in whole.split("/") {
         if part == "" || part == "." { skip }
@@ -1097,7 +1097,7 @@ manifest_sections: fn(root: String, file: String) -> Sections Err! {
     ^inside: false
     loop raw in split_lines(text) {
         line: raw.trim()
-        if section_header(line) == .Val(header) {
+        if section_header(line.copy()) == .Val(header) {
             current = header.name
             inside = true
             if found.paths.get(current) == None { found.names.push(current.copy()) }  // copy: the map keys it too
@@ -1106,7 +1106,7 @@ manifest_sections: fn(root: String, file: String) -> Sections Err! {
         }
         if !inside || line == "" || line.starts_with("#") { skip }
         ^rows: found.paths.get(current) ?? [String]{}
-        rows.push(line)
+        rows.push(line.copy())
         found.paths[current.copy()] = rows  // copy: later lines file under it
     }
     Ok(found)
@@ -1132,7 +1132,7 @@ area_graph: fn(root: String) -> AreaGraph Err! {
             if deps.get(dep) == None {
                 return Err("areas.list:{index + 1}: {area} depends on {dep}, which must be declared earlier (bottom-up, no cycles)")
             }
-            direct.push(dep)
+            direct.push(dep.copy())
         }
         deps[area.copy()] = direct  // copy: the order lists it too
         order.push(area)
@@ -1203,7 +1203,7 @@ areas_command: fn(root: String, args: [String]) -> String Err! {
 // with the tree as an explicit `--root`.
 compiler_members: fn(root: String, repo: String) -> [String] Err! {
     jet: tool_jet()
-    listed: process.cmd([String]{jet, "{repo}/{COMPILER_PACKAGES}", "--root", root, "sources"}).output_limit(1073741824).run() !! return Err("couldn't run `{jet} {COMPILER_PACKAGES} sources`: {err:Debug}")
+    listed: process.cmd([String]{jet.copy(), "{repo}/{COMPILER_PACKAGES}", "--root", root, "sources"}).output_limit(1073741824).run() !! return Err("couldn't run `{jet} {COMPILER_PACKAGES} sources`: {err:Debug}")
     if !listed.success {
         return Err("`{COMPILER_PACKAGES} sources` exited {listed.code}: {process.combined_output(listed).trim_end()}")
     }
@@ -1235,7 +1235,7 @@ listed_paths: fn(text: String) -> [String] {
     ^out: [String]{}
     loop raw in split_lines(text) {
         line: raw.trim()
-        if line != "" && !line.starts_with("#") { out.push(line) }
+        if line != "" && !line.starts_with("#") { out.push(line.copy()) }
     }
     out
 }
@@ -1262,7 +1262,7 @@ SourceCache: struct {
 
 // The slice's drift problems, in report order.
 slice_drift: fn(root: String, members: [String]) -> [String] {
-    ^cache: SourceCache{root: root, texts: [String:String]{}}
+    ^cache: SourceCache{root: root.copy(), texts: [String:String]{}}
     sources: files.read("{root}/Jetpack/Bootstrap/sources.list") !! ""
     tests: files.read("{root}/Jetpack/Bootstrap/tests.list") !! ""
     ^jetpack_list: listed_paths(sources)
@@ -1354,7 +1354,7 @@ slice_drift: fn(root: String, members: [String]) -> [String] {
 
 package_of: fn(path: String) -> String {
     parts: path.split("/").to_list()
-    if parts.len() > 1 { parts[1] } else { "" }
+    if parts.len() > 1 { parts[1].copy() } else { "" }
 }
 
 // Code only: comments and the contents of string and raw string literals never
@@ -1808,7 +1808,7 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
             skip
         }
         if ident_end(name.bytes(), 0) != name.bytes().len() { return whole.copy() }  // copy: an unrecognized form stays as written
-        bindings.push(name)
+        bindings.push(name.copy())
     }
     ^removed: false
     ^kept: [Bool]{}
@@ -1834,7 +1834,7 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
     if last < 0 { return blank(whole) }
     ^rewritten: ""
     loop index in 0..<parts.len() {
-        piece: if kept[index] { parts[index] } else { blank(parts[index]) }
+        piece: if kept[index] { parts[index].copy() } else { blank(parts[index]) }
         separator: if {
             index == parts.len() - 1 -> ""
             kept[index] && index < last -> ","
@@ -1868,7 +1868,7 @@ blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String {
                 lines.push(blank(line))
                 skip
             }
-            seen[key] = true
+            seen[key.copy()] = true
         }
         lines.push(line)
     }
@@ -1888,7 +1888,7 @@ unblock_uses: fn(text: String) -> String {
         line: lines[at]
         if !open {
             trimmed: line.trim_start()
-            lead: line.removesuffix(trimmed)
+            lead: line.removesuffix(trimmed.copy())
             if lead.bytes().all(fn(b) { is_space(b) }) && trimmed.starts_with("use {{") && trimmed.removeprefix("use {{").trim() == "" {
                 indent = lead
                 open = true
@@ -2030,7 +2030,7 @@ area_fixture_at: fn(root: String) -> String {
 }
 
 fixture_config: fn(root: String, mode: String, own: String?, test_sections: [String]?) -> Config {
-    Config{mode: mode, root: root, areas: None, own: own, test_sections: test_sections, deps_from_head: false, scratch: "{root}/scratch/{mode}"}
+    Config{mode: mode.copy(), root: root.copy(), areas: None, own: own.copy(), test_sections: test_sections.copy(), deps_from_head: false, scratch: "{root}/scratch/{mode}"}
 }
 
 map_field: fn(tree: Dyn, name: String) -> Dyn {
@@ -2166,12 +2166,12 @@ read_map: fn(root: String, mode: String) -> Dyn {
     put(made, "src/jetpack.jet", "")
     put(made, "package.jet", PACKAGE_SOURCE)
     put(made, ".jet/build/stale", "")
-    assert(project_removal_refusal(made, [String]{root, ""}) == None)
+    assert(project_removal_refusal(made, [String]{root.copy(), ""}) == None)
     assert_eq(project_removal_refusal("", [String]{}) ?? "", "an empty path is not an absolute path")
     assert_eq(project_removal_refusal(".", [String]{}) ?? "", ". is not an absolute path")
     assert_eq(project_removal_refusal("/", [String]{}) ?? "", "it is the filesystem root")
-    assert_eq(project_removal_refusal(base, [String]{root}) ?? "", "it is or holds {root}")
-    assert_eq(project_removal_refusal("{base}/made", [String]{made}) ?? "", "it is or holds {made}")
+    assert_eq(project_removal_refusal(base, [String]{root.copy()}) ?? "", "it is or holds {root}")
+    assert_eq(project_removal_refusal("{base}/made", [String]{made.copy()}) ?? "", "it is or holds {made}")
     put(made, "notes.txt", "")
     assert_eq(project_removal_refusal(made, [String]{}) ?? "", "it holds notes.txt, which no assembly writes")
     files.remove("{made}/notes.txt") !! panic("{err:Debug}")
@@ -2231,7 +2231,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
     put(root, "Compiler/JetFoundation/Source/Other.jet", "// not staged\n")
     scratch: "{root}/scratch/aot"
     put(scratch, "Core/Stale.jet", "// stale\n")
-    stage_toolchain(root, scratch, [String]{root}) !! panic(err.message)
+    stage_toolchain(root, scratch, [String]{root.copy()}) !! panic(err.message)
     assert_eq(files.read("{scratch}/Core/Effects/Effects.jet") !! panic("{err:Debug}"), "// effects\n")
     // jet reads a toolchain file only while it has one hard link.
     assert_eq((files.stat("{scratch}/Core/Effects/Effects.jet") !! panic("{err:Debug}")).links, 1)
@@ -2242,7 +2242,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
     assert(!files.exists("{scratch}/Core/.jet"))
     assert(!files.exists("{scratch}/Compiler/JetFoundation/Source"))
     // The source root's own trees are never removed as a stale staging.
-    if stage_toolchain(root, root, [String]{root}) == {
+    if stage_toolchain(root, root, [String]{root.copy()}) == {
         .Err(error) -> {
             assert_eq(error.message, "refusing to remove {root}/Core: it is the Core/ tree of {root}")
         }
@@ -2250,7 +2250,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
     }
     assert(files.exists("{root}/Core/Effects/Effects.jet"))
     files.remove_all("{root}/Compiler/Prelude") !! panic("{err:Debug}")
-    if stage_toolchain(root, scratch, [String]{root}) == {
+    if stage_toolchain(root, scratch, [String]{root.copy()}) == {
         .Err(error) -> {
             assert_eq(error.message, "cannot stage the unit's toolchain tree: the source root has no Compiler/Prelude/")
         }

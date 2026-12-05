@@ -257,11 +257,11 @@ fake_configure: fn(f: ^Fake, width: Int, height: Int, resizing: Bool) {
     ^args: fake_words([Int]{width, height})
     // states: [resizing (3)] or none.
     if resizing {
-        fake_put(args, 4)
-        fake_put(args, 3)
-    } else { fake_put(args, 0) }
-    fake_event(f, toplevel, 0, args)
-    fake_event(f, xdg_surface, 0, fake_words([Int]{serial}))
+        fake_put(^args, 4)
+        fake_put(^args, 3)
+    } else { fake_put(^args, 0) }
+    fake_event(^f, toplevel, 0, args)
+    fake_event(^f, xdg_surface, 0, fake_words([Int]{serial}))
 }
 
 // Starts step `f.step`: its scale, then its configure, or the first of the
@@ -385,14 +385,14 @@ fake_commit: fn(f: ^Fake) {
     if f.reached && f.settled >= 3 && !f.closing {
         if f.step + 1 < f.steps.len() {
             f.step += 1
-            fake_begin(f)
+            fake_begin(^f)
         } else if f.pointer == 0 || f.cursor_done || f.settled >= 60 {
             if f.pointer != 0 && !f.cursor_done {
-                fake_fail(f, "the cursor was not set again at the second enter")
+                fake_fail(^f, "the cursor was not set again at the second enter")
             }
             f.closing = true
             toplevel: f.toplevel
-            fake_event(f, toplevel, 1, [U8]{})
+            fake_event(^f, toplevel, 1, [U8]{})
         }
     }
 }
@@ -418,8 +418,8 @@ fake_cursor: fn(f: ^Fake, serial: Int, shape: Int) {
     if shape == 0 && f.enters == 1 {
         pointer: f.pointer
         surface: f.surface
-        fake_event(f, pointer, 1, fake_words([Int]{serial, surface}))
-        fake_enter(f)
+        fake_event(^f, pointer, 1, fake_words([Int]{serial, surface}))
+        fake_enter(^f)
     } else if shape == 0 && f.enters == 2 { f.cursor_done = true }
 }
 
@@ -676,7 +676,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
         destination_h: 0,
         buffer_scale: 1,
         entered: false,
-        steps: steps,
+        steps: steps.copy(),
         step: 0,
         serial: 0,
         configures: [FakeConfigure]{},
@@ -726,7 +726,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
 }
 
 // A window that presents a frame of its current size until `.Close`.
-client: fn(label: String) -[Env, IO, Net, Time]> {
+client: fn(label: String) -[Env, IO, Net, Time, State.Replace]> {
     window: ui.open(width: 300, height: 200, title: "configure test") !! {
         print("{label}: open failed: {err}")
         return
@@ -778,7 +778,7 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
 // The window's identity: its own app_id and an icon of two sizes; an empty
 // app_id and a short or oversized image are refused before they reach the
 // display.
-identity: fn(window: ui.Window) -[Env, IO]> {
+identity: fn(window: ui.Window) -[Env, IO, State.Replace]> {
     if window.set_app_id("") == .Err(error) { print("empty app_id: {error}") }
     window.set_app_id("dev.jet.fakewl") !! print("set_app_id failed: {err}")
     short: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(15)}}}
@@ -851,7 +851,7 @@ scale_step: fn(scale120: Int) -> FakeStep {
 
 // An interactive resize from `edge` to `width` x `height` at 180/120.
 edge_step: fn(edge: String, width: Int, height: Int) -> FakeStep {
-    FakeStep{configure: true, width: width, height: height, scale120: 180, edge: edge}
+    FakeStep{configure: true, width: width, height: height, scale120: 180, edge: edge.copy()}
 }
 
 mode_name: fn(mode: FakeMode) -> String {

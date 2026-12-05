@@ -106,9 +106,7 @@ Sh: struct {
     impl Equatable {
         equal: fn(self, rhs: Sh) -> Bool { self.argv == rhs.argv }
     }
-}
 
-impl Sh {
     args: fn(self) -> [String] { self.argv.copy() }
 
     raw: fn(text: String) -> Sh { Sh{argv: sh_syntax.sh_raw_argv(text)} }
@@ -152,77 +150,77 @@ impl Sh {
 
     // The receipt of the command run with its stdout and stderr captured.
     run: fn(self) -[Exec, Time.Wait]> ProcessReceipt IOError! { self.spec().run()! }
-}
 
-// A checked `Sh{…}` literal: the grammar splits and unquotes literal words at
-// build time, refusing unquoted shell metacharacters, bare newlines, unclosed
-// quotes, and `$`/backtick in double quotes. Each hole stays one argv item (or
-// glues into its surrounding word as `a{x}b`).
-impl Sh.DSL {
-    Hole: String,
-    Slot: ShSlot,
-    Shape: ShShape,
+    // A checked `Sh{…}` literal: the grammar splits and unquotes literal words at
+    // build time, refusing unquoted shell metacharacters, bare newlines, unclosed
+    // quotes, and `$`/backtick in double quotes. Each hole stays one argv item (or
+    // glues into its surrounding word as `a{x}b`).
+    impl DSL {
+        Hole: String,
+        Slot: ShSlot,
+        Shape: ShShape,
 
-    scan_end: fn(source: String, start: Int) -[]> Int? {
-        sh_dsl_scan_end(source, start)
-    }
-
-    parse: fn(raw: String) -[]> DSLParseResult<ShShape, ShSlot> {
-        split: DSLSpan.split_holes(raw, true, false, true, false)
-        tokens: sh_dsl_tokens(raw, split.hole_spans)
-        plan: sh_syntax.sh_check_parts(split.parts) !! {
-            off: DSLSpan.part_offset(split, err.part, err.offset)
-            raw_len: raw.count_bytes()
-            clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
-            end_off: if clamped < raw_len { clamped + 1 } else { clamped }
-            return DSLParseResult{
-                shape: ShShape?{None},
-                holes: [DSLHoleSpec<ShSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the command syntax inside `Sh{{...}}`"}},
-            }
+        scan_end: fn(source: String, start: Int) -[]> Int? {
+            sh_dsl_scan_end(source, start)
         }
-        ^holes: [DSLHoleSpec<ShSlot>]{}
-        loop (idx, hspan) in split.hole_spans {
-            word_index: if idx < plan.hole_words.len() { plan.hole_words[idx] } else { 1 }
-            slot: if word_index == 0 { ShSlot.Program } else { ShSlot.Arg }
-            holes.push(DSLHoleSpec{span: hspan, slot: slot})
-        }
-        shape: ShShape{texts: plan.texts.copy(), holes: plan.holes.copy(), word_counts: plan.word_counts.copy()}
-        DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
-    }
 
-    accepts: fn(slot: ShSlot, hole: Type) -[]> String? {
-        if hole.kind == .List || hole.kind == .FixedList {
-            return Val("a list (`{hole.name}`) cannot sit in one `Sh` hole because `Sh` keeps each hole as one argv item without splitting; use `.extend(items)` instead")
-        }
-        if slot == .Program && hole.name != "Path" && !hole.name.ends_with(".Path") {
-            return Val("the program position of `Sh` accepts only a literal program name or a `Path`, not `{hole.name}`; pass a `Path` (e.g. `Path.from(…)`) or write the program name literally")
-        }
-        None
-    }
-
-    encode_hole: fn<T: Display>(value: T, _slot: ShSlot) -[]> String { "{value}" }
-
-    build: fn(shape: ShShape, holes: [String]) -[]> Sh {
-        ^argv: [String]{}
-        ^at: 0
-        loop count in shape.word_counts {
-            if count == 1 {
-                hole: shape.holes[at]
-                argv.push(if hole >= 0 { holes[hole].copy() } else { shape.texts[at].copy() })
-                at += 1
-            } else {
-                ^pieces: [String]{}
-                loop _ in 0..<count {
-                    hole: shape.holes[at]
-                    pieces.push(if hole >= 0 { holes[hole].copy() } else { shape.texts[at].copy() })
-                    at += 1
+        parse: fn(raw: String) -[]> DSLParseResult<ShShape, ShSlot> {
+            split: DSLSpan.split_holes(raw, true, false, true, false)
+            tokens: sh_dsl_tokens(raw, split.hole_spans)
+            plan: sh_syntax.sh_check_parts(split.parts) !! {
+                off: DSLSpan.part_offset(split, err.part, err.offset)
+                raw_len: raw.count_bytes()
+                clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
+                end_off: if clamped < raw_len { clamped + 1 } else { clamped }
+                return DSLParseResult{
+                    shape: ShShape?{None},
+                    holes: [DSLHoleSpec<ShSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the command syntax inside `Sh{{...}}`"}},
                 }
-                argv.push(pieces.join(""))
             }
+            ^holes: [DSLHoleSpec<ShSlot>]{}
+            loop (idx, hspan) in split.hole_spans {
+                word_index: if idx < plan.hole_words.len() { plan.hole_words[idx] } else { 1 }
+                slot: if word_index == 0 { ShSlot.Program } else { ShSlot.Arg }
+                holes.push(DSLHoleSpec{span: hspan, slot: slot})
+            }
+            shape: ShShape{texts: plan.texts.copy(), holes: plan.holes.copy(), word_counts: plan.word_counts.copy()}
+            DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
         }
-        Sh{argv: argv}
+
+        accepts: fn(slot: ShSlot, hole: Type) -[]> String? {
+            if hole.kind == .List || hole.kind == .FixedList {
+                return Val("a list (`{hole.name}`) cannot sit in one `Sh` hole because `Sh` keeps each hole as one argv item without splitting; use `.extend(items)` instead")
+            }
+            if slot == .Program && hole.name != "Path" && !hole.name.ends_with(".Path") {
+                return Val("the program position of `Sh` accepts only a literal program name or a `Path`, not `{hole.name}`; pass a `Path` (e.g. `Path.from(…)`) or write the program name literally")
+            }
+            None
+        }
+
+        encode_hole: fn<T: Display>(value: T, _slot: ShSlot) -[]> String { "{value}" }
+
+        build: fn(shape: ShShape, holes: [String]) -[]> Sh {
+            ^argv: [String]{}
+            ^at: 0
+            loop count in shape.word_counts {
+                if count == 1 {
+                    hole: shape.holes[at]
+                    argv.push(if hole >= 0 { holes[hole].copy() } else { shape.texts[at].copy() })
+                    at += 1
+                } else {
+                    ^pieces: [String]{}
+                    loop _ in 0..<count {
+                        hole: shape.holes[at]
+                        pieces.push(if hole >= 0 { holes[hole].copy() } else { shape.texts[at].copy() })
+                        at += 1
+                    }
+                    argv.push(pieces.join(""))
+                }
+            }
+            Sh{argv: argv}
+        }
     }
 }
 
@@ -518,10 +516,10 @@ fail: fn(code: Int, message: String) -[Exec.Exit, IO, Time.Wait]> Never {
 // `exit`): a script's last line `NAME=value cmd args`, or `exec cmd args`.
 // A command that cannot start ends the program with 127 after
 // `argv[0]: <error>` on stderr, as a shell's "command not found" does.
-exec: fn(argv: [String], env: [String:String]{[String:String]{}}) -[Exec, IO, Time.Wait]> Never {
+exec: fn(argv: [String], env env_vars: [String:String]{[String:String]{}}) -[Exec, IO, Time.Wait]> Never {
     // copy: the plan owns its argv; argv[0] is still read for the error.
     ^spec: cmd(argv.copy()).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    loop (name, value) in env { spec = spec.env(name, value) }
+    loop (name, value) in env_vars { spec = spec.env(name, value) }
     if spec.run() == {
         .Ok(receipt) -> { exit(exit_status(receipt)) }
         .Err(error) -> fail(127, "{argv.get(0) ?? ""}: {error:Debug}")
@@ -680,11 +678,11 @@ priv TerminalFactKey: struct {
     impl Marker {
         sites: [.Method],
 
-        check: fn(self, call: CompilerCall) {
-            if call.args.len() != 1 { return None }
-            if call.args[0].value == .Val(heard) && heard == .Text(key) {
+        check: fn(self, call compiler_call: CompilerCall) {
+            if compiler_call.args.len() != 1 { return None }
+            if compiler_call.args[0].value == .Val(heard) && heard == .Text(key) {
                 if terminal_fact_suggestion(key) == .Val(fact) {
-                    reject(TerminalFactTypo{key: key.copy(), fact: fact}, at: call.args[0])
+                    reject(TerminalFactTypo{key: key.copy(), fact: fact}, at: compiler_call.args[0])
                 }
             }
         }
@@ -722,9 +720,9 @@ priv KeepOpenArgs: struct {
     impl Marker {
         sites: [.Method],
 
-        check: fn(self, call: CompilerCall) {
-            if call.args.len() != 1 && call.args.len() != 2 {
-                reject(KeepOpenArity{got: call.args.len()}, at: call.name)
+        check: fn(self, call compiler_call: CompilerCall) {
+            if compiler_call.args.len() != 1 && compiler_call.args.len() != 2 {
+                reject(KeepOpenArity{got: compiler_call.args.len()}, at: compiler_call.name)
             }
         }
     }

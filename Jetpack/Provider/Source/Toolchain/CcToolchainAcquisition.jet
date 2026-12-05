@@ -22,7 +22,7 @@ provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs:
         }
         if provider_cc_toolchain_resolve_for_target(verification, ctx.store_dir, target, ctx.fixtures != None) == {
             .Ok(_) -> {
-                plan.add_item(PlanItem{package: spec.raw, state: PlanState.Cached, download_bytes: Val(0), disk_bytes: None})
+                plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.Cached, download_bytes: Val(0), disk_bytes: None})
                 skip
             }
             .Err(error) -> {
@@ -36,7 +36,7 @@ provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs:
                 if provider_cc_fixture_manifest(fixtures, target) == {
                     .Ok(manifest) -> {
                         if manifest != None {
-                            plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+                            plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
                             skip
                         }
                     }
@@ -48,14 +48,14 @@ provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs:
         provider_cc_pack_covered_target(target) !! {
             return Err(ProviderError.Unsupported(err.message()))
         }
-        plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+        plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
     }
     Ok(plan)
 }
 
 // Realize a toolchain ref: the verified Hangar descriptor, else a fixture
 // bundle, else the target entry built from this jet's toolchain pack.
-provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Realized ProviderError! {
+provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
     target: provider_cc_toolchain_requested_target(spec) !! {
         return Err(ProviderError.Unsupported(err.message()))
     }
@@ -87,17 +87,17 @@ provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec
 provider_cc_realized_from_descriptor: fn(spec: RefSpec, ctx: ProviderCtx, descriptor: CcToolchainDescriptor, source_state: SourceState) -[FS, Env]> Realized {
     Realized{
         name: CC_TOOLCHAIN_PACKAGE,
-        version: descriptor.version,
-        reference: spec.raw,
-        out: descriptor.root,
+        version: descriptor.version.copy(),
+        reference: spec.raw.copy(),
+        out: descriptor.root.copy(),
         bin: files.join(descriptor.root, "bin"),
         rlib: "",
-        envelope: descriptor.envelope,
+        envelope: descriptor.envelope.copy(),
         cache_identity: descriptor.cache_identity(ctx),
         source_state: source_state,
-        named_outputs: [String:String]{"out": descriptor.root},
-        references: descriptor.references,
-        producer: descriptor.producer,
+        named_outputs: [String:String]{"out": descriptor.root.copy()},
+        references: descriptor.references.copy(),
+        producer: descriptor.producer.copy(),
     }
 }
 
@@ -154,8 +154,8 @@ provider_cc_publish_fixture: fn(spec: RefSpec, ctx: ProviderCtx, manifest: CcBun
         Realized{
             name: CC_TOOLCHAIN_PACKAGE,
             version: descriptor.version,
-            reference: spec.raw,
-            out: output,
+            reference: spec.raw.copy(),
+            out: output.copy(),
             bin: files.join(output, "bin"),
             rlib: "",
             envelope: descriptor.envelope,
@@ -203,7 +203,7 @@ provider_cc_node_exists: fn(path: String) -[FS]> Bool {
 
 // The manifest's bundle directory under the fixture root.
 provider_cc_manifest_bundle_root: fn(fixtures: String?, manifest: CcBundleManifest) -[FS]> String CcToolchainError! {
-    fixture_root: fixtures ?? return Err(CcToolchainError.Invalid("C toolchain fixture root is missing"))
+    fixture_root: fixtures.copy() ?? return Err(CcToolchainError.Invalid("C toolchain fixture root is missing"))
     root: provider_cc_checked_relative_path(fixture_root, manifest.bundle, "bundle")!
     metadata: files.stat(root) !! {
         return Err(CcToolchainError.Invalid("C toolchain bundle is unavailable: {err:Debug}"))

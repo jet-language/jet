@@ -1085,13 +1085,13 @@ RATIFIED_DECLINES: [{id: String, decision: String, spelling: String}]{
 // ---- Text helpers ---------------------------------------------------------
 
 // The text of bytes `start..<end` of `text` (indexes from text.bytes()).
-byte_slice: fn(text: String, start: Int, end: Int) -> String {
-    String.from_bytes_lossy(text.bytes()[start..<end])
+byte_slice: fn(content: String, start: Int, end: Int) -> String {
+    String.from_bytes_lossy(content.bytes()[start..<end])
 }
 
-byte_len: fn(text: String) -> Int { text.bytes().len() }
+byte_len: fn(content: String) -> Int { content.bytes().len() }
 
-byte_tail: fn(text: String, start: Int) -> String { byte_slice(text, start, byte_len(text)) }
+byte_tail: fn(content: String, start: Int) -> String { byte_slice(content, start, byte_len(content)) }
 
 is_letter_byte: fn(code: Int) -> Bool {
     (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
@@ -1125,7 +1125,7 @@ split_lines: fn(source: String) -> [String] {
     out
 }
 
-sha_hex: fn(text: String) -> String { crypto.sha256(text).hex() }
+sha_hex: fn(content: String) -> String { crypto.sha256(content).hex() }
 
 compare_bytes: fn(left: [U8], right: [U8]) -> Ordering {
     common: if left.len() < right.len() { left.len() } else { right.len() }
@@ -1558,19 +1558,19 @@ IMPL_HEADER: Regex{^(?:impl\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?(?:\.[A-Za-z_.
 
 METHOD_HEADER: Regex{^\s+([A-Za-z_][A-Za-z0-9_]*):\s*fn\b.*\x7B}
 
-walk_sema: fn(root: String, directory: String, spelled: ^[String:Bool]) -[FS]> Int LedgerError! {
+walk_sema: fn(root: String, directory: String, spelled_names: ^[String:Bool]) -[FS]> Int LedgerError! {
     listed: files.list_dir("{root}/{directory}") !! return Err(fail("cannot list {directory}: {err:Debug}"))
     ^names: [loop entry in listed { entry.name.copy() }]
     names.sort()
     loop name in names {
         path: "{directory}/{name}"
         if files.is_dir("{root}/{path}") {
-            walk_sema(root, path, ^spelled) !! return Err(err)
+            walk_sema(root, path, ^spelled_names) !! return Err(err)
             skip
         }
         if !name.ends_with(".jet") { skip }
         source: read_source(root, path) !! return Err(err)
-        loop found in SEMA_LITERAL.matches(source) { spelled[found.group(1) ?? ""] = true }
+        loop found in SEMA_LITERAL.matches(source) { spelled_names[found.group(1) ?? ""] = true }
     }
     Ok(0)
 }
@@ -1885,7 +1885,7 @@ python_surface: fn(root: String) -[FS]> Dyn LedgerError! {
     ^operations: [[String]]{}
     loop entry in PYTHON_SOURCE_CONTAINER {
         key: entry.source
-        name: if key.find(":") == .Val(colon) { byte_tail(key, colon + 1) } else { key }
+        name: if key.find(":") == .Val(colon) { byte_tail(key, colon + 1) } else { key.copy() }
         ^members: [String]{}
         if key.starts_with("type:") {
             found: field(field(snapshot, "builtinTypes"), name)
@@ -2216,9 +2216,9 @@ competitor_cells: fn(surfaces: [LanguageSurface], container: String, member: Str
 // scored either way, and says so.
 verdict_for: fn(cells: [CompetitorCell]) -> String {
     ^recorded: false
-    loop cell in cells {
-        if cell.status == "has" { return "equal" }
-        if cell.status != "no_container_recorded" { recorded = true }
+    loop competitor_cell in cells {
+        if competitor_cell.status == "has" { return "equal" }
+        if competitor_cell.status != "no_container_recorded" { recorded = true }
     }
     if recorded { "jet_wins" } else { "not_compared" }
 }
@@ -2544,28 +2544,28 @@ apply_ratified_declines: fn(rows: ^[Row]) -> Int LedgerError! {
             seen[entry.id] = true
         }
     }
-    ^missing: [String]{}
+    ^missing_rows: [String]{}
     loop entry in RATIFIED_DECLINES {
-        if seen.get(entry.id) == None { missing.push(entry.id.copy()) }
+        if seen.get(entry.id) == None { missing_rows.push(entry.id.copy()) }
     }
-    if missing.len() > 0 {
-        return Err(fail("RATIFIED_DECLINES names a row the ledger no longer mints: {missing.join(", ")}"))
+    if missing_rows.len() > 0 {
+        return Err(fail("RATIFIED_DECLINES names a row the ledger no longer mints: {missing_rows.join(", ")}"))
     }
     Ok(0)
 }
 
-cell_dyn: fn(cell: CompetitorCell) -> Dyn {
+cell_dyn: fn(competitor_cell: CompetitorCell) -> Dyn {
     ^out: Dyn.object()
-    out["status"] = jtext(cell.status)
-    out["operation"] = if cell.operation == "" { Dyn.Null } else { jtext(cell.operation) }
-    if cell.status == "container_absent" && cell.has_reason { out["reason"] = cell.reason.copy() }
-    if cell.status == "has" { out["foundIn"] = jtext(cell.found_in) }
+    out["status"] = jtext(competitor_cell.status)
+    out["operation"] = if competitor_cell.operation == "" { Dyn.Null } else { jtext(competitor_cell.operation) }
+    if competitor_cell.status == "container_absent" && competitor_cell.has_reason { out["reason"] = competitor_cell.reason.copy() }
+    if competitor_cell.status == "has" { out["foundIn"] = jtext(competitor_cell.found_in) }
     out
 }
 
 cells_dyn: fn(cells: [CompetitorCell]) -> Dyn {
     ^out: Dyn.object()
-    loop cell in cells { out[cell.language] = cell_dyn(cell) }
+    loop competitor_cell in cells { out[competitor_cell.language] = cell_dyn(competitor_cell) }
     out
 }
 
@@ -3017,7 +3017,7 @@ fixture_input_digest: fn(root: String, relative_path: String) -[FS]> String Ledg
             return Err(fail("unsupported Core API fixture input: {relative_path}"))
         }
         digest: file_digest(path) !! return Err(err)
-        base: if relative_path.rfind("/") == .Val(slash) { byte_tail(relative_path, slash + 1) } else { relative_path }
+        base: if relative_path.rfind("/") == .Val(slash) { byte_tail(relative_path, slash + 1) } else { relative_path.copy() }
         found.push("{base}\t{digest}\n")
     }
     Ok(sha_hex(found.join("")))
@@ -3066,7 +3066,7 @@ accepted_fixture_review: fn(review: Dyn, task_id: String, source_digest: Dyn, in
 number_dyn: fn(value: String) -> Dyn {
     trimmed: value.trim()
     if trimmed == "" { return Dyn.Int(0) }
-    number: Int.parse(trimmed) !! return Dyn.Null
+    number: Int.parse(trimmed.copy()) !! return Dyn.Null
     Dyn.Int(number)
 }
 
@@ -3239,9 +3239,9 @@ core_api_fixture_contract: fn(root: String) -[FS]> Dyn LedgerError! {
 // ---- Core API gate: the workflow manifest ------------------------------------
 
 // Whether `text` holds any of `words`, as an unanchored regex alternation.
-holds_any: fn(text: String, words: [String]) -> Bool {
+holds_any: fn(content: String, words: [String]) -> Bool {
     loop word in words {
-        if text.contains(word) { return true }
+        if content.contains(word) { return true }
     }
     false
 }
@@ -3478,20 +3478,20 @@ source_tokens: fn(bytes: [U8]) -> Int {
 
 // Whether `word` sits at `at` with no word character after it.
 keyword_at: fn(bytes: [U8], at: Int, word: String) -> Bool {
-    spelled: word.bytes()
-    if at + spelled.len() > bytes.len() { return false }
-    loop index in 0..<spelled.len() {
-        if bytes[at + index] != spelled[index] { return false }
+    word_bytes: word.bytes()
+    if at + word_bytes.len() > bytes.len() { return false }
+    loop index in 0..<word_bytes.len() {
+        if bytes[at + index] != word_bytes[index] { return false }
     }
-    end: at + spelled.len()
+    end: at + word_bytes.len()
     end >= bytes.len() || !is_word_code(Int{bytes[end]})
 }
 
 keyword_prefix_at: fn(bytes: [U8], at: Int, word: String) -> Bool {
-    spelled: word.bytes()
-    if at + spelled.len() > bytes.len() { return false }
-    loop index in 0..<spelled.len() {
-        if bytes[at + index] != spelled[index] { return false }
+    word_bytes: word.bytes()
+    if at + word_bytes.len() > bytes.len() { return false }
+    loop index in 0..<word_bytes.len() {
+        if bytes[at + index] != word_bytes[index] { return false }
     }
     true
 }
@@ -3639,14 +3639,14 @@ core_api_inventory_evidence: fn(root: String, cache: ^MetricsCache, row: Row, su
         arms["jet"] = source_boundary_counts(root, ^cache, sources, cases) !! return Err(err)
     }
     ^lookups: row.evidence.copy()
-    loop cell in row.competitors {
-        if cell.status != "has" { skip }
-        path: surface_path(surfaces, cell.language)
+    loop competitor_cell in row.competitors {
+        if competitor_cell.status != "has" { skip }
+        path: surface_path(surfaces, competitor_cell.language)
         if path == "" {
-            return Err(fail("Core API workflow has no surface for {cell.language}: {row.id}"))
+            return Err(fail("Core API workflow has no surface for {competitor_cell.language}: {row.id}"))
         }
         lookups.push("surface:{path}")
-        arms[cell.language] = source_boundary_counts(root, ^cache, [String]{path}, cases) !! return Err(err)
+        arms[competitor_cell.language] = source_boundary_counts(root, ^cache, [String]{path}, cases) !! return Err(err)
     }
     if entries(arms).len() == 0 { return Err(fail("Core API workflow has no source arm: {row.id}")) }
     ^concepts: [String]{"workflow:{row.id}", "container:{row.container}"}
@@ -3656,8 +3656,8 @@ core_api_inventory_evidence: fn(root: String, cache: ^MetricsCache, row: Row, su
     ^hidden: [String]{"verdict:{row.verdict}"}
     if row.jet_spelling == None { hidden.push("jet-spelling:absent") }
     if row.kind == "competitor_operation" { hidden.push("source-line:unrecorded") }
-    loop cell in row.competitors {
-        if cell.status != "has" { hidden.push("competitor:{cell.language}:{cell.status}") }
+    loop competitor_cell in row.competitors {
+        if competitor_cell.status != "has" { hidden.push("competitor:{competitor_cell.language}:{competitor_cell.status}") }
     }
     hidden.sort()
     ^counts: Dyn.object()
@@ -3684,9 +3684,9 @@ core_api_workflow_manifest: fn(root: String, rows: [Row], entries_in: [SurfaceEn
     ^workflows: [Dyn]{}
     loop row in rows {
         ^competitor_sources: [String]{}
-        loop cell in row.competitors {
-            if cell.status == "has" {
-                competitor_sources.push(surface_path(surfaces, cell.language))
+        loop competitor_cell in row.competitors {
+            if competitor_cell.status == "has" {
+                competitor_sources.push(surface_path(surfaces, competitor_cell.language))
             }
         }
         competitor_sources.sort()
@@ -3936,8 +3936,8 @@ build_ledger: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Built Ledg
     loop entry in entries_in {
         ^matched: 0
         loop row in jet.rows {
-            loop cell in row.competitors {
-                if cell.language == entry.language && cell.status == "has" { matched += 1 }
+            loop competitor_cell in row.competitors {
+                if competitor_cell.language == entry.language && competitor_cell.status == "has" { matched += 1 }
             }
         }
         ^losses: 0
@@ -5098,10 +5098,10 @@ release_mode: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Led
         evidence: field(workflow, "evidence")
         status: text_field(field(workflow, "input"), "fixtureStatus")
         if status == "stale" {
-            failures.push(ReleaseFailure{task: task, reason: "fixture is stale"})
+            failures.push(ReleaseFailure{task: task.copy(), reason: "fixture is stale"})
         } else {
             if status != "fresh" && status != "accepted" {
-                failures.push(ReleaseFailure{task: task, reason: "fixture is not bound to an accepted frozen source"})
+                failures.push(ReleaseFailure{task: task.copy(), reason: "fixture is not bound to an accepted frozen source"})
             }
         }
         if !text_is(evidence, "status", "measured") {
@@ -5109,16 +5109,16 @@ release_mode: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Led
             skip
         }
         if !truthy(field(evidence, "rawSourceCounts")) || !is_array(field(evidence, "mandatoryConceptIds")) || !is_array(field(evidence, "hiddenFacts")) || !is_array(field(evidence, "nonlocalLookups")) || !is_array(field(evidence, "extraConstructs")) || !truthy(field(evidence, "reasoningBurden")) || !truthy(field(evidence, "independentFixtureReview")) || !truthy(field(evidence, "jetWin")) {
-            failures.push(ReleaseFailure{task: task, reason: "measured evidence record is incomplete"})
+            failures.push(ReleaseFailure{task: task.copy(), reason: "measured evidence record is incomplete"})
         }
         loop construct in items(field(evidence, "extraConstructs")) {
             if !EVIDENCE_CLASSIFICATIONS.contains(text_field(construct, "classification")) {
-                failures.push(ReleaseFailure{task: task, reason: "extra construct has no valid classification"})
+                failures.push(ReleaseFailure{task: task.copy(), reason: "extra construct has no valid classification"})
             }
             loop name in
                 ([String]{"span", "cost", "rejectedShorterForm", "lostValue", "reviewerVerdict"}) {
                 if field(construct, name) == .Null || text_is(construct, name, "") {
-                    failures.push(ReleaseFailure{task: task, reason: "extra construct is missing {name}"})
+                    failures.push(ReleaseFailure{task: task.copy(), reason: "extra construct is missing {name}"})
                 }
             }
             ^claimed: false
@@ -5128,18 +5128,18 @@ release_mode: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Led
                 }
             }
             if !claimed {
-                failures.push(ReleaseFailure{task: task, reason: "extra construct has no claimed product benefit"})
+                failures.push(ReleaseFailure{task: task.copy(), reason: "extra construct has no claimed product benefit"})
             }
             if text_is(construct, "classification", "incidental-ceremony") {
-                failures.push(ReleaseFailure{task: task, reason: "incidental ceremony is unexplained"})
+                failures.push(ReleaseFailure{task: task.copy(), reason: "incidental ceremony is unexplained"})
             }
         }
         win: field(evidence, "jetWin")
         if text_is(field(evidence, "reasoningBurden"), "status", "worse") && !bool_is(win, "compensates", true) {
-            failures.push(ReleaseFailure{task: task, reason: "worse reasoning burden has no compensating product win"})
+            failures.push(ReleaseFailure{task: task.copy(), reason: "worse reasoning burden has no compensating product win"})
         }
         if !text_is(field(evidence, "independentFixtureReview"), "status", "accepted") {
-            failures.push(ReleaseFailure{task: task, reason: "fixture lacks independent idiomatic/minimal acceptance"})
+            failures.push(ReleaseFailure{task: task.copy(), reason: "fixture lacks independent idiomatic/minimal acceptance"})
         }
         if !text_is(win, "status", "accepted") {
             failures.push(ReleaseFailure{task: task, reason: "missing evidence-backed Jet win"})
@@ -5478,7 +5478,7 @@ hostile_fixtures: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String
 
     rust_at: must_index(surface_index(surfaces, "Rust"), "no Rust surface is recorded") !! return Err(err)
     ^skipped: surfaces.copy()
-    skipped[rust_at].surface = edited(skipped[rust_at].surface, [String]{"containers", text_items(field(ledger, "canonicalContainers"))[0]}, "remove", Dyn.Null)
+    skipped[rust_at].surface = edited(skipped[rust_at].surface, [String]{"containers", text_items(field(ledger, "canonicalContainers"))[0].copy()}, "remove", Dyn.Null)
     results.push(
         rejects(
             "hidden exclusion: a language skips a container",

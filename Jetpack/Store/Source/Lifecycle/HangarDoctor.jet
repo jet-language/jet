@@ -53,7 +53,7 @@ HangarDoctorReport: struct {
     }
 
     push: fn(^self, kind: String, subject: String, detail: String, repair: DoctorRepair) {
-        self.findings.push(HangarDoctorFinding{kind: kind, subject: subject, detail: detail, fixed: false, repair: repair})
+        self.findings.push(HangarDoctorFinding{kind: kind.copy(), subject: subject.copy(), detail: detail.copy(), fixed: false, repair: repair.copy()})
     }
 }
 
@@ -63,7 +63,7 @@ DoctorScan: struct {
     repair_paths: [String:String],
 }
 
-store_hangar_doctor: fn(verification: StoreVerification, roots: HangarRoots, repair: Bool, offline: Bool) -[IO, FS, Net, Env, Time, Time.Wait, State]> HangarDoctorReport StoreError! {
+store_hangar_doctor: fn(verification: StoreVerification, roots: HangarRoots, repair: Bool, offline: Bool) -[IO, FS, Net, Env, Time, Time.Wait, Rand, State]> HangarDoctorReport StoreError! {
     if !repair {
         scan: store_scan_hangar_doctor(verification, roots, false)!
         return Ok(scan.report)
@@ -78,7 +78,7 @@ store_hangar_doctor: fn(verification: StoreVerification, roots: HangarRoots, rep
                 store_invalidate_verified_digest(verification, path)
                 store_path: scan.repair_paths.get(digest) ?? skip
                 if !requests.has_key(store_path) {
-                    requests[store_path] = NixOutputRequest{name: "doctor-{requests.len()}", store_path: store_path}
+                    requests[store_path] = NixOutputRequest{name: "doctor-{requests.len()}", store_path: store_path.copy()}
                 }
             }
             .NoRepair | .Remove(_) -> {}
@@ -88,7 +88,7 @@ store_hangar_doctor: fn(verification: StoreVerification, roots: HangarRoots, rep
     ^store_paths: requests.keys().to_list()
     store_paths.sort()
     loop store_path in store_paths {
-        if store_admit_nix_closure_hangar_locked(verification, roots, [NixOutputRequest]{requests[store_path]}, offline) == {
+        if store_admit_nix_closure_hangar_locked(verification, roots, [NixOutputRequest]{requests[store_path].copy()}, offline) == {
             .Ok(_) -> {}
             .Err(error) -> repair_errors[store_path] = error.message()
         }
@@ -195,7 +195,7 @@ store_scan_doctor_objects: fn(verification: StoreVerification, hangar: String, r
         return Ok([String]{})
     }
     entries: store_doctor_sorted_entries(objects)!
-    canonical_hangar: files.canonicalize(hangar) !! hangar
+    canonical_hangar: files.canonicalize(hangar) !! hangar.copy()
     ^cas_keys: [String]{}
     loop entry in entries {
         if entry.name.ends_with(STORE_PARTIAL_SUFFIX) { skip }
@@ -349,8 +349,8 @@ store_doctor_repair_paths: fn(entries: [StoreEntry], paths: ^[String:String]) {
             store_path: producer.facts[key]
             if !store_path_below(store_path, "/nix/store") { skip }
             output_name: key.removeprefix("nix.output.")
-            digest: if output_name == "out" { primary } else { entry.named_outputs.get(output_name) ?? skip }
-            if !paths.has_key(digest) { paths[digest] = store_path }
+            digest: if output_name == "out" { primary.copy() } else { entry.named_outputs.get(output_name) ?? skip }
+            if !paths.has_key(digest) { paths[digest] = store_path.copy() }
         }
     }
 }
@@ -361,7 +361,7 @@ store_doctor_object_digest: fn(verification: StoreVerification, path: String, ha
 
 // The path relative to the Hangar with `/` separators.
 store_doctor_subject: fn(hangar: String, path: String) -> String {
-    relative: store_path_strip_prefix(path, hangar) ?? path
+    relative: store_path_strip_prefix(path, hangar) ?? path.copy()
     ^out: [U8]{}
     raw: relative.bytes()
     loop byte in raw {
@@ -374,7 +374,7 @@ store_doctor_subject: fn(hangar: String, path: String) -> String {
 store_doctor_remove_repair: fn(path: String) -[FS]> DoctorRepair {
     metadata: files.stat(path) !! return DoctorRepair.NoRepair
     if !metadata.is_symlink && (metadata.is_dir || metadata.is_file) {
-        return DoctorRepair.Remove(path)
+        return DoctorRepair.Remove(path.copy())
     }
     DoctorRepair.NoRepair
 }

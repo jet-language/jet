@@ -27,15 +27,15 @@ MoveError: enum {
     Missing,
     Failed(String),
     Unreachable(String),
-}
 
-impl MoveError.From(app.CallError) {
-    from: fn(error: app.CallError) -> MoveError {
-        if error == {
-            .Unreachable(why) -> MoveError.Unreachable(why)
-            .Invalid(errors) -> MoveError.Unreachable("{errors.len()} invalid arguments")
-            .SignedOut -> MoveError.Unreachable("signed out")
-            .UpdateRequired -> MoveError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> MoveError {
+            if error == {
+                .Unreachable(why) -> MoveError.Unreachable(why.copy())
+                .Invalid(errors) -> MoveError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> MoveError.Unreachable("signed out")
+                .UpdateRequired -> MoveError.Unreachable("update required")
+            }
         }
     }
 }
@@ -45,7 +45,7 @@ cards_in: fn(store: db.Store) -> db.Table<Int, Card> {
 }
 
 // Card `id` as `cards` holds it now.
-card_now: fn(cards: db.Table<Int, Card>, id: Int) -[DB.Read]> Card MoveError! {
+card_now: fn(cards: db.Table<Int, Card>, id: Int) -[DB.Read, State]> Card MoveError! {
     if cards.get(id) == {
         .Val(card) -> Ok(card)
         .None -> Err(MoveError.Missing)
@@ -64,7 +64,7 @@ Board: struct {
         if card.version != version { return Err(MoveError.Conflict(card.version)) }
         // Long enough for the other call to arrive while this one holds the card.
         time.sleep(100ms)
-        _: cards.put(Card{id: id, column: column, version: version + 1}) !! return Err(MoveError.Failed(err.message()))
+        _: cards.put(Card{id: id, column: column.copy(), version: version + 1}) !! return Err(MoveError.Failed(err.message()))
         Ok(version + 1)
     }
 
@@ -72,7 +72,7 @@ Board: struct {
     #App.Public move_then_fail: fn(self, id: Int, column: String) -> Int MoveError! {
         cards: cards_in(self.store)
         card: card_now(cards, id) !! return Err(err)
-        _: cards.put(Card{id: id, column: column, version: card.version + 1}) !! return Err(MoveError.Failed(err.message()))
+        _: cards.put(Card{id: id, column: column.copy(), version: card.version + 1}) !! return Err(MoveError.Failed(err.message()))
         Err(MoveError.Failed("refused after the move"))
     }
 }

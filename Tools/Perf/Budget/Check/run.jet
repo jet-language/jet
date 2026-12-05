@@ -141,7 +141,7 @@ parse_args: fn(args: [String]) -> Options CheckError! {
             } else {
                 index += 1
                 if index >= args.len() { return Err(usage("{arg} needs a value")) }
-                value = args[index]
+                value = args[index].copy()
             }
             if {
                 arg.starts_with("--column") -> options.column = value
@@ -155,7 +155,7 @@ parse_args: fn(args: [String]) -> Options CheckError! {
         } else if arg == "--strict" { options.strict = true } else if arg.starts_with("--") {
             return Err(usage("unknown option {arg}"))
         } else if !options.trace_given {
-            options.trace = arg
+            options.trace = arg.copy()
             options.trace_given = true
         } else { return Err(usage("unexpected argument {arg}")) }
         index += 1
@@ -270,7 +270,7 @@ collect: fn(events: [Dyn]) -> Trace {
                         end: math.NAN,
                         closed: false,
                         args: Dyn.Null,
-                        ancestors: stacks[at],
+                        ancestors: stacks[at].copy(),
                     },
                 )
                 stacks[at].push(spans.len() - 1)
@@ -340,7 +340,7 @@ measure_row: fn(kinds: [String], excluded: [String], spans: [Span], clock: Strin
     ^count: 0
     loop index in 0..<spans.len() {
         if !included[index] || any_in(spans[index].ancestors, included) { skip }
-        ns += span_ns(spans[index], clock, notes)
+        ns += span_ns(spans[index], clock, ^notes)
         count += 1
     }
     ^removed: [Bool]{}
@@ -349,7 +349,7 @@ measure_row: fn(kinds: [String], excluded: [String], spans: [Span], clock: Strin
     }
     loop index in 0..<spans.len() {
         if !removed[index] || any_in(spans[index].ancestors, removed) { skip }
-        ns -= span_ns(spans[index], clock, notes)
+        ns -= span_ns(spans[index], clock, ^notes)
     }
     Measure{ns: ns, count: count}
 }
@@ -420,8 +420,8 @@ detail: fn(spans: [Span], kind: String, clock: String, notes: ^[String]) -> [Lab
     loop span in spans {
         if !span.kind_is_text || span.kind != kind { skip }
         same: span.label_is_text && span.label == span.kind
-        label: if same { "" } else { span.label }
-        sort: if same { "" } else { span.label_sort }
+        label: if same { "" } else { span.label.copy() }
+        sort: if same { "" } else { span.label_sort.copy() }
         ^at: -1
         loop index in 0..<entries.len() {
             if entries[index].label == label { at = index }
@@ -431,7 +431,7 @@ detail: fn(spans: [Span], kind: String, clock: String, notes: ^[String]) -> [Lab
             at = entries.len() - 1
         }
         entries[at].count += 1
-        entries[at].ns = entries[at].ns + span_ns(span, clock, notes)
+        entries[at].ns = entries[at].ns + span_ns(span, clock, ^notes)
         entries[at].items = entries[at].items + (number_field(span.args, "items") ?? ZERO)
     }
     entries
@@ -460,7 +460,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
     if spans.len() == 0 {
         return Outcome{out: [String]{}, err: [String]{"check: {options.trace} has no spans"}, code: 65}
     }
-    ^clock: options.clock
+    ^clock: options.clock.copy()
     if clock == "auto" {
         clock = "wall"
         loop span in spans {
@@ -492,7 +492,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
     }
     loop row in rows {
         if truthy(field(row, "residual")) { skip }
-        result: measure_row(texts(field(row, "spans")), texts(field(row, "exclude")), spans, clock, notes)
+        result: measure_row(texts(field(row, "spans")), texts(field(row, "exclude")), spans, clock, ^notes)
         accounted += result.ns
         measured.push(Measured{row: row, ns: result.ns, present: result.count > 0})
     }
@@ -503,7 +503,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
         ^total: ZERO
         if clock == "wall" { total = trace.last_ts * THOUSAND } else {
             loop span in spans {
-                if span.ancestors.len() == 0 { total += span_ns(span, clock, notes) }
+                if span.ancestors.len() == 0 { total += span_ns(span, clock, ^notes) }
             }
             note: "{js_string(field(row, "id"))}: on the {clock} clock the gaps between top-level spans are not measured"
             if !notes.contains(note) { notes.push(note) }
@@ -658,7 +658,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
         CensusItem{name: "D12 comptime build", kind: "comptime.build", labeled: true},
     }
     loop item in census_items {
-        ^entries: detail(spans, item.kind, clock, notes)
+        ^entries: detail(spans, item.kind, clock, ^notes)
         if entries.len() == 0 {
             census.push([String]{item.name, item.kind, "-", "-", "-", "not in trace"})
             skip
@@ -805,8 +805,8 @@ parse_hello_args: fn(args: [String]) -> HelloOptions CheckError! {
         if index >= args.len() { return Err(hello_usage("{arg} needs a value")) }
         value: args[index]
         if {
-            arg == "--jet" -> options.jet = value
-            arg == "--doc" -> options.doc = value
+            arg == "--jet" -> options.jet = value.copy()
+            arg == "--doc" -> options.doc = value.copy()
             else -> {
                 runs: Int.parse(value) !! return Err(hello_usage("--runs must be a positive whole number"))
                 if runs < 1 { return Err(hello_usage("--runs must be a positive whole number")) }
@@ -838,7 +838,7 @@ parse_limit: fn(measure: String, text: String) -> GateLimit? {
         else -> return None
     }
     is_time: unit == "ns" || unit == "us" || unit == "ms" || unit == "s"
-    Val(GateLimit{measure: measure, text: text, value: number * scale, time: is_time})
+    Val(GateLimit{measure: measure.copy(), text: text.copy(), value: number * scale, time: is_time})
 }
 
 // The size limit and the start limit of the doc's `| Measure | Limit |`
@@ -867,7 +867,7 @@ gate_limits: fn(doc: String, path: String) -> GateLimits CheckError! {
     if sizes.len() != 1 || starts.len() != 1 {
         return Err(gate_error("{path}: the limit table needs one size row and one time row"))
     }
-    Ok(GateLimits{size: sizes[0], start: starts[0]})
+    Ok(GateLimits{size: sizes[0].copy(), start: starts[0].copy()})
 }
 
 measure_hello: fn(options: HelloOptions) -> HelloMeasure CheckError! {
@@ -878,7 +878,7 @@ measure_hello: fn(options: HelloOptions) -> HelloMeasure CheckError! {
 }
 
 measure_hello_in: fn(options: HelloOptions, folder: String) -> HelloMeasure CheckError! {
-    build: process.cmd([String]{options.jet, "build", "--small", "--output-dir", folder, HELLO_SOURCE}).output_limit(OUTPUT_LIMIT).run() !! return Err(gate_error("cannot run {options.jet}: {err:Debug}"))
+    build: process.cmd([String]{options.jet.copy(), "build", "--small", "--output-dir", folder, HELLO_SOURCE}).output_limit(OUTPUT_LIMIT).run() !! return Err(gate_error("cannot run {options.jet}: {err:Debug}"))
     if !build.success {
         return Err(gate_error("`{options.jet} build --small {HELLO_SOURCE}` exited {build.code}: {build.errors.trim().last_lines(6).join(" | ")}"))
     }
@@ -909,8 +909,8 @@ hello_verdict: fn(limits: GateLimits, measured: HelloMeasure, doc: String) -> Ou
     size_over: bytes > limits.size.value
     start_over: median > limits.start.value
     rows: [[String]]{
-        [String]{limits.size.measure, "{grouped(bytes)} B", "{limits.size.text} ({grouped(limits.size.value)} B)", if size_over { "OVER" } else { "ok" }},
-        [String]{limits.start.measure, "{ms(median)} (median of {runs} runs)", limits.start.text, if start_over { "OVER" } else { "ok" }},
+        [String]{limits.size.measure.copy(), "{grouped(bytes)} B", "{limits.size.text} ({grouped(limits.size.value)} B)", if size_over { "OVER" } else { "ok" }},
+        [String]{limits.start.measure.copy(), "{ms(median)} (median of {runs} runs)", limits.start.text.copy(), if start_over { "OVER" } else { "ok" }},
     }
     ^out: [String]{
         "hello:   {HELLO_SOURCE}, jet build --small",
@@ -995,7 +995,7 @@ test_row: fn(out: [String], id: String) -> [String] {
 
 tail: fn(cells: [String], from: Int, to: Int) -> String {
     ^words: [String]{}
-    loop index in from..<to { words.push(cells[index]) }
+    loop index in from..<to { words.push(cells[index].copy()) }
     words.join("|")
 }
 

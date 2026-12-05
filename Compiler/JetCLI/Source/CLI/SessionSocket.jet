@@ -56,6 +56,11 @@ SESSION_O_RDWR: 2
 SESSION_O_CREAT: 64
 SESSION_O_NOFOLLOW: 131072
 SESSION_O_CLOEXEC: 524288
+SESSION_O_DIRECTORY: 65536
+SESSION_O_PATH: 2097152
+
+// The path bytes a `sockaddr_un` holds before its terminating NUL.
+SESSION_SUN_PATH_MAX: 107
 
 SESSION_LOCK_EX_NB: 6
 
@@ -92,6 +97,13 @@ JetSessionRead: enum {
 JetSessionRuntimeDir: enum {
     Ready(path: String),
     Failed(reason: String),
+}
+
+// The name a `sockaddr_un` binds or connects for an endpoint, and the
+// directory descriptor that name reaches through (-1 when it needs none).
+JetSessionAddress: struct {
+    path: String,
+    dir_fd: Int,
 }
 
 // Owned workspace session endpoint held by `jet self lsp --serve` or `jet dev --serve`.
@@ -352,7 +364,7 @@ jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir {
 #Unsafe("caller provides a live mapped sockaddr_un page with at least 110 writable bytes")
 jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int {
     bytes: socket_path.bytes()
-    if bytes.len() == 0 || bytes.len() > 107 { return -1 }
+    if bytes.len() == 0 || bytes.len() > SESSION_SUN_PATH_MAX { return -1 }
     loop b in bytes {
         if b == (U8{0}) { return -1 }
     }
@@ -362,6 +374,45 @@ jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int {
     2 + bytes.len() + 1
 }
 
+// Open `dir` as an O_PATH directory descriptor (no symlink). Returns fd >= 0, or -1.
+jet_cli_session_open_dir: fn(dir: String) -> Int {
+    buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
+    if os_failed(buf) { return -1 }
+    ^ok: false
+    #Unsafe("buf is a freshly mapped 4096-byte writable page") {
+        ok = jet_cli_session_write_cstr(buf, 4096, dir)
+    }
+    if !ok {
+        ^_: os_unmap(buf, 4096)
+        return -1
+    }
+    flags: SESSION_O_PATH | SESSION_O_DIRECTORY | SESSION_O_NOFOLLOW | SESSION_O_CLOEXEC
+    ^fd: -1
+    #Unsafe("openat(2) with O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped memory") {
+        fd = os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, buf, flags, 0, 0, 0)
+    }
+    ^_: os_unmap(buf, 4096)
+    if fd < 0 { return -1 }
+    fd
+}
+
+// The `sockaddr_un` name for `socket_path`. An endpoint under a deep runtime
+// directory (a long XDG_RUNTIME_DIR or TMPDIR) does not fit the 107 path
+// bytes, so it is named through a descriptor of its directory:
+// `/proc/self/fd/N/<name>` reaches the same socket. The caller closes `dir_fd`
+// once bind(2) or connect(2) returns.
+jet_cli_session_address: fn(socket_path: String) -> JetSessionAddress? {
+    if socket_path.bytes().len() <= SESSION_SUN_PATH_MAX {
+        return Val(JetSessionAddress{path: socket_path.copy(), dir_fd: -1})
+    }
+    parent: jet_cli_parent(socket_path) ?? return None
+    start: parent.len() + 1
+    name: socket_path.slice(start..<socket_path.len())
+    dir_fd: jet_cli_session_open_dir(parent)
+    if dir_fd < 0 { return None }
+    Val(JetSessionAddress{path: "/proc/self/fd/{dir_fd}/{name}", dir_fd: dir_fd})
+}
+
 // Create, bind, chmod 0600, and listen on a non-symlink Unix domain socket.
 // Returns listening fd >= 0, or -1 on error.
 jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
@@ -369,23 +420,29 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
         if existing.is_symlink { return -1 }
         if !jet_cli_session_unlink(socket_path) { return -1 }
     }
+    address: jet_cli_session_address(socket_path) ?? return -1
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_NONBLOCK | SESSION_SOCK_CLOEXEC
     ^fd: -1
     #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0)") {
         fd = os_syscall(SESSION_SYS_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0, 0)
     }
-    if fd < 0 { return -1 }
+    if fd < 0 {
+        jet_cli_session_close_fd(address.dir_fd)
+        return -1
+    }
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
+        jet_cli_session_close_fd(address.dir_fd)
         jet_cli_session_close_fd(fd)
         return -1
     }
     ^addrlen: -1
     #Unsafe("buf is a freshly mapped 4096-byte writable page") {
-        addrlen = jet_cli_session_fill_sockaddr_un(buf, socket_path)
+        addrlen = jet_cli_session_fill_sockaddr_un(buf, address.path)
     }
     if addrlen < 0 {
         ^_: os_unmap(buf, 4096)
+        jet_cli_session_close_fd(address.dir_fd)
         jet_cli_session_close_fd(fd)
         return -1
     }
@@ -394,6 +451,7 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
         bound = os_syscall(SESSION_SYS_BIND, fd, buf, addrlen, 0, 0, 0)
     }
     ^_: os_unmap(buf, 4096)
+    jet_cli_session_close_fd(address.dir_fd)
     if bound < 0 {
         jet_cli_session_close_fd(fd)
         return -1
@@ -430,23 +488,29 @@ jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int {
 
 // Connect to a Unix domain socket path. Returns client fd >= 0, or -1 on error.
 jet_cli_session_unix_connect: fn(socket_path: String) -> Int {
+    address: jet_cli_session_address(socket_path) ?? return -1
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_CLOEXEC
     ^fd: -1
     #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0)") {
         fd = os_syscall(SESSION_SYS_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0, 0)
     }
-    if fd < 0 { return -1 }
+    if fd < 0 {
+        jet_cli_session_close_fd(address.dir_fd)
+        return -1
+    }
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
+        jet_cli_session_close_fd(address.dir_fd)
         jet_cli_session_close_fd(fd)
         return -1
     }
     ^addrlen: -1
     #Unsafe("buf is a freshly mapped 4096-byte writable page") {
-        addrlen = jet_cli_session_fill_sockaddr_un(buf, socket_path)
+        addrlen = jet_cli_session_fill_sockaddr_un(buf, address.path)
     }
     if addrlen < 0 {
         ^_: os_unmap(buf, 4096)
+        jet_cli_session_close_fd(address.dir_fd)
         jet_cli_session_close_fd(fd)
         return -1
     }
@@ -457,6 +521,7 @@ jet_cli_session_unix_connect: fn(socket_path: String) -> Int {
         }
     }
     ^_: os_unmap(buf, 4096)
+    jet_cli_session_close_fd(address.dir_fd)
     if res < 0 {
         jet_cli_session_close_fd(fd)
         return -1

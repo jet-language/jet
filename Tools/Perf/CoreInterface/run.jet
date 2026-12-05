@@ -185,7 +185,7 @@ run: fn() -> Never Err! {
         args[key] = argv[i + 1].copy()  // copy: the argv keeps its items
         i += 2
     }
-    jets: [String]{args["before"], args["after"]}
+    jets: [String]{args["before"].copy(), args["after"].copy()}
     loop jet in jets {
         if !jet.starts_with("/") {
             return Err("--before and --after take the compilers' absolute paths")
@@ -198,7 +198,7 @@ run: fn() -> Never Err! {
     target_us: tenths_us(args["target-ms"]) ?? return Err("--target-ms takes a decimal number of milliseconds")
     cpus: parse_cpus(args["cpus"])
     work: files.normalize(args["work"])
-    out: if args["out"] == "" { work } else { args["out"] }
+    out: if args["out"] == "" { work.copy() } else { args["out"].copy() }
     files.remove_all(work) !! ()
     ^programs: [Program]{}
     loop program in all_programs() {
@@ -354,10 +354,10 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     cache: files.join(run_dir, "cache")
     time_file: files.join(run_dir, "time")
     files.create_dir_all(cache)!
-    ^argv: [String]{gnu, "-f", "%M %F %R", "-o", time_file, jet, command}
+    ^argv: [String]{gnu, "-f", "%M %F %R", "-o", time_file.copy(), jet, command}
     if trace != "" { argv.extend([String]{"--trace-file", trace.copy()}) }
     if detail != "" { argv.extend([String]{"--trace-detail", detail.copy()}) }
-    argv.push(program.file)
+    argv.push(program.file.copy())
     ^spec: process.cmd(argv).cwd(dir).env_remove("JET_SEED").env_remove("JET_TRACE_FILE").env_remove("JET_TRACE_DETAIL").env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
     spec = if arm.root == "" { spec.env_remove("JET_TOOLCHAIN_ROOT") } else { spec.env("JET_TOOLCHAIN_ROOT", arm.root) }
     spec = spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
@@ -369,7 +369,7 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     after: sys.usage(.Children)!
     files.write(files.join(run_dir, "stdout"), receipt.output)!
     files.write(files.join(run_dir, "stderr"), receipt.errors)!
-    codes: if command == "run" { program.run_codes } else { [Int]{0} }
+    codes: if command == "run" { program.run_codes.copy() } else { [Int]{0} }
     if receipt.timed_out || receipt.signal != None || !codes.contains(receipt.code) {
         return Err("{label} failed (exit {receipt.code}, timed out {receipt.timed_out}); its output is in {run_dir}")
     }
@@ -437,10 +437,10 @@ counters: fn(text: String) -> [Total] {
         if line == "" || line == "[" || line == "]" { skip }
         if !line.contains("\"ph\":\"C\"") { skip }
         event: json.decode<TraceEvent>(line) !! skip
-        value: event.args?.value ?? skip
+        arg_value: event.args?.value ?? skip
         loop at in 0..<found.len() {
             if found[at].name != event.name { skip }
-            found[at].value = if found[at].value < 0 { value } else { found[at].value + value }
+            found[at].value = if found[at].value < 0 { arg_value } else { found[at].value + arg_value }
         }
     }
     found
@@ -520,8 +520,8 @@ attribution_lines: fn(rows: [Row], target_us: Int) -> [String] {
     lines.extend([String]{"", "| Phase | Before ms | After ms | Change ms | After over the target ms |", "|---|---:|---:|---:|---:|"})
     ^names: [String]{}
     loop side in found.traced {
-        loop run in side {
-            loop phase in run.phases {
+        loop side_run in side {
+            loop phase in side_run.phases {
                 if !names.contains(phase.name) { names.push(phase.name.copy()) }  // copy: the list outlives the run
             }
         }
@@ -541,9 +541,9 @@ attribution_lines: fn(rows: [Row], target_us: Int) -> [String] {
 // The median CPU (µs) of phase `name` over `runs`, 0 in a run without it.
 phase_median: fn(runs: [Phases], name: String) -> Int {
     ^values: [Int]{}
-    loop run in runs {
+    loop each_run in runs {
         ^spent: 0
-        loop phase in run.phases {
+        loop phase in each_run.phases {
             if phase.name == name { spent += phase.value }
         }
         values.push(spent /% 1000)
@@ -606,9 +606,9 @@ median: fn(values: [Int]) -> Int {
 }
 
 // Tenths as "N.N", with its sign.
-tenths: fn(value: Int) -> String {
-    if value < 0 { return "-{tenths(-value)}" }
-    "{value /% 10}.{value %% 10}"
+tenths: fn(amount: Int) -> String {
+    if amount < 0 { return "-{tenths(-amount)}" }
+    "{amount /% 10}.{amount %% 10}"
 }
 
 // µs as ms to two decimals, with its sign.

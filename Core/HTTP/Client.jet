@@ -478,8 +478,8 @@ session_head: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, 
 
 session_json: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     h: session_header(s, "Content-Type", "application/json")
-    h2: session_header(h, "Accept", "application/json")
-    session_post(h2, url, body)!
+    accept_session: session_header(h, "Accept", "application/json")
+    session_post(accept_session, url, body)!
 }
 
 session_form: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
@@ -832,8 +832,8 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
         stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) !! return Err(build_fail("{err:Debug}"))
         wire.tls = Val(stream)
     } else { wire.tcp = Val(tcp) }
-    request: "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-    result: build_exchange(^wire, request.bytes(), limit)!
+    request_text: "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    result: build_exchange(^wire, request_text.bytes(), limit)!
     // A TLS stream owns its socket until closed: close it on every outcome so
     // the peer sees close_notify. The response is already decided; a peer that
     // refuses the alert does not change it.
@@ -849,8 +849,8 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
     result
 }
 
-priv build_exchange: fn(wire: ^BuildWire, request: [U8], limit: Int) -[Net, Time.Wait, State.Replace]> [[U8]] __BuildHTTPFailure! {
-    _: build_send(^wire, request) !! return Err(err)
+priv build_exchange: fn(wire: ^BuildWire, request_bytes: [U8], limit: Int) -[Net, Time.Wait, State.Replace]> [[U8]] __BuildHTTPFailure! {
+    _: build_send(^wire, request_bytes) !! return Err(err)
     build_response(^wire, limit)!
 }
 
@@ -2497,9 +2497,9 @@ priv client_suffix_rule: fn(name: String) -> Int {
     guard.value.rules.get(name) ?? 0
 }
 
-priv client_header_has_token: fn(fields: [http.Header], header_name: String, token: String) -> Bool {
+priv client_header_has_token: fn(fields: [http.Header], field_name: String, token: String) -> Bool {
     loop field in fields {
-        if ascii_lower(field.name) != header_name { skip }
+        if ascii_lower(field.name) != field_name { skip }
         loop item in field.value.split(",") {
             if ascii_lower(trim(item)) == token { return true }
         }
@@ -3128,13 +3128,13 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
     if body == .Val(bytes) {
         if !has_length { head = "{head}Content-Length: {bytes.len()}\r\n" }
     }
-    ^request: "{head}\r\n".bytes()
+    ^request_bytes: "{head}\r\n".bytes()
     if body == .Val(bytes) {
-        loop byte in bytes { request.push(byte) }
+        loop byte in bytes { request_bytes.push(byte) }
     }
     wire.idle_ns = phases.write_ns
     write_at: rt.clock_mono_ns()
-    _: build_send(^wire, request) !! return Err(client_wire_error(wire, err))
+    _: build_send(^wire, request_bytes) !! return Err(client_wire_error(wire, err))
     client_mark(^wire, 3, write_at)
     wire.idle_ns = phases.first_byte_ns
     head_at: rt.clock_mono_ns()
@@ -3397,7 +3397,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     ^input: [U8]{}
     ^buffer: [U8]{}
     ^decoder: h2.hpack_decoder(h2.H2_TABLE_SIZE)
-    ^request: ""
+    ^request_text: ""
     ^body: [U8]{}
     ^at: h2.H2_PREFACE.bytes().len()
     ^ended: false
@@ -3415,7 +3415,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
             at += 9 + size
             if kind == h2.H2_HEADERS {
                 fields: h2.hpack_decode(^decoder, payload) !! panic("the request's header block")
-                loop field in fields { request += "{field.name}: {field.value}\n" }
+                loop field in fields { request_text += "{field.name}: {field.value}\n" }
             } else if kind == h2.H2_DATA { body.extend(payload) }
             ended = (kind == h2.H2_HEADERS || kind == h2.H2_DATA) && flags & h2.H2_END_STREAM != 0
         }
@@ -3429,7 +3429,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     loop sent < reply.len() {
         sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err:Debug}")
     }
-    "{request}{String.from_bytes(body) !! panic("core.http.client.client_test_h2_serve: Core-built text is not UTF-8")}"
+    "{request_text}{String.from_bytes(body) !! panic("core.http.client.client_test_h2_serve: Core-built text is not UTF-8")}"
 }
 
 #Test("An HTTP/2 send over cleartext posts its request and reads the response") {

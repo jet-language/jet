@@ -6,9 +6,9 @@ pkg_fetch: fn(verification: StoreVerification, project_root: String, manifest: M
     root: files.canonicalize(project_root) !! return Err(pkg_fetch_error("E1224", "couldn't open project root", "{err:Debug}", "restore the package directory"))
     pkg_check_toolchain(manifest, files.join(root, PACKAGE_FILE)) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
     roots: pkg_resolve_roots()
-    context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: options.locked, project_dir: Val(root), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
+    context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: options.locked, project_dir: Val(root.copy()), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
     if options.locked {
-        lock: existing ?? return Err(pkg_fetch_error("E1202", pkg_fetch_missing_lock_what(manifest), "locked mode requires an exact package graph", "run `jet fetch` and commit `.jet/lock`"))
+        lock: existing.copy() ?? return Err(pkg_fetch_error("E1202", pkg_fetch_missing_lock_what(manifest), "locked mode requires an exact package graph", "run `jet fetch` and commit `.jet/lock`"))
         pkg_lock_verify_lock_matches_manifest(lock, manifest, files.join(root, UNIFIED_LOCK_FILE)) !! return Err(pkg_fetch_lock_error(err))
         pkg_lock_verify_all_manifest_deps_locked(manifest, lock) !! return Err(PackageFetchError{diagnostic: err.diagnostic()})
         lock.validate_completeness() !! return Err(PackageFetchError{diagnostic: err.diagnostic()})
@@ -16,7 +16,7 @@ pkg_fetch: fn(verification: StoreVerification, project_root: String, manifest: M
         directories: pkg_fetch_locked_directories(verification, roots, root, manifest, lock)!
         return Ok(PackageFetchResult{lock: lock, directories: directories})
     }
-    ^resolver: PackageFetchResolver{root: root, previous: existing, options: options, policy: manifest.policy, nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: pkg_fetch_update_scope(existing, options), foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
+    ^resolver: PackageFetchResolver{root: root.copy(), previous: existing.copy(), options: options.copy(), policy: manifest.policy.copy(), nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: pkg_fetch_update_scope(existing, options), foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
     projections: provider_realize_foreign_dependencies(verification, roots, root, manifest, context) !! return Err(pkg_fetch_error("E1256", "couldn't realize the foreign package provider", err.message(), "provide a pinned hash-verified provider artifact with its generated binding, then run `jet fetch` again"))
     loop projection in projections { resolver.foreign[projection.name] = projection }
     resolver.registry_plan = pkg_fetch_registry_plan(resolver, manifest)!
@@ -24,17 +24,17 @@ pkg_fetch: fn(verification: StoreVerification, project_root: String, manifest: M
     loop name in direct {
         pkg_fetch_resolve(verification, roots, context, ^resolver, name, manifest.dependencies[name], root, [String]{"{manifest.package.name} (root)", name.copy()})!
     }
-    ^lock: existing ?? LockFile.empty()
+    ^lock: existing.copy() ?? LockFile.empty()
     lock.version = PKG_LOCK_VERSION
-    lock.root_dependencies = direct
-    lock.authority = if manifest.authority != PackageAuthority.default() { Val(manifest.authority) } else { None }
-    lock.packages = [LockedPackage]{LockedPackage{name: manifest.package.name, version: manifest.package.version, source: .Root, dependencies: direct, layer: pkg_lock_layer_from_manifest(manifest)}}
+    lock.root_dependencies = direct.copy()
+    lock.authority = if manifest.authority != PackageAuthority.default() { Val(manifest.authority.copy()) } else { None }
+    lock.packages = [LockedPackage]{LockedPackage{name: manifest.package.name.copy(), version: manifest.package.version.copy(), source: .Root, dependencies: direct, layer: pkg_lock_layer_from_manifest(manifest)}}
     ^names: resolver.nodes.keys().to_list()
     names.sort()
     ^directories: [String:String]{}
     loop name in names {
-        lock.packages.push(resolver.nodes[name].package)
-        directories[name] = resolver.nodes[name].directory
+        lock.packages.push(resolver.nodes[name].package.copy())
+        directories[name] = resolver.nodes[name].directory.copy()
     }
     if existing == .Val(previous) { pkg_fetch_carry_effect_rows(^lock, previous) }
     if options.update_dep == .Val(target) && existing == .Val(previous) {
@@ -67,7 +67,7 @@ pkg_fetch_carry_effect_rows: fn(lock: ^LockFile, previous: LockFile) {
         if lock.packages[index].is_root() { skip }
         record: previous.find_package(lock.packages[index].name) ?? skip
         if record.effect_authority == None { skip }
-        ^package: lock.packages[index]
+        ^package: lock.packages[index].copy()
         package.effects = record.effects.copy()
         package.effect_grants = record.effect_grants.copy()
         package.required_effects = record.required_effects.copy()
@@ -94,7 +94,7 @@ pkg_fetch_provenance: fn(lock: LockFile, manifest: Manifest) PackageFetchError! 
 
 pkg_fetch_semantic_records: fn(root: String, lock: LockFile, manifest: Manifest, options: PackageFetchOptions) -[FS, Env, Time]> SemanticLockFile PackageFetchError! {
     ^semantic: trust_semantic_lock_load(root) ?? SemanticLockFile.empty()
-    semantic.source_maps = [loop map in manifest.policy.source_maps { SourceMapEntry{pattern: map.pattern, sources: map.sources} }]
+    semantic.source_maps = [loop map in manifest.policy.source_maps { SourceMapEntry{pattern: map.pattern.copy(), sources: map.sources.copy()} }]
     semantic.source_maps.sort_by(fn(map) { map.pattern })
     scope: if options.update_dep == .Val(target) { Val(pkg_fetch_closure(lock, target)) } else { None }
     loop package in lock.packages {
@@ -113,7 +113,7 @@ pkg_fetch_semantic_records: fn(root: String, lock: LockFile, manifest: Manifest,
                 }
             }
             ^rationale: LockRationale.empty()
-            rationale.owner_package = manifest.package.name
+            rationale.owner_package = manifest.package.name.copy()
             rationale.reason = "selected `{package.version}` with {publication_resolve_mode_label(options.resolution)} resolution; registry policy record; package-policy={publication_policy_receipt_summary(receipt)}"
             if publication_active_source_exception(manifest.policy.exceptions, package.name, package.version) == .Val(exception) {
                 rationale.reason = "{rationale.reason}; source-policy-exception={exception.summary()}"
@@ -121,12 +121,12 @@ pkg_fetch_semantic_records: fn(root: String, lock: LockFile, manifest: Manifest,
             rationale.source_ref = "registry:{registry};repository={publication_redact_registry_url(repository)}"
             rationale.provider = "jet-registry"
             rationale.channel_input = publication_resolve_mode_label(options.resolution)
-            rationale.exact_output = output
+            rationale.exact_output = output.copy()
             rationale.policy_fingerprint = publication_policy_fingerprint(manifest.policy)
             rationale.adapter_id = "registry.pubgrub"
             rationale.cache_provenance = "verified-registry"
             rationale.update_command = if options.update_dep == .Val(name) { "jet update {name}" } else { "jet update" }
-            ^record: SemanticRecord.new(LockIdentity{kind: .Package, key: "registry:{registry}:{package.name}", exact: reference, hash: hash, platform: pkg_host_platform()}, rationale)
+            ^record: SemanticRecord.new(LockIdentity{kind: .Package, key: "registry:{registry}:{package.name}", exact: reference.copy(), hash: hash.copy(), platform: pkg_host_platform()}, rationale)
             if metadata == .Val(value) {
                 record.future_fields["dependency-metadata"] = value.canonical()
             }
@@ -147,14 +147,14 @@ pkg_fetch_locked_directories: fn(verification: StoreVerification, roots: HangarR
         package: lock.find_package(name) ?? return Err(pkg_fetch_locked_error(name, "the lock has no matching source identity"))
         directory: if manifest.dependencies[name] == {
             .Path(path) -> {
-                if package.source != .Path(path) {
+                if package.source != .Path(path.copy()) {
                     return Err(pkg_fetch_locked_error(name, "the locked path source disagrees with the manifest"))
                 }
                 tree: if path.starts_with("/") { pkg_fetch_normalize_path(path) } else { pkg_fetch_normalize_path(files.join(root, path)) }
                 pkg_fetch_locked_source(name, package, Val(tree))!
             }
             .Git(url, selector) -> {
-                expected_source: LockSource.Git{url: url, selector: pkg_lock_git_selector_str(selector)}
+                expected_source: LockSource.Git{url: url.copy(), selector: pkg_lock_git_selector_str(selector)}
                 // A manifest `rev` pins the revision itself; the locked revision must be it.
                 ^pinned_mismatch: false
                 if selector == .Rev(rev) {
@@ -178,11 +178,11 @@ pkg_fetch_locked_directories: fn(verification: StoreVerification, roots: HangarR
 // entry is absent, as in a fresh clone with a committed lock, is installed
 // from that tree when the tree still hashes to the locked content hash.
 pkg_fetch_locked_source: fn(name: String, package: LockedPackage, tree: String?) -[FS, Env, Time]> String PackageFetchError! {
-    loop component in ([String]{name, package.version, package.fingerprint.removeprefix("sha256-")}) {
+    loop component in ([String]{name, package.version.copy(), package.fingerprint.removeprefix("sha256-")}) {
         pkg_source_store_component(component) !! return Err(pkg_fetch_locked_error(name, "locked source store identity is not one safe component"))
     }
     path: pkg_source_store_path(name, package.version, package.fingerprint)
-    expected: package.content_hash ?? if package.locked == .Val(revision) { revision.tree_hash } else { "" }
+    expected: package.content_hash.copy() ?? if package.locked == .Val(revision) { revision.tree_hash } else { "" }
     if tree == .Val(directory) && expected != "" && !files.exists(path) {
         snapshot: pkg_source_snapshot_tree(directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
         result: pkg_fetch_locked_install(name, package, expected, path, snapshot)!
@@ -210,7 +210,7 @@ pkg_fetch_locked_foreign: fn(roots: HangarRoots, root: String, package: LockedPa
         if actual_language != language || actual_reference != reference {
             return Err(pkg_fetch_locked_error(package.name, "the lock has no matching language-qualified provider identity"))
         }
-        output = path
+        output = path.copy()
     } else {
         return Err(pkg_fetch_locked_error(package.name, "the lock has no matching language-qualified provider identity"))
     }
@@ -253,7 +253,7 @@ pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoot
         if publication_redact_registry_url(repository) != repository {
             return Err(pkg_fetch_registry_error(name, "locked registry repository contains embedded credentials"))
         }
-        config: PublicationRegistryConfig{name: registry, url: repository, mirror: false, require_signed: false, tier: publication_parse_tier(tier) ?? .Core}
+        config: PublicationRegistryConfig{name: registry.copy(), url: repository.copy(), mirror: false, require_signed: false, tier: publication_parse_tier(tier) ?? .Core}
         repo: publication_ensure_local_index_clone(config) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
         selected: if publication_find_entry(repo, name, package.version) == {
             .Val(value) -> value
@@ -293,7 +293,7 @@ pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoot
             return Err(pkg_fetch_registry_error(name, "locked dependency roles, features, or constraints disagree with the artifact metadata"))
         }
         receipt: publication_authorize_package_candidate(manifest.policy, name, package.version, dependency.package.license, registry) !! return Err(PackageFetchError{diagnostic: publication_package_policy_edge_diagnostic(manifest.package.name, "{manifest.package.name} -> {name}#{package.version}", registry, err)})
-        resolver: PackageFetchResolver{root: root, previous: Val(lock), options: PackageFetchOptions{locked: true}, policy: manifest.policy, nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: [String]{}, foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
+        resolver: PackageFetchResolver{root: root.copy(), previous: Val(lock.copy()), options: PackageFetchOptions{locked: true}, policy: manifest.policy.copy(), nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: [String]{}, foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
         installed: pkg_fetch_registry_ingest(verification, roots, resolver, config, selected, snapshot.path(), [String]{}, None, receipt, publication_active_source_exception(manifest.policy.exceptions, name, package.version), true)!
         close(snapshot)
         // A hashing failure is a failed content hash; `hash` is never empty here.

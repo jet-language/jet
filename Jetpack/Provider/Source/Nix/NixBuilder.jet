@@ -76,10 +76,10 @@ NativeNixBuildError: enum {
 impl ProviderError.From(NativeNixBuildError) {
     from: fn(error: NativeNixBuildError) -> ProviderError {
         if error == {
-            .SandboxUnavailable(reason) -> ProviderError.SandboxUnavailable(reason)
-            .Invalid(reason) -> ProviderError.BadOutput(reason)
-            .Failed(reason) -> ProviderError.BuildDebug(reason)
-            .Store(reason) -> ProviderError.Ingest(reason)
+            .SandboxUnavailable(reason) -> ProviderError.SandboxUnavailable(reason.copy())
+            .Invalid(reason) -> ProviderError.BadOutput(reason.copy())
+            .Failed(reason) -> ProviderError.BuildDebug(reason.copy())
+            .Store(reason) -> ProviderError.Ingest(reason.copy())
         }
     }
 }
@@ -137,7 +137,7 @@ provider_nix_build_derivation: fn(roots: HangarRoots, source_dir: String, evalua
     nix_builder_validate_literal_store_paths(evaluation)!
     scratch: NixBuildScratch.new(roots.hangar_dir(), evaluation.drv_path)!
     if nix_builder_run_in_scratch(scratch, source_dir, evaluation) == {
-        .Ok(built) -> return Ok(NativeNixBuild{drv_path: evaluation.drv_path, outputs: built.outputs, sandbox_mechanism: built.mechanism, sandbox_policy: built.policy, scratch: scratch})
+        .Ok(built) -> return Ok(NativeNixBuild{drv_path: evaluation.drv_path.copy(), outputs: built.outputs, sandbox_mechanism: built.mechanism, sandbox_policy: built.policy, scratch: scratch})
         .Err(error) -> {
             scratch.remove()
             return Err(error)
@@ -173,7 +173,7 @@ nix_builder_run_in_scratch: fn(scratch: NixBuildScratch, source_dir: String, eva
         nix_builder_validate_built_output(name, path, declared)!
         store_seal_local_output(path) !! return Err(NativeNixBuildError.Store("sealing output `{name}`: {err.message()}"))
         digest: pkg_try_output_hash_of(path) !! return Err(NativeNixBuildError.Store("output `{name}`: {err.message()}"))
-        outputs[name] = NativeNixOutput{name: name.copy(), store_path: declared.path, path: path, digest: digest}
+        outputs[name] = NativeNixOutput{name: name.copy(), store_path: declared.path.copy(), path: path, digest: digest}
     }
     Ok({outputs: outputs, mechanism: sandbox.mechanism, policy: sandbox.policy})
 }
@@ -224,17 +224,17 @@ nix_builder_admit: fn(verification: StoreVerification, roots: HangarRoots, build
     primary: build.outputs.get("out") ?? (build.outputs.get("bin") ?? return Err(NativeNixBuildError.Invalid("derivation has no `out` or `bin` output")))
     ^named_outputs: [String:String]{}
     ^facts: provider_nix_build_facts_record()
-    facts["nix.drv_path"] = build.drv_path
-    facts["nix.reference"] = reference
+    facts["nix.drv_path"] = build.drv_path.copy()
+    facts["nix.reference"] = reference.copy()
     facts["build.sandbox"] = "native"
-    facts["build.sandbox_policy"] = build.sandbox_policy
-    facts["build.sandbox_mechanism"] = build.sandbox_mechanism
+    facts["build.sandbox_policy"] = build.sandbox_policy.copy()
+    facts["build.sandbox_mechanism"] = build.sandbox_mechanism.copy()
     names: nixeval_sorted(build.outputs.keys().to_list())
     loop name in names {
         output: build.outputs[name]
-        named_outputs[name] = output.path
-        facts["nix.output.{name}"] = output.store_path
-        facts["nix.output.{name}.digest"] = output.digest
+        named_outputs[name] = output.path.copy()
+        facts["nix.output.{name}"] = output.store_path.copy()
+        facts["nix.output.{name}.digest"] = output.digest.copy()
     }
     identity: CacheIdentity{
         source_fingerprint: primary.digest,
@@ -256,8 +256,8 @@ nix_builder_admit: fn(verification: StoreVerification, roots: HangarRoots, build
     }
     realized: Realized{
         name: nix_builder_name_from_store_path(primary.store_path),
-        version: version,
-        reference: reference,
+        version: version.copy(),
+        reference: reference.copy(),
         out: primary.path,
         bin: bin,
         rlib: "",
@@ -293,7 +293,7 @@ nix_builder_validate_builder: fn(evaluation: NixNativeDerivation) NativeNixBuild
 // of the derivation's own declared outputs.
 nix_builder_validate_literal_store_paths: fn(evaluation: NixNativeDerivation) NativeNixBuildError! {
     ^values: [String]{}
-    loop entry in evaluation.env { values.push(entry.value) }
+    loop entry in evaluation.env { values.push(entry.value.copy()) }
     loop arg in evaluation.args { values.push(arg.copy()) }
     loop value in values {
         if !value.contains("/nix/store/") || value == "/nix/store" { skip }

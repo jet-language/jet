@@ -70,7 +70,7 @@ services_reap_child: fn(child: ^^ProcessChild) -[Exec, Time.Wait]> {
 services_spawn_service_supervisor: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Time.Wait]> ServicesError! {
     // The parent already loaded, realized, and trust-gated this exact plan;
     // the detached child must not prompt or replay a trust decision.
-    ^spec: process.cmd([String]{sys.executable(), "services", "up", plan.name, "--trust", "--no-color"}).cwd(project_dir).detached()
+    ^spec: process.cmd([String]{sys.executable(), "services", "up", plan.name.copy(), "--trust", "--no-color"}).cwd(project_dir).detached()
     spec = env.apply_to(spec) !! return Err(ServicesError.new("couldn't hand service `{plan.name}` to its supervisor: {err.message()}"))
     spec = spec.env(SERVICES_SUPERVISOR_ENV, "1")
     supervisor: spec.spawn() !! return Err(ServicesError.new("couldn't hand service `{plan.name}` to its supervisor: {err:Debug}"))
@@ -93,11 +93,11 @@ services_supervisor_published: fn(dir: String) -[FS]> Bool {
 // the cache leases whose handles belong to the first child.
 services_restart_env: fn(env: ShellEnv) -> ShellEnv {
     ShellEnv{
-        bin_dirs: env.bin_dirs,
-        vars: env.vars,
-        unset_vars: env.unset_vars,
-        refs: env.refs,
-        label: env.label,
+        bin_dirs: env.bin_dirs.copy(),
+        vars: env.vars.copy(),
+        unset_vars: env.unset_vars.copy(),
+        refs: env.refs.copy(),
+        label: env.label.copy(),
         prompt_path: env.prompt_path,
         prompt_strip: env.prompt_strip,
         cache_leases: [CacheLease]{},
@@ -214,7 +214,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
 services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^ServiceResolved, authority: ServiceAuthority, allocated_ports: [Int], socket_paths: [String]) -[FS, Env, Exec, Time.Wait]> ProcessSpec ServicesError! {
     preset: services_catalog(plan.name)
     if allocated_ports != resolved.ports {
-        resolved.ports = allocated_ports
+        resolved.ports = allocated_ports.copy()
         if preset == .Val(kind) {
             first_port: if resolved.ports.len() > 0 { resolved.ports[0] } else { kind.port() }
             if plan.run == None { resolved.run = kind.run(first_port, resolved.data_dir) }
@@ -237,7 +237,7 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
     // PATH and leased variables reach the child only through `apply_to`,
     // which passes the lease descriptors they name; a `systemd-run --scope`
     // wrapper executes the service in place and inherits both.
-    ^service_env: env.vars
+    ^service_env: env.vars.copy()
     loop name in env.unset_vars { service_env.remove(name).drop("an unset variable may be absent") }
     service_env[JETPACK_ENV_MARKER] = "1"
     service_env[JETPACK_REF_VAR] = env.refs.join(" ")
@@ -251,7 +251,7 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
     if socket_paths.len() > 0 {
         service_env[ENV_JETPACK_SERVICE_SOCKETS] = socket_paths.join("\n")
         loop index in 0..<socket_paths.len() {
-            service_env["{ENV_PREFIX_JETPACK_SERVICE_SOCKET}{index}"] = socket_paths[index]
+            service_env["{ENV_PREFIX_JETPACK_SERVICE_SOCKET}{index}"] = socket_paths[index].copy()
         }
     }
     names: envmodel_sorted_keys_of(service_env)
@@ -310,7 +310,7 @@ services_capture_process_state: fn(child: ProcessChild, authority: ServiceAuthor
 // identity cannot be recorded is killed and reaped, never left running.
 services_publish_identity: fn(child: ProcessChild, state: ServiceProcessState, path: String, authority: ServiceAuthority) -[FS, Env, Exec, Time.Wait]> ServiceProcessState ServicesError! {
     if services_write_atomic(path, state.encode().bytes()) == {
-        .Ok(_) -> Ok(state)
+        .Ok(_) -> Ok(state.copy())
         .Err(error) -> {
             cleanup: services_cleanup_child_with_authority(child, authority)
             Err(ServicesError.new("couldn't publish service process state to `{path}`: {error:Debug}{cleanup}"))
@@ -782,7 +782,7 @@ services_watch_changed_debounced: fn(project_dir: String, paths: [String], stamp
 }
 
 services_wait_supervisor_exit: fn(dir: String, supervisor: ServiceProcessState?) -[FS, Env, Time, Time.Wait]> {
-    state: supervisor ?? return
+    state: supervisor.copy() ?? return
     if state.pid == sys.pid() {
         return
     }
@@ -898,7 +898,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
 // The authority `down` stops through: the lifecycle's, or the in-process
 // host's own process group when no lifecycle record exists.
 services_down_authority: fn(host: ServiceHost, lifecycle: LifecycleFacts?) -> ServiceAuthority ServicesError! {
-    facts: lifecycle ?? {
+    facts: lifecycle.copy() ?? {
         if host != ServiceHost.InProcess {
             return Err(ServicesError.new("service lifecycle state is missing its authority facts"))
         }

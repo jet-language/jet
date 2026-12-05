@@ -33,7 +33,7 @@ Failure: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message }
+        display: fn(self) -> String { self.message.copy() }
     }
 }
 
@@ -64,46 +64,46 @@ run: fn() {
 // Every static check; the mapped Jet location as a JSON line, from app.js.map
 // when the build writes one, else from app.wasm.map.
 check_maps: fn(origin: String, prefix: String, wasm_prefix: String) -> String Failure! {
-    script: fetch_text(origin, "{prefix}/app.js")
+    script: fetch_text(origin, "{prefix}/app.js")!
     ^named: false
     loop line in script.split("\n").to_list() {
         if SOURCE_MAPPING_URL.is_match(line) { named = true }
     }
     ^js_found: ""
     if named {
-        js_map: parse(fetch_text(origin, "{prefix}/app.js.map"), "app.js.map")
-        js_found = locate(js_map, "app.js.map")
+        js_map: parse(fetch_text(origin, "{prefix}/app.js.map")!, "app.js.map")!
+        js_found = locate(js_map, "app.js.map")!
     }
 
-    wasm_map: parse(fetch_text(origin, "{prefix}/app.wasm.map"), "app.wasm.map")
-    check(text(field(wasm_map, "file")) == "app.wasm", "app.wasm.map file")
-    wasm_found: locate(wasm_map, "app.wasm.map")
+    wasm_map: parse(fetch_text(origin, "{prefix}/app.wasm.map")!, "app.wasm.map")!
+    check(text(field(wasm_map, "file")) == "app.wasm", "app.wasm.map file")!
+    wasm_found: locate(wasm_map, "app.wasm.map")!
 
     if wasm_prefix != "" {
-        heavy: parse(fetch_text(origin, "{wasm_prefix}/app.wasm.map"), "{wasm_prefix}/app.wasm.map")
-        check(text(field(heavy, "mappings")) != "", "{wasm_prefix} app.wasm.map must carry Jet mappings")
+        heavy: parse(fetch_text(origin, "{wasm_prefix}/app.wasm.map")!, "{wasm_prefix}/app.wasm.map")!
+        check(text(field(heavy, "mappings")) != "", "{wasm_prefix} app.wasm.map must carry Jet mappings")!
     }
 
-    wasm: fetch_bytes(origin, "{prefix}/app.wasm")
-    check((wasm_source_mapping_url(wasm) ?? "") == "app.wasm.map", "wasm sourceMappingURL custom section")
+    wasm: fetch_bytes(origin, "{prefix}/app.wasm")!
+    check((wasm_source_mapping_url(wasm) ?? "") == "app.wasm.map", "wasm sourceMappingURL custom section")!
     Ok(if js_found != "" { js_found } else { wasm_found })
 }
 
 // The checks one version 3 map (`label`) must pass; the location of its first
 // mapping that lands on a Jet statement, as a JSON line.
 locate: fn(map: Dyn, label: String) -> String Failure! {
-    check((field(map, "version").int() !! 0) == 3, "{label} version")
+    check((field(map, "version").int() !! 0) == 3, "{label} version")!
     sources: items(field(map, "sources"))
-    check(sources.len() > 0, "{label} sources")
+    check(sources.len() > 0, "{label} sources")!
     contents: items(field(map, "sourcesContent"))
-    check(field(map, "sourcesContent") != Dyn.Null && contents.len() == sources.len(), "{label} sourcesContent")
+    check(field(map, "sourcesContent") != Dyn.Null && contents.len() == sources.len(), "{label} sourcesContent")!
     loop name in sources {
         path: text(name)
-        check(!path.starts_with("/") && !DRIVE_PATH.is_match(path), "host path in {label}: {path}")
+        check(!path.starts_with("/") && !DRIVE_PATH.is_match(path), "host path in {label}: {path}")!
     }
 
-    mappings: decode_mappings(text(field(map, "mappings")))
-    check(mappings.len() > 0, "{label} has no mappings")
+    mappings: decode_mappings(text(field(map, "mappings")))!
+    check(mappings.len() > 0, "{label} has no mappings")!
     ^hit: mappings[0].copy()
     loop mapping in mappings {
         line: source_line(contents, mapping.source, mapping.original_line)
@@ -112,11 +112,11 @@ locate: fn(map: Dyn, label: String) -> String Failure! {
             break
         }
     }
-    check(hit.source >= 0 && hit.source < sources.len(), "{label} mapping source {hit.source} is outside its {sources.len()} sources")
+    check(hit.source >= 0 && hit.source < sources.len(), "{label} mapping source {hit.source} is outside its {sources.len()} sources")!
     jet_file: text(sources[hit.source])
-    check(jet_file.ends_with(".jet"), "{label}: mapped source is not a Jet file: {jet_file}")
+    check(jet_file.ends_with(".jet"), "{label}: mapped source is not a Jet file: {jet_file}")!
     jet_line: source_line(contents, hit.source, hit.original_line)
-    check(jet_line.trim() != "", "{label}: {jet_file}:{hit.original_line + 1} is empty")
+    check(jet_line.trim() != "", "{label}: {jet_file}:{hit.original_line + 1} is empty")!
 
     file_json: json.to_string(Dyn.Text(jet_file.copy())) !! "\"\""
     line_json: json.to_string(Dyn.Text(jet_line.trim().copy())) !! "\"\""
@@ -142,7 +142,7 @@ decode_mappings: fn(mappings: String) -> [Mapping] Failure! {
         ^generated_column: 0
         loop segment in line.split(",").to_list() {
             if segment == "" { skip }
-            values: decode_vlq(segment)
+            values: decode_vlq(segment)!
             if values.len() > 0 { generated_column += values[0] }
             if values.len() >= 4 {
                 source += values[1]
@@ -250,19 +250,19 @@ fetch_response: fn(origin: String, path: String) -> HTTPResponse Failure! {
 }
 
 fetch_text: fn(origin: String, path: String) -> String Failure! {
-    response: fetch_response(origin, path)
+    response: fetch_response(origin, path)!
     body: response.text(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body is not text: {err}"})
     Ok(body)
 }
 
 fetch_bytes: fn(origin: String, path: String) -> [U8] Failure! {
-    response: fetch_response(origin, path)
+    response: fetch_response(origin, path)!
     body: response.body().bytes(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body cannot be read: {err}"})
     Ok(body)
 }
 
 check: fn(condition: Bool, message: String) Failure! {
-    if !condition { return Err(Failure{message: message}) }
+    if !condition { return Err(Failure{message: message.copy()}) }
     Ok()
 }
 

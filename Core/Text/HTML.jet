@@ -182,9 +182,7 @@ HTML: struct {
     impl Equatable {
         equal: fn(self, rhs: HTML) -> Bool { self.markup == rhs.markup }
     }
-}
 
-impl HTML {
     /// The markup.
     ///
     /// ```jet
@@ -204,102 +202,102 @@ impl HTML {
     /// page.text() // => <b>ok</b>
     /// ```
     raw: fn(text: String) -> HTML { HTML{markup: text.copy()} }
-}
 
-impl HTML.DSL {
-    Hole: String,
-    Slot: HTMLSlot,
-    Shape: [String],
+    impl DSL {
+        Hole: String,
+        Slot: HTMLSlot,
+        Shape: [String],
 
-    /// The literal's text split at its holes, each hole's slot classified by
-    /// the HTML grammar; malformed markup is an error.
-    ///
-    /// ```jet
-    /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").errors.len() // => 0
-    /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").holes[0].slot == HTMLSlot.URLQuotedStart // => true
-    /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").holes[1].slot == HTMLSlot.Text // => true
-    /// HTML.parse("<div><span></div>").errors.len() > 0 // => true
-    /// ```
-    parse: fn(raw: String) -[]> DSLParseResult<[String], HTMLSlot> {
-        split: DSLSpan.split_holes(raw, false, false, false, false)
-        tokens: html_dsl_tokens(raw, split.hole_spans)
-        codes: html_syntax.html_check_parts(split.parts) !! {
-            off: DSLSpan.part_offset(split, err.part, err.offset)
-            raw_len: raw.count_bytes()
-            clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
-            end_off: if clamped < raw_len { clamped + 1 } else { clamped }
-            return DSLParseResult{
-                shape: [String]?{None},
-                holes: [DSLHoleSpec<HTMLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the HTML markup inside `HTML{{...}}`"}},
+        /// The literal's text split at its holes, each hole's slot classified by
+        /// the HTML grammar; malformed markup is an error.
+        ///
+        /// ```jet
+        /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").errors.len() // => 0
+        /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").holes[0].slot == HTMLSlot.URLQuotedStart // => true
+        /// HTML.parse("<a href=\"{{u}}\">{{t}}</a>").holes[1].slot == HTMLSlot.Text // => true
+        /// HTML.parse("<div><span></div>").errors.len() > 0 // => true
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<[String], HTMLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            tokens: html_dsl_tokens(raw, split.hole_spans)
+            codes: html_syntax.html_check_parts(split.parts) !! {
+                off: DSLSpan.part_offset(split, err.part, err.offset)
+                raw_len: raw.count_bytes()
+                clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
+                end_off: if clamped < raw_len { clamped + 1 } else { clamped }
+                return DSLParseResult{
+                    shape: [String]?{None},
+                    holes: [DSLHoleSpec<HTMLSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the HTML markup inside `HTML{{...}}`"}},
+                }
+            }
+            ^holes: [DSLHoleSpec<HTMLSlot>]{}
+            loop (idx, hspan) in split.hole_spans {
+                slot: if idx < codes.len() { html_slot_from_code(codes[idx]) } else { HTMLSlot.Text }
+                holes.push(DSLHoleSpec{span: hspan, slot: slot})
+            }
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+        }
+
+        /// Why a hole cannot sit in `slot`, or None when it can.
+        ///
+        /// ```jet
+        /// HTML.accepts(HTMLSlot.Text, String) == None // => true
+        /// HTML.accepts(HTMLSlot.TagName, String) != None // => true
+        /// ```
+        accepts: fn(slot: HTMLSlot, _hole: Type) -[]> String? {
+            if slot == {
+                .TagName -> Val("a hole cannot be an HTML tag name; write the tag name literally")
+                .RawText -> Val("a hole cannot sit inside a raw-text element (`<script>` or `<style>`)")
+                .RefusedAttr -> Val("a hole cannot sit inside a script, style, `srcdoc`, or `srcset` attribute")
+                .Text | .QuotedAttr | .UnquotedAttr | .URLQuotedStart | .URLUnquotedStart | .URLQuotedPrefix | .URLUnquotedPrefix -> None
             }
         }
-        ^holes: [DSLHoleSpec<HTMLSlot>]{}
-        loop (idx, hspan) in split.hole_spans {
-            slot: if idx < codes.len() { html_slot_from_code(codes[idx]) } else { HTMLSlot.Text }
-            holes.push(DSLHoleSpec{span: hspan, slot: slot})
-        }
-        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
-    }
 
-    /// Why a hole cannot sit in `slot`, or None when it can.
-    ///
-    /// ```jet
-    /// HTML.accepts(HTMLSlot.Text, String) == None // => true
-    /// HTML.accepts(HTMLSlot.TagName, String) != None // => true
-    /// ```
-    accepts: fn(slot: HTMLSlot, _hole: Type) -[]> String? {
-        if slot == {
-            .TagName -> Val("a hole cannot be an HTML tag name; write the tag name literally")
-            .RawText -> Val("a hole cannot sit inside a raw-text element (`<script>` or `<style>`)")
-            .RefusedAttr -> Val("a hole cannot sit inside a script, style, `srcdoc`, or `srcset` attribute")
-            .Text | .QuotedAttr | .UnquotedAttr | .URLQuotedStart | .URLUnquotedStart | .URLQuotedPrefix | .URLUnquotedPrefix -> None
-        }
-    }
-
-    /// `value` escaped for `slot`; an `HTML` value in text stays raw markup.
-    ///
-    /// ```jet
-    /// HTML.encode_hole("a<b", HTMLSlot.Text) // => a&lt;b
-    /// HTML.encode_hole(HTML{<b>x</b>}, HTMLSlot.Text) // => <b>x</b>
-    /// HTML.encode_hole("say \"hi\"", HTMLSlot.QuotedAttr) // => say &quot;hi&quot;
-    /// HTML.encode_hole("javascript:alert(1)", HTMLSlot.URLQuotedStart) // => about:invalid#jet
-    /// ```
-    encode_hole: fn<T: Display>(value: T, slot: HTMLSlot) -[]> String {
-        if slot == .Text {
-            if T == {
-                HTML -> return value.markup.copy()
-                else -> return text_escape("{value}")
+        /// `value` escaped for `slot`; an `HTML` value in text stays raw markup.
+        ///
+        /// ```jet
+        /// HTML.encode_hole("a<b", HTMLSlot.Text) // => a&lt;b
+        /// HTML.encode_hole(HTML{<b>x</b>}, HTMLSlot.Text) // => <b>x</b>
+        /// HTML.encode_hole("say \"hi\"", HTMLSlot.QuotedAttr) // => say &quot;hi&quot;
+        /// HTML.encode_hole("javascript:alert(1)", HTMLSlot.URLQuotedStart) // => about:invalid#jet
+        /// ```
+        encode_hole: fn<T: Display>(value: T, slot: HTMLSlot) -[]> String {
+            if slot == .Text {
+                if T == {
+                    HTML -> return value.markup.copy()
+                    else -> return text_escape("{value}")
+                }
+            }
+            raw: "{value}"
+            if slot == {
+                .QuotedAttr -> attr_escape(raw)
+                .UnquotedAttr -> html_syntax.html_escape_unquoted(raw)
+                .URLQuotedStart -> attr_escape(html_syntax.html_safe_url(raw))
+                .URLUnquotedStart -> html_syntax.html_escape_unquoted(html_syntax.html_safe_url(raw))
+                .URLQuotedPrefix -> attr_escape(html_syntax.html_url_prefix_encode(raw))
+                .URLUnquotedPrefix -> html_syntax.html_escape_unquoted(html_syntax.html_url_prefix_encode(raw))
+                // `.Text` returned above, and `accepts` refuses a hole in any other slot.
+                .Text | .RefusedAttr | .TagName | .RawText -> panic("an HTML hole reached encoding in a slot `accepts` refuses")
             }
         }
-        raw: "{value}"
-        if slot == {
-            .QuotedAttr -> attr_escape(raw)
-            .UnquotedAttr -> html_syntax.html_escape_unquoted(raw)
-            .URLQuotedStart -> attr_escape(html_syntax.html_safe_url(raw))
-            .URLUnquotedStart -> html_syntax.html_escape_unquoted(html_syntax.html_safe_url(raw))
-            .URLQuotedPrefix -> attr_escape(html_syntax.html_url_prefix_encode(raw))
-            .URLUnquotedPrefix -> html_syntax.html_escape_unquoted(html_syntax.html_url_prefix_encode(raw))
-            // `.Text` returned above, and `accepts` refuses a hole in any other slot.
-            .Text | .RefusedAttr | .TagName | .RawText -> panic("an HTML hole reached encoding in a slot `accepts` refuses")
-        }
-    }
 
-    /// The literal's parts with each encoded hole between them.
-    ///
-    /// ```jet
-    /// ^page: HTML{<hr>}
-    /// #Unsafe("doc example: parts and holes already encoded") { page = HTML.build([String]{"<p>", "</p>"}, [String]{"a &amp; b"}) }
-    /// page.text() // => <p>a &amp; b</p>
-    /// ```
-    build: fn(parts: [String], holes: [String]) -[]> HTML {
-        ^pieces: [String]{parts[0].copy()}
-        loop index in 0..<holes.len() {
-            pieces.push(holes[index].copy())
-            pieces.push(parts[index + 1].copy())
+        /// The literal's parts with each encoded hole between them.
+        ///
+        /// ```jet
+        /// ^page: HTML{<hr>}
+        /// #Unsafe("doc example: parts and holes already encoded") { page = HTML.build([String]{"<p>", "</p>"}, [String]{"a &amp; b"}) }
+        /// page.text() // => <p>a &amp; b</p>
+        /// ```
+        build: fn(parts: [String], holes: [String]) -[]> HTML {
+            ^pieces: [String]{parts[0].copy()}
+            loop index in 0..<holes.len() {
+                pieces.push(holes[index].copy())
+                pieces.push(parts[index + 1].copy())
+            }
+            HTML{markup: pieces.join("")}
         }
-        HTML{markup: pieces.join("")}
     }
 }
 

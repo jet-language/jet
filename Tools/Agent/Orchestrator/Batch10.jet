@@ -43,7 +43,7 @@ added: fn(patch: String) -> [String] {
 // A SUB's lead: its name up to the last `-`.
 lead: fn(name: String) -> String {
     parts: name.rpartition("-")
-    if parts.sep == "" { name } else { parts.head }
+    if parts.sep == "" { name.copy() } else { parts.head }
 }
 
 // Whether a line `patch` adds holds a word `word` matches.
@@ -53,18 +53,18 @@ adds_word: fn(patch: String, word: Regex) -> Bool {
 
 // The SUBs of `run` that `hits` names, each with every later SUB of its
 // lead, and the others; a SUB whose patch did not apply is in neither.
-quarantine: fn(integ: String, run: [String], hits: [Bool]) -> {blamed: [String], keep: [String]} {
+quarantine: fn(integ: String, run_rows: [String], hits: [Bool]) -> {blamed: [String], keep: [String]} {
     ^blamed: [String]{}
-    ^keep: [String]{}
-    loop at in 0..<run.len() {
-        name: files.basename(run[at])
+    ^kept: [String]{}
+    loop at in 0..<run_rows.len() {
+        name: files.basename(run_rows[at])
         if files.read_or("{integ}/{name}.status", "").trim() == "NOAPPLY" { skip }
         his: lead(name)
         if hits[at] || blamed.any(fn(other) { lead(other) == his }) { blamed.push(name) } else {
-            keep.push(run[at])
+            kept.push(run_rows[at].copy())
         }
     }
-    {blamed: blamed, keep: keep}
+    {blamed: blamed, keep: kept}
 }
 
 // The files the census rows name: column 2 without `<corelib>/`, its final `:line.col` and `.jet`.
@@ -101,17 +101,17 @@ run: fn() {
         process.fail(1, "usage: jet Tools/Agent/Orchestrator/Batch10.jet BATCH SUB...")
     }
     batch: args[0]
-    ^run: [String]{}
+    ^run_rows: [String]{}
     loop given in args.slice(1, args.len()) {
         sub: given.removesuffix("/")
         seeds: files.read_or("{sub}/meta", "").lines().filter(fn(line) { line.starts_with("seed:") })
         seed: if seeds.len() > 0 { seeds[0].removeprefix("seed:").trim() } else { "" }
         if seed != "" && seed != "none" { print("HELD {files.basename(sub)} (seed: {seed})") } else {
-            run.push(sub)
+            run_rows.push(sub)
         }
     }
     // rc 2: the export or the apply step stopped (integrate10 printed why); there is no census to attribute.
-    if (Sh{jet -A {integrate} {batch}}.extend(run).status()!) == 2 {
+    if (Sh{jet -A {integrate} {batch}}.extend(run_rows).status()!) == 2 {
         fail("batch: integrate stopped before the census (rc 2)", 2)
     }
     integ: "{main}/integ/{batch}"
@@ -120,7 +120,7 @@ run: fn() {
         // __from_bits_f32), with every later SUB of the same lead.
         names: ([loop m in regex.compile("`([^`]+)`")!.matches(read_all(integ, "regen.*.out")!) { m.groups[0].rpartition(".").tail }]).filter(fn(name) { name.len() > 3 })
         word: regex.compile("\\b({([loop name in names { regex.escape(name) }]).join("|")})\\b")!
-        split: quarantine(integ, run, [loop sub in run { names.len() > 0 && adds_word(files.read_or("{sub}/patch", ""), word) }])
+        split: quarantine(integ, run_rows, [loop sub in run_rows { names.len() > 0 && adds_word(files.read_or("{sub}/patch", ""), word) }])
         if split.blamed.len() == 0 {
             fail("batch: a generator failed but no submission adds a name it quotes; see {integ}/REPORT.md", 1)
         }
@@ -131,13 +131,13 @@ run: fn() {
     rows: census_rows(integ)!
     errors: error_lines(integ)!
     ^hits: [Bool]{}
-    loop sub in run {
+    loop sub in run_rows {
         name: files.basename(sub)
         paths: files.read_or("{integ}/{name}.files", "").lines().filter(fn(path) { path != "" })
         rebased: files.read_or("{integ}/{name}.rebased", "")
         hits.push(paths.concat([loop path in paths { path.removesuffix(".jet") }]).any(fn(line) { rows.contains(line) }) || added(if rebased != "" { rebased } else { files.read_or("{sub}/patch", "") }).any(fn(line) { errors.contains(line) }))
     }
-    split: quarantine(integ, run, hits)
+    split: quarantine(integ, run_rows, hits)
     if split.blamed.len() == 0 {
         fail("batch: the census failed but no row or error line names a submission; see {integ}/REPORT.md", 1)
     }

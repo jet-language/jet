@@ -368,11 +368,11 @@ UINode: struct {
         internal.focused_input(self, focused)
     }
 
-    // Makes `text` the text of the text input that is node `focused` of the
+    // Makes `content` the text of the text input that is node `focused` of the
     // tree's focus ring (`__input`), and runs its change handler, as typing
     // does; whether one is, which then needs drawing again.
-    __set_focused_text: fn(^self, focused: Int, text: String) -> Bool {
-        internal.set_focused_input(^self, focused, text)
+    __set_focused_text: fn(^self, focused: Int, content: String) -> Bool {
+        internal.set_focused_input(^self, focused, content)
     }
 }
 
@@ -467,25 +467,25 @@ text_input: fn(state: String, ime: UIIMEMode) -> UINode {
 }
 
 // `text_input(state, ime, on_drop: (item: UIDropItem) -> { … })`: the compiler
-// registers the handler with the runtime's drop registry as slot `drop`, then
+// registers the handler with the runtime's drop registry as slot `dropped`, then
 // builds the input here. This module imports UIDropItem so that a program
 // using core.ui loads its declaration: the handler's patterns read the
 // labeled case payloads, and the drop adapter builds the item from them.
-#Builtin.Role(.TextInputDrop) priv text_input_drop: fn(state: String, ime: UIIMEMode, drop: Int) -> UINode {
+#Builtin.Role(.TextInputDrop) priv text_input_drop: fn(state: String, ime: UIIMEMode, dropped: Int) -> UINode {
     ^result: text_input(state, ime)
-    result.drop = drop
+    result.drop = dropped
     result
 }
 
 // `text_input(state, ime, on_change: (text: String) -> { … })`: the compiler
 // registers the handler with the runtime's click registry as slot
 // `change`, and an `on_drop:` handler beside it with the drop registry as
-// slot `drop` (0 for none), then builds the input here. Typing in it runs
+// slot `dropped` (0 for none), then builds the input here. Typing in it runs
 // the change handler on the input's new text.
-#Builtin.Role(.TextInputChange) priv text_input_change: fn(state: String, ime: UIIMEMode, change: Int, drop: Int) -> UINode {
+#Builtin.Role(.TextInputChange) priv text_input_change: fn(state: String, ime: UIIMEMode, change: Int, dropped: Int) -> UINode {
     ^result: text_input(state, ime)
     result.change = change
-    result.drop = drop
+    result.drop = dropped
     result
 }
 
@@ -599,9 +599,9 @@ UIBackend: trait {
 }
 
 /// Mounts `tree` on `backend`, using the backend's viewport constraint when
-/// `constraint` is omitted.
-mount: fn<B: UIBackend>(backend: B, tree: UINode, constraint: SizeConstraint?{None}) {
-    backend.mount(tree, constraint)
+/// `bounds` is omitted.
+mount: fn<B: UIBackend>(backend: B, tree: UINode, bounds: SizeConstraint?{None}) {
+    backend.mount(tree, bounds)
 }
 
 node_shortcut: fn(n: UINode, shortcut: UIShortcut) -> UINode {
@@ -707,10 +707,10 @@ priv UIHeld: enum {
 NullBackend: struct {
     priv state: Shared<UIBackendState>,
 
-    // The size `tree` takes within `constraint`: a box its widest child by
+    // The size `tree` takes within `bounds`: a box its widest child by
     // its children's summed heights, any other node its own size.
-    measure: fn(self, tree: UINode, constraint: SizeConstraint) -> Size {
-        measure_tree(tree, constraint)
+    measure: fn(self, tree: UINode, bounds: SizeConstraint) -> Size {
+        measure_tree(tree, bounds)
     }
 
     // Places the next paints in `frame`.
@@ -729,10 +729,10 @@ NullBackend: struct {
     // Clears the commands, then measures `tree` within `constraint` (80 x
     // 24 cells when absent), lays it out at the origin and paints it.
     impl UIBackend {
-        mount: fn(self, tree: UINode, constraint: SizeConstraint?{None}) {
+        mount: fn(self, tree: UINode, bounds: SizeConstraint?{None}) {
             ^guard: self.state.guard_edit()
             guard.value.commands = [String]{}
-            mount_state(^guard.value, tree, constraint)
+            mount_state(^guard.value, tree, bounds)
         }
     }
 
@@ -765,10 +765,10 @@ NullBackend: struct {
 TUIBackend: struct {
     priv state: Shared<UIBackendState>,
 
-    // The size `tree` takes within `constraint`: a box its widest child by
+    // The size `tree` takes within `bounds`: a box its widest child by
     // its children's summed heights, any other node its own size.
-    measure: fn(self, tree: UINode, constraint: SizeConstraint) -> Size {
-        measure_tree(tree, constraint)
+    measure: fn(self, tree: UINode, bounds: SizeConstraint) -> Size {
+        measure_tree(tree, bounds)
     }
 
     // Places the next paints in `frame` and clears a grid of its whole cells.
@@ -787,9 +787,9 @@ TUIBackend: struct {
     // Measures `tree` within `constraint` (80 x 24 cells when absent), lays
     // it out at the origin and paints it.
     impl UIBackend {
-        mount: fn(self, tree: UINode, constraint: SizeConstraint?{None}) {
+        mount: fn(self, tree: UINode, bounds: SizeConstraint?{None}) {
             ^guard: self.state.guard_edit()
-            mount_state(^guard.value, tree, constraint)
+            mount_state(^guard.value, tree, bounds)
         }
     }
 
@@ -888,11 +888,11 @@ load_texture_atlas: fn(path: String) -[FS]> TextureAtlas {
     TextureAtlas{atlas: draw.load_texture_atlas(path)}
 }
 
-// The width in pixels of the widest line `draw_text` draws at `size`: its
+// The width in pixels of the widest line `draw_text` draws at `font_size`: its
 // kerned advance in Atkinson Hyperlegible Next, rounded to a whole pixel.
 // Lines split at "\n". The face is read while building, so a call only
 // lays out the text.
-measure_text: fn(text: String, size: Int) -> Int { draw.measure_text(text, size) }
+measure_text: fn(content: String, font_size: Int) -> Int { draw.measure_text(content, font_size) }
 
 // Collision checks: they draw nothing and need no window.
 check_collision_recs: fn(rec1: Rect, rec2: Rect) -> Bool {
@@ -914,28 +914,28 @@ check_collision_circle_line: fn(center: Point, radius: Float, p1: Point, p2: Poi
 }
 
 // Inside means left or top edge included, right or bottom edge excluded.
-check_collision_point_rec: fn(point: Point, rec: Rect) -> Bool {
-    draw.check_collision_point_rec(point, rec)
+check_collision_point_rec: fn(test_point: Point, rec: Rect) -> Bool {
+    draw.check_collision_point_rec(test_point, rec)
 }
 
-check_collision_point_circle: fn(point: Point, center: Point, radius: Float) -> Bool {
-    draw.check_collision_point_circle(point, center, radius)
+check_collision_point_circle: fn(test_point: Point, center: Point, radius: Float) -> Bool {
+    draw.check_collision_point_circle(test_point, center, radius)
 }
 
 // A point on an edge or a vertex is outside.
-check_collision_point_triangle: fn(point: Point, p1: Point, p2: Point, p3: Point) -> Bool {
-    draw.check_collision_point_triangle(point, p1, p2, p3)
+check_collision_point_triangle: fn(test_point: Point, p1: Point, p2: Point, p3: Point) -> Bool {
+    draw.check_collision_point_triangle(test_point, p1, p2, p3)
 }
 
 // The point lies within `threshold` pixels of the line through `p1` and
 // `p2` and between them.
-check_collision_point_line: fn(point: Point, p1: Point, p2: Point, threshold: Int) -> Bool {
-    draw.check_collision_point_line(point, p1, p2, threshold)
+check_collision_point_line: fn(test_point: Point, p1: Point, p2: Point, threshold: Int) -> Bool {
+    draw.check_collision_point_line(test_point, p1, p2, threshold)
 }
 
 // Even-odd crossings; fewer than three points enclose nothing.
-check_collision_point_poly: fn(point: Point, points: [Point]) -> Bool {
-    draw.check_collision_point_poly(point, points)
+check_collision_point_poly: fn(test_point: Point, points: [Point]) -> Bool {
+    draw.check_collision_point_poly(test_point, points)
 }
 
 // Where the segments start1..end1 and start2..end2 cross, or None when
@@ -1389,17 +1389,17 @@ Window: struct {
         Ok(guard.value.clipboard.copy())
     }
 
-    // Puts `text` on the clipboard, for this and every other program to
+    // Puts `content` on the clipboard, for this and every other program to
     // paste until another copy replaces it. Copy in answer to input: the
     // display server takes a copy only from the window with the keyboard
     // focus.
-    set_clipboard_text: fn(self, text: String) -[Net, Time, State.Replace]> UIError! {
+    set_clipboard_text: fn(self, content: String) -[Net, Time, State.Replace]> UIError! {
         ^guard: self.state.guard_edit()
         if guard.value.link == .Val(link) {
             ^connection: link.guard_edit()
-            return wayland.set_clipboard_text(^connection.value, text)!
+            return wayland.set_clipboard_text(^connection.value, content)!
         }
-        guard.value.clipboard = text.copy()
+        guard.value.clipboard = content.copy()
         Ok()
     }
 
@@ -1782,7 +1782,7 @@ Frame: struct {
         self.draw_rectangle(x, y, width, height, Color{r: 245, g: 245, b: 245, a: 255})
         self.draw_rectangle_lines(x, y, width, height, gray)
         pad: self.__pixels(8)
-        size: self.__pixels(16)
+        font_px: self.__pixels(16)
         loop (index, label) in labels {
             top: y + index * row
             if label == "" {
@@ -1791,52 +1791,52 @@ Frame: struct {
                 skip
             }
             ink: if index < enabled.len() && enabled[index] { Color{r: 0, g: 0, b: 0, a: 255} } else { gray }
-            self.draw_text(label, x + pad, top + (row - size) /% 2, size, ink)
+            self.draw_text(label, x + pad, top + (row - font_px) /% 2, font_px, ink)
         }
     }
 
-    // Draws `text` on a dark red bar `bar` pixels high, in white, over the
+    // Draws `message` on a dark red bar `bar` pixels high, in white, over the
     // top of the frame when `top`, else over its bottom: how a native
     // window shows a notice of the app's.
-    __draw_notice: fn(self, text: String, bar: Int, top: Bool) {
+    __draw_notice: fn(self, message: String, bar: Int, top: Bool) {
         y: if top || self.height <= bar { 0 } else { self.height - bar }
         high: if top && self.height > bar { bar } else { self.height - y }
-        self.__draw_bar(text, y, high, Color{r: 153, g: 27, b: 27, a: 255})
+        self.__draw_bar(message, y, high, Color{r: 153, g: 27, b: 27, a: 255})
     }
 
     // Draws a dark blue frame 3 units thick around `place`, in pixels, and
-    // `text` over the top of the frame on a dark blue bar `bar` pixels
+    // `content` over the top of the frame on a dark blue bar `bar` pixels
     // high, in white: how a native window shows a value the keyboard picked
     // up (`app.draggable`) and the drop zone it would drop on.
-    __draw_picked: fn(self, place: UIRect?, text: String, bar: Int) {
+    __draw_picked: fn(self, place: UIRect?, content: String, bar: Int) {
         blue: Color{r: 30, g: 64, b: 175, a: 255}
         if place == .Val(at) {
             thick: Float{self.__pixels(3)}
             self.draw_rectangle_lines_ex(Rect{x: Float{at.x}, y: Float{at.y}, width: Float{at.width}, height: Float{at.height}}, thick, blue)
         }
-        self.__draw_bar(text, 0, bar, blue)
+        self.__draw_bar(content, 0, bar, blue)
     }
 
-    // Draws `text` in white on a `fill` bar across the frame, `high`
+    // Draws `content` in white on a `fill` bar across the frame, `high`
     // pixels high from row `y` (`__draw_notice`, `__draw_picked`).
-    __draw_bar: fn(self, text: String, y: Int, high: Int, fill: Color) {
+    __draw_bar: fn(self, content: String, y: Int, high: Int, fill: Color) {
         self.draw_rectangle(0, y, self.width, high, fill)
-        size: self.__pixels(16)
-        self.draw_text(text, self.__pixels(8), y + (high - size) /% 2, size, Color{r: 255, g: 255, b: 255, a: 255})
+        font_px: self.__pixels(16)
+        self.draw_text(content, self.__pixels(8), y + (high - font_px) /% 2, font_px, Color{r: 255, g: 255, b: 255, a: 255})
     }
 
-    is_mouse_button_down: fn(self, button: UIPointerButton) -> Bool {
-        self.buttons.contains(button)
+    is_mouse_button_down: fn(self, pointer_button: UIPointerButton) -> Bool {
+        self.buttons.contains(pointer_button)
     }
 
-    is_mouse_button_up: fn(self, button: UIPointerButton) -> Bool { !self.buttons.contains(button) }
+    is_mouse_button_up: fn(self, pointer_button: UIPointerButton) -> Bool { !self.buttons.contains(pointer_button) }
 
-    is_mouse_button_pressed: fn(self, button: UIPointerButton) -> Bool {
-        !self.was_buttons.contains(button) && self.pending.contains(UIEvent.PointerDown(button.copy()))
+    is_mouse_button_pressed: fn(self, pointer_button: UIPointerButton) -> Bool {
+        !self.was_buttons.contains(pointer_button) && self.pending.contains(UIEvent.PointerDown(pointer_button.copy()))
     }
 
-    is_mouse_button_released: fn(self, button: UIPointerButton) -> Bool {
-        self.pending.contains(UIEvent.PointerUp(button.copy()))
+    is_mouse_button_released: fn(self, pointer_button: UIPointerButton) -> Bool {
+        self.pending.contains(UIEvent.PointerUp(pointer_button.copy()))
     }
 
     // The pointer's latest place in window pixels; (0, 0) before it moved.
@@ -2025,14 +2025,14 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(center.x - radius, center.y - radius, center.x + radius, center.y + radius))
     }
 
-    // Text in Atkinson Hyperlegible Next, anti-aliased, `size` pixels to
+    // Text in Atkinson Hyperlegible Next, anti-aliased, `font_size` pixels to
     // the em: the first line's top at `y` and its baseline the face's
     // ascent below that, the line starting at `x`; "\n" starts a line one
     // line height lower. Each pixel blends the color by the glyph's coverage.
-    draw_text: fn(self, text: String, x: Int, y: Int, size: Int, color: Color) {
+    draw_text: fn(self, content: String, x: Int, y: Int, font_size: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
-        inked: draw.draw_text(^guard.value.canvas, ^guard.value.typeset, text, x, y, size, color)
+        inked: draw.draw_text(^guard.value.canvas, ^guard.value.typeset, content, x, y, font_size, color)
         internal.mark(^guard.value, inked)
     }
 
@@ -2050,10 +2050,10 @@ Frame: struct {
 // How a headless frame is recorded, input is tracked and the backends
 // measure, lay out and paint: not part of the ui surface.
 priv internal: module {
-    // Notes that a draw call changed the pixels in `rect` (unclipped).
-    mark: fn(state: ^WindowState, rect: UIRect) {
+    // Notes that a draw call changed the pixels in `region` (unclipped).
+    mark: fn(state: ^WindowState, region: UIRect) {
         state.drawn = true
-        wayland.grow_damage(^state.damage, rect)
+        wayland.grow_damage(^state.damage, region)
     }
 
     // The whole pixels a shape between (x0, y0) and (x1, y1) can touch with
@@ -2094,9 +2094,9 @@ priv internal: module {
         hash
     }
 
-    // Whether `text` holds a NUL byte, which a wire string cannot carry.
-    has_nul: fn(text: String) -> Bool {
-        loop b in text.bytes() {
+    // Whether `content` holds a NUL byte, which a wire string cannot carry.
+    has_nul: fn(content: String) -> Bool {
+        loop b in content.bytes() {
             if (Int{b}) == 0 { return true }
         }
         false
@@ -2110,10 +2110,10 @@ priv internal: module {
         kept
     }
 
-    without_button: fn(buttons: [UIPointerButton], button: UIPointerButton) -> [UIPointerButton] {
+    without_button: fn(buttons: [UIPointerButton], pointer_button: UIPointerButton) -> [UIPointerButton] {
         ^kept: [UIPointerButton]{}
         loop held in buttons {
-            if held != button { kept.push(held.copy()) }
+            if held != pointer_button { kept.push(held.copy()) }
         }
         kept
     }
@@ -2159,10 +2159,10 @@ priv internal: module {
         }
     }
 
-    measure_tree: fn(tree: UINode, constraint: SizeConstraint) -> Size {
+    measure_tree: fn(tree: UINode, bounds: SizeConstraint) -> Size {
         Size{
-            width: clamp_float(tree.width, constraint.min_width, constraint.max_width),
-            height: clamp_float(tree.height, constraint.min_height, constraint.max_height),
+            width: clamp_float(tree.width, bounds.min_width, bounds.max_width),
+            height: clamp_float(tree.height, bounds.min_height, bounds.max_height),
         }
     }
 
@@ -2179,10 +2179,10 @@ priv internal: module {
         if state.tui { reset_cells(^state, frame.width, frame.height) }
     }
 
-    mount_state: fn(state: ^UIBackendState, tree: UINode, constraint: SizeConstraint?) {
-        viewport: constraint.copy() ?? SizeConstraint{min_width: 0.0, min_height: 0.0, max_width: 80.0, max_height: 24.0}
-        size: measure_tree(tree, viewport)
-        layout_state(^state, Rect{x: 0.0, y: 0.0, width: size.width, height: size.height})
+    mount_state: fn(state: ^UIBackendState, tree: UINode, bounds: SizeConstraint?) {
+        viewport: bounds.copy() ?? SizeConstraint{min_width: 0.0, min_height: 0.0, max_width: 80.0, max_height: 24.0}
+        measured: measure_tree(tree, viewport)
+        layout_state(^state, Rect{x: 0.0, y: 0.0, width: measured.width, height: measured.height})
         paint_state(^state, tree)
     }
 
@@ -2209,49 +2209,49 @@ priv internal: module {
         }
     }
 
-    // The leaves of `node` in paint order, each with its frame and the
+    // The leaves of `ui_node` in paint order, each with its frame and the
     // bodies that hold it (`UIHolders`): a box stacks its children down
     // its frame, each its own height across the frame's width; every other
     // node is a leaf painted into its frame. Every backend lays a tree out
     // this way.
-    placed_leaves: fn(node: UINode, frame: Rect, leaves: ^[UIPlaced]) {
-        placed_under(node, frame, UIHolders{drag: 0, files: 0, menu: [UINode]{}, web_drag: None, web_zone: None}, ^leaves)
+    placed_leaves: fn(ui_node: UINode, frame: Rect, leaves: ^[UIPlaced]) {
+        placed_under(ui_node, frame, UIHolders{drag: 0, files: 0, menu: [UINode]{}, web_drag: None, web_zone: None}, ^leaves)
     }
 
     // `placed_leaves` within the bodies `outer`.
-    placed_under: fn(node: UINode, frame: Rect, outer: UIHolders, leaves: ^[UIPlaced]) {
+    placed_under: fn(ui_node: UINode, frame: Rect, outer: UIHolders, leaves: ^[UIPlaced]) {
         held: UIHolders{
-            drag: if node.drag != 0 { node.drag } else { outer.drag },
-            files: if node.web_files != 0 { node.web_files } else { outer.files },
-            menu: if node.entries.len() > 0 { node.entries.copy() } else { outer.menu.copy() },
-            web_drag: if node.web_drag == None { outer.web_drag.copy() } else { node.web_drag.copy() },
-            web_zone: if node.web_zone == None { outer.web_zone.copy() } else { node.web_zone.copy() },
+            drag: if ui_node.drag != 0 { ui_node.drag } else { outer.drag },
+            files: if ui_node.web_files != 0 { ui_node.web_files } else { outer.files },
+            menu: if ui_node.entries.len() > 0 { ui_node.entries.copy() } else { outer.menu.copy() },
+            web_drag: if ui_node.web_drag == None { outer.web_drag.copy() } else { ui_node.web_drag.copy() },
+            web_zone: if ui_node.web_zone == None { outer.web_zone.copy() } else { ui_node.web_zone.copy() },
         }
-        if node.kind == .Box {
+        if ui_node.kind == .Box {
             ^at: frame.y
-            loop child in node.children {
+            loop child in ui_node.children {
                 placed_under(child, Rect{x: frame.x, y: at, width: frame.width, height: child.height}, held, ^leaves)
                 at += child.height
             }
             return
         }
-        leaves.push(UIPlaced{node: node.copy(), frame: frame, held: held})
+        leaves.push(UIPlaced{node: ui_node.copy(), frame: frame, held: held})
     }
 
-    paint_leaf: fn(state: ^UIBackendState, node: UINode, frame: Rect) {
+    paint_leaf: fn(state: ^UIBackendState, ui_node: UINode, frame: Rect) {
         if state.tui {
             row: cell_index(frame.y)
             if row < state.rows {
-                tui_text.__write_cells(^state.cells, state.cols, row, cell_index(frame.x), node.label, state.unicode)
+                tui_text.__write_cells(^state.cells, state.cols, row, cell_index(frame.x), ui_node.label, state.unicode)
             }
             return
         }
         place: rect_text(frame)
-        if node.kind != .Text {
-            color: if node.color == .Val(fill) { fill.to_hex() } else { "#000000" }
+        if ui_node.kind != .Text {
+            color: if ui_node.color == .Val(fill) { fill.to_hex() } else { "#000000" }
             state.commands.push("fill({place}, {color})")
         }
-        state.commands.push("text({place}, {node.label})")
+        state.commands.push("text({place}, {ui_node.label})")
     }
 
     // `tree` drawn into a native window's `frame` (`UINode.__draw`): laid out
@@ -2261,17 +2261,17 @@ priv internal: module {
         ^leaves: [UIPlaced]{}
         placed_leaves(tree, Rect{x: 0.0, y: 0.0, width: tree.width, height: tree.height}, ^leaves)
         ink: Color{r: 0, g: 0, b: 0, a: 255}
-        size: pixel(16.0, frame.scale)
+        font_px: pixel(16.0, frame.scale)
         loop leaf in leaves {
             x: pixel(leaf.frame.x, frame.scale)
             y: pixel(leaf.frame.y, frame.scale)
             if leaf.node.kind == .Text {
-                frame.draw_text(leaf.node.label, x, y, size, leaf.node.color ?? ink)
+                frame.draw_text(leaf.node.label, x, y, font_px, leaf.node.color ?? ink)
                 skip
             }
             fill: leaf.node.color ?? Color{r: 221, g: 221, b: 221, a: 255}
             frame.draw_rectangle(x, y, pixel(leaf.frame.width, frame.scale), pixel(leaf.frame.height, frame.scale), fill)
-            frame.draw_text(leaf.node.label, x, y, size, ink)
+            frame.draw_text(leaf.node.label, x, y, font_px, ink)
         }
     }
 
@@ -2380,9 +2380,9 @@ priv internal: module {
         placed_leaves(tree, Rect{x: 0.0, y: 0.0, width: tree.width, height: tree.height}, ^leaves)
         ring: focus_ring_of(leaves)
         if focused < 0 || focused >= ring.len() { return None }
-        node: leaves[ring[focused]].node
-        if node.kind != .TextInput { return None }
-        Val(node.label.copy())
+        focused_node: leaves[ring[focused]].node
+        if focused_node.kind != .TextInput { return None }
+        Val(focused_node.label.copy())
     }
 
     // `UINode.__focused_drag`.
@@ -2398,23 +2398,23 @@ priv internal: module {
     }
 
     // `UINode.__set_focused_text`.
-    set_focused_input: fn(tree: ^UINode, focused: Int, text: String) -> Bool {
+    set_focused_input: fn(tree: ^UINode, focused: Int, content: String) -> Bool {
         if focused_input(tree, focused) == None { return false }
         ^leaves: [UIPlaced]{}
         placed_leaves(tree, Rect{x: 0.0, y: 0.0, width: tree.width, height: tree.height}, ^leaves)
         ring: focus_ring_of(leaves)
-        edited(^tree, leaves, ring[focused], text)
+        edited(^tree, leaves, ring[focused], content)
         true
     }
 
-    // Makes `text` the text of the text input that is leaf `index` of
+    // Makes `content` the text of the text input that is leaf `index` of
     // `tree`'s `leaves`, and runs the input's change handler, if it has one,
     // on it: typing, Backspace and an edit menu's Cut all edit it so.
-    edited: fn(tree: ^UINode, leaves: [UIPlaced], index: Int, text: String) {
+    edited: fn(tree: ^UINode, leaves: [UIPlaced], index: Int, content: String) {
         change: leaves[index].node.change
         ^seen: 0
-        tree = retyped(tree, index, ^seen, text)
-        if change != 0 { ui_rt.change(change, text) }
+        tree = retyped(tree, index, ^seen, content)
+        if change != 0 { ui_rt.change(change, content) }
     }
 
     // The index in `ring` of the leaf whose frame holds the point (x, y), in
@@ -2433,33 +2433,33 @@ priv internal: module {
     // (x, y) in units: the innermost node laid out over the point that
     // holds what `held` names gives its id, a box's children laid out as
     // `placed_leaves` lays them out.
-    held_at: fn(node: UINode, frame: Rect, x: Float, y: Float, held: UIHeld) -> Int {
+    held_at: fn(ui_node: UINode, frame: Rect, x: Float, y: Float, held: UIHeld) -> Int {
         if x < frame.x || x >= frame.x + frame.width || y < frame.y || y >= frame.y + frame.height {
             return 0
         }
-        if node.kind == .Box {
+        if ui_node.kind == .Box {
             ^at: frame.y
-            loop child in node.children {
+            loop child in ui_node.children {
                 inner: held_at(child, Rect{x: frame.x, y: at, width: frame.width, height: child.height}, x, y, held)
                 if inner != 0 { return inner }
                 at += child.height
             }
         }
         if held == {
-            .Files -> node.files
-            .Menu -> node.menu
-            .Drag -> node.drag
-            .Zone -> node.zone
+            .Files -> ui_node.files
+            .Menu -> ui_node.menu
+            .Drag -> ui_node.drag
+            .Zone -> ui_node.zone
         }
     }
 
     // `UINode.__zone_place`, in units: where the node that takes dropped
     // values under `zone` is laid out, as `held_at` lays a tree out.
-    zone_place: fn(node: UINode, frame: Rect, zone: Int) -> Rect? {
-        if node.zone == zone { return Val(frame) }
-        if node.kind != .Box { return None }
+    zone_place: fn(ui_node: UINode, frame: Rect, zone: Int) -> Rect? {
+        if ui_node.zone == zone { return Val(frame) }
+        if ui_node.kind != .Box { return None }
         ^at: frame.y
-        loop child in node.children {
+        loop child in ui_node.children {
             found: zone_place(child, Rect{x: frame.x, y: at, width: frame.width, height: child.height}, zone)
             if found != None { return found }
             at += child.height
@@ -2467,13 +2467,13 @@ priv internal: module {
         None
     }
 
-    // `node` with its leaf `target`, counted in paint order
-    // (`placed_leaves`) from `seen` leaves before `node`, showing `label`
+    // `ui_node` with its leaf `target`, counted in paint order
+    // (`placed_leaves`) from `seen` leaves before `ui_node`, showing `label`
     // at the width `text_input` gives it; a box is as wide as its widest
     // child, as `box` makes it.
-    retyped: fn(node: UINode, target: Int, seen: ^Int, label: String) -> UINode {
-        ^result: node.copy()
-        if node.kind != .Box {
+    retyped: fn(ui_node: UINode, target: Int, seen: ^Int, label: String) -> UINode {
+        ^result: ui_node.copy()
+        if ui_node.kind != .Box {
             if seen == target {
                 result.label = label.copy()
                 result.width = Float{label.chars().len()}
@@ -2482,8 +2482,8 @@ priv internal: module {
             return result
         }
         result.width = 0.0
-        loop index in 0..<node.children.len() {
-            child: retyped(node.children[index], target, ^seen, label)
+        loop index in 0..<ui_node.children.len() {
+            child: retyped(ui_node.children[index], target, ^seen, label)
             if child.width > result.width { result.width = child.width }
             result.children[index] = child
         }
@@ -2539,11 +2539,11 @@ priv internal: module {
     }
 
     // The interactive nodes (buttons and text inputs) of a tree, in pre-order.
-    collect_focus: fn(node: UINode, found: ^[UINode]) {
-        if node.role == Val(UIAriaRole.Button) || node.role == Val(UIAriaRole.TextInput) {
-            found.push(node.copy())
+    collect_focus: fn(ui_node: UINode, found: ^[UINode]) {
+        if ui_node.role == Val(UIAriaRole.Button) || ui_node.role == Val(UIAriaRole.TextInput) {
+            found.push(ui_node.copy())
         }
-        loop child in node.children { collect_focus(child, ^found) }
+        loop child in ui_node.children { collect_focus(child, ^found) }
     }
 
     dispatch: fn(state: ^UIBackendState, event: InputEvent) -> EventResult {
@@ -2630,11 +2630,11 @@ priv internal: module {
         }
         negative: raw[0] == U8{45}
         ^digits: [U8]{}
-        ^point: -1
+        ^point_at: -1
         loop index in (if negative { 1 } else { 0 })..<exponent_at {
-            if raw[index] == (U8{46}) { point = digits.len() } else { digits.push(raw[index]) }
+            if raw[index] == (U8{46}) { point_at = digits.len() } else { digits.push(raw[index]) }
         }
-        if point < 0 { point = digits.len() }
+        if point_at < 0 { point_at = digits.len() }
         ^exponent: 0
         ^below: false
         loop index in (exponent_at + 1)..<raw.len() {
@@ -2642,7 +2642,7 @@ priv internal: module {
                 exponent = exponent * 10 + Int{raw[index]} - 48
             }
         }
-        place: if below { point - exponent } else { point + exponent }
+        place: if below { point_at - exponent } else { point_at + exponent }
         ^out: [U8]{}
         if negative { out.push(U8{45}) }
         if place <= 0 {
@@ -2681,16 +2681,16 @@ priv internal: module {
     // in order: its kind, click slot and label's byte length, separated by
     // tabs, then the label and a newline. A web build's host (JetWeb
     // Host.jet) turns it into the page's elements.
-    scene_record: fn(node: UINode, frame: Rect, held: UIHolders) -> String {
-        color: if node.color == .Val(fill) { fill.to_hex() } else { "" }
+    scene_record: fn(ui_node: UINode, frame: Rect, held: UIHolders) -> String {
+        color: if ui_node.color == .Val(fill) { fill.to_hex() } else { "" }
         place: "{float_text(frame.x)}\t{float_text(frame.y)}\t{float_text(frame.width)}\t{float_text(frame.height)}"
         moving: held.web_drag.copy() ?? UIWebMove{click: 0, kind: 0, label: ""}
         taking: held.web_zone.copy() ?? UIWebMove{click: 0, kind: 0, label: ""}
         moves: "{moving.click}\t{moving.kind}\t{taking.click}\t{taking.kind}"
-        role: scene_role(node)
-        ^record: "{scene_kind(node)}\t{node.click}\t{node.drop}\t{node.change}\t{held.files}\t{held.menu.len()}\t{moves}\t{place}\t{color}\t{role}\t{node.label.bytes().len()}\t{node.label}\n"
+        role: scene_role(ui_node)
+        ^record: "{scene_kind(ui_node)}\t{ui_node.click}\t{ui_node.drop}\t{ui_node.change}\t{held.files}\t{held.menu.len()}\t{moves}\t{place}\t{color}\t{role}\t{ui_node.label.bytes().len()}\t{ui_node.label}\n"
         if role != "" {
-            name: scene_name(node)
+            name: scene_name(ui_node)
             record = "{record}{name.bytes().len()}\t{name}\n"
         }
         if moving.click != 0 { record = "{record}{moving.label.bytes().len()}\t{moving.label}\n" }
@@ -2702,8 +2702,8 @@ priv internal: module {
     }
 
     // A node's ARIA role in a web scene, "" for a node without one.
-    scene_role: fn(node: UINode) -> String {
-        role: node.role ?? return ""
+    scene_role: fn(ui_node: UINode) -> String {
+        role: ui_node.role ?? return ""
         if role == {
             .Button -> "button"
             .Container -> "group"
@@ -2714,15 +2714,15 @@ priv internal: module {
 
     // A node's accessible name in a web scene: its accessibility name, else
     // its label.
-    scene_name: fn(node: UINode) -> String {
-        if node.accessibility == .Val(access) && access.name == .Val(name) { return name.copy() }
-        node.label.copy()
+    scene_name: fn(ui_node: UINode) -> String {
+        if ui_node.accessibility == .Val(access) && access.name == .Val(name) { return name.copy() }
+        ui_node.label.copy()
     }
 
     // A node's kind in a web scene: Custom 0, Text 1, Box 2, Button 3 and
     // TextInput 4.
-    scene_kind: fn(node: UINode) -> Int {
-        if node.kind == {
+    scene_kind: fn(ui_node: UINode) -> Int {
+        if ui_node.kind == {
             .Custom -> 0
             .Text -> 1
             .Box -> 2
@@ -3227,8 +3227,8 @@ priv ui_saved_bytes_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
 
 priv ui_saved_decode_map: fn(raw: [U8]) -> [String:String] {
     if raw.len() == 0 { return [String:String]{} }
-    text: String.from_bytes(raw) !! return [String:String]{}
-    json.decode<[String:String]>(text) !! [String:String]{}
+    body: String.from_bytes(raw) !! return [String:String]{}
+    json.decode<[String:String]>(body) !! [String:String]{}
 }
 
 priv ui_saved_store_get: fn(key: String) -> String? {
@@ -3252,8 +3252,8 @@ priv ui_saved_store_set: fn(key: String, encoded: String) {
                 expected: ui_saved_bytes_load()
                 ^entries: ui_saved_decode_map(expected)
                 entries[key.copy()] = encoded.copy()
-                text: json.to_string<[String:String]>(entries) !! return
-                if ui_saved_bytes_replace(expected, text.bytes()) {
+                body: json.to_string<[String:String]>(entries) !! return
+                if ui_saved_bytes_replace(expected, body.bytes()) {
                     return
                 }
             }

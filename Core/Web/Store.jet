@@ -59,7 +59,7 @@ WebStore: struct<T> {
 
     state_signal: fn(self) -> Signal<T> { state_signal<T>(self) }
 
-    set: fn(^self, value: T) -> WebStoreTransaction<T> { set<T>(^self, value) }
+    set: fn(^self, next: T) -> WebStoreTransaction<T> { set<T>(^self, next) }
 
     transact: fn<E>(^self, label: String, apply: fn(^T) E!) -> WebStoreTransaction<T> E! {
         transaction<T, E>(^self, label, [String]{}, apply)!
@@ -115,12 +115,12 @@ Derived: struct<T> {
     get: fn(self) -> T { self.value.copy() }
 }
 
-new: fn<T>(name: String, value: T) -> WebStore<T> {
-    WebStore<T>{name: name.copy(), state: reactive.signal(value), initial: value.copy(), history: [T]{}, transactions: [WebStoreTransaction<T>]{}, event_log: [WebStoreEvent]{}, cursor: 0, generation: 0, history_enabled: true, history_limit: 1000, subs: 0}
+new: fn<T>(name: String, initial: T) -> WebStore<T> {
+    WebStore<T>{name: name.copy(), state: reactive.signal(initial), initial: initial.copy(), history: [T]{}, transactions: [WebStoreTransaction<T>]{}, event_log: [WebStoreEvent]{}, cursor: 0, generation: 0, history_enabled: true, history_limit: 1000, subs: 0}
 }
 
-with_history: fn<T>(name: String, value: T, limit: Int) -> WebStore<T> {
-    ^store: new<T>(name, value)
+with_history: fn<T>(name: String, initial: T, limit: Int) -> WebStore<T> {
+    ^store: new<T>(name, initial)
     ^n: limit
     if n < 1 { n = 1 }
     if n > 1000 { n = 1000 }
@@ -155,66 +155,66 @@ batch: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(
     transaction<T, E>(^store, label, values, apply)!
 }
 
-set: fn<T>(store: ^WebStore<T>, value: T) -> WebStoreTransaction<T> {
+set: fn<T>(store: ^WebStore<T>, next: T) -> WebStoreTransaction<T> {
     // The transaction of update/batch with label set, no changed field names,
     // and the root replaced.
     before: get<T>(store.copy())
-    store.state = reactive.set(store.state, value)
+    store.state = reactive.set(store.state, next)
     record<T>(^store, "set", [String]{}, before)
 }
 
-set_state: fn<T>(store: ^WebStore<T>, value: T) -> WebStoreTransaction<T> {
-    set<T>(^store, value)
+set_state: fn<T>(store: ^WebStore<T>, next: T) -> WebStoreTransaction<T> {
+    set<T>(^store, next)
 }
 
 // The changed value is live at once; the patch keeps the value before it, and
 // until patch_commit, patch_rollback returns the store with that value restored.
 optimistic: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStorePatch<T> E! {
     backup: value<T>(store.copy())
-    transaction: transaction<T, E>(^store, label, values, apply)!
-    WebStorePatch<T>{store: store.copy(), backup: backup, transaction: transaction, active: true}
+    txn: transaction<T, E>(^store, label, values, apply)!
+    WebStorePatch<T>{store: store.copy(), backup: backup, transaction: txn, active: true}
 }
 
 patch: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStorePatch<T> E! {
     optimistic<T, E>(^store, label, values, apply)!
 }
 
-patch_generation: fn<T>(patch: WebStorePatch<T>) -> Int { patch.store.generation }
+patch_generation: fn<T>(pending: WebStorePatch<T>) -> Int { pending.store.generation }
 
-patch_active: fn<T>(patch: WebStorePatch<T>) -> Bool { patch.active }
+patch_active: fn<T>(pending: WebStorePatch<T>) -> Bool { pending.active }
 
-patch_transaction: fn<T>(patch: WebStorePatch<T>) -> WebStoreTransaction<T> {
-    patch.transaction.copy()
+patch_transaction: fn<T>(pending: WebStorePatch<T>) -> WebStoreTransaction<T> {
+    pending.transaction.copy()
 }
 
-patch_commit: fn<T>(patch: ^WebStorePatch<T>) -> WebStoreTransaction<T> {
-    patch.active = false
-    patch_transaction<T>(patch)
+patch_commit: fn<T>(pending: ^WebStorePatch<T>) -> WebStoreTransaction<T> {
+    pending.active = false
+    patch_transaction<T>(pending)
 }
 
-patch_rollback: fn<T>(patch: ^WebStorePatch<T>) -> WebStore<T>? {
-    if !patch.active { return None }
-    ^store: patch.store.copy()
+patch_rollback: fn<T>(pending: ^WebStorePatch<T>) -> WebStore<T>? {
+    if !pending.active { return None }
+    ^store: pending.store.copy()
     before: value<T>(store)
-    store.state = reactive.set(store.state, patch.backup)
+    store.state = reactive.set(store.state, pending.backup)
     _: record<T>(^store, "rollback", [String]{}, before)
-    patch.active = false
+    pending.active = false
     Val(store)
 }
 
 back: fn<T>(store: ^WebStore<T>) -> WebStore<T>? {
-    cursor: store.cursor
-    jump<T>(^store, cursor - 1)
+    position: store.cursor
+    jump<T>(^store, position - 1)
 }
 
 forward: fn<T>(store: ^WebStore<T>) -> WebStore<T>? {
-    cursor: store.cursor
-    jump<T>(^store, cursor + 1)
+    position: store.cursor
+    jump<T>(^store, position + 1)
 }
 
 restore: fn<T>(store: ^WebStore<T>) -> WebStore<T>? {
-    cursor: store.cursor
-    jump<T>(^store, cursor)
+    position: store.cursor
+    jump<T>(^store, position)
 }
 
 jump: fn<T>(store: ^WebStore<T>, index: Int) -> WebStore<T>? {
@@ -236,10 +236,10 @@ history_at: fn<T>(store: WebStore<T>, index: Int) -> WebStoreTransaction<T>? {
 
 events: fn<T>(store: WebStore<T>) -> [WebStoreEvent] { store.event_log.copy() }
 
-events_since: fn<T>(store: WebStore<T>, cursor: Int) -> [WebStoreEvent] {
+events_since: fn<T>(store: WebStore<T>, since: Int) -> [WebStoreEvent] {
     ^out: [WebStoreEvent]{}
     loop event in events<T>(store) {
-        if event.cursor >= cursor { out.push(event) }
+        if event.cursor >= since { out.push(event) }
     }
     out
 }
@@ -331,7 +331,7 @@ priv record: fn<T>(store: ^WebStore<T>, action: String, fields: [String], before
     ^changed: [String]{}
     loop field in fields { changed.push("\"{esc_json(field)}\"") }
     diff: "{{\"kind\":\"transaction\",\"generation\":{store.generation},\"action\":\"{esc_json(action)}\",\"changed_fields\":[{changed.join(",")}]}}"
-    transaction: WebStoreTransaction<T>{action: action.copy(), after: value<T>(store.copy()), generation: store.generation, changed_fields: fields.copy(), before: before.copy(), diff: diff.copy()}
+    txn: WebStoreTransaction<T>{action: action.copy(), after: value<T>(store.copy()), generation: store.generation, changed_fields: fields.copy(), before: before.copy(), diff: diff.copy()}
     if store.history_enabled {
         if store.cursor < store.history.len() {
             ^kept: [T]{}
@@ -344,12 +344,12 @@ priv record: fn<T>(store: ^WebStore<T>, action: String, fields: [String], before
             store.transactions = entries
         }
         store.history.push(value<T>(store.copy()))
-        store.transactions.push(transaction.copy())
+        store.transactions.push(txn.copy())
         store.cursor = store.history.len()
         store.event_log.push(WebStoreEvent{kind: "commit", cursor: store.cursor, generation: store.generation, diff: diff, transaction: "{action}#{store.generation}"})
         trim<T>(^store)
     }
-    transaction
+    txn
 }
 
 priv trim: fn<T>(store: ^WebStore<T>) {
@@ -403,9 +403,9 @@ priv esc_json: fn(text: String) -> String {
     String.from_bytes(out) !! panic("core.web.store.esc_json: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv control_escape: fn(value: Int) -> String {
+priv control_escape: fn(code: Int) -> String {
     digits: "0123456789abcdef".bytes()
-    String.from_bytes([U8]{U8{92}, U8{117}, U8{48}, U8{48}, digits[value /% 16], digits[value % 16]}) !! panic("core.web.store.control_escape: Core-built text is not UTF-8: {err:Debug}")
+    String.from_bytes([U8]{U8{92}, U8{117}, U8{48}, U8{48}, digits[code /% 16], digits[code % 16]}) !! panic("core.web.store.control_escape: Core-built text is not UTF-8: {err:Debug}")
 }
 
 #Test("store facts quoting preserves Unicode and escapes Rust control scalars") {

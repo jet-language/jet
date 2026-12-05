@@ -71,7 +71,7 @@ cli_import_nix_facts: fn(source_path: String, facts_json: String) -> ImportPlan 
         .None -> {}
     }
     if object.has_key("shellHook") {
-        plan.todos.push(ImportTodo{source_path: source_path, message: "`shellHook` needs an explicit Jetpack realization/env action", suggested_surface: Val("role module env.dev plus declared build action")})
+        plan.todos.push(ImportTodo{source_path: source_path.copy(), message: "`shellHook` needs an explicit Jetpack realization/env action", suggested_surface: Val("role module env.dev plus declared build action")})
     }
     plan.generated_files.push(GeneratedFile{path: "env.jet", contents: "env.dev: module\n", owned: true})
     plan
@@ -148,7 +148,7 @@ cli_import_merge_provider_projection: fn(target: ^ProviderFacts, source: Provide
     ^keys: source.facts.keys().to_list()
     keys.sort()
     loop key in keys {
-        provenance: source.provenance.get(key) ?? source_path
+        provenance: source.provenance.get(key) ?? source_path.copy()
         target.add_fact(key, source.facts[key], provenance)
     }
     loop loss in source.losses {
@@ -172,8 +172,8 @@ cli_import_nix_package: fn(value: Dyn) -> NixImportPackage? {
         .Val(text) -> {
             raw: text.trim()
             if raw == "" { return None }
-            name = raw.split_once("#")?.before ?? raw.split_once("@")?.before ?? raw
-            reference = Val(if raw.contains("@") || raw.contains("#") { raw } else { "{raw}@nixpkgs" })
+            name = raw.copy().split_once("#")?.before ?? raw.copy().split_once("@")?.before ?? raw.copy()
+            reference = Val(if raw.contains("@") || raw.contains("#") { raw.copy() } else { "{raw}@nixpkgs" })
         }
         .None -> {
             object: pkg_json_object(value) ?? return None
@@ -206,7 +206,7 @@ cli_import_nix_package: fn(value: Dyn) -> NixImportPackage? {
         selector_facts.selector.revision != "" -> selector_facts.selector.revision
         else -> selector_facts.selector.digest
     }
-    Val(NixImportPackage{name: trimmed, provider_ref: provider_ref, locked: locked, immutable_source: immutable_source, exact: selector_facts.selector.is_exact()})
+    Val(NixImportPackage{name: trimmed.copy(), provider_ref: provider_ref, locked: locked, immutable_source: immutable_source, exact: selector_facts.selector.is_exact()})
 }
 
 // ── Cargo ──
@@ -215,8 +215,8 @@ cli_import_cargo: fn(cargo_toml: String, cargo_lock: String) -> ImportPlan {
     ^plan: ImportPlan.empty("cargo")
     source_name: cli_import_toml_string(cargo_toml, "name") ?? ""
     source_version: cli_import_toml_string(cargo_toml, "version") ?? ""
-    name: if source_name == "" { "cargo-import" } else { source_name }
-    version: if source_version == "" { "0.1.0" } else { source_version }
+    name: if source_name == "" { "cargo-import" } else { source_name.copy() }
+    version: if source_version == "" { "0.1.0" } else { source_version.copy() }
     root_reference: if source_name != "" && source_version != "" { "{name}@cargo{REF_CHANNEL_MARKER}version={version}" } else { "{name}@cargo" }
     plan.packages.push(ImportedPackage{name: name, version: version})
     native_document: "Cargo.toml:\n{cargo_toml}\nCargo.lock:\n{cargo_lock}"
@@ -241,7 +241,7 @@ impl ImportPlan {
     // One Cargo dependency with its Cargo.lock identity and provider facts.
     import_cargo_dependency: fn(^self, dep: String, section: CargoDependencySection, cargo_lock: String, native_document: String, root_facts: ProviderFacts) {
         versions: cli_import_lock_versions(cargo_lock, dep)
-        locked: if versions.len() == 1 { versions[0] } else { "" }
+        locked: if versions.len() == 1 { versions[0].copy() } else { "" }
         platform_selector: if section.platform == {
             .Val(platform) -> "&platform={platform}"
             .None -> ""
@@ -251,7 +251,7 @@ impl ImportPlan {
             .None -> "{dep}@cargo"
         }
         provider_ref: if locked == "" { platform_ref } else { "{dep}@cargo{REF_CHANNEL_MARKER}version={locked}{platform_selector}" }
-        self.deps.push(ImportedDep{name: dep, provider_ref: provider_ref, locked_version: locked, dev: section.dev})
+        self.deps.push(ImportedDep{name: dep.copy(), provider_ref: provider_ref.copy(), locked_version: locked.copy(), dev: section.dev})
         kind: section.kind.label()
         if section.kind != CargoDependencyKind.Runtime {
             self.record_provider_finding("Cargo.toml", "Cargo `{kind}` dependency `{dep}` has no canonical Jet runtime dependency output; migration remains unresolved")
@@ -260,11 +260,11 @@ impl ImportPlan {
         ^facts: ProviderFacts.for_reference("cargo", provider_ref)
         facts.set_native_document("Cargo.toml+Cargo.lock", native_document)
         cli_import_copy_provider_projection(^facts, root_facts, "provider.cargo.")
-        facts.add_fact("package.name", ProviderFactValue.Text(dep), table_source)
+        facts.add_fact("package.name", ProviderFactValue.Text(dep.copy()), table_source)
         facts.add_fact("package.dependency_kind", ProviderFactValue.Text(kind), table_source)
         if section.platform == {
             .Val(platform) -> {
-                facts.add_fact("package.platform", ProviderFactValue.Text(platform), table_source)
+                facts.add_fact("package.platform", ProviderFactValue.Text(platform.copy()), table_source)
             }
             .None -> {}
         }
@@ -293,7 +293,7 @@ impl ImportPlan {
             }
         }
         self.retain_provider_facts_with_source(facts, "Cargo.toml")
-        self.ffi_stubs.push(FFIStub{path: "ffi/{dep}.jet", symbol: dep})
+        self.ffi_stubs.push(FFIStub{path: "ffi/{dep}.jet", symbol: dep.copy()})
     }
 }
 
@@ -304,8 +304,8 @@ cli_import_npm: fn(package_json: String) -> ImportPlan {
     object: cli_import_json_object(package_json) ?? [String:Dyn]{}
     source_name: pkg_json_text(object.get("name") ?? Dyn.Null) ?? ""
     source_version: pkg_json_text(object.get("version") ?? Dyn.Null) ?? ""
-    name: if source_name == "" { "npm-import" } else { source_name }
-    version: if source_version == "" { "0.1.0" } else { source_version }
+    name: if source_name == "" { "npm-import" } else { source_name.copy() }
+    version: if source_version == "" { "0.1.0" } else { source_version.copy() }
     root_reference: if source_name == "" || source_version == "" { "{name}@npm" } else { "{name}@npm{REF_CHANNEL_MARKER}version={version}" }
     plan.packages.push(ImportedPackage{name: name, version: version})
     root_facts: cli_import_retain_normalized_root(^plan, ProviderFamily.Npm, package_json, root_reference, "package.json")
@@ -354,13 +354,13 @@ impl ImportPlan {
             .Val(pinned) -> "{name}@npm{REF_CHANNEL_MARKER}version={pinned}"
             .None -> "{name}@npm"
         }
-        self.deps.push(ImportedDep{name: name, provider_ref: provider_ref, locked_version: exact ?? "", dev: kind == NpmDependencyKind.Dev})
+        self.deps.push(ImportedDep{name: name.copy(), provider_ref: provider_ref.copy(), locked_version: exact ?? "", dev: kind == NpmDependencyKind.Dev})
         if kind != NpmDependencyKind.Runtime {
             self.record_provider_finding("package.json", "npm `{kind.label()}` dependency `{name}` has no canonical Jet runtime dependency output; migration remains unresolved")
         }
         ^facts: ProviderFacts.for_reference("npm", provider_ref)
         facts.set_native_document("package.json", package_json)
-        facts.add_fact("package.name", ProviderFactValue.Text(name), field_source)
+        facts.add_fact("package.name", ProviderFactValue.Text(name.copy()), field_source)
         facts.add_fact("package.dependency_kind", ProviderFactValue.Text(kind.label()), field_source)
         cli_import_copy_provider_projection(^facts, root_facts, "provider.npm.")
         if requested == {
@@ -407,7 +407,7 @@ cli_import_copy_provider_projection: fn(target: ^ProviderFacts, source: Provider
 
 cli_import_python_metadata: fn(name: String, dynamic_fields: [String]) -> ImportPlan {
     ^plan: ImportPlan.empty("pypi")
-    plan.packages.push(ImportedPackage{name: name, version: "0.1.0"})
+    plan.packages.push(ImportedPackage{name: name.copy(), version: "0.1.0"})
     loop field in dynamic_fields {
         plan.todos.push(ImportTodo{source_path: "pyproject.toml", message: "dynamic Python metadata field `{field}` must be resolved explicitly", suggested_surface: None})
     }
@@ -420,14 +420,14 @@ cli_import_python_metadata: fn(name: String, dynamic_fields: [String]) -> Import
 
 cli_import_swiftpm: fn(name: String, revision: String) -> ImportPlan {
     ^plan: ImportPlan.empty("swiftpm")
-    plan.packages.push(ImportedPackage{name: name, version: revision})
+    plan.packages.push(ImportedPackage{name: name.copy(), version: revision.copy()})
     provider_ref: "{name}@swiftpm{REF_CHANNEL_MARKER}revision={revision}"
-    plan.deps.push(ImportedDep{name: name, provider_ref: provider_ref, locked_version: revision, dev: false})
+    plan.deps.push(ImportedDep{name: name.copy(), provider_ref: provider_ref.copy(), locked_version: revision.copy(), dev: false})
     ^facts: ProviderFacts.for_reference("swiftpm", provider_ref)
     facts.set_resolved_source("swiftpm:{name}@{revision}")
     facts.set_native_document("Package.resolved", provider_ref)
-    facts.add_fact("package.name", ProviderFactValue.Text(name), "Package.resolved.identity")
-    facts.add_fact("package.revision", ProviderFactValue.Text(revision), "Package.resolved.revision")
+    facts.add_fact("package.name", ProviderFactValue.Text(name.copy()), "Package.resolved.identity")
+    facts.add_fact("package.revision", ProviderFactValue.Text(revision.copy()), "Package.resolved.revision")
     plan.retain_provider_facts(facts)
     plan
 }
@@ -487,10 +487,10 @@ cli_import_unquote_toml_value: fn(raw: String) -> String {
         first: Int{bytes[0]}
         last: Int{bytes[bytes.len() - 1]}
         if (first == 34 && last == 34) || (first == 39 && last == 39) {
-            return String.from_bytes(bytes.slice(1, bytes.len() - 1)) !! value
+            return String.from_bytes(bytes.slice(1, bytes.len() - 1)) !! value.copy()
         }
     }
-    value
+    value.copy()
 }
 
 // Every byte in `chars` trimmed from both ends.
@@ -501,7 +501,7 @@ cli_import_trim_chars: fn(value: String, chars: String) -> String {
     ^end: bytes.len()
     loop start < end && set.contains(bytes[start]) { start += 1 }
     loop end > start && set.contains(bytes[end - 1]) { end -= 1 }
-    String.from_bytes(bytes.slice(start, end)) !! value
+    String.from_bytes(bytes.slice(start, end)) !! value.copy()
 }
 
 // Each dependency table header in first-seen order with its role and the
@@ -584,7 +584,7 @@ cli_import_exact_npm_version: fn(raw: String) -> String? {
         alphanumeric: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
         if !alphanumeric && code != 46 && code != 45 && code != 43 { return None }
     }
-    ^core: value
+    ^core: value.copy()
     core = core.split_once("-")?.before ?? core
     core = core.split_once("+")?.before ?? core
     parts: core.split(".").to_list()
@@ -596,7 +596,7 @@ cli_import_exact_npm_version: fn(raw: String) -> String? {
             if code < 48 || code > 57 { return None }
         }
     }
-    Val(value)
+    Val(value.copy())
 }
 
 // Every `version` recorded for `package` in Cargo.lock.

@@ -32,7 +32,7 @@ store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: Strin
     path: files.join(directory, digest)
     if files.read_bytes(path) == {
         .Ok(existing) -> {
-            if existing == bytes { return Ok(digest) }
+            if existing == bytes { return Ok(digest.copy()) }
             return Err(StoreError.InvalidData("project Nix CAS bundle digest collides"))
         }
         .Err(error) -> {
@@ -57,7 +57,7 @@ store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: Strin
         }
         .Ok(_) -> {}
     }
-    Ok(digest)
+    Ok(digest.copy())
 }
 
 // Import a project Nix CAS bundle only after checking its declared digest.
@@ -76,11 +76,11 @@ store_import_nix_cas_bundle_checked: fn(verification: StoreVerification, project
         return Err(StoreError.InvalidData("locked Nix envelope identity disagrees with its closure record"))
     }
     expectation: NixReplayExpectation{
-        output: closure.output,
-        platform: envelope.platform,
-        revision: closure.revision,
-        cache_key: closure.cache_key,
-        references: closure.references,
+        output: closure.output.copy(),
+        platform: envelope.platform.copy(),
+        revision: closure.revision.copy(),
+        cache_key: closure.cache_key.copy(),
+        references: closure.references.copy(),
     }
     store_nix_cas_import_with_expectation(verification, project, roots, digest, Val(expectation))!
 }
@@ -100,7 +100,7 @@ store_nix_cas_import_with_expectation: fn(verification: StoreVerification, proje
     store_nix_cas_validate_bundle(archive, expectation)!
     manifest: archive.nix_manifest ?? return Err(StoreError.InvalidData("project Nix CAS bundle has no closure manifest"))
     ^digests: [String]{}
-    loop member in manifest.members { digests.push(member.key) }
+    loop member in manifest.members { digests.push(member.key.copy()) }
     report: store_archive_import_verified(verification, roots, archive, true)!
     Ok({report: report, digests: digests})
 }
@@ -145,14 +145,14 @@ store_nix_cas_validate_bundle_internal: fn(archive: HangarArchive, expectation: 
             return Err(StoreError.InvalidData("Nix CAS bundle object id disagrees with its digest"))
         }
         store_nix_cas_validate_cas(object.digest, "Nix CAS member")!
-        object_keys.push(object.digest)
+        object_keys.push(object.digest.copy())
         if objects.get(object.digest) != None {
             return Err(StoreError.InvalidData("Nix CAS bundle contains duplicate members"))
         }
-        objects[object.digest] = object
+        objects[object.digest] = object.copy()
     }
     ^member_keys: [String]{}
-    loop member in manifest.members { member_keys.push(member.key) }
+    loop member in manifest.members { member_keys.push(member.key.copy()) }
     if !store_nix_cas_is_sorted_unique(object_keys) || !store_nix_cas_is_sorted_unique(member_keys) {
         return Err(StoreError.InvalidData("Nix closure manifest members must be sorted and unique"))
     }
@@ -186,7 +186,7 @@ store_nix_cas_validate_bundle_internal: fn(archive: HangarArchive, expectation: 
                 return Err(StoreError.InvalidData("Nix closure manifest reference is outside the member set"))
             }
         }
-        edges[member.key] = member.references
+        edges[member.key] = member.references.copy()
     }
 
     if expectation == {
@@ -317,8 +317,8 @@ store_nix_cas_verify_entry_in_graph: fn(verification: StoreVerification, roots: 
     if record.primary != entry.envelope.output_hash || record.action_key != store_entry_action_key(entry) || record.references != store_lifecycle_sorted_set(entry.references) {
         return Err(StoreError.Other("closure graph disagrees with record `{entry.id}`"))
     }
-    ^expected_outputs: entry.named_outputs
-    expected_outputs["out"] = entry.envelope.output_hash
+    ^expected_outputs: entry.named_outputs.copy()
+    expected_outputs["out"] = entry.envelope.output_hash.copy()
     if record.outputs != expected_outputs {
         return Err(StoreError.Other("closure graph output map disagrees with record `{entry.id}`"))
     }
@@ -401,7 +401,7 @@ store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarR
         return Err(StoreError.InvalidData("Nix CAS bundle is missing its output object"))
     }
     manifest: store_nix_cas_build_manifest_with_index(objects, reference_index, root_digest, platform, revision, cache_key)!
-    archive: HangarArchive{root_id: root_digest, objects: objects, nix_manifest: Val(manifest), signature: None}
+    archive: HangarArchive{root_id: root_digest.copy(), objects: objects, nix_manifest: Val(manifest), signature: None}
     store_nix_cas_validate_bundle_internal(archive, None, false)!
     Ok(archive)
 }
@@ -427,7 +427,7 @@ store_nix_cas_build_manifest_with_index: fn(objects: [HangarArchiveObject], refe
         }
         members.push(
             NixClosureMember{
-                key: object.digest,
+                key: object.digest.copy(),
                 hash: canonical.hash,
                 size: canonical.size,
                 references: store_archive_sorted_unique(references),
@@ -435,7 +435,7 @@ store_nix_cas_build_manifest_with_index: fn(objects: [HangarArchiveObject], refe
         )
     }
     members.sort_by(fn(member) { member.key })
-    Ok(NixClosureManifest{output: output, platform: platform, revision: revision, cache_key: cache_key, members: members})
+    Ok(NixClosureManifest{output: output.copy(), platform: platform.copy(), revision: revision.copy(), cache_key: cache_key.copy(), members: members})
 }
 
 // The canonical hash and byte size a manifest member hashes: the root mode and

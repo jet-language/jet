@@ -175,7 +175,7 @@ fl_part: fn(tables: TokenTables, part: StringPart) -> FmtPart {
 }
 
 fl_synthetic: fn(kind: Int, text: String) -> FmtTok {
-    FmtTok{kind: kind, text: text, parts: [FmtPart]{}}
+    FmtTok{kind: kind, text: text.copy(), parts: [FmtPart]{}}
 }
 
 // Kind at `index`, or -1 outside the stream.
@@ -245,7 +245,7 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
     loop index in 0..<tokens.len() {
         if enum_commas[index] || field_commas[index] || arm_commas[index] { skip }
         if tokens[index].kind == TOKEN_SEMI || tokens[index].kind == TOKEN_EOF { skip }
-        kept.push(tokens[index])
+        kept.push(tokens[index].copy())
     }
     ^canonical: [FmtTok]{}
     ^index: 0
@@ -269,16 +269,16 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
         // `use math.[clamp]` and `use math.clamp` import the same member when
         // the module path has no dot.
         if fl_single_member_import_list(kept, index) {
-            canonical.push(kept[index])
-            canonical.push(kept[index + 2])
+            canonical.push(kept[index].copy())
+            canonical.push(kept[index + 2].copy())
             index += 4
             skip
         }
         // The access sigil rides the type: `^^s: T` is `s: ^^T`.
         if fl_leading_param_sigil(kept, index) {
-            canonical.push(kept[index + 1])
-            canonical.push(kept[index + 2])
-            canonical.push(kept[index])
+            canonical.push(kept[index + 1].copy())
+            canonical.push(kept[index + 2].copy())
+            canonical.push(kept[index].copy())
             index += 3
             skip
         }
@@ -292,39 +292,39 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
         // Empty marker parentheses are an error the formatter fixes:
         // `#Inline()` is `#Inline`.
         if kept[index].kind == TOKEN_HASH && fl_is_ident(kept, index + 1) && fl_kind(kept, index + 2) == TOKEN_LPAREN && fl_kind(kept, index + 3) == TOKEN_RPAREN {
-            canonical.push(kept[index])
-            canonical.push(kept[index + 1])
+            canonical.push(kept[index].copy())
+            canonical.push(kept[index + 1].copy())
             index += 4
             skip
         }
         // `Result<T, E>` is the error contract `T E!`.
         if fl_is_ident(kept, index) && kept[index].text == FL_TYPE_RESULT && fl_kind(kept, index + 1) == TOKEN_LT && fl_is_ident(kept, index + 2) && fl_kind(kept, index + 3) == TOKEN_COMMA && fl_is_ident(kept, index + 4) && fl_kind(kept, index + 5) == TOKEN_GT {
-            canonical.push(kept[index + 2])
-            if kept[index + 4].text != FL_TYPE_ERR { canonical.push(kept[index + 4]) }
+            canonical.push(kept[index + 2].copy())
+            if kept[index + 4].text != FL_TYPE_ERR { canonical.push(kept[index + 4].copy()) }
             canonical.push(fl_synthetic(TOKEN_BANG, "!"))
             index += 6
             skip
         }
         // The prefix declaration spelling `fn name(` is `name: fn(`.
         if kept[index].kind == TOKEN_KW_FN && fl_is_ident(kept, index + 1) && fl_kind(kept, index + 2) == TOKEN_LPAREN {
-            canonical.push(kept[index + 1])
+            canonical.push(kept[index + 1].copy())
             canonical.push(fl_synthetic(TOKEN_COLON, ":"))
-            canonical.push(kept[index])
+            canonical.push(kept[index].copy())
             index += 2
             skip
         }
         // A parenthesized optional return type: `-> (Int?)` is `-> Int?`, and
         // so after an effect arrow `-[E]> (Int?)`.
         if (fl_kind(kept, index - 1) == TOKEN_UNIFIED_ARROW || (fl_kind(kept, index - 1) == TOKEN_GT && fl_kind(kept, index - 2) == TOKEN_RBRACKET)) && kept[index].kind == TOKEN_LPAREN && fl_is_ident(kept, index + 1) && fl_kind(kept, index + 2) == TOKEN_QUESTION && fl_kind(kept, index + 3) == TOKEN_RPAREN {
-            canonical.push(kept[index + 1])
-            canonical.push(kept[index + 2])
+            canonical.push(kept[index + 1].copy())
+            canonical.push(kept[index + 2].copy())
             index += 4
             skip
         }
         // A foreign declaration's return type may omit `->`:
         // `fn(a: Int) Int = "sym"` is `fn(a: Int) -> Int = "sym"`.
         if fl_bare_foreign_return(kept, index) {
-            canonical.push(kept[index])
+            canonical.push(kept[index].copy())
             canonical.push(fl_synthetic(TOKEN_UNIFIED_ARROW, "->"))
             index += 1
             skip
@@ -333,8 +333,8 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
         // `fn() -> String -[E]>` is `fn() -[E]> String`.
         late_row_end: fl_late_effect_row_end(kept, index)
         if late_row_end > 0 {
-            loop cursor in index + 2..<late_row_end { canonical.push(kept[cursor]) }
-            canonical.push(kept[index + 1])
+            loop cursor in index + 2..<late_row_end { canonical.push(kept[cursor].copy()) }
+            canonical.push(kept[index + 1].copy())
             index = late_row_end
             skip
         }
@@ -344,14 +344,14 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
             canonical.push(fl_synthetic(TOKEN_LBRACKET, "["))
             loop cursor in index..<bounds_end {
                 if kept[cursor].kind == TOKEN_PIPE { canonical.push(fl_synthetic(TOKEN_COMMA, ",")) } else {
-                    canonical.push(kept[cursor])
+                    canonical.push(kept[cursor].copy())
                 }
             }
             canonical.push(fl_synthetic(TOKEN_RBRACKET, "]"))
             index = bounds_end
             skip
         }
-        canonical.push(kept[index])
+        canonical.push(kept[index].copy())
         index += 1
     }
     fl_expand_compound_assignments(fl_drop_and_groups_in_or(fl_flatten_use_groups(canonical)))
@@ -392,7 +392,7 @@ fl_drop_and_groups_in_or: fn(tokens: [FmtTok]) -> [FmtTok] {
     }
     ^out: [FmtTok]{}
     loop index in 0..<tokens.len() {
-        if !dropped[index] { out.push(tokens[index]) }
+        if !dropped[index] { out.push(tokens[index].copy()) }
     }
     out
 }
@@ -441,7 +441,7 @@ fl_expand_compound_assignments: fn(tokens: [FmtTok]) -> [FmtTok] {
         binary: fl_compound_binary(tokens[index].kind)
         place_start: fl_place_start(out, out.len())
         if binary < 0 || place_start < 0 {
-            out.push(tokens[index])
+            out.push(tokens[index].copy())
             skip
         }
         place_end: out.len()
@@ -739,7 +739,7 @@ fl_canonicalize_fn_type_names: fn(tokens: [FmtTok]) -> [FmtTok] {
             out.push(fl_synthetic(TOKEN_IDENT, name))
             skip
         }
-        out.push(tokens[index])
+        out.push(tokens[index].copy())
     }
     out
 }
@@ -913,8 +913,8 @@ fl_expand_marker_groups: fn(tokens: [FmtTok]) -> [FmtTok] {
                     kind: tokens[cursor].kind
                     split: cursor == end || (kind == TOKEN_COMMA && paren_depth == 0 && brace_depth == 0 && bracket_depth == 0)
                     if split {
-                        out.push(tokens[index])
-                        loop member in group_start..<cursor { out.push(tokens[member]) }
+                        out.push(tokens[index].copy())
+                        loop member in group_start..<cursor { out.push(tokens[member].copy()) }
                         group_start = cursor + 1
                         skip
                     }
@@ -929,7 +929,7 @@ fl_expand_marker_groups: fn(tokens: [FmtTok]) -> [FmtTok] {
                 skip
             }
         }
-        out.push(tokens[index])
+        out.push(tokens[index].copy())
         index += 1
     }
     out
@@ -955,15 +955,15 @@ fl_canonicalize_static_generic_calls: fn(tokens: [FmtTok]) -> [FmtTok] {
         if tokens[index].kind == TOKEN_IDENT && fl_kind(tokens, index + 1) == TOKEN_LT {
             close: fl_matching(tokens, index + 1, TOKEN_LT, TOKEN_GT)
             if close >= 0 && fl_kind(tokens, close + 1) == TOKEN_DOT && fl_kind(tokens, close + 2) == TOKEN_IDENT && fl_kind(tokens, close + 3) == TOKEN_LPAREN {
-                out.push(tokens[index])
-                out.push(tokens[close + 1])
-                out.push(tokens[close + 2])
-                loop generic in index + 1..<close + 1 { out.push(tokens[generic]) }
+                out.push(tokens[index].copy())
+                out.push(tokens[close + 1].copy())
+                out.push(tokens[close + 2].copy())
+                loop generic in index + 1..<close + 1 { out.push(tokens[generic].copy()) }
                 index = close + 3
                 skip
             }
         }
-        out.push(tokens[index])
+        out.push(tokens[index].copy())
         index += 1
     }
     out
@@ -1349,11 +1349,11 @@ fl_simple_union_type_annotation: fn(tokens: [FmtTok], start: Int) -> Bool {
 fl_simple_union_members: fn(tokens: [FmtTok], start: Int) -> {members: [String], end: Int} {
     none: {members: [String]{}, end: -1}
     if fl_kind(tokens, start) != TOKEN_IDENT { return none }
-    ^members: [String]{tokens[start].text}
+    ^members: [String]{tokens[start].text.copy()}
     ^cursor: start + 1
     loop fl_kind(tokens, cursor) == TOKEN_PIPE {
         if fl_kind(tokens, cursor + 1) != TOKEN_IDENT { return none }
-        members.push(tokens[cursor + 1].text)
+        members.push(tokens[cursor + 1].text.copy())
         cursor += 2
     }
     after: fl_kind(tokens, cursor)
@@ -1375,13 +1375,13 @@ fl_text_before: fn(left: String, right: String) -> Bool {
 }
 
 fl_sorted: fn(values: [String]) -> [String] {
-    ^out: values
+    ^out: values.copy()
     loop index in 1..<out.len() {
         ^cursor: index
         loop cursor > 0 && fl_text_before(out[cursor], out[cursor - 1]) {
             held: out[cursor]
-            out[cursor] = out[cursor - 1]
-            out[cursor - 1] = held
+            out[cursor] = out[cursor - 1].copy()
+            out[cursor - 1] = held.copy()
             cursor -= 1
         }
     }
@@ -1521,7 +1521,7 @@ fl_collect_sorted: fn(dir: String) -> [String] {
 
 fl_file_name: fn(path: String) -> String {
     segments: path.split("/").to_list()
-    segments[segments.len() - 1]
+    segments[segments.len() - 1].copy()
 }
 
 fl_is_config: fn(path: String) -> Bool {

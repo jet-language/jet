@@ -221,7 +221,7 @@ prove: fn(repo: String, state: String, jet: String, options: Options) -> Int {
     files.create_dir_all(scratch) !! fail(1, "cannot create {scratch}: {err:Debug}")
     files.create_dir_all("{state}/slots") !! fail(1, "cannot create {state}/slots: {err:Debug}")
     receipt: "{scratch}/{if options.hosted { "hosted" } else { "check" }}.receipt"
-    proof: Proof{repo: repo, jet: jet, scratch: scratch, receipt: receipt, child: child}
+    proof: Proof{repo: repo.copy(), jet: jet.copy(), scratch: scratch, receipt: receipt.copy(), child: child}
     head: receipt_head(proof, worker_name, areas, options, source_root)
     files.write(receipt, head) !! fail(1, "cannot write {receipt}: {err:Debug}")
     if options.hosted { return prove_hosted(proof) }
@@ -309,7 +309,7 @@ child_spec: fn(child: Child, argv: [String], cwd: String) -> ProcessSpec {
 
 // Assemble.jet with `words`, in the proof's scratch directory (never the checkout).
 assembler: fn(proof: Proof, words: [String]) -> ProcessSpec {
-    ^argv: [String]{proof.jet, "{proof.repo}/{ASSEMBLER}"}
+    ^argv: [String]{proof.jet.copy(), "{proof.repo}/{ASSEMBLER}"}
     argv.extend(words.copy())  // copy: the words are the caller's
     child_spec(proof.child, argv, proof.scratch)
 }
@@ -339,7 +339,7 @@ prove_hosted: fn(proof: Proof) -> Int {
     binary: "{proof.scratch}/hosted/project/.jet/build/jetpack"
     memory: process.env_get("JETPACK_HOSTED_MEM") ?? "20G"
     secs: int_or(process.env_get("JETPACK_HOSTED_SECS") ?? "", 5400)
-    status: bounded(proof, "hosted", memory, secs, "{proof.scratch}/hosted/project", [String]{proof.jet, "build", "src/jetpack.jet"})
+    status: bounded(proof, "hosted", memory, secs, "{proof.scratch}/hosted/project", [String]{proof.jet.copy(), "build", "src/jetpack.jet"})
     errors: locate_file("{proof.scratch}/hosted/jetpack.map.json", "{proof.scratch}/hosted.log")
     files.write("{proof.scratch}/hosted-errors.txt", errors) !! fail(1, "cannot write {proof.scratch}/hosted-errors.txt: {err:Debug}")
     overall: if status == 0 && executable(binary) { 0 } else { 1 }
@@ -361,7 +361,7 @@ prove_hosted: fn(proof: Proof) -> Int {
 // Grammar only: the admitted compiler's own parser (`jet inspect compiler
 // parse`). Any non-zero status (crash, cap kill) leaves no verdict and fails.
 prove_syntax: fn(proof: Proof) -> Int {
-    argv: [String]{proof.jet, "inspect", "compiler", "parse", "src/jetpack.jet"}
+    argv: [String]{proof.jet.copy(), "inspect", "compiler", "parse", "src/jetpack.jet"}
     parse_json: "{proof.scratch}/syntax.parse.json"
     parse_err: "{proof.scratch}/syntax.parse.err"
     log: "{proof.scratch}/syntax.log"
@@ -395,7 +395,7 @@ prove_check: fn(proof: Proof, state: String) -> Int {
     memory: process.env_get("JETPACK_CHECK_MEM") ?? "6G"
     secs: int_or(process.env_get("JETPACK_CHECK_SECS") ?? "", 1200)
     ^held: check_slot(state)
-    status: bounded(proof, "check", memory, secs, "{proof.scratch}/check/project", [String]{proof.jet, "check", "--keep-going", "src/jetpack.jet"})
+    status: bounded(proof, "check", memory, secs, "{proof.scratch}/check/project", [String]{proof.jet.copy(), "check", "--keep-going", "src/jetpack.jet"})
     held.clear()
     // Per-file error summary mapped back to source paths (advisory type check).
     errors: locate_file("{proof.scratch}/check/jetpack.map.json", "{proof.scratch}/check.log")
@@ -541,7 +541,7 @@ each_area: fn(repo: String, state: String, jet: String) -> Int {
     }
     ^specs: [ProcessSpec]{}
     loop area in areas {
-        specs.push(process.cmd([String]{jet, "{repo}/{SELF}", "--area", area}).cwd(state).env("JETPACK_WORKER", "{base}-each-{area}").env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT))
+        specs.push(process.cmd([String]{jet, "{repo}/{SELF}", "--area", area.copy()}).cwd(state).env("JETPACK_WORKER", "{base}-each-{area}").env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT))
     }
     results: process.run_all(specs, if parallel < 1 { 1 } else { parallel }) !! fail(1, "the areas could not run: {err:Debug}")
     ^rows: [String]{}
@@ -835,7 +835,7 @@ sorted_areas: fn(text: String) -> String {
     ^parts: [String]{}
     loop part in text.split(",") {
         name: part.trim()
-        if name != "" { parts.push(name) }
+        if name != "" { parts.push(name.copy()) }
     }
     sorted(parts).join(",")
 }
@@ -909,7 +909,7 @@ pad_right: fn(text: String, width: Int) -> String {
 
 // `path` against `base`: an absolute `path` stands alone; `.` and `..` resolve.
 resolve_path: fn(base: String, path: String) -> String {
-    whole: if path.starts_with("/") { path } else { "{base}/{path}" }
+    whole: if path.starts_with("/") { path.copy() } else { "{base}/{path}" }
     ^parts: [String]{}
     loop part in whole.split("/") {
         if part == "" || part == "." { skip }

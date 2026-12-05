@@ -12,7 +12,7 @@ pkg_fetch_registry_edges: fn(manifest: Manifest, metadata: PublicationRegistryPa
     ^out: [PublicationRegistryDependency]{}
     loop child in pkg_lock_manifest_dependency_names(manifest) {
         if manifest.dependencies[child] == .Registry(requirement) {
-            out.push(PublicationRegistryDependency{name: child, requirements: [String]{requirement}, roles: [String]{"normal"}, prefer: [String]{}, reject: [String]{}, strict: false, enabled_by_default: true})
+            out.push(PublicationRegistryDependency{name: child, requirements: [String]{requirement.copy()}, roles: [String]{"normal"}, prefer: [String]{}, reject: [String]{}, strict: false, enabled_by_default: true})
         }
     }
     Ok(out)
@@ -30,10 +30,10 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
     loop name in pkg_lock_manifest_dependency_names(manifest) {
         // A first-party battery resolves from the toolchain, not the registry.
         if manifest.dependencies[name] == .Registry(raw) && pkg_fetch_battery_dir(resolver.root, name, raw) == None {
-            constraints.push(PublicationVersionConstraint{package: name, req: pkg_fetch_requirement(name, raw)!, from: "{manifest.package.name} (root)"})
+            constraints.push(PublicationVersionConstraint{package: name.copy(), req: pkg_fetch_requirement(name, raw)!, from: "{manifest.package.name} (root)"})
             direct.push(name.copy())
             pending.push(name.copy())
-            owners[name] = [String]{manifest.package.name}
+            owners[name] = [String]{manifest.package.name.copy()}
         }
     }
     ^candidates: [String:[PublicationSolverCandidate]]{}
@@ -67,7 +67,7 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
                 }
             }
             edges: pkg_fetch_registry_edges(dep_manifest, metadata, name)!
-            requester: (owners.get(name) ?? [String]{manifest.package.name}).join(" | ")
+            requester: (owners.get(name) ?? [String]{manifest.package.name.copy()}).join(" | ")
             _: publication_authorize_package_candidate(resolver.policy, name, entry.version, dep_manifest.package.license, registry.name) !! return Err(PackageFetchError{diagnostic: publication_package_policy_edge_diagnostic(requester, "{requester} -> {name}#{entry.version}", registry.name, err)})
             ^dependencies: [PublicationVersionConstraint]{}
             ^rejected: [String:[PublicationSemVer]]{}
@@ -104,7 +104,7 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
     if resolver.previous == .Val(lock) {
         loop package in lock.packages {
             if package.source == .Registry(_, _, _, _, _, _, _, _) {
-                locked[package.name] = package.version
+                locked[package.name] = package.version.copy()
             }
         }
     }
@@ -113,7 +113,7 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
     loop name in selected.keys() {
         loop entry in entries[name] {
             parsed: publication_parse_semver(entry.version)
-            wanted: Val(selected[name])
+            wanted: Val(selected[name].copy())
             if parsed == wanted {
                 plan[name] = entry
                 break
@@ -148,7 +148,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
                 }
             }
             mode: if resolver.options.resolution == .LowestDirect && chain.len() > 2 { PublicationResolveMode.Latest } else { resolver.options.resolution }
-            version: publication_select_compatible(name, [PublicationVersionConstraint]{PublicationVersionConstraint{package: name, req: requirement, from: chain.join(" -> ")}}, versions, mode) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+            version: publication_select_compatible(name, [PublicationVersionConstraint]{PublicationVersionConstraint{package: name.copy(), req: requirement, from: chain.join(" -> ")}}, versions, mode) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
             loop entry in available.entries {
                 if publication_parse_semver(entry.version) == Val((version)) {
                     selected = Val(entry)
@@ -162,10 +162,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
     if !publication_matches(requirement, version) {
         return Err(pkg_fetch_registry_error(name, "selected graph version does not satisfy `{raw_requirement}`"))
     }
-    ^reused: false
-    if !pkg_fetch_update_requested(resolver, name) && pkg_fetch_previous_package(resolver, name) == .Val(previous) {
-        reused = previous.version == entry.version
-    }
+    reused: if !pkg_fetch_update_requested(resolver, name) && pkg_fetch_previous_package(resolver, name) == .Val(previous) { previous.version == entry.version } else { false }
     exception: publication_active_source_exception(resolver.policy.exceptions, name, entry.version)
     if !reused {
         if !resolver.advisory_loaded {
@@ -209,7 +206,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
         }
     }
     loop edge in edges {
-        specs[edge.name] = DepSpec.Registry(if edge.requirements.len() > 0 { edge.requirements[0] } else { "*" })
+        specs[edge.name] = DepSpec.Registry(if edge.requirements.len() > 0 { edge.requirements[0].copy() } else { "*" })
     }
     ^dependencies: specs.keys().to_list()
     dependencies.sort()
@@ -220,7 +217,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
         child_chain.push(child.copy())
         pkg_fetch_resolve(verification, roots, context, ^resolver, child, specs[child], snapshot.path(), child_chain)!
         node: resolver.nodes[child]
-        fingerprints.push(node.package.fingerprint)
+        fingerprints.push(node.package.fingerprint.copy())
         if node.package.source == .Registry(_, _, _, _, _, _, _, _) {
             output: pkg_try_output_hash_of(node.directory) !! return Err(pkg_fetch_registry_error(child, err.message()))
             references.push(output)
@@ -239,7 +236,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
     if entry.public_key != "" && entry.signature != "" {
         provenance.publisher = Val("ed25519:{entry.public_key}")
     }
-    Ok(PackageFetchNode{package: LockedPackage{name: name, version: entry.version, source: .Registry{registry: registry.name, reference: "{entry.name}#{entry.version}", output: installed.out, source_hash: entry.content_hash, repository: registry.url, authority: "jet-registry-index", tier: publication_tier_label(entry.tier), gate_status: publication_gate_summary(entry.gate_status)}, fingerprint: fingerprint, content_hash: Val(entry.content_hash), dependencies: dependencies, provenance: if provenance.transparency != None || provenance.publisher != None || provenance.build != None { Val(provenance) } else { None }}, directory: installed.out})
+    Ok(PackageFetchNode{package: LockedPackage{name: name.copy(), version: entry.version, source: .Registry{registry: registry.name, reference: "{entry.name}#{entry.version}", output: installed.out, source_hash: entry.content_hash, repository: registry.url, authority: "jet-registry-index", tier: publication_tier_label(entry.tier), gate_status: publication_gate_summary(entry.gate_status)}, fingerprint: fingerprint, content_hash: Val(entry.content_hash), dependencies: dependencies, provenance: if provenance.transparency != None || provenance.publisher != None || provenance.build != None { Val(provenance) } else { None }}, directory: installed.out})
 }
 
 // `reuse` is an exact lock's pin: its Hangar object, admitted with the receipt
@@ -247,7 +244,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
 // reused when its cache identity still matches rather than re-ingested.
 pkg_fetch_registry_ingest: fn(verification: StoreVerification, roots: HangarRoots, resolver: PackageFetchResolver, registry: PublicationRegistryConfig, entry: PublicationIndexEntry, artifact: String, references: [String], advisory: PublicationAdvisoryPolicy?, receipt: PublicationPackagePolicyReceipt, exception: PackagePolicyException?, reuse: Bool) -[FS, Env, Time, State]> StoreEntry PackageFetchError! {
     reference: "registry:{registry.name}:{entry.name}#{entry.version}"
-    identity: CacheIdentity{source_fingerprint: entry.content_hash, recipe_fingerprint: entry.fingerprint, policy_fingerprint: receipt.fingerprint, platform: pkg_host_platform()}
+    identity: CacheIdentity{source_fingerprint: entry.content_hash.copy(), recipe_fingerprint: entry.fingerprint.copy(), policy_fingerprint: receipt.fingerprint.copy(), platform: pkg_host_platform()}
     if reuse && store_find_by_reference(verification, roots, reference) == .Val(existing) && existing.cache_identity == identity {
         return Ok(existing)
     }
@@ -259,7 +256,7 @@ pkg_fetch_registry_ingest: fn(verification: StoreVerification, roots: HangarRoot
     if advisory == .Val(policy) {
         provenance = "{provenance};advisory-feed=sequence={policy.receipt.sequence},digest={policy.receipt.digest},key={policy.receipt.key_id},maturity={policy.receipt.maturity_seconds}s"
     }
-    request: IngestRequest{name: entry.name, version: entry.version, reference: reference, cache_identity: identity, references: references, outputs: [String:String]{"out": artifact}, signature: "", provenance: provenance, platform_artifact_kind: ""}
+    request: IngestRequest{name: entry.name.copy(), version: entry.version.copy(), reference: reference, cache_identity: identity, references: references.copy(), outputs: [String:String]{"out": artifact}, signature: "", provenance: provenance, platform_artifact_kind: ""}
     ingested: store_ingest_tree(verification, roots, request) !! return Err(pkg_fetch_registry_error(entry.name, err.what()))
     Ok(ingested.entry)
 }

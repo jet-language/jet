@@ -18,6 +18,7 @@ use {
     browser: core.browser
     client: core.http.client
     json: core.encoding.json
+    process: core.process
     core.browser.[Browser, BrowserProtocol]
 }
 
@@ -37,7 +38,7 @@ Failure: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message }
+        display: fn(self) -> String { self.message.copy() }
     }
 }
 
@@ -90,29 +91,36 @@ Navigation: struct {
     url: String,
 }
 
-run: fn(args: LiveArgs) Failure! {
-    check(args.port > 0, "usage: SourceMapLive.jet --port <port> [--prefix /click]")
+// A failure ends the run as the entry would report it: its value on stderr, exit 1.
+// (A `#CLI` run whose contract names a local #Error type does not check: the
+// synthesized entry expects a String failure.)
+run: fn(args: LiveArgs) {
+    live(args) !! process.fail(1, "Error: {err:Debug}")
+}
+
+live: fn(args: LiveArgs) Failure! {
+    check(args.port > 0, "usage: SourceMapLive.jet --port <port> [--prefix /click]")!
     origin: "http://127.0.0.1:{args.port}"
-    script: served(origin, "{args.prefix}/app.js")
+    script: served(origin, "{args.prefix}/app.js")!
     ^named: false
     loop line in script.split("\n").to_list() {
         if SOURCE_MAPPING_URL.is_match(line) { named = true }
     }
-    check(named, "app.js missing relative sourceMappingURL=app.js.map")
+    check(named, "app.js missing relative sourceMappingURL=app.js.map")!
 
-    tree: json.parse(served(origin, "{args.prefix}/app.js.map")) !! return Err(Failure{message: "app.js.map is not JSON: {err}"})
+    tree: json.parse(served(origin, "{args.prefix}/app.js.map")!) !! return Err(Failure{message: "app.js.map is not JSON: {err}"})
     map: tree.decode<SourceMapFile>() !! return Err(Failure{message: "app.js.map is not a version 3 source map: {err[0].path}: {err[0].reason}"})
-    check(map.version == 3, "app.js.map version")
-    check(map.sources.len() > 0, "app.js.map sources")
-    check(map.sources_content.len() == map.sources.len(), "app.js.map sourcesContent")
+    check(map.version == 3, "app.js.map version")!
+    check(map.sources.len() > 0, "app.js.map sources")!
+    check(map.sources_content.len() == map.sources.len(), "app.js.map sourcesContent")!
     loop path in map.sources {
-        check(!path.starts_with("/") && !DRIVE_PATH.is_match(path), "host path in js map: {path}")
+        check(!path.starts_with("/") && !DRIVE_PATH.is_match(path), "host path in js map: {path}")!
     }
     // Each source's text as lines, so a mapping's original line is an index.
     texts: map.sources_content.map(fn(text) { text.split("\n").to_list() })
 
-    mappings: decode_mappings(map.mappings)
-    check(mappings.len() > 0, "app.js.map has no mappings")
+    mappings: decode_mappings(map.mappings)!
+    check(mappings.len() > 0, "app.js.map has no mappings")!
     ^hit: mappings[0].copy()
     loop mapping in mappings {
         lines: texts.get(mapping.source) ?? skip
@@ -123,9 +131,9 @@ run: fn(args: LiveArgs) Failure! {
         }
     }
     jet_file: map.sources.get(hit.source) ?? return Err(Failure{message: "app.js.map mapping source {hit.source} is outside its {map.sources.len()} sources"})
-    check(jet_file.ends_with(".jet"), "app.js.map: mapped source is not a Jet file: {jet_file}")
+    check(jet_file.ends_with(".jet"), "app.js.map: mapped source is not a Jet file: {jet_file}")!
     jet_text: (texts[hit.source].get(hit.original_line) ?? "").trim()
-    check(jet_text != "", "app.js.map: {jet_file}:{hit.original_line + 1} is empty")
+    check(jet_text != "", "app.js.map: {jet_file}:{hit.original_line + 1} is empty")!
 
     session: browser.launch("chromium") !! return Err(Failure{message: "Chromium did not launch: {err}"})
     paused: pause_in(session, origin, args.prefix, mappings, hit) !! {
@@ -161,9 +169,9 @@ pause_in: fn(session: Browser, origin: String, prefix: String, mappings: [Mappin
     cdp: page.protocol("cdp") !! return Err(Failure{message: "the page has no CDP session: {err}"})
     cdp.subscribe("Debugger.scriptParsed") !! return Err(Failure{message: "Debugger.scriptParsed cannot be subscribed: {err}"})
     cdp.subscribe("Debugger.paused") !! return Err(Failure{message: "Debugger.paused cannot be subscribed: {err}"})
-    send(cdp, "Debugger.enable", "{{}}")
-    send(cdp, "Debugger.setBreakpointByUrl", json.stringify(BreakpointAt{url: "{origin}{prefix}/app.js", line_number: hit.generated_line, column_number: hit.generated_column}))
-    send(cdp, "Page.navigate", json.stringify(Navigation{url: "{origin}{prefix}/"}))
+    send(cdp, "Debugger.enable", "{{}}")!
+    send(cdp, "Debugger.setBreakpointByUrl", json.stringify(BreakpointAt{url: "{origin}{prefix}/app.js", line_number: hit.generated_line, column_number: hit.generated_column}))!
+    send(cdp, "Page.navigate", json.stringify(Navigation{url: "{origin}{prefix}/"}))!
 
     map_hash: browser.fact_hash("app.js.map")
     ^named: false
@@ -175,7 +183,7 @@ pause_in: fn(session: Browser, origin: String, prefix: String, mappings: [Mappin
         if event.kind() != "Debugger.paused" { skip }
         line: event.frame_line()
         column: event.frame_column()
-        send(cdp, "Debugger.resume", "{{}}")
+        send(cdp, "Debugger.resume", "{{}}")!
         // The mapping that covers the paused position: the last one on its
         // line that starts at or before its column.
         ^at: Mapping?{None}
@@ -185,7 +193,7 @@ pause_in: fn(session: Browser, origin: String, prefix: String, mappings: [Mappin
             }
         }
         found: at ?? return Err(Failure{message: "the page paused at app.js:{line + 1}:{column}, where app.js.map maps nothing"})
-        check(found.source == hit.source && found.original_line == hit.original_line, "the page paused at app.js:{line + 1}:{column}, which app.js.map maps to Jet line {found.original_line + 1}, not {hit.original_line + 1}")
+        check(found.source == hit.source && found.original_line == hit.original_line, "the page paused at app.js:{line + 1}:{column}, which app.js.map maps to Jet line {found.original_line + 1}, not {hit.original_line + 1}")!
         return Ok({line: line, column: column, named: named})
     }
 }
@@ -207,7 +215,7 @@ decode_mappings: fn(mappings: String) -> [Mapping] Failure! {
         ^generated_column: 0
         loop segment in line.split(",").to_list() {
             if segment == "" { skip }
-            values: decode_vlq(segment)
+            values: decode_vlq(segment)!
             if values.len() > 0 { generated_column += values[0] }
             if values.len() >= 4 {
                 source += values[1]
@@ -263,6 +271,6 @@ served: fn(origin: String, path: String) -> String Failure! {
 }
 
 check: fn(condition: Bool, message: String) Failure! {
-    if !condition { return Err(Failure{message: message}) }
+    if !condition { return Err(Failure{message: message.copy()}) }
     Ok()
 }

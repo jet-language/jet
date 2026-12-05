@@ -11,7 +11,7 @@ PACKAGIST_ZIP_LIST: #run `$z=new ZipArchive(); if($z->open($argv[1])!==true) exi
 
 PACKAGIST_ZIP_EXTRACT: #run `$z=new ZipArchive(); if($z->open($argv[1])!==true) exit(2); if(!$z->extractTo($argv[2])) exit(3);`
 
-provider_packagist_fetch: fn(authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time.Wait, State]> [RegistryPackage] RegistryError! {
+provider_packagist_fetch: fn(authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time, Rand, State]> [RegistryPackage] RegistryError! {
     repository: authority.registry()
     raw: authority.text("{repository}/p2/{name}.json", scratch)!
     provider_packagist_parse_metadata(repository, name, raw)!
@@ -77,7 +77,7 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
                                 return Err(RegistryError.Reason("package `{name}` has unsafe dependency `{dependency_name}`"))
                             }
                             requirement: provider_script_json_str(entry.value)!
-                            dependencies.push(RegistryDependency{name: dependency_name, requirement: requirement})
+                            dependencies.push(RegistryDependency{name: dependency_name.copy(), requirement: requirement})
                         }
                     }
                     .None -> {}
@@ -120,7 +120,7 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
             }
             .None -> {}
         }
-        out.push(RegistryPackage{name: name, version: version, url: provider_script_absolutize(repository, url), integrity: integrity, dependencies: dependencies, psr4: psr4})
+        out.push(RegistryPackage{name: name.copy(), version: version, url: provider_script_absolutize(repository, url), integrity: integrity, dependencies: dependencies, psr4: psr4})
     }
     if out.len() == 0 {
         return Err(RegistryError.Reason("Packagist has no usable release for `{name}`"))
@@ -131,7 +131,7 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
 // A PSR-4 target: one string or an ordered string list.
 provider_packagist_psr4_paths: fn(value: Dyn) -> [String] RegistryError! {
     if value == {
-        .Text(path) -> Ok([String]{path})
+        .Text(path) -> Ok([String]{path.copy()})
         .Array(items) -> {
             ^paths: [String]{}
             loop item in items { paths.push(provider_script_json_str(item)!) }
@@ -217,7 +217,7 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
             "-r",
             PACKAGIST_ZIP_LIST,
             "--",
-            artifact.path,
+            artifact.path.copy(),
             "{PROVIDER_MAX_ARCHIVE_ENTRIES}",
             "{PROVIDER_MAX_ARCHIVE_ENTRY_BYTES}",
             "{PROVIDER_MAX_ARCHIVE_TOTAL_BYTES}",
@@ -244,7 +244,7 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
     }
     unpack: files.join(scratch, "php-{provider_script_safe_filename(artifact.package.name)}")
     provider_registry_create_dir_all(unpack, "could not create zip scratch")!
-    extract: process.cmd([String]{"php", "-d", "auto_prepend_file=", "-d", "auto_append_file=", "-r", PACKAGIST_ZIP_EXTRACT, "--", artifact.path, unpack})
+    extract: process.cmd([String]{"php", "-d", "auto_prepend_file=", "-d", "auto_append_file=", "-r", PACKAGIST_ZIP_EXTRACT, "--", artifact.path.copy(), unpack.copy()})
         .stdout(.Inherit)
         .stderr(.Inherit)
     action: "unpack Packagist dist with provisioned PHP ZipArchive"

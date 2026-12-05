@@ -241,11 +241,11 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] {
     ^following: [[Int]]{}
     loop at in 0..<count { following.push(successors(flow, at)) }
     // Postorder numbers, from a depth-first walk from the entry.
-    ^number: [Int]{}
+    ^numbers: [Int]{}
     ^visited: [Bool]{}
     ^taken: [Int]{}
     loop _ in 0..<count {
-        number.push(-1)
+        numbers.push(-1)
         visited.push(false)
         taken.push(0)
     }
@@ -264,7 +264,7 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] {
             skip
         }
         ^_: stack.pop()
-        number[top] = postorder.len()
+        numbers[top] = postorder.len()
         postorder.push(top)
     }
     idom[0] = 0
@@ -287,8 +287,8 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] {
                 ^left: other
                 ^right: chosen
                 loop left != right {
-                    loop number[left] < number[right] { left = idom[left] }
-                    loop number[right] < number[left] { right = idom[right] }
+                    loop numbers[left] < numbers[right] { left = idom[left] }
+                    loop numbers[right] < numbers[left] { right = idom[right] }
                 }
                 chosen = left
             }
@@ -346,7 +346,7 @@ natural_body: fn(preceding: [[Int]], idom: [Int], head: Int, tail: Int) -> [Int]
 irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] {
     count: flow.falls.len()
     ^forward: [[Int]]{}
-    ^number: [Int]{}
+    ^numbers: [Int]{}
     ^low: [Int]{}
     ^held: [Bool]{}
     ^taken: [Int]{}
@@ -358,7 +358,7 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] {
             }
         }
         forward.push(kept)
-        number.push(-1)
+        numbers.push(-1)
         low.push(-1)
         held.push(false)
         taken.push(0)
@@ -367,8 +367,8 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] {
     ^held_stack: [Int]{}
     ^order: 0
     loop root in 0..<count {
-        if idom[root] < 0 || number[root] >= 0 { skip }
-        number[root] = order
+        if idom[root] < 0 || numbers[root] >= 0 { skip }
+        numbers[root] = order
         low[root] = order
         order += 1
         held_stack.push(root)
@@ -379,14 +379,14 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] {
             if taken[node] < forward[node].len() {
                 child: forward[node][taken[node]]
                 taken[node] = taken[node] + 1
-                if number[child] < 0 {
-                    number[child] = order
+                if numbers[child] < 0 {
+                    numbers[child] = order
                     low[child] = order
                     order += 1
                     held_stack.push(child)
                     held[child] = true
                     calls.push(child)
-                } else if held[child] && number[child] < low[node] { low[node] = number[child] }
+                } else if held[child] && numbers[child] < low[node] { low[node] = numbers[child] }
                 skip
             }
             ^_: calls.pop()
@@ -394,7 +394,7 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] {
                 parent: calls[calls.len() - 1]
                 if low[node] < low[parent] { low[parent] = low[node] }
             }
-            if low[node] != number[node] { skip }
+            if low[node] != numbers[node] { skip }
             ^members: [Int]{}
             loop {
                 member: held_stack.pop() ?? node
@@ -627,7 +627,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
     build.extend([String]{"build", "--release", "--debug-info", "true", "main.jet"})
     run_command(build, run_dir, scratch) !! return fail("the catalog does not build: {err:Debug}")
     binary: "{run_dir}/.jet/build/main"
-    output: run_command([String]{binary, "--n", CATALOG_N}, run_dir, scratch) !! return fail("the catalog does not run: {err:Debug}")
+    output: run_command([String]{binary.copy(), "--n", CATALOG_N}, run_dir, scratch) !! return fail("the catalog does not run: {err:Debug}")
     if output != expected {
         return fail("the catalog prints other output than {DIR}/Catalog/expected.out:\n{output}")
     }
@@ -933,7 +933,7 @@ zero_cost_build: fn(root: String, jet: [String], arm: Int, level: String, expect
     build.extend([String]{"build", "--release", level, "--debug-info", "true", "main.jet"})
     run_command(build, dir, scratch) !! return Err("{name} {level} does not build: {err:Debug}")
     binary: "{dir}/.jet/build/main"
-    output: run_command([String]{binary, "--n", CATALOG_N}, dir, scratch) !! return Err("{name} {level} does not run: {err:Debug}")
+    output: run_command([String]{binary.copy(), "--n", CATALOG_N}, dir, scratch) !! return Err("{name} {level} does not run: {err:Debug}")
     if output != expected {
         return Err("{name} {level} prints other output than {ZERO_COST}/expected.out:\n{output}")
     }
@@ -1020,7 +1020,7 @@ codegen_gate: fn() -[Exec, Env, FS, IO, Time.Wait]> Int {
     scratch: if scratch_env == "" { roots.value("JET_SCRATCH_ROOT") } else { scratch_env }
     files.create_dir_all(scratch) !! return fail("cannot create {scratch}: {err:Debug}")
     made: run_command([String]{"mktemp", "-d", "{scratch}/codegen-ceiling.XXXXXX"}, root, scratch) !! return fail("{err:Debug}")
-    run_dir: made.trim()
+    run_dir: made.trim().copy()
     code: if mode == "--zero-cost" { zero_cost(root, jet, run_dir, scratch) } else { gate(root, jet, update, run_dir, scratch) }
     files.rmtree(run_dir).drop("codegen gate run directory")
     code

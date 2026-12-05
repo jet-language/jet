@@ -109,7 +109,7 @@ run: fn() {
     ^root: files.cwd() !! "."
     ^at: 0
     if args.len() >= 2 && args[0] == "--root" {
-        root = args[1]
+        root = args[1].copy()
         at = 2
     }
     if at >= args.len() { usage() }
@@ -198,11 +198,11 @@ framed_texts: fn(input: String) -> [String] PackagesError! {
 
 one_entry: fn(args: [String]) -[Exec, IO]> String {
     if args.len() > 1 { usage() }
-    if args.len() == 1 { args[0] } else { ENTRY_PACKAGE }
+    if args.len() == 1 { args[0].copy() } else { ENTRY_PACKAGE }
 }
 
 entries: fn(args: [String]) -> [String] {
-    if args.len() == 0 { [String]{ENTRY_PACKAGE} } else { args }
+    if args.len() == 0 { [String]{ENTRY_PACKAGE} } else { args.copy() }
 }
 
 no_arguments: fn(args: [String]) -[Exec, IO]> {
@@ -292,7 +292,7 @@ manifest_deps: fn(text: String) -> [String] {
 // The path of one `deps` row, "" when the row names no path.
 dep_path: fn(row: String) -> String {
     line: row.trim()
-    entry: if line.ends_with(",") { line.removesuffix(",").trim() } else { line }
+    entry: if line.ends_with(",") { line.removesuffix(",").trim() } else { line.copy() }
     parts: entry.partition(":")
     if parts.sep == "" || !is_word(parts.head) { return "" }
     value: parts.tail.trim()
@@ -323,7 +323,7 @@ is_ident_byte: fn(byte: U8) -> Bool {
 // `path` joined to `directory` and normalized; "" when a `..` climbs above
 // the start. An absolute `path` stands alone.
 normalize_join: fn(directory: String, path: String) -> String {
-    whole: if path.starts_with("/") { path } else { "{directory}/{path}" }
+    whole: if path.starts_with("/") { path.copy() } else { "{directory}/{path}" }
     ^parts: [String]{}
     loop part in whole.split("/") {
         if part == "" || part == "." { skip }
@@ -366,7 +366,7 @@ visit_package: fn(repo: String, directory: String, packages: ^[Package], visitin
         }
         visit_package(repo, target, ^packages, ^visiting)!
     }
-    packages.push(Package{name: name, directory: directory})
+    packages.push(Package{name: name, directory: directory.copy()})
     Ok()
 }
 
@@ -385,7 +385,7 @@ compiler_sources: fn(repo: String, packages: [Package]) -[FS]> [Sources] Package
             }
             members.push(path)
         }
-        out.push(Sources{name: package.name, directory: package.directory, files: members})
+        out.push(Sources{name: package.name.copy(), directory: package.directory.copy(), files: members})
     }
     out
 }
@@ -393,7 +393,7 @@ compiler_sources: fn(repo: String, packages: [Package]) -[FS]> [Sources] Package
 compiler_input_roots: fn(packages: [Package]) -> [String] {
     ^roots: [String]{}
     loop path in WORKSPACE_FILES { roots.push(path) }
-    loop found in packages { roots.push(found.directory) }
+    loop found in packages { roots.push(found.directory.copy()) }
     roots.push("Core")
     roots
 }
@@ -480,9 +480,9 @@ compiler_source_identity: fn(repo: String) -[FS]> String PackagesError! {
 
 // The packages of every ENTRY and their dependencies, each once, in the
 // order they are first reached.
-entry_packages: fn(repo: String, entries: [String]) -[FS]> [Package] PackagesError! {
+entry_packages: fn(repo: String, entry_paths: [String]) -[FS]> [Package] PackagesError! {
     ^out: [Package]{}
-    loop entry in entries {
+    loop entry in entry_paths {
         loop found in compiler_packages(repo, entry)! {
             ^known: false
             loop have in out {
@@ -507,8 +507,8 @@ fixture_files: fn(repo: String, packages: [Package]) -[FS]> [String] PackagesErr
     out
 }
 
-compiler_fixture_unit: fn(repo: String, entries: [String]) -[FS]> String PackagesError! {
-    packages: entry_packages(repo, entries)!
+compiler_fixture_unit: fn(repo: String, entry_paths: [String]) -[FS]> String PackagesError! {
+    packages: entry_packages(repo, entry_paths)!
     ^names: [String]{}
     loop found in compiler_packages(repo, ENTRY_PACKAGE)! { names.push(found.name) }
     loop found in packages {
@@ -757,7 +757,7 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
     if last < 0 { return blank(whole) }
     ^rewritten: ""
     loop index in 0..<parts.len() {
-        piece: if kept[index] { parts[index] } else { blank(parts[index]) }
+        piece: if kept[index] { parts[index].copy() } else { blank(parts[index]) }
         separator: if {
             index == parts.len() - 1 -> ""
             kept[index] && index < last -> ","
@@ -793,7 +793,7 @@ blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String {
                 lines.push(blank(line))
                 skip
             }
-            seen[key] = true
+            seen[key.copy()] = true
         }
         lines.push(line)
     }
@@ -801,9 +801,9 @@ blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String {
 }
 
 // The comptime inputs of the fixture unit of `entries`.
-compiler_fixture_inputs: fn(repo: String, entries: [String]) -[Env, FS]> [UnitFile] PackagesError! {
+compiler_fixture_inputs: fn(repo: String, entry_paths: [String]) -[Env, FS]> [UnitFile] PackagesError! {
     root: normalize_join(".", files.absolute(repo) !! repo)
-    packages: entry_packages(repo, entries)!
+    packages: entry_packages(repo, entry_paths)!
     ^inputs: [UnitFile]{}
     ^at: [String:Int]{}
     ^clashes: [String]{}
@@ -878,7 +878,7 @@ unblock_uses: fn(text: String) -> String {
         line: lines[at]
         if !open {
             trimmed: line.trim_start()
-            lead: line.removesuffix(trimmed)
+            lead: line.removesuffix(trimmed.copy())
             if lead.bytes().all(fn(b) { is_space(b) }) && trimmed.starts_with("use {{") && trimmed.removeprefix("use {{").trim() == "" {
                 indent = lead
                 open = true

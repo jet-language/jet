@@ -19,7 +19,6 @@ use jet_foundation.[
     NAME_MOVE,
     NAME_OK,
     NAME_VAL,
-    Name,
     NameTable,
     PatternNode,
     StmtNode,
@@ -526,6 +525,8 @@ sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
         inner: try_view.value
         val: sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check)
         if val.kind == POLICY_SYM_LOOKUP { return val }
+        // `call()!` on a helper's `Ok(v)` is `v`.
+        if val.kind == POLICY_SYM_OK { return sema_policy_sym_unwrap(val) }
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .OrFallback {
@@ -584,7 +585,7 @@ sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
         method: ast_over_expr_method_call(tables, check.tables_own, expr).method
         args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, expr).args)
         recv: sema_policy_eval_expr(^type_delta, tables, receiver, ^env, ^state, depth, program, environment, ^check)
-        if recv.kind == POLICY_SYM_CALLER && method == Name{id: U32{345}} && args.len() == 0 {
+        if recv.kind == POLICY_SYM_CALLER && sema_name_is(program, check.context, method, "raw") && args.len() == 0 {
             return sema_policy_sym_plain(POLICY_SYM_CALLER)
         }
         if (method == NAME_COPY || method == NAME_MOVE) && args.len() == 0 { return recv }
@@ -645,7 +646,22 @@ sema_policy_eval_call_func: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         inner_env.push(SemaPolicyBinding{name: "{sema_name_text(program, check.context, func.params[i].name)}", value: val})
     }
     result: sema_policy_eval_stmts(^type_delta, tables, func.body, ^inner_env, ^state, depth, program, environment, ^check)
+    if sema_policy_fallible(func.return_type) { return sema_policy_success(result.value) }
     result.value
+}
+
+// Whether a function's declared return is fallible (`T E!`).
+sema_policy_fallible: fn(return_type: Type?) -> Bool {
+    if return_type == .Val(ret) {
+        if ret == .Result(_, _) { return true }
+    }
+    false
+}
+
+// A fallible function returns a plain value (a `check()!` tail) as `Ok`.
+sema_policy_success: fn(value: SemaPolicySym) -> SemaPolicySym {
+    if value.kind == POLICY_SYM_OK || value.kind == POLICY_SYM_ERR || value.kind == POLICY_SYM_UNKNOWN { return value.copy() }
+    sema_policy_sym_wrap(POLICY_SYM_OK, value)
 }
 
 sema_policy_pattern_has_variant: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, pattern: PatternNode, name: String) -> Bool {
@@ -1036,13 +1052,15 @@ sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_
     }
     ^state: SemaPolicyEvalState{row_fields: row_fields, lookups: [SemaPolicyLookup]{}, requires_account: false, failed_reason: ""}
     result: sema_policy_eval_stmts(^type_delta, tables, body, ^env, ^state, 0, program, environment, ^check)
+    // A policy is fallible (`Bool DBError!`), so a plain result is its `Ok`.
+    outcome: sema_policy_success(result.value)
     if state.failed_reason != "" {
         return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\t{state.failed_reason}"}
     }
-    if result.value.kind != POLICY_SYM_OK {
+    if outcome.kind != POLICY_SYM_OK {
         return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy read path does not reduce to key lookups"}
     }
-    inner: sema_policy_sym_unwrap(result.value)
+    inner: sema_policy_sym_unwrap(outcome)
     ^used: [Int]{}
     if !sema_policy_collect_used_lookups(inner, ^used) {
         return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy read result depends on data beyond key presence"}

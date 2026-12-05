@@ -2,7 +2,7 @@
 // a source function and the arguments of one call to it. The checker proves
 // the source is a named function whose result and error types are Encode and
 // Decode (and, for `live`, that it only reads the database; for `subscribe`,
-// that it declares no effect beyond `DB.Read`, `Net` and `Time`), checks the
+// that it declares no effect beyond the row `app.Live` runs a source under),
 // arguments as a call to it, and lowers the call to the `app` function that
 // fills its role (LiveBind, LivePoll, LivePush, LiveInvalidate or
 // LiveInvalidateAll; LiveArg encodes each argument): each argument is
@@ -39,6 +39,7 @@ use jet_foundation.[
     ast_empty_lambda_meta,
     owned_trait_codec_names,
     module_text,
+    module_is_core,
     sema_effect_covers,
     ASTTables,
     ExprNode,
@@ -380,7 +381,7 @@ sema_live_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression
             if member == "live" && !sema_live_reads_only(sema_name_text(program, check.context, name), effect_bound, source_span, ^check.diagnostics) {
                 return None
             }
-            if member == "subscribe" && !sema_live_subscribable(sema_name_text(program, check.context, name), effect_bound, source_span, ^check.diagnostics) {
+            if member == "subscribe" && !sema_live_subscribable(program.registration_graph, sema_name_text(program, check.context, name), effect_bound, source_span, ^check.diagnostics) {
                 return None
             }
             graph: program.registration_graph
@@ -557,36 +558,63 @@ sema_live_remote_endpoint: fn(type_delta: ^[InternerDelta], service: TypeID, hol
 }
 
 // A `live` query may only read the database: its declared effects are
-// `DB.Read` at most.
+// `DB.Read` at most, plus `State`, the process's own memory, which every
+// table and scope read reaches through its store's cell (Core/DB declares
+// those reads `-[DB.Read, State]>`).
 sema_live_reads_only: fn(name: String, effect_bound: [EffectRowEntry]?, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     rows: effect_bound.copy() ?? {
-        diagnostics.push(sema_error("E0740", span, "`{name}` declares no effects, so a live query can't prove it only reads", "`live` re-runs its query whenever the data it read changes, so the query may only read the database", "declare it `{name}: fn(...) -[DB.Read]> ...`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`"))
+        diagnostics.push(sema_error("E0740", span, "`{name}` declares no effects, so a live query can't prove it only reads", "`live` re-runs its query whenever the data it read changes, so the query may only read the database", "declare it `{name}: fn(...) -[DB.Read, State]> ...`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`"))
         return false
     }
     loop row in rows {
-        if row.name != "DB.Read" {
-            diagnostics.push(sema_error("E0740", span, "`{name}` uses the effect `{row.name}`, which a live query doesn't allow", "`live` re-runs its query whenever the data it read changes, so the query may only read the database", "keep the query to `-[DB.Read]>`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`"))
+        if row.name != "DB.Read" && sema_effect_root(row.name) != "State" {
+            diagnostics.push(sema_error("E0740", span, "`{name}` uses the effect `{row.name}`, which a live query doesn't allow", "`live` re-runs its query whenever the data it read changes, so the query may only read the database", "keep the query to `-[DB.Read, State]>`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`"))
             return false
         }
     }
     true
 }
 
-// A `subscribe` source declares only `DB.Read`, `Net` and `Time` effects: a
-// binding re-runs its source wherever `state` reads it, a server or a
-// browser, and every such target provides those (`app.Live` bounds its run to
-// them). A source that declares none is held to that bound by its body's
-// inferred effects where the binding is made.
-sema_live_subscribable: fn(name: String, effect_bound: [EffectRowEntry]?, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+// A `subscribe` source declares only effects `app.Live` runs a source under:
+// a binding re-runs its source wherever `state` reads it, a server or a
+// browser, and every such target provides them. That bound is the row of
+// `__live_poll`'s `run` parameter (sema_live_run_bound), so the check and the
+// runner keep one list. A source that declares none is held to that bound by
+// its body's inferred effects where the binding is made.
+sema_live_subscribable: fn(graph: SemaRegistrationGraph, name: String, effect_bound: [EffectRowEntry]?, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     rows: effect_bound.copy() ?? return true
+    allowed: sema_live_run_bound(graph) ?? return true
     loop row in rows {
-        if sema_effect_covers("DB.Read", row.name) || sema_effect_covers("Net", row.name) || sema_effect_covers("Time", row.name) {
-            skip
+        ^covered: false
+        loop entry in allowed {
+            if sema_effect_covers(entry.name, row.name) {
+                covered = true
+                break
+            }
         }
-        diagnostics.push(sema_error("E0740", span, "`{name}` uses the effect `{row.name}`, which a subscribed source doesn't allow", "a binding re-runs its source wherever its state is read, on a server or in a browser, so a source may only read the database (`DB.Read`), fetch over `Net` and wait on `Time`", "keep `{name}` to `-[DB.Read, Net, Time]>`, and do the `{row.name}` work outside the source"))
+        if covered { skip }
+        shown: [loop entry in allowed { entry.name.copy() }].join(", ")
+        diagnostics.push(sema_error("E0740", span, "`{name}` uses the effect `{row.name}`, which a subscribed source doesn't allow", "a binding re-runs its source wherever its state is read, on a server or in a browser, so a source may only use the effects every such target provides", "keep `{name}` to `-[{shown}]>`, and do the `{row.name}` work outside the source"))
         return false
     }
     true
+}
+
+// The row `app.Live` runs a source under: the effect bound of the `run`
+// parameter of the Core function that fills LivePoll (`__live_poll`). None
+// when no loaded Core function fills it; the lowering reports that (E1015).
+sema_live_run_bound: fn(graph: SemaRegistrationGraph) -> [EffectRowEntry]? {
+    loop module_row in graph.modules {
+        if !module_is_core(module_row.module_identity) { skip }
+        loop function in module_row.functions {
+            if function.declaration.markers.len() == 0 || sema_core_role(function.declaration.markers, graph, module_row.module_identity) != "LivePoll" { skip }
+            loop param in function.declaration.params {
+                if param.ty == .Fn(_, _, bound, _, _, _) { return bound.copy() }
+            }
+            return None
+        }
+    }
+    None
 }
 
 sema_live_codable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, name: String, role: String, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> Bool {

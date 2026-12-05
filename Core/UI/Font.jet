@@ -450,9 +450,9 @@ GlyphCache: struct {
 
     /// `face.raster(id, size_px, x_frac)` with `x_frac` rounded to a quarter
     /// pixel, drawn the first time and kept.
-    glyph: fn(^self, face: Face, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
+    glyph: fn(^self, font_face: Face, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         quarter: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 4.0)} } else { 0 }
-        cached_mask(^self, face, id, size_64(size_px), quarter)
+        cached_mask(^self, font_face, id, size_64(size_px), quarter)
     }
 }
 
@@ -530,26 +530,26 @@ blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: Glyph
     }
 }
 
-/// Lays `text` out with `face` at `size_px` and paints it onto `pixels` as
+/// Lays `text` out with `font_face` at `size_px` and paints it onto `pixels` as
 /// `blend` does, the line starting at pixel `x` on baseline `baseline_y`,
-/// each glyph at its quarter-pixel position with masks from `cache`.
+/// each glyph at its quarter-pixel position with masks from `glyph_cache`.
 /// Positions are integer 1/64 pixels. Returns the line's advance in whole
 /// pixels.
-draw_text: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, cache: ^GlyphCache, face: Face, text: String, size_px: Float, x: Int, baseline_y: Int, argb: Int, clip: UIRect) -> Int {
+draw_text: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, glyph_cache: ^GlyphCache, font_face: Face, text: String, size_px: Float, x: Int, baseline_y: Int, argb: Int, clip: UIRect) -> Int {
     size: size_64(size_px)
     if size == 0 { return 0 }
-    shaped: shape(face, text)
-    adjusted: positions(face, shaped.ids)
+    shaped: shape(font_face, text)
+    adjusted: positions(font_face, shaped.ids)
     ^pen: 0
     loop k in 0..<shaped.ids.len() {
-        at: x * 64 + units_64(pen + adjusted.x_offsets[k], size, face.units)
+        at: x * 64 + units_64(pen + adjusted.x_offsets[k], size, font_face.units)
         whole: at /% 64
-        mask: cached_mask(^cache, face, shaped.ids[k], size, (at - whole * 64 + 8) /% 16)
-        rise: units_64(adjusted.y_offsets[k], size, face.units)
+        mask: cached_mask(^glyph_cache, font_face, shaped.ids[k], size, (at - whole * 64 + 8) /% 16)
+        rise: units_64(adjusted.y_offsets[k], size, font_face.units)
         blend(^pixels, width, height, stride_bytes, mask, whole, baseline_y - (rise + 32) /% 64, argb, clip)
         pen += adjusted.advances[k]
     }
-    (units_64(pen, size, face.units) + 32) /% 64
+    (units_64(pen, size, font_face.units) + 32) /% 64
 }
 
 // The table readers, shaper and rasterizer behind the public items above:
@@ -716,9 +716,9 @@ priv internal: module {
         Ok(Vertical{ascent: raw16(b, span.offset + 74), descent: -raw16(b, span.offset + 76), line_gap: 0})
     }
 
-    advance_units: fn(face: Face, id: Int) -> Int {
-        row: if id < face.hmetrics { id } else { face.hmetrics - 1 }
-        raw16(face.bytes, face.hmtx + row * 4)
+    advance_units: fn(font_face: Face, id: Int) -> Int {
+        row: if id < font_face.hmetrics { id } else { font_face.hmetrics - 1 }
+        raw16(font_face.bytes, font_face.hmtx + row * 4)
     }
 
     // The Unicode subtable to read: full-repertoire format 12 first, then BMP
@@ -773,11 +773,11 @@ priv internal: module {
         Ok(best)
     }
 
-    map_format4: fn(face: Face, scalar: Int) -> Int {
+    map_format4: fn(font_face: Face, scalar: Int) -> Int {
         if scalar < 0 || scalar > 65535 { return 0 }
-        b: face.bytes
-        segments: face.cmap_count
-        ends_at: face.cmap + 14
+        b: font_face.bytes
+        segments: font_face.cmap_count
+        ends_at: font_face.cmap + 14
         starts_at: ends_at + segments * 2 + 2
         deltas_at: starts_at + segments * 2
         ranges_at: deltas_at + segments * 2
@@ -798,30 +798,30 @@ priv internal: module {
         if glyph == 0 { 0 } else { (glyph + delta) & 65535 }
     }
 
-    map_format12: fn(face: Face, scalar: Int) -> Int {
-        b: face.bytes
+    map_format12: fn(font_face: Face, scalar: Int) -> Int {
+        b: font_face.bytes
         ^lo: 0
-        ^hi: face.cmap_count
+        ^hi: font_face.cmap_count
         loop lo < hi {
             mid: (lo + hi) /% 2
-            if raw32(b, face.cmap + 16 + mid * 12 + 4) < scalar { lo = mid + 1 } else { hi = mid }
+            if raw32(b, font_face.cmap + 16 + mid * 12 + 4) < scalar { lo = mid + 1 } else { hi = mid }
         }
-        if lo >= face.cmap_count { return 0 }
-        row: face.cmap + 16 + lo * 12
+        if lo >= font_face.cmap_count { return 0 }
+        row: font_face.cmap + 16 + lo * 12
         first: raw32(b, row)
         if first > scalar { return 0 }
         raw32(b, row + 8) + scalar - first
     }
 
     // Glyph `id`'s bytes in glyf: start and end offsets in the font.
-    glyph_span: fn(face: Face, id: Int) -> TableSpan FontError! {
-        b: face.bytes
-        start: if face.long_loca { raw32(b, face.loca + id * 4) } else { raw16(b, face.loca + id * 2) * 2 }
-        end: if face.long_loca { raw32(b, face.loca + id * 4 + 4) } else { raw16(b, face.loca + id * 2 + 2) * 2 }
-        if end < start || end > face.glyf_length {
-            return Err(font_error("loca: glyph {id} spans {start}..{end} of a {face.glyf_length}-byte glyf table"))
+    glyph_span: fn(font_face: Face, id: Int) -> TableSpan FontError! {
+        b: font_face.bytes
+        start: if font_face.long_loca { raw32(b, font_face.loca + id * 4) } else { raw16(b, font_face.loca + id * 2) * 2 }
+        end: if font_face.long_loca { raw32(b, font_face.loca + id * 4 + 4) } else { raw16(b, font_face.loca + id * 2 + 2) * 2 }
+        if end < start || end > font_face.glyf_length {
+            return Err(font_error("loca: glyph {id} spans {start}..{end} of a {font_face.glyf_length}-byte glyf table"))
         }
-        Ok(TableSpan{offset: face.glyf + start, length: end - start})
+        Ok(TableSpan{offset: font_face.glyf + start, length: end - start})
     }
 
     // 16.16 fixed-point multiply, rounded as FreeType's FT_MulFix rounds.
@@ -840,19 +840,19 @@ priv internal: module {
     // `points`) to `ends`. `scale` is a 16.16 factor from font units (UNSCALED
     // for none), applied as FreeType applies it: to each point and to each
     // component offset, so a composite rounds as FreeType's does.
-    glyph_points: fn(face: Face, id: Int, depth: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
-        span: glyph_span(face, id)!
+    glyph_points: fn(font_face: Face, id: Int, depth: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
+        span: glyph_span(font_face, id)!
         if span.length == 0 { return Ok() }
         if span.length < 10 {
             return Err(font_error("glyf: glyph {id} has {span.length} bytes, less than its header"))
         }
-        contours: signed16(raw16(face.bytes, span.offset))
-        if contours >= 0 { return simple_points(face, id, span, contours, scale, ^points, ^ends)! }
-        composite_points(face, id, span, depth, scale, ^points, ^ends)!
+        contours: signed16(raw16(font_face.bytes, span.offset))
+        if contours >= 0 { return simple_points(font_face, id, span, contours, scale, ^points, ^ends)! }
+        composite_points(font_face, id, span, depth, scale, ^points, ^ends)!
     }
 
-    simple_points: fn(face: Face, id: Int, span: TableSpan, contours: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
-        b: face.bytes
+    simple_points: fn(font_face: Face, id: Int, span: TableSpan, contours: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
+        b: font_face.bytes
         limit: span.offset + span.length
         ^at: span.offset + 10
         if at + contours * 2 + 2 > limit {
@@ -934,11 +934,11 @@ priv internal: module {
 
     // A composite glyph: each component's points, transformed and moved, in
     // order. Offsets are not scaled by the transform (the Microsoft reading).
-    composite_points: fn(face: Face, id: Int, span: TableSpan, depth: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
+    composite_points: fn(font_face: Face, id: Int, span: TableSpan, depth: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
         if depth >= COMPONENT_DEPTH_MAX {
             return Err(font_error("glyf: glyph {id} nests components deeper than {COMPONENT_DEPTH_MAX}"))
         }
-        b: face.bytes
+        b: font_face.bytes
         limit: span.offset + span.length
         base: points.len()
         ^at: span.offset + 10
@@ -949,8 +949,8 @@ priv internal: module {
             flags: raw16(b, at)
             child: raw16(b, at + 2)
             at += 4
-            if child >= face.glyph_count {
-                return Err(font_error("glyf: glyph {id} names component glyph {child} of {face.glyph_count}"))
+            if child >= font_face.glyph_count {
+                return Err(font_error("glyf: glyph {id} names component glyph {child} of {font_face.glyph_count}"))
             }
             words: flags & 1 != 0
             xy: flags & 2 != 0
@@ -1000,7 +1000,7 @@ priv internal: module {
             at += scale_bytes
             ^part: [OutlinePoint]{}
             ^part_ends: [Int]{}
-            glyph_points(face, child, depth + 1, scale, ^part, ^part_ends)!
+            glyph_points(font_face, child, depth + 1, scale, ^part, ^part_ends)!
             if points.len() + part.len() > GLYPH_POINTS_MAX {
                 return Err(font_error("glyf: glyph {id} has more than {GLYPH_POINTS_MAX} points"))
             }
@@ -1276,44 +1276,44 @@ priv internal: module {
         Decoded{scalar: scalar, next: i + width}
     }
 
-    shape: fn(face: Face, text: String) -> Shaped {
+    shape: fn(font_face: Face, text: String) -> Shaped {
         bytes: text.bytes()
         ^out: Shaped{ids: [Int]{}, clusters: [Int]{}}
         ^i: 0
         loop i < bytes.len() {
             decoded: decode(bytes, i)
-            out.ids.push(face.glyph(decoded.scalar))
+            out.ids.push(font_face.glyph(decoded.scalar))
             out.clusters.push(i)
             i = decoded.next
         }
         out
     }
 
-    skips: fn(face: Face, mask: Int, glyph: Int) -> Bool {
+    skips: fn(font_face: Face, mask: Int, glyph: Int) -> Bool {
         if mask == 0 { return false }
-        class: class_of(face.classes, glyph)
+        class: class_of(font_face.classes, glyph)
         (class == GLYPH_CLASS_BASE && mask & 2 != 0) || (class == GLYPH_CLASS_LIGATURE && mask & 4 != 0) || (class == GLYPH_CLASS_MARK && mask & 8 != 0)
     }
 
     // Advances and offsets in font units after pair kerning, applied lookup by
     // lookup in the order HarfBuzz applies them.
-    positions: fn(face: Face, ids: [Int]) -> Positions {
+    positions: fn(font_face: Face, ids: [Int]) -> Positions {
         ^out: Positions{advances: [Int]{}, x_offsets: [Int]{}, y_offsets: [Int]{}}
         loop id in ids {
-            out.advances.push(advance_units(face, id))
+            out.advances.push(advance_units(font_face, id))
             out.x_offsets.push(0)
             out.y_offsets.push(0)
         }
         n: ids.len()
-        loop lookup in face.lookups {
+        loop lookup in font_face.lookups {
             ^i: 0
             loop i < n {
-                if skips(face, lookup.skip_mask, ids[i]) {
+                if skips(font_face, lookup.skip_mask, ids[i]) {
                     i += 1
                     skip
                 }
                 ^j: i + 1
-                loop j < n && skips(face, lookup.skip_mask, ids[j]) { j += 1 }
+                loop j < n && skips(font_face, lookup.skip_mask, ids[j]) { j += 1 }
                 if j >= n { break }
                 ^applied: false
                 loop sub in lookup.subtables {
@@ -1331,9 +1331,9 @@ priv internal: module {
                 if !applied { i += 1 }
             }
         }
-        if face.kern_pairs.len() > 0 {
+        if font_face.kern_pairs.len() > 0 {
             loop k in 0..<(n - 1) {
-                value: face.kern_pairs.get((ids[k] << 16) + ids[k + 1]) ?? skip
+                value: font_face.kern_pairs.get((ids[k] << 16) + ids[k + 1]) ?? skip
                 out.advances[k] = out.advances[k] + value
             }
         }
@@ -1343,13 +1343,13 @@ priv internal: module {
     is_space: fn(byte: Int) -> Bool { byte == 32 || byte == 9 }
 
     // The width of bytes `start..<end` as one line.
-    span_width: fn(face: Face, bytes: [U8], start: Int, end: Int, size_px: Float) -> Float {
+    span_width: fn(font_face: Face, bytes: [U8], start: Int, end: Int, size_px: Float) -> Float {
         if end <= start { return Float{0.0} }
-        face.layout(String.from_bytes(bytes[start..<end]) !! panic("core.ui.font.span_width: Core-built text is not UTF-8: {err:Debug}"), size_px).advance
+        font_face.layout(String.from_bytes(bytes[start..<end]) !! panic("core.ui.font.span_width: Core-built text is not UTF-8: {err:Debug}"), size_px).advance
     }
 
     // Greedy filling of one paragraph, bytes `start..<stop` without its "\n".
-    wrap_paragraph: fn(face: Face, bytes: [U8], start: Int, stop: Int, size_px: Float, max_width: Float, lines: ^[TextLine]) {
+    wrap_paragraph: fn(font_face: Face, bytes: [U8], start: Int, stop: Int, size_px: Float, max_width: Float, lines: ^[TextLine]) {
         ^line: start
         loop line < stop && is_space(Int{bytes[line]}) { line += 1 }
         if line >= stop {
@@ -1368,7 +1368,7 @@ priv internal: module {
                     word_end += 1
                     if hyphen && word_end < stop && !is_space(Int{bytes[word_end]}) { break }
                 }
-                candidate: span_width(face, bytes, line, word_end, size_px)
+                candidate: span_width(font_face, bytes, line, word_end, size_px)
                 if candidate > max_width && end > line { break }
                 end = word_end
                 width = candidate
@@ -1383,7 +1383,7 @@ priv internal: module {
                 ^at: line
                 loop at < end {
                     after: decode(bytes, at).next
-                    w: span_width(face, bytes, line, after, size_px)
+                    w: span_width(font_face, bytes, line, after, size_px)
                     if w > max_width && fit > line { break }
                     fit = after
                     fit_width = w
@@ -1400,34 +1400,34 @@ priv internal: module {
     }
 
     // Glyph `id` at `size` 1/64 pixels per em, `quarter` quarter pixels right,
-    // from `cache` or drawn into it. Four quarters is the unmoved mask one pixel
+    // from `glyph_cache` or drawn into it. Four quarters is the unmoved mask one pixel
     // right.
-    cached_mask: fn(cache: ^GlyphCache, face: Face, id: Int, size: Int, quarter: Int) -> GlyphMask {
+    cached_mask: fn(glyph_cache: ^GlyphCache, font_face: Face, id: Int, size: Int, quarter: Int) -> GlyphMask {
         if quarter == 4 {
-            ^moved: cached_mask(^cache, face, id, size, 0)
+            ^moved: cached_mask(^glyph_cache, font_face, id, size, 0)
             moved.left += 1
             return moved
         }
-        glyph: if id < 0 || id >= face.glyph_count { 0 } else { id }
+        glyph: if id < 0 || id >= font_face.glyph_count { 0 } else { id }
         ^slot: -1
-        loop k in 0..<cache.faces.len() {
-            if cache.faces[k] == face.fingerprint { slot = k }
+        loop k in 0..<glyph_cache.faces.len() {
+            if glyph_cache.faces[k] == font_face.fingerprint { slot = k }
         }
         if slot < 0 {
-            cache.faces.push(face.fingerprint)
-            slot = cache.faces.len() - 1
+            glyph_cache.faces.push(font_face.fingerprint)
+            slot = glyph_cache.faces.len() - 1
         }
         key: ((slot * 2097152 + size) * 4 + quarter) * 65536 + glyph
-        if cache.recent.get(key) == .Val(kept) { return kept }
-        mask: cache.older.get(key) ?? raster_glyph(face, glyph, size, quarter * 16)
+        if glyph_cache.recent.get(key) == .Val(kept) { return kept }
+        mask: glyph_cache.older.get(key) ?? raster_glyph(font_face, glyph, size, quarter * 16)
         cost: mask.coverage.len() + MASK_RECORD_BYTES
-        if cache.recent_bytes + cost > cache.budget /% 2 {
-            cache.older = cache.recent.copy()
-            cache.recent = [Int:GlyphMask]{}
-            cache.recent_bytes = 0
+        if glyph_cache.recent_bytes + cost > glyph_cache.budget /% 2 {
+            glyph_cache.older = glyph_cache.recent.copy()
+            glyph_cache.recent = [Int:GlyphMask]{}
+            glyph_cache.recent_bytes = 0
         }
-        _: cache.recent.add(key, mask.copy())
-        cache.recent_bytes += cost
+        _: glyph_cache.recent.add(key, mask.copy())
+        glyph_cache.recent_bytes += cost
         mask
     }
 
@@ -1464,15 +1464,15 @@ priv internal: module {
     // their control box rounded out to whole pixels. Edges are drawn exactly in
     // 1/256 pixels, crossings rounded down, curves split as FreeType's gray
     // rasterizer splits them; coverage is a pixel's area as 0..255.
-    raster_glyph: fn(face: Face, id: Int, size: Int, shift: Int) -> GlyphMask {
+    raster_glyph: fn(font_face: Face, id: Int, size: Int, shift: Int) -> GlyphMask {
         empty: GlyphMask{width: 0, height: 0, left: 0, top: 0, coverage: [U8]{}}
         if size <= 0 { return empty }
-        glyph: if id < 0 || id >= face.glyph_count { 0 } else { id }
-        scale: (size * 65536 + face.units /% 2) /% face.units
+        glyph: if id < 0 || id >= font_face.glyph_count { 0 } else { id }
+        scale: (size * 65536 + font_face.units /% 2) /% font_face.units
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
         // The face checked every glyph when it loaded.
-        glyph_points(face, glyph, 0, scale, ^points, ^ends) !! return empty
+        glyph_points(font_face, glyph, 0, scale, ^points, ^ends) !! return empty
         mask_of(points, ends, shift)
     }
 
@@ -1814,19 +1814,19 @@ priv internal: module {
     }
 
     // Every query a canvas makes of a face; none of it may fail.
-    exercise: fn(face: Face) {
-        _: face.metrics(13.5)
+    exercise: fn(font_face: Face) {
+        _: font_face.metrics(13.5)
         ^kept: cache()
         loop scalar in ([Int]{0, 32, 65, 193, 0x1F600, -1, 0x110000}) {
-            id: face.glyph(scalar)
-            _: face.advance(id, 13.5)
-            _: face.outline(id)
-            _: face.raster(id, 13.5, 0.25)
+            id: font_face.glyph(scalar)
+            _: font_face.advance(id, 13.5)
+            _: font_face.outline(id)
+            _: font_face.raster(id, 13.5, 0.25)
         }
-        _: face.layout("AV To Á 😀", 13.5)
-        _: face.wrap("one two-three", 13.5, 20.0)
+        _: font_face.layout("AV To Á 😀", 13.5)
+        _: font_face.wrap("one two-three", 13.5, 20.0)
         ^canvas: filled(32 * 16, [U8]{0, 0, 0, 0})
-        _: draw_text(^canvas, 32, 16, 128, ^kept, face, "AV Á 😀", 13.5, 1, 12, 0xFF336699, UIRect{x: 0, y: 0, width: 32, height: 16})
+        _: draw_text(^canvas, 32, 16, 128, ^kept, font_face, "AV Á 😀", 13.5, 1, 12, 0xFF336699, UIRect{x: 0, y: 0, width: 32, height: 16})
     }
 
     // Loading `bytes` gives a face that answers every query, or a Font error.

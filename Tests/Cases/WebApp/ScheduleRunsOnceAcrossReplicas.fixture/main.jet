@@ -24,11 +24,11 @@ BoardError: enum {
 }
 
 counts_in: fn(store: db.Store) -> db.Table<String, Count> {
-    store.table("counts", key: fn(count: Count) { count.name })
+    store.table("counts", key: fn(count: Count) { count.name.copy() })
 }
 
 // The schedule's runs counted so far.
-runs_now: fn(counts: db.Table<String, Count>) -[DB.Read]> Int BoardError! {
+runs_now: fn(counts: db.Table<String, Count>) -[DB.Read, State]> Int BoardError! {
     if counts.get("leap_day") == {
         .Val(count) -> Ok(count.runs)
         .None -> Ok(0)
@@ -56,7 +56,7 @@ Board: struct {
     }
 
     // Counts a run, and gives the count.
-    count_run: fn(self) -[DB.Read, DB.Replace]> Int BoardError! {
+    count_run: fn(self) -[DB.Read, DB.Replace, State]> Int BoardError! {
         counts: counts_in(self.store)
         runs: (runs_now(counts) !! return Err(err)) + 1
         _: counts.put(Count{name: "leap_day", runs: runs}) !! return Err(BoardError.Failed(err.message()))
@@ -70,7 +70,7 @@ tries_of: fn(replica: Shared<Int>) -> Int { replica.guard_read().value }
 // Binds a replica and serves it on a task of its own; serving starts its
 // schedule. The program ends without stopping it.
 start_replica: fn(tries: Shared<Int>) {
-    server: web.app().mount(Board{store: db.open("board.db"), tries: tries}).bind("127.0.0.1:0") !! panic("bind a replica")
+    server: web.app().mount(Board{store: db.open("board.db"), tries: tries.copy()}).bind("127.0.0.1:0") !! panic("bind a replica")
     serving: task { server.serve() }
     serving.detach()
 }
@@ -78,8 +78,8 @@ start_replica: fn(tries: Shared<Int>) {
 run: fn() {
     first: Shared{0}
     second: Shared{0}
-    start_replica(first.copy())
-    start_replica(second.copy())
+    start_replica(first)
+    start_replica(second)
     loop {
         if tries_of(first) > 0 && tries_of(second) > 0 { break }
         time.sleep(10ms)

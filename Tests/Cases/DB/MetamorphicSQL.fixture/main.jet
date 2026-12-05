@@ -96,7 +96,7 @@ rows_to_dyn: fn(rows: [[String:db.DBValue]], cols: [String]) -> Dyn {
     Dyn.Array(arr)
 }
 
-load_dataset: fn(store: db.Store, data: Dataset, with_index: Bool) -[DB]> db.DBError! {
+load_dataset: fn(store: db.Store, data: Dataset, with_index: Bool) -[DB, State]> db.DBError! {
     ^ddl: [db.SQL]{
         SQL{CREATE TABLE items (id INTEGER PRIMARY KEY, cat TEXT, score INTEGER, active INTEGER)},
         SQL{CREATE TABLE tags (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, label TEXT NOT NULL)},
@@ -124,7 +124,7 @@ raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
     }
 }
 
-eval_dataset_sql: fn(data: Dataset, sql_text: String, cols: [String], with_index: Bool) -[DB]> Dyn db.DBError! {
+eval_dataset_sql: fn(data: Dataset, sql_text: String, cols: [String], with_index: Bool) -[DB, State]> Dyn db.DBError! {
     store: db.open_memory()
     load_dataset(store, data, with_index) !! {
         _: store.close()
@@ -147,17 +147,17 @@ dyn_to_seed: fn(input: Dyn) -> Int {
     0
 }
 
-run_metamorphic_pair: fn(cases: [Dyn], ref_sql: String, cand_sql: String, cols: [String], cand_indexed: Bool) -[DB]> testing.TestComparison db.DBError! {
+run_metamorphic_pair: fn(cases: [Dyn], ref_sql: String, cand_sql: String, cols: [String], cand_indexed: Bool) -[DB, State]> testing.TestComparison db.DBError! {
     r_sql: ref_sql.copy()
     c_sql: cand_sql.copy()
     c_cols: cols.copy()
     r_cols: cols.copy()
     testing.compare<db.DBError>(
         cases,
-        fn(input: Dyn) -[DB]> Dyn db.DBError! {
+        fn(input: Dyn) -[DB, State]> Dyn db.DBError! {
             eval_dataset_sql(generate_dataset(dyn_to_seed(input)), r_sql, r_cols, false)!
         },
-        fn(input: Dyn) -[DB]> Dyn db.DBError! {
+        fn(input: Dyn) -[DB, State]> Dyn db.DBError! {
             eval_dataset_sql(generate_dataset(dyn_to_seed(input)), c_sql, c_cols, cand_indexed)!
         },
         "typed_equality",
@@ -166,7 +166,7 @@ run_metamorphic_pair: fn(cases: [Dyn], ref_sql: String, cand_sql: String, cols: 
 
 // Delta-reduce a failing items list until removing any remaining row stops reproducing
 // the divergence between `ref_sql` and `wrong_sql`.
-reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, cols: [String]) -[DB]> [ItemRow] db.DBError! {
+reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, cols: [String]) -[DB, State]> [ItemRow] db.DBError! {
     ^best: items.copy()
     ^changed: true
     loop changed {
@@ -290,8 +290,8 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     reduced_ds: Dataset{items: reduced_items.copy(), tags: [TagRow]{}}
     replay: testing.compare<db.DBError>(
         [Dyn]{Dyn.Int(failing_seed)},
-        fn(_in: Dyn) -[DB]> Dyn db.DBError! { eval_dataset_sql(reduced_ds, ref_sql, diff_cols, false)! },
-        fn(_in: Dyn) -[DB]> Dyn db.DBError! { eval_dataset_sql(reduced_ds, wrong_sql, diff_cols, false)! },
+        fn(_in: Dyn) -[DB, State]> Dyn db.DBError! { eval_dataset_sql(reduced_ds, ref_sql, diff_cols, false)! },
+        fn(_in: Dyn) -[DB, State]> Dyn db.DBError! { eval_dataset_sql(reduced_ds, wrong_sql, diff_cols, false)! },
         "typed_equality",
     ) !! panic("replay: {err}")
     assert(!testing.assert_equal(replay))

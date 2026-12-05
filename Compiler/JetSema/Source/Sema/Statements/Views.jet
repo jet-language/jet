@@ -1286,7 +1286,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
         return sema_ownership_record_binding_view(ast_names, tables, own, ^state, binding, scopes)
     }
     access: view_access ?? return true
-    places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, binding.init, scopes, state)
+    places: sema_stmt_view_value_places(ast_names, tables, own, binding.init, scopes, state)
     if places.len() == 0 {
         ^empty_provenance: ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
         ^_: sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics)
@@ -1302,6 +1302,26 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
     recorded: sema_ownership_record_call_view_batch(^state, sema_check_name_text(ast_names, context, binding.name), binding.name_span, [SemaOwnershipCallViewFact]{fact}, scopes)
     if contested { sema_ownership_mark_views_contested(^state, first) }
     recorded
+}
+
+// The places a view value reads. A value `if` holds whichever arm it picks,
+// so it reads the places of every arm; an arm that names none leaves the
+// whole value unproven.
+sema_stmt_view_value_places: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren {
+        return sema_stmt_view_value_places(ast_names, tables, own, ast_over_expr_paren(tables, own, expr).value, scopes, state)
+    }
+    if kind == .If {
+        if_view: ast_over_expr_if(tables, own, expr)
+        ^places: sema_stmt_view_value_places(ast_names, tables, own, if_view.then_value, scopes, state)
+        if places.len() == 0 { return places }
+        other: sema_stmt_view_value_places(ast_names, tables, own, if_view.else_value, scopes, state)
+        if other.len() == 0 { return other }
+        loop place in other { sema_ownership_append_place_unique(^places, place) }
+        return places
+    }
+    sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
 }
 
 // `name = value` stores the views `value` holds in `name` as a binding's

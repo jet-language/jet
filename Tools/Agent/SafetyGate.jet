@@ -248,16 +248,16 @@ live: fn(count: Int, weight: Float) -> Float { if count > 0 { weight } else { 0.
 
 weighted: fn(g: ^Gen, pairs: [Choice]) -> String {
     ^total: Float{0.0}
-    loop pair in pairs {
-        if pair.weight > 0.0 { total += pair.weight }
+    loop pair_row in pairs {
+        if pair_row.weight > 0.0 { total += pair_row.weight }
     }
     ^x: real(^g) * total
     ^last: ""
-    loop pair in pairs {
-        if pair.weight <= 0.0 { skip }
-        last = pair.name.copy()
-        x -= pair.weight
-        if x < 0.0 { return pair.name.copy() }
+    loop pair_row in pairs {
+        if pair_row.weight <= 0.0 { skip }
+        last = pair_row.name.copy()
+        x -= pair_row.weight
+        if x < 0.0 { return pair_row.name.copy() }
     }
     last
 }
@@ -1070,16 +1070,16 @@ program: fn(g: ^Gen) -> () {
     g.scopes = [[Int]]{[Int]{}}
     ctx: Ctx{loops: 0, in_loop: false, in_fn: false, prints: true, nest: 0}
     count: 10 + rand_int(^g, 20)
-    ^run: [Int]{}
-    loop _ in 0..<count { run.extend(stmt(^g, ctx)) }
+    ^run_ops: [Int]{}
+    loop _ in 0..<count { run_ops.extend(stmt(^g, ctx)) }
     loop at in g.scopes[0].copy() {
         if g.vars[at].moved { skip }
         ^s: blank_stmt("print")
         name: g.vars[at].name.copy()
         s.e = named_node(^g, "var", name)
-        run.extend(add_stmt(^g, s))
+        run_ops.extend(add_stmt(^g, s))
     }
-    g.run = run
+    g.run = run_ops
 }
 
 // ---------------------------------------------------------------- renderer
@@ -1104,7 +1104,7 @@ precedence: fn(op: String) -> Int {
     }
 }
 
-atom: fn(text: String) -> Rendered { Rendered{text: text.copy(), prec: ATOM} }
+atom: fn(content: String) -> Rendered { Rendered{text: content.copy(), prec: ATOM} }
 
 render: fn(g: Gen, at: Int) -> Rendered {
     e: g.exprs[at]
@@ -1347,7 +1347,7 @@ str_value: fn(s: String) -> Value {
 }
 
 items_value: fn(k: String, items: [Int]) -> Value {
-    Value{k: k.copy(), i: 0, b: false, s: "", items: items}
+    Value{k: k.copy(), i: 0, b: false, s: "", items: items.copy()}
 }
 
 no_signal: fn() -> Signal { Signal{k: "", v: int_value(0)} }
@@ -1878,9 +1878,9 @@ visit: fn(root: String, dir: String, entries: ^[Entry]) -[FS]> () {
 relative: fn(root: String, path: String) -> String { path.removeprefix("{root}/") }
 
 // The first two tab-separated columns of each nonempty line.
-columns: fn(text: String) -> [String:String] {
+columns: fn(content: String) -> [String:String] {
     ^out: [String:String]{}
-    loop line in text.trim().split("\n").to_list() {
+    loop line in content.trim().split("\n").to_list() {
         if line == "" { skip }
         cells: line.split("\t").to_list()
         out[cells[0]] = if cells.len() > 1 { cells[1].copy() } else { "" }
@@ -2128,7 +2128,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
         add(^gate, "core-unsafe-audit", "gap", "no admitted checker to run Tools/Agent/UnsafeRatchet.jet")
     }
     if jet != "" && files.exists(jet) {
-        audit: command(gate, "core-audit", [String]{jet, "{repo}/Tools/Agent/UnsafeRatchet.jet", "--baseline", baseline})
+        audit: command(gate, "core-audit", [String]{jet.copy(), "{repo}/Tools/Agent/UnsafeRatchet.jet", "--baseline", baseline})
         add(^gate, "core-unsafe-audit", if audit.code == 0 { "pass" } else { "fail" }, "{audit.detail}; core-audit.log")
     }
     wrapper_fixtures(^gate, jet, text_field(checker, "head"), head)
@@ -2160,7 +2160,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     summary["checks"] = Dyn.Array(gate.checks.map(fn(c) { check_tree(c) }))
     summary["gaps"] = Dyn.Array(gate.gaps.map(fn(gap) { Dyn.Text(gap.copy()) }))
     summary["failures"] = Dyn.Array(failures.map(fn(c) { check_tree(c) }))
-    summary["verdict"] = Dyn.Text(verdict)
+    summary["verdict"] = Dyn.Text(verdict.copy())
     summary["exit_code"] = Dyn.Int(code)
     document: json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err:Debug}"))
     files.write("{out}/safety-summary.json", "{document}\n") !! return Err(gate_fail("the summary cannot be written: {err:Debug}"))
@@ -2180,8 +2180,8 @@ admitted_head: fn(head: String) -> Bool {
 checker_of: fn(manifest: Dyn, native: Dyn, head: String) -> Dyn {
     bound: field(native, "checker")
     if bound == .Object(_) { return bound }
-    debug: text_field(manifest, "debug_jet")
-    path: if debug != "" { debug } else { text_field(manifest, "release_jet") }
+    debug_jet: text_field(manifest, "debug_jet")
+    path: if debug_jet != "" { debug_jet } else { text_field(manifest, "release_jet") }
     Dyn.Object([String:Dyn]{"path": Dyn.Text(path), "head": Dyn.Text(head.copy())})
 }
 
@@ -2254,9 +2254,9 @@ run_source: fn(out: String, jet: String, seed: Int, count: Int) -[Env, Exec, FS,
     verdict: if failures.len() > 0 { "FAIL" } else { "PASS" }
     ^report: [String]{"gate: {verdict} (source)", "seed: {seed}; generated cases: {count * 2}"}
     loop c in gate.checks { report.push("{c.verdict.upper()} {c.name}: {c.detail}") }
-    text: "{report.join("\n")}\n"
-    files.write("{out}/safety-summary.txt", text) !! return Err(gate_fail("the summary text cannot be written: {err:Debug}"))
-    print(text.trim_end())
+    summary: "{report.join("\n")}\n"
+    files.write("{out}/safety-summary.txt", summary) !! return Err(gate_fail("the summary text cannot be written: {err:Debug}"))
+    print(summary.trim_end())
     Ok(if failures.len() > 0 { 1 } else { 0 })
 }
 
@@ -2272,9 +2272,9 @@ repo_root: fn() -[Env, FS]> String {
     }
 }
 
-number: fn(text: String, fallback: Int) -> Int GateError! {
-    if text == "" { return Ok(fallback) }
-    Ok(Int.parse(text) !! return Err(gate_fail("seed/count must be integers; count must be positive")))
+number: fn(content: String, fallback: Int) -> Int GateError! {
+    if content == "" { return Ok(fallback) }
+    Ok(Int.parse(content) !! return Err(gate_fail("seed/count must be integers; count must be positive")))
 }
 
 safety_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int GateError! {
@@ -2417,7 +2417,7 @@ receipt_input: fn(path: String) -[FS]> Dyn {
 
 #Test("the golden digest is JSON.stringify of the case list") {
     control: String.from_bytes([U8]{U8{120}, U8{1}}) !! panic("bytes")
-    cases: [Case]{Case{stem: "Memory/a", source: "q\"\\\n\t", stdout: control, stderr: "", status: Val(0)}}
+    cases: [Case]{Case{stem: "Memory/a", source: "q\"\\\n\t", stdout: control.copy(), stderr: "", status: Val(0)}}
     assert_eq(json_text("q\"\\\n\t"), "\"q\\\"\\\\\\n\\t\"")
     assert_eq(json_text(control), "\"x\\u0001\"")
     assert_eq(golden_digest(cases), hash("[{{\"stem\":\"Memory/a\",\"stdout\":\"x\\u0001\",\"stderr\":\"\",\"source\":\"q\\\"\\\\\\n\\t\"}}]".bytes()))

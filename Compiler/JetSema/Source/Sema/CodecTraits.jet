@@ -54,17 +54,17 @@ sema_wire_field_is_synthetic: fn(name: String) -> Bool {
 }
 
 // A field `#Codable(.Skip)` marks.
-priv sema_field_wire_codable_skips: fn(tables: ASTTables, field: Field) -> Bool {
+priv sema_field_wire_codable_skips: fn(tables: ASTTables, own: ASTTables, field: Field) -> Bool {
     cm: marker_find(field.serde_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_SKIP)
+    marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP)
 }
 
 // A field the wire codec leaves out: a synthetic wire-order field, a
 // `#Codable(.Skip)` field, and a `#Secret` field, which only the storage
 // codec carries (sema_field_wire_drops).
-sema_field_wire_skips: fn(ast_names: NameTable, tables: ASTTables, field: Field) -> Bool {
+sema_field_wire_skips: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, field: Field) -> Bool {
     if sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) { return true }
-    sema_field_wire_codable_skips(tables, field) || sema_field_wire_secret(field)
+    sema_field_wire_codable_skips(tables, own, field) || sema_field_wire_secret(field)
 }
 
 // A field whose type is `#Secret T`.
@@ -80,19 +80,19 @@ sema_field_wire_secret: fn(field: Field) -> Bool {
 // codec leaves out every field sema_field_wire_skips names.
 sema_field_wire_drops: fn(ast_names: NameTable, tables: ASTTables, field: Field, stored: Bool) -> Bool {
     if stored {
-        return sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) || sema_field_wire_codable_skips(tables, field)
+        return sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) || sema_field_wire_codable_skips(tables, tables, field)
     }
-    sema_field_wire_skips(ast_names, tables, field)
+    sema_field_wire_skips(ast_names, tables, tables, field)
 }
 
 sema_field_wire_flattens: fn(tables: ASTTables, field: Field) -> Bool {
     cm: marker_find(field.serde_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_FLATTEN)
+    marker_unlabeled_word(tables, tables, field.serde_markers[cm]) == Val(NAME_FLATTEN)
 }
 
 sema_struct_denies_unknown: fn(tables: ASTTables, definition: StructDef) -> Bool {
     cm: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_option_word(tables, definition.type_markers[cm], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY)
+    marker_option_word(tables, tables, definition.type_markers[cm], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY)
 }
 
 sema_field_wire_key: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, field: Field) -> String {
@@ -107,6 +107,8 @@ sema_checked_type_row: fn(type_delta: ^[InternerDelta], environment: SemaScopeEn
 // The checked declaration row `name` names as module `module_identity` reads it.
 sema_checked_type_row_in: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> Int? {
     graph: program.registration_graph
+    // Snapshot: an empty graph resolves no name, so the program's own checked
+    // rows answer by key or leaf name.
     if graph.mode == .Snapshot { return sema_checked_type_row_named(program, name) }
     resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
     sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved))
@@ -223,6 +225,7 @@ sema_codec_trait_implementation: fn(environment: SemaScopeEnvironment, program: 
 
 priv sema_codec_registered_implementation: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaCodecDirection) -> Bool {
     graph: program.registration_graph
+    // Snapshot: an empty graph holds no impl row to register the codec.
     if graph.mode == .Snapshot { return false }
     resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return false
     sema_codec_trait_impl_rows(graph, resolved.target_module_identity, sema_resolved_name(graph, resolved), sema_codec_trait_name(direction))
@@ -322,6 +325,8 @@ priv sema_codec_data_tree: fn(type_delta: ^[InternerDelta], program: SemaProgram
     if !sema_data_is_dyn_name(name) { return None }
     graph: program.registration_graph
     codec: sema_codec_trait_name(direction)
+    // Snapshot: an empty graph holds no Core impl row, so the owner rule alone
+    // answers.
     if graph.mode == .Snapshot { return Val(sema_data_trait_owner(name, codec) != None) }
     if sema_type_resolve_nominal_row_at(^type_delta, graph, resolved, sema_type_module_row(graph, module_identity)) != None {
         return None

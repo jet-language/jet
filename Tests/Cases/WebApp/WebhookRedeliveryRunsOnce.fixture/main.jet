@@ -32,25 +32,25 @@ HookError: enum {
     Refused,
     Failed(String),
     Unreachable(String),
-}
 
-impl HookError.From(app.CallError) {
-    from: fn(error: app.CallError) -> HookError {
-        if error == {
-            .Unreachable(why) -> HookError.Unreachable(why)
-            .Invalid(errors) -> HookError.Unreachable("{errors.len()} invalid arguments")
-            .SignedOut -> HookError.Unreachable("signed out")
-            .UpdateRequired -> HookError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> HookError {
+            if error == {
+                .Unreachable(why) -> HookError.Unreachable(why.copy())
+                .Invalid(errors) -> HookError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> HookError.Unreachable("signed out")
+                .UpdateRequired -> HookError.Unreachable("update required")
+            }
         }
     }
 }
 
 counts_in: fn(store: db.Store) -> db.Table<String, Count> {
-    store.table("counts", key: fn(count: Count) { count.name })
+    store.table("counts", key: fn(count: Count) { count.name.copy() })
 }
 
 // The events counted so far.
-events_now: fn(counts: db.Table<String, Count>) -[DB.Read]> Int HookError! {
+events_now: fn(counts: db.Table<String, Count>) -[DB.Read, State]> Int HookError! {
     if counts.get("events") == {
         .Val(count) -> Ok(count.events)
         .None -> Ok(0)
@@ -59,7 +59,7 @@ events_now: fn(counts: db.Table<String, Count>) -[DB.Read]> Int HookError! {
 }
 
 // Counts one event, and gives the count.
-counted: fn(store: db.Store) -[DB.Read, DB.Replace]> Int HookError! {
+counted: fn(store: db.Store) -[DB.Read, DB.Replace, State]> Int HookError! {
     counts: counts_in(store)
     events: (events_now(counts) !! return Err(err)) + 1
     _: counts.put(Count{name: "events", events: events}) !! return Err(HookError.Failed(err.message()))
@@ -110,12 +110,12 @@ deliver_payment: fn(addr: String, key: String, id: String) -> String HTTPError! 
 }
 
 // The status of an answer `post` gave.
-status: fn(answer: String) -> String { answer.split(" ").to_list()[0] }
+status: fn(answer: String) -> String { answer.split(" ").to_list()[0].copy() }
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
     secret: "It's a Secret to Everybody"
     store: db.open_memory()
-    served: web.app().mount(Hooks{store: store.copy(), secret: secret})
+    served: web.app().mount(Hooks{store: store.copy(), secret: secret.copy()})
     listener: net.tcp_listen("127.0.0.1:0")!
     addr: listener.local_addr()!
     serving: task {

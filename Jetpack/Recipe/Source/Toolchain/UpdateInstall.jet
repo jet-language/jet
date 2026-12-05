@@ -26,11 +26,11 @@ ToolchainInstallOutcome: enum {
 
 // Verify the configured channel and, when `apply` is set, install the
 // verified artifact. Without apply this is a complete dry-run verification.
-recipe_toolchain_update_run: fn(options: ToolchainUpdateOptions, current_exe: String?) -[FS, Env, Exec, Net, Time, Time.Wait, State]> ToolchainUpdateResult RecipeError! {
+recipe_toolchain_update_run: fn(options: ToolchainUpdateOptions, current_exe: String?) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> ToolchainUpdateResult RecipeError! {
     recipe_toolchain_update_run_at(options, current_exe, recipe_update_now_seconds()!)!
 }
 
-recipe_toolchain_update_run_at: fn(options: ToolchainUpdateOptions, current_exe: String?, now: Int) -[FS, Env, Exec, Net, Time, Time.Wait, State]> ToolchainUpdateResult RecipeError! {
+recipe_toolchain_update_run_at: fn(options: ToolchainUpdateOptions, current_exe: String?, now: Int) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> ToolchainUpdateResult RecipeError! {
     if options.apply && options.dry_run {
         return Err(RecipeError.Update("apply and dry-run cannot be combined"))
     }
@@ -42,7 +42,7 @@ recipe_toolchain_update_run_at: fn(options: ToolchainUpdateOptions, current_exe:
     if !options.apply {
         return Ok(ToolchainUpdateResult{plan: resolved.plan, applied: false, deferred: false})
     }
-    exe: current_exe ?? return Err(RecipeError.Update("self-update installation needs the current executable path"))
+    exe: current_exe.copy() ?? return Err(RecipeError.Update("self-update installation needs the current executable path"))
     outcome: recipe_update_install_verified(exe, resolved.artifact, resolved.plan, options.state_path, options.running_version)!
     if outcome == {
         .Applied -> Ok(ToolchainUpdateResult{plan: resolved.plan, applied: true, deferred: false})
@@ -65,7 +65,7 @@ ToolchainResolved: struct {
 
 // Fetch and verify the manifest, its signature, policy and state, then the
 // artifact, its size, digest and signature.
-recipe_update_resolve: fn(options: ToolchainUpdateOptions, now: Int) -[FS, Env, Net, Time.Wait, State]> ToolchainResolved RecipeError! {
+recipe_update_resolve: fn(options: ToolchainUpdateOptions, now: Int) -[FS, Env, Net, Time, Rand, State]> ToolchainResolved RecipeError! {
     recipe_update_validate_component(options.channel, "channel")!
     recipe_update_validate_component(options.platform, "platform")!
     SemanticVersion.parse(options.running_version, "running Jet version")!
@@ -117,8 +117,8 @@ recipe_update_resolve: fn(options: ToolchainUpdateOptions, now: Int) -[FS, Env, 
         .None -> {}
     }
     plan: ToolchainUpdatePlan{
-        endpoint: options.endpoint,
-        channel: options.channel,
+        endpoint: options.endpoint.copy(),
+        channel: options.channel.copy(),
         version: manifest.version,
         platform: selected.target,
         artifact_path: selected.path,
@@ -371,7 +371,7 @@ recipe_update_install_windows_deferred: fn(current_exe: String, parent: String, 
         }
         .Ok(_) -> {}
     }
-    spec: process.cmd([String]{helper})
+    spec: process.cmd([String]{helper.copy()})
         .env(TOOLCHAIN_WINDOWS_HELPER_ENV, "1")
         .env(ENV_JET_TOOLCHAIN_UPDATE_CURRENT, current_exe)
         .env(ENV_JET_TOOLCHAIN_UPDATE_STAGED, staged)

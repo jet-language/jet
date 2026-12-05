@@ -185,9 +185,9 @@ get_collision_rec: fn(rec1: Rect, rec2: Rect) -> Rect {
 
 // A plain image. A side below 1, a side above 16384 or more than 2^24 pixels
 // makes no image.
-gen_image_color: fn(width: Int, height: Int, color: Color) -> Image {
+gen_image_color: fn(width: Int, height: Int, draw_color: Color) -> Image {
     if !image_size_ok(width, height) { return no_image() }
-    Image{width: width, height: height, pixels: solid_row(premultiply(pack_rgba(color)), width * height)}
+    Image{width: width, height: height, pixels: solid_row(premultiply(pack_rgba(draw_color)), width * height)}
 }
 
 // Checks of checks_x by checks_y pixels with `first` at the top left; a check
@@ -219,8 +219,8 @@ get_image_color: fn(image: Image, x: Int, y: Int) -> Color {
 
 // Image drawing stores the color, premultiplied, alpha included; it does
 // not blend.
-image_clear_background: fn(image: ^Image, color: Color) {
-    rgba: premultiply(pack_rgba(color))
+image_clear_background: fn(image: ^Image, draw_color: Color) {
+    rgba: premultiply(pack_rgba(draw_color))
     ^at: 0
     loop at < image.pixels.len() {
         put_rgba(^image.pixels, at, rgba)
@@ -228,22 +228,22 @@ image_clear_background: fn(image: ^Image, color: Color) {
     }
 }
 
-image_draw_pixel: fn(image: ^Image, x: Int, y: Int, color: Color) {
+image_draw_pixel: fn(image: ^Image, x: Int, y: Int, draw_color: Color) {
     if x < 0 || x >= image.width || y < 0 || y >= image.height {
         return
     }
-    put_rgba(^image.pixels, (y * image.width + x) * 4, premultiply(pack_rgba(color)))
+    put_rgba(^image.pixels, (y * image.width + x) * 4, premultiply(pack_rgba(draw_color)))
 }
 
-image_draw_rectangle: fn(image: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) {
-    image_draw_rectangle_rec(^image, int_rectangle(x, y, width, height), color)
+image_draw_rectangle: fn(image: ^Image, x: Int, y: Int, width: Int, height: Int, draw_color: Color) {
+    image_draw_rectangle_rec(^image, int_rectangle(x, y, width, height), draw_color)
 }
 
 // The rectangle is clipped to the image and truncated to whole pixels. A
 // rectangle left with less than
 // one column still sets its first pixel unless it sits at the left edge, and
 // one with columns but less than one row fills its first row.
-image_draw_rectangle_rec: fn(image: ^Image, rec: Rect, color: Color) {
+image_draw_rectangle_rec: fn(image: ^Image, rec: Rect, draw_color: Color) {
     if image.width == 0 || image.height == 0 {
         return
     }
@@ -274,7 +274,7 @@ image_draw_rectangle_rec: fn(image: ^Image, rec: Rect, color: Color) {
     left: trunc_int(x)
     top: trunc_int(y)
     columns: trunc_int(width)
-    rgba: premultiply(pack_rgba(color))
+    rgba: premultiply(pack_rgba(draw_color))
     if columns < 1 {
         put_rgba(^image.pixels, (top * image.width + left) * 4, rgba)
         return
@@ -414,8 +414,8 @@ image_rotate_ccw: fn(image: ^Image) {
 
 // Each channel becomes channel * tint / 255, rounded
 // down, alpha included.
-image_color_tint: fn(image: ^Image, color: Color) {
-    tint: pack_rgba(color)
+image_color_tint: fn(image: ^Image, draw_color: Color) {
+    tint: pack_rgba(draw_color)
     ^at: 0
     loop at + 4 <= image.pixels.len() {
         rgba: straight_at(image.pixels, at)
@@ -464,8 +464,8 @@ image_color_brightness: fn(image: ^Image, brightness: Int) {
 // Pixels that hold `color` become `replace`: a pixel holds a color when its
 // bytes are that color premultiplied, so every clear pixel holds every
 // color of alpha 0.
-image_color_replace: fn(image: ^Image, color: Color, replace: Color) {
-    target: premultiply(pack_rgba(color))
+image_color_replace: fn(image: ^Image, draw_color: Color, replace: Color) {
+    target: premultiply(pack_rgba(draw_color))
     rgba: premultiply(pack_rgba(replace))
     ^at: 0
     loop at < image.pixels.len() {
@@ -541,14 +541,14 @@ trunc_int: fn(value: Float) -> Int {
 }
 
 // Clears copy the color, alpha included.
-clear_background: fn(target: ^Image, color: Color) {
-    fill(^target, 0, 0, target.width, target.height, pack_rgba(color), true)
+clear_background: fn(target: ^Image, draw_color: Color) {
+    fill(^target, 0, 0, target.width, target.height, pack_rgba(draw_color), true)
 }
 
 // A rectangle is the hot call of a frame, so it fills directly, without a
 // run list; `fill` clips it.
-draw_rectangle: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) {
-    fill(^target, x, y, width, height, pack_rgba(color), false)
+draw_rectangle: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, draw_color: Color) {
+    fill(^target, x, y, width, height, pack_rgba(draw_color), false)
 }
 
 // The built-in face, read once for the program on its first use: reading
@@ -578,10 +578,10 @@ typeset: fn() -> Typeset { Typeset{face: regular_face(), cache: font.cache()} }
 // does with its alpha scaled by the pixel's coverage. A size below 1 draws
 // nothing. Returns the pixels its glyphs' masks cover, unclipped (width
 // 0 when none).
-draw_text: fn(target: ^Image, set: ^Typeset, text: String, x: Int, y: Int, size: Int, color: Color) -> UIRect {
+draw_text: fn(target: ^Image, set: ^Typeset, text: String, x: Int, y: Int, size: Int, draw_color: Color) -> UIRect {
     none: UIRect{x: x, y: y, width: 0, height: 0}
     if size < 1 || target.pixels.len() != target.width * target.height * 4 { return none }
-    rgba: pack_rgba(color)
+    rgba: pack_rgba(draw_color)
     if rgba & 255 == 0 { return none }
     ramp: coverage_ramp(rgba)
     face: set.face
@@ -758,47 +758,47 @@ round_px: fn(value: Float) -> Int { checked(Int{core.math.floor(value + 0.5)}) ?
 floor_px: fn(value: Float) -> Int { checked(Int{core.math.floor(value)}) ?? 0 }
 
 // A line; both endpoints are drawn.
-draw_line: fn(target: ^Image, start_x: Int, start_y: Int, end_x: Int, end_y: Int, color: Color) {
+draw_line: fn(target: ^Image, start_x: Int, start_y: Int, end_x: Int, end_y: Int, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, line_runs(extent, start_x, start_y, end_x, end_y, pack_rgba(color)))
+    paint(^target, line_runs(extent, start_x, start_y, end_x, end_y, pack_rgba(draw_color)))
 }
 
 // A filled circle with a whole-pixel radius; a radius below 1 draws nothing.
-draw_circle: fn(target: ^Image, center_x: Int, center_y: Int, radius: Int, color: Color) {
+draw_circle: fn(target: ^Image, center_x: Int, center_y: Int, radius: Int, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, circle_runs(extent, center_x, center_y, radius, pack_rgba(color)))
+    paint(^target, circle_runs(extent, center_x, center_y, radius, pack_rgba(draw_color)))
 }
 
 // A filled triangle on integer vertices. Either winding fills; a
 // degenerate triangle draws nothing.
-draw_triangle: fn(target: ^Image, x0: Int, y0: Int, x1: Int, y1: Int, x2: Int, y2: Int, color: Color) {
+draw_triangle: fn(target: ^Image, x0: Int, y0: Int, x1: Int, y1: Int, x2: Int, y2: Int, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, triangle_runs(extent, x0, y0, x1, y1, x2, y2, pack_rgba(color)))
+    paint(^target, triangle_runs(extent, x0, y0, x1, y1, x2, y2, pack_rgba(draw_color)))
 }
 
 // One pixel.
-draw_pixel: fn(target: ^Image, x: Int, y: Int, color: Color) {
+draw_pixel: fn(target: ^Image, x: Int, y: Int, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, rect_runs(extent, x, y, 1, 1, pack_rgba(color)))
+    paint(^target, rect_runs(extent, x, y, 1, 1, pack_rgba(draw_color)))
 }
 
 // A rectangle in Float geometry.
-draw_rectangle_rec: fn(target: ^Image, rec: Rect, color: Color) {
+draw_rectangle_rec: fn(target: ^Image, rec: Rect, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, rec_runs(extent, rec, pack_rgba(color)))
+    paint(^target, rec_runs(extent, rec, pack_rgba(draw_color)))
 }
 
 // A one-pixel border inside the rectangle.
-draw_rectangle_lines: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) {
+draw_rectangle_lines: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, rect_lines_runs(extent, x, y, width, height, pack_rgba(color)))
+    paint(^target, rect_lines_runs(extent, x, y, width, height, pack_rgba(draw_color)))
 }
 
 // Four bands `line_thick` wide inside the rectangle, drawn one after
 // another.
-draw_rectangle_lines_ex: fn(target: ^Image, rec: Rect, line_thick: Float, color: Color) {
+draw_rectangle_lines_ex: fn(target: ^Image, rec: Rect, line_thick: Float, draw_color: Color) {
     extent: extent_of(target)
-    rgba: pack_rgba(color)
+    rgba: pack_rgba(draw_color)
     loop band in lines_ex_bands(rec, line_thick) { paint(^target, rec_runs(extent, band, rgba)) }
 }
 
@@ -1026,9 +1026,9 @@ draw_rectangle_gradient_ex: fn(target: ^Image, rec: Rect, top_left: Color, botto
 // A rounded rectangle: one convex outline of four corner arcs. A segment
 // count below 4 picks one from the radius; a roundness at
 // or below 0, or a side below 1, draws the plain rectangle.
-draw_rectangle_rounded: fn(target: ^Image, rec: Rect, roundness: Float, segments: Int, color: Color) {
+draw_rectangle_rounded: fn(target: ^Image, rec: Rect, roundness: Float, segments: Int, draw_color: Color) {
     extent: extent_of(target)
-    rgba: pack_rgba(color)
+    rgba: pack_rgba(draw_color)
     if roundness <= 0.0 || rec.width < 1.0 || rec.height < 1.0 {
         paint(^target, rec_runs(extent, rec, rgba))
         return
@@ -1038,9 +1038,9 @@ draw_rectangle_rounded: fn(target: ^Image, rec: Rect, roundness: Float, segments
 
 // A one-pixel band just outside the
 // rounded rectangle.
-draw_rectangle_rounded_lines: fn(target: ^Image, rec: Rect, roundness: Float, segments: Int, color: Color) {
+draw_rectangle_rounded_lines: fn(target: ^Image, rec: Rect, roundness: Float, segments: Int, draw_color: Color) {
     extent: extent_of(target)
-    rgba: pack_rgba(color)
+    rgba: pack_rgba(draw_color)
     if roundness <= 0.0 {
         around: Rect{x: rec.x - 1.0, y: rec.y - 1.0, width: rec.width + 2.0, height: rec.height + 2.0}
         loop band in lines_ex_bands(around, 1.0) { paint(^target, rec_runs(extent, band, rgba)) }
@@ -1053,54 +1053,54 @@ draw_rectangle_rounded_lines: fn(target: ^Image, rec: Rect, roundness: Float, se
 
 // A circle outline with a whole-pixel radius: the pixels of
 // draw_circle's disc that touch a pixel outside it.
-draw_circle_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius: Int, color: Color) {
+draw_circle_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius: Int, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, outline_runs(extent, disc_cover(extent, center_x, center_y, radius), pack_rgba(color)))
+    paint(^target, outline_runs(extent, disc_cover(extent, center_x, center_y, radius), pack_rgba(draw_color)))
 }
 
 // A filled ellipse: the pixels at whole offsets (dx, dy) from the center
 // with (dx * radius_v)^2 + (dy * radius_h)^2 <= (radius_h * radius_v)^2.
-draw_ellipse: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, color: Color) {
+draw_ellipse: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, cover_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(color)))
+    paint(^target, cover_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(draw_color)))
 }
 
 // An ellipse outline: the pixels of draw_ellipse's area that touch a
 // pixel outside it.
-draw_ellipse_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, color: Color) {
+draw_ellipse_lines: fn(target: ^Image, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, outline_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(color)))
+    paint(^target, outline_runs(extent, ellipse_cover(extent, center_x, center_y, radius_h, radius_v), pack_rgba(draw_color)))
 }
 
 // A ring: the annulus sector between the radii from `start_angle` to
 // `end_angle` in degrees, as quads (a sector when the inner
 // radius is 0 or less). Each pixel is drawn once.
-draw_ring: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, color: Color) {
+draw_ring: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, draw_color: Color) {
     extent: extent_of(target)
     pieces: ring_pieces(center, inner_radius, outer_radius, start_angle, end_angle, segments)
-    paint(^target, cover_runs(extent, pieces_cover(extent, pieces), pack_rgba(color)))
+    paint(^target, cover_runs(extent, pieces_cover(extent, pieces), pack_rgba(draw_color)))
 }
 
 // A ring outline: the pixels of draw_ring's area that touch a pixel
 // outside it.
-draw_ring_lines: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, color: Color) {
+draw_ring_lines: fn(target: ^Image, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, draw_color: Color) {
     extent: extent_of(target)
     pieces: ring_pieces(center, inner_radius, outer_radius, start_angle, end_angle, segments)
-    paint(^target, outline_runs(extent, pieces_cover(extent, pieces), pack_rgba(color)))
+    paint(^target, outline_runs(extent, pieces_cover(extent, pieces), pack_rgba(draw_color)))
 }
 
 // A regular polygon with its first vertex at `rotation`
 // degrees; fewer than 3 sides draw 3.
-draw_poly: fn(target: ^Image, center: Point, sides: Int, radius: Float, rotation: Float, color: Color) {
+draw_poly: fn(target: ^Image, center: Point, sides: Int, radius: Float, rotation: Float, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, cover_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(color)))
+    paint(^target, cover_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(draw_color)))
 }
 
 // A polygon outline: the pixels of draw_poly's area that touch a pixel
 // outside it.
-draw_poly_lines: fn(target: ^Image, center: Point, sides: Int, radius: Float, rotation: Float, color: Color) {
+draw_poly_lines: fn(target: ^Image, center: Point, sides: Int, radius: Float, rotation: Float, draw_color: Color) {
     extent: extent_of(target)
-    paint(^target, outline_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(color)))
+    paint(^target, outline_runs(extent, pieces_cover(extent, poly_pieces(center, sides, radius, rotation)), pack_rgba(draw_color)))
 }
 
 // A texture atlas: named regions of one texture. `texture` is the decoded
@@ -1427,8 +1427,8 @@ Span: struct {
     hi: Int,
 }
 
-pack_rgba: fn(color: Color) -> Int {
-    (Int{color.r} << 24) + (Int{color.g} << 16) + (Int{color.b} << 8) + Int{color.a}
+pack_rgba: fn(draw_color: Color) -> Int {
+    (Int{draw_color.r} << 24) + (Int{draw_color.g} << 16) + (Int{draw_color.b} << 8) + Int{draw_color.a}
 }
 
 min_int: fn(a: Int, b: Int) -> Int {

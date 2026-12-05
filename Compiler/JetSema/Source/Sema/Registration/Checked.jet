@@ -472,13 +472,13 @@ sema_checked_serde_attributes: fn(ast_names: NameTable, tables: ASTTables, own: 
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(ast_names, tables, own, marker), span: marker.span})
     }
     ci: marker_find(type_markers, NAME_MARKER_CODABLE) ?? return attributes
-    if marker_option_word(tables, type_markers[ci], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY) {
+    if marker_option_word(tables, own, type_markers[ci], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.DenyUnknownFields, value: None, span: type_markers[ci].span})
     }
-    if marker_option_variant_string(ast_names, tables, type_markers[ci], NAME_CODABLE_TAG, NAME_FIELD) == .Val(key) {
+    if marker_option_variant_string(ast_names, tables, own, type_markers[ci], NAME_CODABLE_TAG, NAME_FIELD) == .Val(key) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Tag, value: Val(key), span: type_markers[ci].span})
     }
-    if marker_option_word(tables, type_markers[ci], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) {
+    if marker_option_word(tables, own, type_markers[ci], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Untagged, value: None, span: type_markers[ci].span})
     }
     attributes
@@ -2213,11 +2213,11 @@ sema_checked_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
     }
 }
 
-sema_checked_field: fn(ast_names: NameTable, tables: ASTTables, field: Field, ty: TypeID, shape_names: TShapeFieldNames) -> TField {
+sema_checked_field: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, field: Field, ty: TypeID, shape_names: TShapeFieldNames) -> TField {
     TField{
         name: ast_name_text(ast_names, field.name),
         shape_names: shape_names.copy(),
-        skip: sema_field_wire_skips(ast_names, tables, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
+        skip: sema_field_wire_skips(ast_names, tables, own, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
         ty: ty,
         span: field.name_span,
         public: field.is_pub,
@@ -2458,7 +2458,7 @@ sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             diagnostics.push(sema_never_as_value(definition.fields[source_index].ty_span))
         }
         sema_checked_validate_struct_field(graph.interner, ^type_delta, graph.interner.names, tables, own, definition, definition.fields[source_index], ^diagnostics)
-        sema_checked_field(graph.interner.names, tables, definition.fields[source_index], ty, sema_checked_field_shape_names(graph.interner.names, tables, own, definition, definition.fields[source_index]))
+        sema_checked_field(graph.interner.names, tables, own, definition.fields[source_index], ty, sema_checked_field_shape_names(graph.interner.names, tables, own, definition, definition.fields[source_index]))
     }]
     fields
 }
@@ -2493,7 +2493,7 @@ sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(field.ty_span))
         }
-        fields.push(sema_checked_field(graph.interner.names, module_row.program.tables, field, ty, sema_checked_shape_names(sema_graph_name_text(graph, field.name))))
+        fields.push(sema_checked_field(graph.interner.names, module_row.program.tables, module_row.program.tables, field, ty, sema_checked_shape_names(sema_graph_name_text(graph, field.name))))
     }
     loop variant in definition.variants {
         if variant.payload == {
@@ -3322,7 +3322,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             must_use = value.is_must_use
             serde = sema_checked_serde_attributes(graph.interner.names, tables, own, value.serde_markers, value.type_markers)
             ownership = sema_checked_ownership(linear)
-            c_layout_tag = jet_target_layout_enum_c_tag(tables, value)
+            c_layout_tag = jet_target_layout_enum_c_tag(tables, own, value)
             if c_layout_tag != None {
                 if value.fields.len() > 0 {
                     diagnostics.push(sema_error("E1120", value.fields[0].name_span, "`#Layout(c)` enums cannot declare shared fields", "a `#Layout(c)` enum uses a C-compatible tagged union layout without a shared-field header", "remove the shared fields from `{sema_graph_name_text(graph, value.name)}`, or remove `#Layout(c)`"))
@@ -4899,7 +4899,7 @@ sema_checked_declaration_facts: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         source_item: sema_registration_nominal_source_item(nominal.source)
         if layout_engine == None && source_item == .Val(item) {
             if item == .Enum(value) {
-                if jet_target_layout_enum_c_tag(tables, value) != None {
+                if jet_target_layout_enum_c_tag(tables, tables, value) != None {
                     layout_engine = Val(sema_checked_layout_engine(^type_delta, graph, module_row))
                 }
             }

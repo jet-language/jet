@@ -91,25 +91,25 @@ usize_max: fn() -> U64 { SYS_TARGET_USIZE_MAX }
 
 // Source owns validation, Unicode policy and child overlays. The existing
 // process cell remains the sole writer until the pinned Shared root lands.
-get: fn(name: String) -[Env.Read]> String? { decode_host_env(sys_rt.env_value(name)) }
+get: fn(var_name: String) -[Env.Read]> String? { decode_host_env(sys_rt.env_value(var_name)) }
 
 #Repeatable("setting a variable to the same value twice leaves the environment as setting it once")
-set: fn(name: String, value: String) -[Env.Replace]> {
-    if validate_env_name(name) == {
+set: fn(var_name: String, value: String) -[Env.Replace]> {
+    if validate_env_name(var_name) == {
         .Err(error) -> { panic("core.sys.set: {error:Debug}") }
         .Ok(_) -> {}
     }
     if has_nul(value) { panic("core.sys.set: {EnvError.InvalidValue}") }
-    if sys_rt.env_set(name, value) == {
+    if sys_rt.env_set(var_name, value) == {
         .Err(error) -> { panic("core.sys.set: {error:Debug}") }
         .Ok(_) -> {}
     }
 }
 
 #Repeatable("removing a variable twice leaves the environment as removing it once")
-unset: fn(name: String) -[Env.Replace]> Bool EnvError! {
-    validate_env_name(name)!
-    sys_rt.env_remove(name)!
+unset: fn(var_name: String) -[Env.Replace]> Bool EnvError! {
+    validate_env_name(var_name)!
+    sys_rt.env_remove(var_name)!
 }
 
 vars: fn() -[Env.Read]> [String] EnvError! { entry_names(__env_snapshot())! }
@@ -124,8 +124,8 @@ vars: fn() -[Env.Read]> [String] EnvError! { entry_names(__env_snapshot())! }
 environment: fn() -[Env.Read]> [String:String] {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) !! skip
-        found[name] = String.from_bytes(entry.value) !! skip
+        var_name: String.from_bytes(entry.name) !! skip
+        found[var_name] = String.from_bytes(entry.value) !! skip
     }
     found
 }
@@ -152,13 +152,13 @@ priv context_dir_current: fn() -> String {
 priv context_env_current: fn() -> [String:String] {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) !! skip
-        found[name] = String.from_bytes(entry.value) !! skip
+        var_name: String.from_bytes(entry.name) !! skip
+        found[var_name] = String.from_bytes(entry.value) !! skip
     }
     found
 }
 
-priv __env_present: fn(name: String) -[Env.Read]> Bool { sys_rt.env_value(name) != None }
+priv __env_present: fn(var_name: String) -[Env.Read]> Bool { sys_rt.env_value(var_name) != None }
 
 priv env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] {
     ^entries: [{name: [U8], value: [U8]}]{}
@@ -182,48 +182,48 @@ priv __env_compose: fn(
     assert(names.len() == values.len())
     ^entries: if clear { [{name: [U8], value: [U8]}]{} } else { snapshot.copy() }
     loop index in 0..<names.len() {
-        name: names[index]
-        if validate_env_name(name) == {
-            .Err(error) -> return Err(env_process_error(name, error))
+        var_name: names[index]
+        if validate_env_name(var_name) == {
+            .Err(error) -> return Err(env_process_error(var_name, error))
             .Ok(_) -> {}
         }
         value: values[index]
-        if has_nul(value) { return Err(env_process_error(name, EnvError.InvalidValue)) }
-        remove_process_entries(^entries, name.bytes())
-        entries.push({name: name.bytes(), value: value.bytes()})
+        if has_nul(value) { return Err(env_process_error(var_name, EnvError.InvalidValue)) }
+        remove_process_entries(^entries, var_name.bytes())
+        entries.push({name: var_name.bytes(), value: value.bytes()})
     }
-    loop name in removals {
-        if validate_env_name(name) == {
-            .Err(error) -> return Err(env_process_error(name, error))
+    loop var_name in removals {
+        if validate_env_name(var_name) == {
+            .Err(error) -> return Err(env_process_error(var_name, error))
             .Ok(_) -> {}
         }
-        remove_process_entries(^entries, name.bytes())
+        remove_process_entries(^entries, var_name.bytes())
     }
     Ok(entries)
 }
 
-priv env_process_error: fn(name: String, error: EnvError) -> IOError {
+priv env_process_error: fn(var_name: String, error: EnvError) -> IOError {
     IOError.InvalidInput(
         IOContext{
             operation: .Resolve,
-            resource: Val(name.copy()),
+            resource: Val(var_name.copy()),
             os_code: None,
             cause: Val("{error:Debug}"),
         },
     )
 }
 
-priv remove_process_entries: fn(entries: ^[{name: [U8], value: [U8]}], name: [U8]) {
+priv remove_process_entries: fn(entries: ^[{name: [U8], value: [U8]}], var_name: [U8]) {
     loop {
-        if !remove_entry(^entries, name) {
+        if !remove_entry(^entries, var_name) {
             return
         }
     }
 }
 
-priv validate_env_name: fn(name: String) EnvError! {
-    if name.bytes().len() == 0 || has_nul(name) { return Err(EnvError.InvalidName) }
-    loop byte in name.bytes() {
+priv validate_env_name: fn(var_name: String) EnvError! {
+    if var_name.bytes().len() == 0 || has_nul(var_name) { return Err(EnvError.InvalidName) }
+    loop byte in var_name.bytes() {
         if byte == (U8{61}) { return Err(EnvError.InvalidName) }
     }
     Ok()
@@ -260,10 +260,10 @@ priv entry_names: fn(entries: [{name: [U8], value: [U8]}]) -> [String] EnvError!
     ^raw: [[U8]]{}
     ^names: [String]{}
     loop entry in entries {
-        name: String.from_bytes(entry.name) !! return Err(EnvError.NonUnicode)
+        var_name: String.from_bytes(entry.name) !! return Err(EnvError.NonUnicode)
         _: String.from_bytes(entry.value) !! return Err(EnvError.NonUnicode)
         raw.push(entry.name.copy())
-        names.push(name)
+        names.push(var_name)
     }
     ^ordered: [String]{}
     loop index in env_key_order(raw) { ordered.push(names[index].copy()) }
@@ -435,8 +435,8 @@ priv under_home: fn(under: String) -[Env, FS.Read]> String? {
 /// ```
 priv account_home: fn() -[Env, FS.Read]> String? {
     if family() == "windows" { return get("USERPROFILE") }
-    user: if user_by_id(getuid()) == { .Val(user) -> user, .None -> return None, .Err(_) -> return None }
-    Val(user.home)
+    account: if user_by_id(getuid()) == { .Val(user) -> user, .None -> return None, .Err(_) -> return None }
+    Val(account.home)
 }
 
 name: fn() -[Env]> String { sys_rt.name() }
@@ -462,18 +462,18 @@ executable: fn() -[Env]> String { sys_rt.executable() ?? "" }
 hostname: fn() -[Env, FS]> String { net.gethostname() }
 
 username: fn() -[Env]> String {
-    user: get("USER")
-    if user != None { return user }
-    username: get("USERNAME")
-    if username != None { return username }
+    account: get("USER")
+    if account != None { return account }
+    login: get("USERNAME")
+    if login != None { return login }
     host_user: host_env("USER")
     if host_user != None { return host_user }
     host_env("USERNAME") ?? ""
 }
 
 release: fn() -[Env, FS, Exec, Time.Wait]> String {
-    platform: name()
-    if platform == "linux" {
+    host_platform: name()
+    if host_platform == "linux" {
         // An unreadable kernel release falls back to os-release below.
         kernel: files.read("/proc/sys/kernel/osrelease") !! ""
         trimmed: kernel.trim().copy()
@@ -481,21 +481,21 @@ release: fn() -[Env, FS, Exec, Time.Wait]> String {
         config: files.read("/etc/os-release") !! return ""
         return release_field(config, "VERSION_ID=") ?? ""
     }
-    if platform == "macos" { return command_fact([String]{"uname", "-r"}) }
+    if host_platform == "macos" { return command_fact([String]{"uname", "-r"}) }
     if family() == "windows" { return host_env("OS") ?? "" }
     ""
 }
 
 version: fn() -[Env, FS, Exec, Time.Wait]> String {
-    platform: name()
-    if platform == "linux" {
+    host_platform: name()
+    if host_platform == "linux" {
         // No os-release falls back to the kernel release below.
         config: files.read("/etc/os-release") !! ""
         value: release_field(config, "PRETTY_NAME=")
         if value != None { return value }
         return release()
     }
-    if platform == "macos" {
+    if host_platform == "macos" {
         value: command_fact([String]{"sw_vers", "-productVersion"})
         if value != "" { return "macOS {value}" }
         return release()
@@ -562,14 +562,14 @@ expand: fn(value: String) -[Env]> String {
 /// environment, and an assignment replaces the environment's value. No file at
 /// `path` leaves the environment as it is, as `[ -f path ] && . path` does.
 env_file: fn(path: String) -[Env, FS.Read]> [String:String] IOError! {
-    vars: environment()
+    env_vars: environment()
     ^text: ""
     if files.read(path) == {
         .Ok(found) -> text = found
-        .Err(.NotFound(_)) -> return Ok(vars)
+        .Err(.NotFound(_)) -> return Ok(env_vars)
         .Err(error) -> return Err(error)
     }
-    Ok(vars.merge(env_text(text, vars, path) !! return Err(err)))
+    Ok(env_vars.merge(env_text(text, env_vars, path) !! return Err(err)))
 }
 
 /// The variables `text` assigns as an env file, each with its value, as `.`
@@ -607,8 +607,8 @@ env_file: fn(path: String) -[Env, FS.Read]> [String:String] IOError! {
 /// (env_text("A=$(date)", vars) !! [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
 /// (env_text("readonly D=1\nD=2", vars) !! [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
 /// ```
-env_text: fn(text: String, vars: [String:String], source: String{"env text"}) -> [String:String] IOError! {
-    ^scope: EnvScope{vars: vars.copy(), assigned: [String:String]{}, readonly: [String]{}}
+env_text: fn(text: String, env_vars: [String:String], source: String{"env text"}) -> [String:String] IOError! {
+    ^scope: EnvScope{vars: env_vars.copy(), assigned: [String:String]{}, readonly: [String]{}}
     ^number: 0
     loop raw in text.lines() {
         number += 1
@@ -689,30 +689,30 @@ priv env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? {
         if line.at == start || env_digit(line.raw[start]) {
             return Val("a command here is assignments, `NAME=value`, or `export` or `readonly` and names")
         }
-        name: slice_ascii(line.raw, start, line.at)
+        var_name: slice_ascii(line.raw, start, line.at)
         count += 1
         append: line.at + 1 < line.raw.len() && line.raw[line.at] == (U8{43}) && line.raw[line.at + 1] == (U8{61})
         if append { line.at += 1 }
         if line.at >= line.raw.len() || line.raw[line.at] != (U8{61}) {
             if keyword == "" {
-                return Val("`{name}` is a command, which an env file does not run: quote a value that holds a space")
+                return Val("`{var_name}` is a command, which an env file does not run: quote a value that holds a space")
             }
-            later.push({name: name, value: None})
+            later.push({name: var_name, value: None})
             skip
         }
         line.at += 1
         ^value: [U8]{}
         if append {
-            loop byte in (env_lookup(name, scope) ?? "").bytes() { value.push(byte) }
+            loop byte in (env_lookup(var_name, scope) ?? "").bytes() { value.push(byte) }
         }
         reason: env_word(^line, ^scope, ^value, true, false)
         if reason != None { return reason }
-        text: String.from_bytes(value) !! return Val("the value of {name} is not UTF-8")
+        text: String.from_bytes(value) !! return Val("the value of {var_name} is not UTF-8")
         if keyword != "" {
-            later.push({name: name, value: Val(text)})
+            later.push({name: var_name, value: Val(text)})
             skip
         }
-        refused: env_assign(^scope, name, text)
+        refused: env_assign(^scope, var_name, text)
         if refused != None { return refused }
     }
     if count == 0 && keyword != "" {
@@ -759,9 +759,9 @@ priv env_keyword: fn(line: ^EnvLine) -> String {
 /// env_assign(^scope, "A", "1") == None && scope.assigned.get("A") == Val("1") // => true
 /// env_assign(^scope, "R", "1") == Val("R: readonly variable") // => true
 /// ```
-priv env_assign: fn(scope: ^EnvScope, name: String, value: String) -> String? {
-    if scope.readonly.contains(name) { return Val("{name}: readonly variable") }
-    scope.assigned[name] = value.copy()
+priv env_assign: fn(scope: ^EnvScope, var_name: String, value: String) -> String? {
+    if scope.readonly.contains(var_name) { return Val("{var_name}: readonly variable") }
+    scope.assigned[var_name] = value.copy()
     None
 }
 
@@ -955,9 +955,9 @@ priv env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) ->
     }
     if line.at == start { return Val(forms) }
     if line.at >= line.raw.len() { return Val("a `${{` is not closed") }
-    name: slice_ascii(line.raw, start, line.at)
-    if name == "0" { return Val("`${{0}}` is the shell's name, which an env file does not have") }
-    ^value: env_lookup(name, scope)
+    var_name: slice_ascii(line.raw, start, line.at)
+    if var_name == "0" { return Val("`${{0}}` is the shell's name, which an env file does not have") }
+    ^value: env_lookup(var_name, scope)
     if argument { value = None }
     if line.raw[line.at] == (U8{125}) {
         line.at += 1
@@ -970,10 +970,10 @@ priv env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) ->
     if colon { line.at += 1 }
     op: if line.at < line.raw.len() { line.raw[line.at] } else { U8{0} }
     if op != (U8{45}) && op != (U8{61}) && op != (U8{43}) && op != (U8{63}) { return Val(forms) }
-    if op == (U8{61}) && argument { return Val("`${{{name}=…}}` can't assign an argument") }
+    if op == (U8{61}) && argument { return Val("`${{{var_name}=…}}` can't assign an argument") }
     line.at += 1
-    unset: value == None || (colon && value == Val(""))
-    takes: if op == (U8{43}) { !unset } else { unset }
+    is_unset: value == None || (colon && value == Val(""))
+    takes: if op == (U8{43}) { !is_unset } else { is_unset }
     ^word: [U8]{}
     reason: env_word(^line, ^scope, ^word, live && takes, true)
     if reason != None { return reason }
@@ -985,11 +985,11 @@ priv env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) ->
         }
         return None
     }
-    if op == (U8{63}) && word.len() == 0 { return Val("{name}: parameter null or not set") }
-    if op == (U8{63}) { return Val("{name}: {String.from_bytes(word) !! panic("core.sys.sys.env_braced: Core-built text is not UTF-8")}") }
+    if op == (U8{63}) && word.len() == 0 { return Val("{var_name}: parameter null or not set") }
+    if op == (U8{63}) { return Val("{var_name}: {String.from_bytes(word) !! panic("core.sys.sys.env_braced: Core-built text is not UTF-8")}") }
     if op == (U8{61}) {
-        text: String.from_bytes(word) !! return Val("the value of {name} is not UTF-8")
-        refused: env_assign(^scope, name, text)
+        text: String.from_bytes(word) !! return Val("the value of {var_name} is not UTF-8")
+        refused: env_assign(^scope, var_name, text)
         if refused != None { return refused }
     }
     loop byte in word { out.push(byte) }
@@ -1003,9 +1003,9 @@ priv env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) ->
 /// scope: EnvScope{vars: [String: String]{"A": "env", "B": "env"}, assigned: [String: String]{"A": "file"}, readonly: [String]{}}
 /// env_lookup("A", scope) == Val("file") && env_lookup("B", scope) == Val("env") && env_lookup("C", scope) == None // => true
 /// ```
-priv env_lookup: fn(name: String, scope: EnvScope) -> String? {
-    if scope.assigned.get(name) == .Val(value) { return Val(value.copy()) }
-    if scope.vars.get(name) == .Val(value) { return Val(value.copy()) }
+priv env_lookup: fn(var_name: String, scope: EnvScope) -> String? {
+    if scope.assigned.get(var_name) == .Val(value) { return Val(value.copy()) }
+    if scope.vars.get(var_name) == .Val(value) { return Val(value.copy()) }
     None
 }
 
@@ -1212,9 +1212,9 @@ usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
     row: sys_rt.rusage(who)
     if !row.available { return Err(unsupported("usage")) }
     if row.errno != 0 { return Err(limit_error(.Read, "usage", row.errno)) }
-    user: Duration.microseconds(row.user) !! return Err(syscall_input(.Read, Val("usage"), "user CPU time is outside Duration's range"))
+    user_time: Duration.microseconds(row.user) !! return Err(syscall_input(.Read, Val("usage"), "user CPU time is outside Duration's range"))
     system: Duration.microseconds(row.system) !! return Err(syscall_input(.Read, Val("usage"), "system CPU time is outside Duration's range"))
-    Ok(ResourceUsage{user: user, system: system, peak_memory: row.peak})
+    Ok(ResourceUsage{user: user_time, system: system, peak_memory: row.peak})
 }
 
 /// Keep this program's memory in RAM, never paged out to swap (mlockall):
@@ -1248,8 +1248,8 @@ Scheduling: enum {
 
 /// The scheduling of process `pid`, this program when 0. A process under
 /// SCHED_DEADLINE has no `Scheduling` and reads as `IOError.Unsupported`.
-scheduling: fn(pid: Int{0}) -[Env]> Scheduling IOError! {
-    row: sys_rt.sched_get(pid)
+scheduling: fn(target_pid: Int{0}) -[Env]> Scheduling IOError! {
+    row: sys_rt.sched_get(target_pid)
     if !row.available { return Err(unsupported("scheduling")) }
     if row.errno != 0 { return Err(process_error(.Read, "scheduling", row.errno)) }
     if row.policy == 0 { return Ok(Scheduling.Normal) }
@@ -1275,7 +1275,7 @@ scheduling: fn(pid: Int{0}) -[Env]> Scheduling IOError! {
 /// else `IOError.PermissionDenied`. A real-time process that never waits can
 /// starve the rest of the machine.
 #Unsafe("posix set_scheduling: the caller owns the CPU share of the process it changes")
-set_scheduling: fn(policy: Scheduling, pid: Int{0}) -[Env, Exec]> IOError! {
+set_scheduling: fn(policy: Scheduling, target_pid: Int{0}) -[Env, Exec]> IOError! {
     // SCHED_OTHER 0, SCHED_FIFO 1, SCHED_RR 2, SCHED_BATCH 3, SCHED_IDLE 5.
     row: if policy == {
         .Normal -> {kind: 0, priority: 0}
@@ -1296,7 +1296,7 @@ set_scheduling: fn(policy: Scheduling, pid: Int{0}) -[Env, Exec]> IOError! {
             ),
         )
     }
-    result: sys_rt.sched_set(pid, row.kind, row.priority)
+    result: sys_rt.sched_set(target_pid, row.kind, row.priority)
     if !result.available { return Err(unsupported("set_scheduling")) }
     if result.errno != 0 { return Err(process_error(.Write, "set_scheduling", result.errno)) }
     Ok()
@@ -1305,8 +1305,8 @@ set_scheduling: fn(policy: Scheduling, pid: Int{0}) -[Env, Exec]> IOError! {
 /// The time slice a `RoundRobin` process `pid` (this program when 0) runs
 /// before the next one of its priority. Linux reports the slice for every
 /// policy; it is zero for `Fifo`, which has no slice.
-round_robin_interval: fn(pid: Int{0}) -[Env]> Duration IOError! {
-    row: sys_rt.sched_rr_interval(pid)
+round_robin_interval: fn(target_pid: Int{0}) -[Env]> Duration IOError! {
+    row: sys_rt.sched_rr_interval(target_pid)
     if !row.available { return Err(unsupported("round_robin_interval")) }
     if row.errno != 0 { return Err(process_error(.Read, "round_robin_interval", row.errno)) }
     Ok(Duration.nanoseconds(row.value) !! return Err(syscall_input(.Read, Val("round_robin_interval"), "the slice is outside Duration's range")))
@@ -1316,14 +1316,14 @@ round_robin_interval: fn(pid: Int{0}) -[Env]> Duration IOError! {
 /// system time of all its threads together, as `usage` splits it for this
 /// program. No such process (or a pid that names a thread rather than a
 /// process) is `IOError.NotFound`.
-cpu_time: fn(pid: Int{0}) -[Env]> Duration IOError! {
-    if pid < 0 {
-        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val("cpu_time"), os_code: None, cause: Val("pid {pid} is negative")}))
+cpu_time: fn(target_pid: Int{0}) -[Env]> Duration IOError! {
+    if target_pid < 0 {
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val("cpu_time"), os_code: None, cause: Val("pid {target_pid} is negative")}))
     }
     // No Linux pid exceeds PID_MAX_LIMIT (4194304), so a larger one names no
     // process; the bound also keeps the kernel's clock id from wrapping.
-    if pid > 4194304 { return Err(process_error(.Read, "cpu_time", 3)) }
-    row: sys_rt.cpu_clock(pid)
+    if target_pid > 4194304 { return Err(process_error(.Read, "cpu_time", 3)) }
+    row: sys_rt.cpu_clock(target_pid)
     if !row.available { return Err(unsupported("cpu_time")) }
     if row.errno != 0 { return Err(process_error(.Read, "cpu_time", row.errno)) }
     Ok(Duration.nanoseconds(row.value) !! return Err(syscall_input(.Read, Val("cpu_time"), "the CPU time is outside Duration's range")))
@@ -1337,13 +1337,13 @@ cpu_time: fn(pid: Int{0}) -[Env]> Duration IOError! {
 /// number of ticks (10 ms on most Linux hosts). Only Linux has the
 /// process table this reads; elsewhere it is `IOError.Unsupported`. No such
 /// process is `IOError.NotFound`; a negative pid is `IOError.InvalidInput`.
-tree_cpu_time: fn(pid: Int{0}) -[Env, FS.Read]> Duration IOError! {
-    if pid < 0 {
-        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val("tree_cpu_time"), os_code: None, cause: Val("pid {pid} is negative")}))
+tree_cpu_time: fn(target_pid: Int{0}) -[Env, FS.Read]> Duration IOError! {
+    if target_pid < 0 {
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val("tree_cpu_time"), os_code: None, cause: Val("pid {target_pid} is negative")}))
     }
-    if pid > 4194304 { return Err(process_error(.Read, "tree_cpu_time", 3)) }
+    if target_pid > 4194304 { return Err(process_error(.Read, "tree_cpu_time", 3)) }
     if name() != "linux" { return Err(unsupported("tree_cpu_time")) }
-    root: if pid == 0 { getpid() } else { pid }
+    root: if target_pid == 0 { getpid() } else { target_pid }
     clock: sys_rt.times()
     ticks: if !clock.available || clock.ticks < 1 { 100 } else { clock.ticks }
     // Parents before children: a child a parent reaps between the two reads
@@ -1506,15 +1506,15 @@ priv limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOErro
     IOError.Other(context)
 }
 
-getpgid: fn(pid: Int) -[Env]> Int IOError! {
+getpgid: fn(target_pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getpgid: inspect a process group") {
-        return call_value(sys_rt.getpgid(pid), "getpgid", .Resolve, None)!
+        return call_value(sys_rt.getpgid(target_pid), "getpgid", .Resolve, None)!
     }
 }
 
-getsid: fn(pid: Int) -[Env]> Int IOError! {
+getsid: fn(target_pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getsid: inspect a process session") {
-        return call_value(sys_rt.getsid(pid), "getsid", .Resolve, None)!
+        return call_value(sys_rt.getsid(target_pid), "getsid", .Resolve, None)!
     }
 }
 
@@ -1595,8 +1595,8 @@ Fd: struct {
     // Makes `group`, a process group of this terminal's session, the
     // terminal's foreground group (job control: a shell hands it the
     // terminal, then takes it back).
-    set_process_group: fn(self, group: Int(1..2147483647)) -[Env]> IOError! {
-        sys_rt.fd_set_process_group(self.token, group)!
+    set_process_group: fn(self, gid: Int(1..2147483647)) -[Env]> IOError! {
+        sys_rt.fd_set_process_group(self.token, gid)!
     }
 
     // At most `max` bytes, 1 B to 16 MiB, read from a pipe or socket once
@@ -1880,8 +1880,8 @@ wait: fn() -[Env, Time.Wait]> Int IOError! {
 }
 
 #Unsafe("posix waitpid: the caller owns the child process it reaps")
-waitpid: fn(pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
-    row: sys_rt.waitpid(pid, options)
+waitpid: fn(target_pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
+    row: sys_rt.waitpid(target_pid, options)
     _: call_value({available: row.available, value: row.value, errno: row.errno}, "waitpid", .Close, None)!
     Ok(row.status)
 }
@@ -1957,10 +1957,10 @@ users: fn() -[FS.Read]> [User] IOError! {
 }
 
 /// The first account in /etc/passwd named `name`, as `users` reads it.
-user: fn(name: String) -[FS.Read]> User? IOError! {
+user: fn(user_name: String) -[FS.Read]> User? IOError! {
     loop line in database_lines(files.read_bytes("/etc/passwd")!) {
         entry: passwd_entry(line) ?? skip
-        if entry.name == name { return Ok(Val(entry)) }
+        if entry.name == user_name { return Ok(Val(entry)) }
     }
     Ok(None)
 }
@@ -1984,10 +1984,10 @@ groups: fn() -[FS.Read]> [Group] IOError! {
 }
 
 /// The first group in /etc/group named `name`, as `groups` reads it.
-group: fn(name: String) -[FS.Read]> Group? IOError! {
+group: fn(group_name: String) -[FS.Read]> Group? IOError! {
     loop line in database_lines(files.read_bytes("/etc/group")!) {
         entry: group_entry(line) ?? skip
-        if entry.name == name { return Ok(Val(entry)) }
+        if entry.name == group_name { return Ok(Val(entry)) }
     }
     Ok(None)
 }
@@ -2004,19 +2004,19 @@ group_by_id: fn(gid: Int) -[FS.Read]> Group? IOError! {
 // The ID calls and the database parser: not part of the sys surface.
 priv id_rows: module {
     // Group 0 reads the user IDs, 1 the group IDs.
-    ids_of: fn(group: Int, operation: String) -[Env]> Ids IOError! {
-        row: sys_rt.resid(group)
+    ids_of: fn(gid: Int, operation: String) -[Env]> Ids IOError! {
+        row: sys_rt.resid(gid)
         if !row.available { return Err(unsupported(operation)) }
         if row.errno != 0 { return Err(syscall_error(.Read, None, row.errno)) }
         Ok(Ids{real: row.real, effective: row.effective, saved: row.saved})
     }
 
     // The route keeps an ID given as -1.
-    set_ids: fn(group: Int, real: Int?, effective: Int?, saved: Int?, operation: String) IOError! {
+    set_ids: fn(gid: Int, real: Int?, effective: Int?, saved: Int?, operation: String) IOError! {
         id_input(real, operation)!
         id_input(effective, operation)!
         id_input(saved, operation)!
-        call_unit(sys_rt.set_resid(group, real ?? -1, effective ?? -1, saved ?? -1), operation, .Write, None)!
+        call_unit(sys_rt.set_resid(gid, real ?? -1, effective ?? -1, saved ?? -1), operation, .Write, None)!
     }
 
     // 4294967295 is (uid_t)-1, which the kernel reads as "keep".
@@ -2054,17 +2054,17 @@ priv id_rows: module {
     // name:password:uid:gid:gecos:home:shell, cut as musl's getpwent_a cuts
     // it: the shell is the rest of the line.
     passwd_entry: fn(line: String) -> User? {
-        name: line.partition(":")
-        password: name.tail.partition(":")
+        name_field: line.partition(":")
+        password: name_field.tail.partition(":")
         uid: password.tail.partition(":")
         gid: uid.tail.partition(":")
         gecos: gid.tail.partition(":")
         home: gecos.tail.partition(":")
-        if name.sep == "" || password.sep == "" || uid.sep == "" || gid.sep == "" || gecos.sep == "" || home.sep == "" {
+        if name_field.sep == "" || password.sep == "" || uid.sep == "" || gid.sep == "" || gecos.sep == "" || home.sep == "" {
             return None
         }
         Val(User{
-            name: name.head,
+            name: name_field.head,
             uid: database_id(uid.head) ?? return None,
             gid: database_id(gid.head) ?? return None,
             gecos: gecos.head,
@@ -2076,17 +2076,17 @@ priv id_rows: module {
     // name:password:gid:members, members comma-separated; an empty member
     // (a trailing comma) is dropped.
     group_entry: fn(line: String) -> Group? {
-        name: line.partition(":")
-        password: name.tail.partition(":")
+        name_field: line.partition(":")
+        password: name_field.tail.partition(":")
         gid: password.tail.partition(":")
-        if name.sep == "" || password.sep == "" || gid.sep == "" { return None }
+        if name_field.sep == "" || password.sep == "" || gid.sep == "" { return None }
         ^members: [String]{}
         if gid.tail != "" {
             loop member in gid.tail.split(",") {
                 if member != "" { members.push(member) }
             }
         }
-        Val(Group{name: name.head, gid: database_id(gid.head) ?? return None, members: members})
+        Val(Group{name: name_field.head, gid: database_id(gid.head) ?? return None, members: members})
     }
 
     // Decimal digits only, at most 4294967294.
@@ -2124,13 +2124,13 @@ priv id_rows: module {
 setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)! }
 
 #Unsafe("posix setpgid: the caller owns the process group topology it changes")
-setpgid: fn(pid: Int, pgid: Int) -[Env]> IOError! {
-    call_unit(sys_rt.setpgid(pid, pgid), "setpgid", .Write, None)!
+setpgid: fn(target_pid: Int, pgid: Int) -[Env]> IOError! {
+    call_unit(sys_rt.setpgid(target_pid, pgid), "setpgid", .Write, None)!
 }
 
 #Unsafe("posix kill: the caller owns or is entitled to signal the target process")
-kill: fn(pid: Int, signal: Int) -[Env]> IOError! {
-    call_unit(sys_rt.kill(pid, signal), "kill", .Write, None)!
+kill: fn(target_pid: Int, signal: Int) -[Env]> IOError! {
+    call_unit(sys_rt.kill(target_pid, signal), "kill", .Write, None)!
 }
 
 /// Restores signal `number`'s default action (SIG_DFL), so the signal raised
@@ -2142,11 +2142,11 @@ reset_signal: fn(number: Int) -[Env]> IOError! {
 }
 
 #Unsafe("posix initgroups: the caller changes supplementary groups deliberately")
-initgroups: fn(user: String, group: Int) -[Env]> IOError! {
-    if is_unix() && has_nul(user) {
+initgroups: fn(user_name: String, gid: Int) -[Env]> IOError! {
+    if is_unix() && has_nul(user_name) {
         return Err(syscall_input(.Write, None, "username contains NUL"))
     }
-    call_unit(sys_rt.initgroups(user, group), "initgroups", .Write, None)!
+    call_unit(sys_rt.initgroups(user_name, gid), "initgroups", .Write, None)!
 }
 
 platform: fn() -[Env]> String { "{name()}-{arch()}" }
@@ -2321,7 +2321,7 @@ priv posix_identity: fn(value: Int?) -> Int { value.copy() ?? 0 }
     assert(environment().get("JET_ENVIRONMENT_PROBE") == None)
 }
 
-priv host_env: fn(name: String) -[Env.Read, Env]> String? { decode_host_env(sys_rt.host_env(name)) }
+priv host_env: fn(var_name: String) -[Env.Read, Env]> String? { decode_host_env(sys_rt.host_env(var_name)) }
 
 priv decode_host_env: fn(raw: [U8]?) -> String? {
     bytes: raw.copy() ?? return None
@@ -2542,8 +2542,8 @@ decode: fn<T: Decode>(prefix: String{""}, file: String{".env"}, allow: [String]{
 }
 
 priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{env_name: String, key: String}]) -[FS, Env, Exec]> {tree: Dyn, origins: [{name: String, path: String}]} [FieldError]! {
-    platform: if files_rt.path_windows() { PathPlatform.Windows } else { PathPlatform.Unix }
-    path: host_path.from_text(file, platform)
+    host_platform: if files_rt.path_windows() { PathPlatform.Windows } else { PathPlatform.Unix }
+    path: host_path.from_text(file, host_platform)
     if host_path.is_absolute(path) {
         return Err(config_error("Jet.EnvDecodeFailed: Dotenv.file must be project-relative"))
     }
@@ -2563,9 +2563,9 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
     }
     ^process: [{name: String, value: String}]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) !! skip
+        var_name: String.from_bytes(entry.name) !! skip
         value: String.from_bytes(entry.value) !! skip
-        process.push({name: name, value: value})
+        process.push({name: var_name, value: value})
     }
     values: config_entries(prefix, dotenv, allow, process) !! return Err(err)
     ^tree: ConfigTree.Object([{key: String, value: ConfigTree}]{})
@@ -2676,28 +2676,28 @@ priv ascii_upper: fn(value: String) -> String {
     String.from_bytes(out) !! panic("ASCII fold preserves UTF-8")
 }
 
-priv config_allowed: fn(name: String, allow: [String]) -> Bool {
-    if name.len() == 0 { return false }
-    loop byte in name.bytes() {
+priv config_allowed: fn(var_name: String, allow: [String]) -> Bool {
+    if var_name.len() == 0 { return false }
+    loop byte in var_name.bytes() {
         if byte == (U8{61}) || byte == (U8{0}) { return false }
     }
     if allow.len() == 0 { return true }
-    folded: ascii_lower(name)
+    folded: ascii_lower(var_name)
     loop candidate in allow {
         if ascii_lower(candidate) == folded { return true }
     }
     false
 }
 
-priv config_put: fn(values: ^[ConfigValue], name: String, value: String) {
-    folded: ascii_upper(name)
+priv config_put: fn(values: ^[ConfigValue], var_name: String, value: String) {
+    folded: ascii_upper(var_name)
     loop index in 0..<values.len() {
         if values[index].folded == folded {
-            values[index] = ConfigValue{folded: folded, name: name.copy(), value: value.copy()}
+            values[index] = ConfigValue{folded: folded, name: var_name.copy(), value: value.copy()}
             return
         }
     }
-    values.push(ConfigValue{folded: folded, name: name.copy(), value: value.copy()})
+    values.push(ConfigValue{folded: folded, name: var_name.copy(), value: value.copy()})
 }
 
 priv config_find: fn(raw: [U8], needle: [U8]) -> Int? {
@@ -2929,10 +2929,10 @@ priv config_tree: fn(tree: ^^ConfigTree) -> Dyn {
 }
 
 // Put the variable `name` back as `saved` had it: set, or unset.
-priv restore_env: fn(name: String, saved: String?) -[Env.Replace, Env]> {
+priv restore_env: fn(var_name: String, saved: String?) -[Env.Replace, Env]> {
     if saved == .Val(value) {
-        set(name, value)
+        set(var_name, value)
         return
     }
-    _: unset(name) !! false
+    _: unset(var_name) !! false
 }

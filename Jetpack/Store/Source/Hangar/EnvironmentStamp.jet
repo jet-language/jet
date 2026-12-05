@@ -28,10 +28,10 @@ store_environment_entry_selection: fn(entry: StoreEntry) -> EnvironmentSelection
     stable.realized_at = 0
     stable.last_used_at = 0
     EnvironmentSelection{
-        reference: entry.reference,
-        name: entry.name,
-        version: entry.version,
-        output_hash: entry.envelope.output_hash,
+        reference: entry.reference.copy(),
+        name: entry.name.copy(),
+        version: entry.version.copy(),
+        output_hash: entry.envelope.output_hash.copy(),
         metadata: store_sha256_hex(stable.meta_json().bytes()),
     }
 }
@@ -71,9 +71,9 @@ EnvironmentEntryIndex: struct {
         if self.by_selection.get(key) == {
             .Val(current) -> {
                 newer: entry.last_used_at > current.last_used_at || (entry.last_used_at == current.last_used_at && entry.id > current.id)
-                if newer { self.by_selection[key] = entry }
+                if newer { self.by_selection[key] = entry.copy() }
             }
-            .None -> self.by_selection[key] = entry
+            .None -> self.by_selection[key] = entry.copy()
         }
     }
 
@@ -94,7 +94,7 @@ store_external_output_paths: fn(roots: HangarRoots, entries: [StoreEntry]) -> [S
     hangar: roots.hangar_dir()
     ^paths: [String]{}
     loop entry in entries {
-        if entry.out != "" && !store_path_starts_with(entry.out, hangar) { paths.push(entry.out) }
+        if entry.out != "" && !store_path_starts_with(entry.out, hangar) { paths.push(entry.out.copy()) }
         producer: ProducerRecord.decode(entry.producer_record) !! skip
         // Nix named outputs are projected from their verified Hangar objects.
         if producer.provider == "nix" { skip }
@@ -102,7 +102,7 @@ store_external_output_paths: fn(roots: HangarRoots, entries: [StoreEntry]) -> [S
             value: producer.facts[key]
             ^path: ""
             if {
-                key.starts_with("nix.output.") || key.starts_with("output.path.") -> path = value
+                key.starts_with("nix.output.") || key.starts_with("output.path.") -> path = value.copy()
                 key.starts_with("dependency.object.") -> {
                     if !store_path_is_normal_relative(value) { skip }
                     path = files.join(entry.out, value)
@@ -178,7 +178,7 @@ store_append_external_output_stamp: fn(stamp: ^[U8], path: String) {
 // A missing node records `missing`; any other failure records `failed` and
 // the error-kind name.
 store_append_stat_failure: fn(stamp: ^[U8], error: IOError, missing: String, failed: String) {
-    if StoreError.IO(error).is_not_found() {
+    if StoreError.IO(error.copy()).is_not_found() {
         store_append_environment_stamp_field(^stamp, missing.bytes())
         return
     }

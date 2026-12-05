@@ -124,20 +124,20 @@ Failure: struct {
     message: String,
 }
 
-usage_error: fn(message: String) -> Failure { Failure{kind: .Usage, message: message} }
+usage_error: fn(message: String) -> Failure { Failure{kind: .Usage, message: message.copy()} }
 
-blocked: fn(message: String) -> Failure { Failure{kind: .Blocked, message: message} }
+blocked: fn(message: String) -> Failure { Failure{kind: .Blocked, message: message.copy()} }
 
 // Fail with a usage, blocked or regression `message`.
 usage: fn(message: String) Failure! { Err(usage_error(message)) }
 
 block: fn(message: String) Failure! { Err(blocked(message)) }
 
-regress: fn(message: String) Failure! { Err(Failure{kind: .Regression, message: message}) }
+regress: fn(message: String) Failure! { Err(Failure{kind: .Regression, message: message.copy()}) }
 
 // `value`, or a usage failure with `message` when there is none.
 need: fn<T>(value: T?, message: String) -> T Failure! {
-    Ok(value ?? return Err(usage_error(message)))
+    Ok(value.copy() ?? return Err(usage_error(message)))
 }
 
 Options: struct {
@@ -227,7 +227,7 @@ Inputs: struct {
 
 // The value at `path` ("a/b" steps into objects; "" is `value`), or None.
 member: fn(value: Dyn?, path: String) -> Dyn? {
-    Val(json.pointer(value ?? return None, if path == "" { "" } else { "/{path}" }) ?? return None)
+    Val(json.pointer(value ?? return None, if path == "" { "" } else { "/{path}" }) !! return None)
 }
 
 str: fn(value: Dyn?, path: String) -> String? {
@@ -283,7 +283,7 @@ truthy: fn(value: Dyn?) -> Bool {
 // What JavaScript's String() shows for a JSON value: an array its items
 // joined by commas (null as nothing), an object `[object Object]`.
 shown: fn(value: Dyn?) -> String {
-    ^found: value ?? return "undefined"
+    found: value.copy() ?? return "undefined"
     if found == .Text(written) { return written }
     if found == .Object(_) { return "[object Object]" }
     if found == .Array(list) {
@@ -314,7 +314,7 @@ set_key: fn(value: Dyn?, at: Int) -> String {
 // Two values a JSON input and this run's report hold are `===` when theirs
 // match: the report's are numbers and strings, never an object or array.
 identity: fn(value: Dyn?) -> String {
-    if value == .Val(found) { json.canonical(found) ?? "" } else { "undefined" }
+    if value == .Val(found) { json.canonical(found) !! "" } else { "undefined" }
 }
 
 // The sha256 of `value`'s canonical JSON (hashJson).
@@ -325,7 +325,7 @@ hash: fn(value: Dyn) -> Dyn { Dyn.Text(crypto.sha256(identity(Val(value)).bytes(
 js_numbers: fn(value: Dyn) -> Dyn {
     if value == .Number(lexeme) {
         if Int.parse(identity(Val(value))) == .Ok(whole) { return Dyn.Int(whole) }
-        return Dyn.Float(Float.parse(lexeme) ?? return value.copy())
+        return Dyn.Float(Float.parse(lexeme) !! return value.copy())
     }
     if value == .Array(list) { return Dyn.Array(list.map(fn(item) { js_numbers(item) })) }
     if value == .Object(entries) {
@@ -344,7 +344,7 @@ NUL: String.from_bytes_lossy([U8]{0})
 repo_root: fn() -> String {
     script: sys.executable()
     if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
-    files.cwd() ?? "."
+    files.cwd() !! "."
 }
 
 parse_args: fn(args: [String], repo: String) -> Options Failure! {
@@ -370,33 +370,33 @@ parse_args: fn(args: [String], repo: String) -> Options Failure! {
             token == "--help" || token == "-h" -> help = true
             token == "--record-baseline" -> record = true
             token == "--check-baseline" -> check = true
-            token != "--mode" && paths.get(token) == None -> usage("unknown option: {token}")
+            token != "--mode" && paths.get(token) == None -> usage("unknown option: {token}")!
             else -> {
                 value: args.get(i) ?? ""
                 i += 1
                 if value == "" {
-                    usage(if token == "--mode" { "--mode needs capsule, control, or both" } else { "{token} needs a path" })
+                    usage(if token == "--mode" { "--mode needs capsule, control, or both" } else { "{token} needs a path" })!
                 }
                 if token == "--mode" { mode = value.copy() } else {
-                    paths[token] = files.absolute(value) ?? value
+                    paths[token] = files.absolute(value) !! value
                 }
             }
         }
     }
-    if !["capsule", "control", "both"].contains(mode) { usage("invalid mode: {mode}") }
-    if record && mode == "control" { usage("--record-baseline needs capsule or both mode") }
-    if record && check { usage("--record-baseline and --check-baseline cannot be used together") }
-    Ok(Options{config: paths["--config"], capsule: paths["--capsule"], llms: paths["--llms"], tasks: paths["--tasks"], baseline: paths["--baseline"], output: paths["--output"], jet_bin: paths["--jet-bin"], mode: mode, record: record, check: check, help: help})
+    if !["capsule", "control", "both"].contains(mode) { usage("invalid mode: {mode}")! }
+    if record && mode == "control" { usage("--record-baseline needs capsule or both mode")! }
+    if record && check { usage("--record-baseline and --check-baseline cannot be used together")! }
+    Ok(Options{config: paths["--config"].copy(), capsule: paths["--capsule"].copy(), llms: paths["--llms"].copy(), tasks: paths["--tasks"].copy(), baseline: paths["--baseline"].copy(), output: paths["--output"].copy(), jet_bin: paths["--jet-bin"].copy(), mode: mode, record: record, check: check, help: help})
 }
 
 // The text of `file` as node reads it as utf8: each invalid byte sequence one U+FFFD.
 read_text: fn(file: String) -> String IOError! {
-    Ok(String.from_bytes_lossy(files.read_bytes(file)))
+    Ok(String.from_bytes_lossy(files.read_bytes(file)!))
 }
 
 read_json: fn(file: String) -> Dyn Failure! {
-    content: read_text(file) ?? return Err(usage_error("cannot read {file}: {err}"))
-    Ok(js_numbers(json.parse(content) ?? return Err(usage_error("invalid JSON in {file}: {err}"))))
+    content: read_text(file) !! return Err(usage_error("cannot read {file}: {err}"))
+    Ok(js_numbers(json.parse(content) !! return Err(usage_error("invalid JSON in {file}: {err}"))))
 }
 
 rel_path: fn(file: String, repo: String) -> String {
@@ -415,7 +415,7 @@ described: fn(file: String, bytes: [U8], repo: String) -> Dyn {
 
 // The path, size and sha256 of `file`.
 descriptor: fn(file: String, repo: String) -> Dyn Failure! {
-    Ok(described(file, files.read_bytes(file) ?? return Err(usage_error("{err}")), repo))
+    Ok(described(file, files.read_bytes(file) !! return Err(usage_error("{err}")), repo))
 }
 
 // The longest prefix of `source` within `budget` bytes that ends on a
@@ -425,7 +425,7 @@ build_control: fn(source: String, budget: Int) -> String Failure! {
     ^end: if bytes.len() < budget { bytes.len() } else { budget }
     loop end > 0 && end < bytes.len() && bytes[end] >= 0x80 && bytes[end] < 0xC0 { end -= 1 }
     if end != budget && end != bytes.len() {
-        usage("control digest could not preserve its byte budget")
+        usage("control digest could not preserve its byte budget")!
     }
     Ok(String.from_bytes_lossy(bytes.slice(0, end)))
 }
@@ -434,7 +434,7 @@ build_control: fn(source: String, budget: Int) -> String Failure! {
 numbered: fn(found: [Match], names: [String]) -> Bool {
     if found.len() != names.len() { return false }
     loop i in 0..<found.len() {
-        if (Int.parse(found[i].group(1) ?? "") ?? 0) != i + 1 || (found[i].group(2) ?? "") != names[i] {
+        if (Int.parse(found[i].group(1) ?? "") !! 0) != i + 1 || (found[i].group(2) ?? "") != names[i] {
             return false
         }
     }
@@ -443,59 +443,59 @@ numbered: fn(found: [Match], names: [String]) -> Bool {
 
 validate_capsule: fn(capsule: String) Failure! {
     size: capsule.bytes().len()
-    if size > CAPSULE_LIMIT { usage("capsule is {size} bytes; limit is {CAPSULE_LIMIT}") }
+    if size > CAPSULE_LIMIT { usage("capsule is {size} bytes; limit is {CAPSULE_LIMIT}")! }
     if SUBJECTS.find(fn(needle) { !capsule.contains(needle) }) == .Val(missing) {
-        usage("capsule is missing required subject: {missing}")
+        usage("capsule is missing required subject: {missing}")!
     }
-    if !numbered(Regex{(?:\A|\s)(\d+)\.\s+`([^`]+)`}.matches(capsule), VERBS) {
-        usage("capsule must contain the canonical numbered verb list")
+    if !numbered(Regex{(?:\A|\s)(\d+)\.\s+\x60([^\x60]+)\x60}.matches(capsule), VERBS) {
+        usage("capsule must contain the canonical numbered verb list")!
     }
     headings: Regex{(?:\A|\n)### (\d+)\. ([^\r\n]+)}.matches(capsule)
     if !numbered(headings, PROGRAMS) {
-        usage("capsule must contain the canonical numbered program list")
+        usage("capsule must contain the canonical numbered program list")!
     }
     entry: Regex{\brun:\s*fn\b}
     loop i in 0..<headings.len() {
         end: if i + 1 < headings.len() { headings[i + 1].start } else { capsule.len() }
         sources: Regex{```jet\s*\r?\n([\s\S]*?)\r?\n```}.matches(capsule.slice(headings[i].start, end))
         if sources.len() != 1 || !entry.is_match(sources[0].group(1) ?? "") {
-            usage("capsule program {i + 1} is missing a complete fn run source block")
+            usage("capsule program {i + 1} is missing a complete fn run source block")!
         }
     }
     Ok()
 }
 
 validate_task: fn(task: Dyn) -> Task Failure! {
-    id: need(str(task, "id"), "each task needs string id and prompt fields")
-    prompt: need(str(task, "prompt"), "each task needs string id and prompt fields")
+    id: need(str(task, "id"), "each task needs string id and prompt fields")!
+    prompt: need(str(task, "prompt"), "each task needs string id and prompt fields")!
     mode: str(task, "mode") ?? ""
-    if !["batch", "http"].contains(mode) { usage("{id}: invalid task mode") }
-    args: need(strings(task, "args"), "{id}: args must be a string array")
+    if !["batch", "http"].contains(mode) { usage("{id}: invalid task mode")! }
+    args: need(strings(task, "args"), "{id}: args must be a string array")!
     // The expected stdout an HTTP task's descriptor hashes is none.
-    expected: if mode == "batch" { need(str(task, "expected_stdout"), "{id}: batch task needs expected_stdout") } else { "" }
-    ^out: Task{id: id, mode: mode, prompt: prompt, args: args, stdin: str(task, "stdin"), expected: expected, files: [], ready_path: "", probes: [], spec: task.copy()}
+    expected: if mode == "batch" { need(str(task, "expected_stdout"), "{id}: batch task needs expected_stdout")! } else { "" }
+    ^out: Task{id: id.copy(), mode: mode.copy(), prompt: prompt, args: args, stdin: str(task, "stdin"), expected: expected, files: [], ready_path: "", probes: [], spec: task.copy()}
     if member(task, "files") == .Val(given) {
         if given == .Object(entries) {
             loop entry in entries {
                 if !(entry.value == .Text(_)) || entry.key == "" || entry.key.starts_with("/") || entry.key.replace("\\", "/").split("/").to_list().contains("..") {
-                    usage("{id}: unsafe or non-text fixture {entry.key}")
+                    usage("{id}: unsafe or non-text fixture {entry.key}")!
                 }
                 out.files.push({name: entry.key.copy(), text: shown(entry.value)})
             }
-        } else { usage("{id}: files must be an object") }
+        } else { usage("{id}: files must be an object")! }
     }
     if mode == "http" {
         service: member(task, "service")
         unserved: "{id}: HTTP task needs port_arg, ready_path, and probes"
-        out.ready_path = need(str(service, "ready_path"), unserved)
+        out.ready_path = need(str(service, "ready_path"), unserved)!
         probes: items(service, "probes") ?? []
         if !(member(service, "port_arg") == .Val(.Bool(true))) || probes.len() == 0 {
-            usage(unserved)
+            usage(unserved)!
         }
         loop i in 0..<probes.len() {
             probe: probes[i]
             invalid: "{id}: invalid HTTP probe {i}"
-            out.probes.push(Probe{method: need(str(probe, "method"), invalid), path: need(str(probe, "path"), invalid), status: need(integer(probe, "status"), invalid), body: need(str(probe, "body"), invalid), content_type: str(probe, "content_type") ?? ""})
+            out.probes.push(Probe{method: need(str(probe, "method"), invalid)!, path: need(str(probe, "path"), invalid)!, status: need(integer(probe, "status"), invalid)!, body: need(str(probe, "body"), invalid)!, content_type: str(probe, "content_type") ?? ""})
         }
     }
     Ok(out)
@@ -503,61 +503,61 @@ validate_task: fn(task: Dyn) -> Task Failure! {
 
 load_tasks: fn(config: Dyn) -> [Task] Failure! {
     if str(config, "schema") != Val("jet.cold-agent.tasks.v1") {
-        usage("task fixture has the wrong schema")
+        usage("task fixture has the wrong schema")!
     }
     ^out: [Task]{}
-    loop item in need(items(config, "tasks"), "task fixture has the wrong schema") {
-        task: validate_task(item)
+    loop item in need(items(config, "tasks"), "task fixture has the wrong schema")! {
+        task: validate_task(item)!
         if out.map(fn(seen: Task) { seen.id }).contains(task.id) {
-            usage("duplicate task {task.id}")
+            usage("duplicate task {task.id}")!
         }
         out.push(task)
     }
     out.sort_by(fn(task: Task) { task.id })
     if out.map(fn(task: Task) { task.id }) != ["cli", "data-transform", "hello", "http"] {
-        usage("task fixture must contain hello, cli, data-transform, and http")
+        usage("task fixture must contain hello, cli, data-transform, and http")!
     }
     Ok(out)
 }
 
 load_adapters: fn(config: Dyn) -> [Adapter] Failure! {
     if str(config, "schema") != Val("jet.cold-agent.adapters.v1") {
-        usage("adapter config has the wrong schema")
+        usage("adapter config has the wrong schema")!
     }
-    specs: need(items(config, "adapters"), "adapter config has the wrong schema")
-    unique: combinatorics.unique(need(strings(config, "required_families"), "adapter config needs a string required_families array"))
+    specs: need(items(config, "adapters"), "adapter config has the wrong schema")!
+    unique: combinatorics.unique(need(strings(config, "required_families"), "adapter config needs a string required_families array")!)
     if !unique.contains("openai") || !unique.contains("anthropic") {
-        usage("adapter config must require the openai and anthropic families")
+        usage("adapter config must require the openai and anthropic families")!
     }
     ^out: [Adapter]{}
     loop spec in specs {
-        id: need(str(spec, "id"), "each adapter needs id and family")
-        family: need(str(spec, "family"), "each adapter needs id and family")
+        id: need(str(spec, "id"), "each adapter needs id and family")!
+        family: need(str(spec, "family"), "each adapter needs id and family")!
         if out.map(fn(seen: Adapter) { seen.id }).contains(id) || out.map(fn(seen: Adapter) { seen.family }).contains(family) {
-            usage("adapter ids and families must be unique")
+            usage("adapter ids and families must be unique")!
         }
         command: member(spec, "command")
-        transport_env: need(str(spec, "transport_env"), "{id}: api or command and transport_env are required")
+        transport_env: need(str(spec, "transport_env"), "{id}: api or command and transport_env are required")!
         if !truthy(member(spec, "api")) && !truthy(command) {
-            usage("{id}: api or command and transport_env are required")
+            usage("{id}: api or command and transport_env are required")!
         }
         if truthy(command) {
             // An absent or null input is json-stdin.
             if ![Dyn.Text("json-stdin"), Dyn.Text("prompt-argument"), Dyn.Null].contains(member(command, "input") ?? Dyn.Null) {
-                usage("{id}: command input must be json-stdin or prompt-argument")
+                usage("{id}: command input must be json-stdin or prompt-argument")!
             }
             if member(command, "command_env") != None && str(command, "command_env") == None {
-                usage("{id}: command_env must be a string")
+                usage("{id}: command_env must be a string")!
             }
             if member(command, "default_argv") != None && argv_of(command, "default_argv") == None {
-                usage("{id}: default_argv must be a non-empty JSON argv array")
+                usage("{id}: default_argv must be a non-empty JSON argv array")!
             }
         }
         out.push(Adapter{id: id, family: family, transport_env: transport_env, spec: spec.copy()})
     }
     families: out.map(fn(adapter: Adapter) { adapter.family })
     if unique.find(fn(family) { !families.contains(family) }) == .Val(missing) {
-        usage("missing required family {missing}")
+        usage("missing required family {missing}")!
     }
     out.sort_by(fn(adapter: Adapter) { adapter.id })
     Ok(out)
@@ -567,7 +567,7 @@ load_adapters: fn(config: Dyn) -> [Adapter] Failure! {
 
 environment: fn() -> [String:String] {
     ^out: [String:String]{}
-    loop name in sys.vars() ?? [] { out[name] = sys.get(name) ?? "" }
+    loop name in sys.vars() !! [] { out[name] = sys.get(name) ?? "" }
     out
 }
 
@@ -581,7 +581,7 @@ selected_transport: fn(adapter: Adapter, env: [String:String]) -> String Failure
     configured: joined(member(adapter.spec, "default_transport"))
     value: (env.get(adapter.transport_env) ?? configured).trim().lower()
     if value != "api" && value != "command" {
-        usage("{adapter.id}: transport must be api or command")
+        usage("{adapter.id}: transport must be api or command")!
     }
     Ok(value)
 }
@@ -592,27 +592,27 @@ command_from_env: fn(adapter: Adapter, env: [String:String]) -> [String] Failure
     value: (env.get(name) ?? "").trim()
     if value == "" {
         if argv_of(command, "default_argv") == .Val(argv) { return Ok(argv) }
-        block("{adapter.id}: set {shown(member(command, "command_env"))} for command transport")
+        block("{adapter.id}: set {shown(member(command, "command_env"))} for command transport")!
     }
-    parsed: json.parse(value) ?? return Err(blocked("{adapter.id}: {name} must contain a JSON argv array"))
+    parsed: json.parse(value) !! return Err(blocked("{adapter.id}: {name} must contain a JSON argv array"))
     argv_of(parsed, "") ?? return Err(blocked("{adapter.id}: {name} must contain a non-empty JSON argv array"))
 }
 
 preflight: fn(adapters: [Adapter], env: [String:String]) -> Preflight Failure! {
     ^out: Preflight{resolved: [], blocked: []}
     loop adapter in adapters {
-        transport: selected_transport(adapter, env)
+        transport: selected_transport(adapter, env)!
         if transport == "command" {
             if !truthy(member(adapter.spec, "command")) {
-                usage("{adapter.id}: command transport is not configured")
+                usage("{adapter.id}: command transport is not configured")!
             }
-            command_from_env(adapter, env) ?? {
+            command_from_env(adapter, env) !! {
                 out.blocked.push(err.message)
                 skip
             }
         } else {
             api: member(adapter.spec, "api")
-            if !truthy(api) { usage("{adapter.id}: API transport is not configured") }
+            if !truthy(api) { usage("{adapter.id}: API transport is not configured")! }
             // Each variable as String() names it; the message joins the names as an array does.
             ^missing: [String]{}
             loop field in ["endpoint_env", "api_key_env", "model_env", "version_env"] {
@@ -625,7 +625,7 @@ preflight: fn(adapters: [Adapter], env: [String:String]) -> Preflight Failure! {
                 skip
             }
             if str(api, "protocol") != Val("openai-chat") {
-                usage("{adapter.id}: unsupported API protocol {shown(member(api, "protocol"))}")
+                usage("{adapter.id}: unsupported API protocol {shown(member(api, "protocol"))}")!
             }
         }
         out.resolved.push(Resolved{adapter: adapter.copy(), transport: transport})
@@ -636,7 +636,7 @@ preflight: fn(adapters: [Adapter], env: [String:String]) -> Preflight Failure! {
 // ---- children ----
 
 started: fn(receipt: ProcessReceipt) -> Outcome {
-    Outcome{code: receipt.code, signal: receipt.signal != None, timed_out: receipt.timed_out, limit: receipt.limit_hit == .Val(.Output), spawn: false, output: receipt.output, errors: receipt.errors}
+    Outcome{code: receipt.code, signal: receipt.signal != None, timed_out: receipt.timed_out, limit: receipt.limit_hit == .Val(.Output), spawn: false, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
 
 NOT_STARTED: Outcome{code: -1, signal: false, timed_out: false, limit: false, spawn: true, output: "", errors: ""}
@@ -663,14 +663,14 @@ jet_spec: fn(argv: [String], cwd: String) -> ProcessSpec {
 
 // Runs `spec` with `input` as its whole stdin.
 run_command: fn(spec: ProcessSpec, input: String) -> Outcome {
-    child: spec.stdin(.Stream).spawn() ?? return NOT_STARTED
-    child.stdin.write(input) ?? ()
+    child: spec.copy().stdin(.Stream).spawn() !! return NOT_STARTED
+    child.stdin.write(input) !! ()
     child.stdin.close()
-    started(child.wait() ?? return NOT_STARTED)
+    started(child.wait() !! return NOT_STARTED)
 }
 
 jet_prefix: fn(jet_bin: String, repo: String) -> [String] {
-    if jet_bin != "" -> [jet_bin] else -> ["{repo}/Tools/Agent/JetEnv.jet", "jet"]
+    if jet_bin != "" { [jet_bin] } else { ["{repo}/Tools/Agent/JetEnv.jet", "jet"] }
 }
 
 // ---- cases ----
@@ -679,7 +679,7 @@ base_row: fn(adapter: Adapter, context: String, task: Task, source: String?) -> 
     ^row: Dyn.object()
     row["adapter"] = adapter.id
     row["family"] = adapter.family
-    row["context"] = context
+    row["context"] = context.copy()
     row["task"] = task.id
     row["source_sha256"] = if source == .Val(given) { Dyn.Text(crypto.sha256(given.bytes()).hex()) } else { Dyn.Null }
     loop key in ["compile_score", "run_score", "score"] { row[key] = 0 }
@@ -691,13 +691,13 @@ base_row: fn(adapter: Adapter, context: String, task: Task, source: String?) -> 
 // it compiles (the row records the compile score or the error). A file it
 // cannot write fails the whole run, as the evaluation cannot go on.
 compile_case: fn(task: Task, source: String, dir: String, prefix: [String], row: ^Dyn) -> Bool Failure! {
-    files.write("{dir}/package.jet", "name: \"cold-agent-case\"\nversion: \"0.1.0\"\nedition: \"2026\"\nauthority: {{ allow: [Env, Exec, FS, Net, IO, Time] }}\n") ?? return Err(usage_error("{err}"))
+    files.write("{dir}/package.jet", "name: \"cold-agent-case\"\nversion: \"0.1.0\"\nedition: \"2026\"\nauthority: {{ allow: [Env, Exec, FS, Net, IO, Time] }}\n") !! return Err(usage_error("{err}"))
     loop fixture in task.files {
         target: "{dir}/{fixture.name}"
-        files.create_dir_all(files.dirname(target)) ?? return Err(usage_error("{err}"))
-        files.write(target, fixture.text) ?? return Err(usage_error("{err}"))
+        files.create_dir_all(files.dirname(target)) !! return Err(usage_error("{err}"))
+        files.write(target, fixture.text) !! return Err(usage_error("{err}"))
     }
-    files.write("{dir}/candidate.jet", source) ?? return Err(usage_error("{err}"))
+    files.write("{dir}/candidate.jet", source) !! return Err(usage_error("{err}"))
     checked: run_command(jet_spec(prefix.concat(["check", "candidate.jet"]), dir), "")
     row["stderr_sha256"] = Dyn.Text(crypto.sha256(checked.errors.bytes()).hex())
     if checked.bad() {
@@ -729,13 +729,13 @@ judge: fn(row: ^Dyn, ran: Outcome, expected: String?) {
 }
 
 run_batch: fn(task: Task, dir: String, prefix: [String], row: ^Dyn) {
-    judge(row, run_command(jet_spec(prefix.concat(["run", "--profile", "debug", "candidate.jet", "--"]).concat(task.args), dir), task.stdin ?? ""), Val(task.expected))
+    judge(^row, run_command(jet_spec(prefix.concat(["run", "--profile", "debug", "candidate.jet", "--"]).concat(task.args), dir), task.stdin ?? ""), Val(task.expected))
 }
 
 // A port that was free a moment ago; the listener closes when it drops.
 free_port: fn() -> String {
-    listener: net.tcp_listen("127.0.0.1:0") ?? return "0"
-    parts: (listener.local_addr() ?? "127.0.0.1:0").split(":").to_list()
+    listener: net.tcp_listen("127.0.0.1:0") !! return "0"
+    parts: (listener.local_addr() !! "127.0.0.1:0").split(":").to_list()
     parts[parts.len() - 1].copy()
 }
 
@@ -743,8 +743,8 @@ free_port: fn() -> String {
 request: fn(port: String, method: String, path: String, body: String?, timeout_ms: Int) -> {status: Int, body: String, content_type: String} {
     ^req: http.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms)
     if body == .Val(given) { req = req.header("content-type", "text/plain").body(given) }
-    answer: req.send() ?? return {status: 0, body: "", content_type: ""}
-    {status: answer.status(), body: answer.text(1048576) ?? "", content_type: answer.header("content-type") ?? ""}
+    answer: req.send() !! return {status: 0, body: "", content_type: ""}
+    {status: answer.status(), body: answer.text(1048576) !! "", content_type: answer.header("content-type") ?? ""}
 }
 
 // Polls `child` until it exits or `ms` pass: whether it exited.
@@ -759,16 +759,16 @@ exits_within: fn(child: ProcessChild, ms: Int) -> Bool {
 
 run_http: fn(task: Task, dir: String, prefix: [String], row: ^Dyn) {
     port: free_port()
-    child: jet_spec(prefix.concat(["run", "--profile", "debug", "candidate.jet", "--", port]), dir).stdin(.Stream).spawn() ?? {
+    child: jet_spec(prefix.concat(["run", "--profile", "debug", "candidate.jet", "--", port.copy()]), dir).stdin(.Stream).spawn() !! {
         row["error"] = "run:readiness"
         return
     }
     child.stdin.close()
-    serve_case(task, port, child, row)
-    if !(child.exited() ?? true) {
-        child.terminate() ?? ()
-        if !exits_within(child, 1000) { child.kill() ?? () }
-        ^_: child.wait() ?? return
+    serve_case(task, port, child, ^row)
+    if !(child.exited() !! true) {
+        child.terminate() !! ()
+        if !exits_within(child, 1000) { child.kill() !! () }
+        ^_: child.wait() !! return
     }
 }
 
@@ -776,7 +776,7 @@ serve_case: fn(task: Task, port: String, child: ProcessChild, row: ^Dyn) {
     watch: time.instant()
     ^ready: false
     loop !ready && watch.elapsed().ns < 60000000000 {
-        if child.exited() ?? true { break }
+        if child.exited() !! true { break }
         answer: request(port, "GET", task.ready_path, None, 500)
         ready = answer.status >= 200 && answer.status < 500
         if !ready { time.sleep(100ms) }
@@ -797,22 +797,22 @@ serve_case: fn(task: Task, port: String, child: ProcessChild, row: ^Dyn) {
         row["error"] = "run:shutdown-timeout"
         return
     }
-    judge(row, started(child.wait() ?? return), None)
+    judge(^row, started(child.wait() !! return), None)
 }
 
 run_case: fn(task: Task, adapter: Adapter, context: String, source: String, root: String, prefix: [String]) -> Dyn Failure! {
     ^row: base_row(adapter, context, task, Val(source))
-    dir: scratch_dir(root, "case-")
-    compiled: compile_case(task, source, dir, prefix, row) ?? {
-        files.remove_all(dir) ?? ()
+    dir: scratch_dir(root, "case-")!
+    compiled: compile_case(task, source, dir, prefix, ^row) !! {
+        files.remove_all(dir) !! ()
         return Err(err)
     }
     if compiled {
-        if task.mode == "http" { run_http(task, dir, prefix, row) } else {
-            run_batch(task, dir, prefix, row)
+        if task.mode == "http" { run_http(task, dir, prefix, ^row) } else {
+            run_batch(task, dir, prefix, ^row)
         }
     }
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
     Ok(row)
 }
 
@@ -820,7 +820,7 @@ scratch_dir: fn(root: String, prefix: String) -> String Failure! {
     ^n: 0
     loop files.exists("{root}/{prefix}{sys.pid()}-{n}") { n += 1 }
     dir: "{root}/{prefix}{sys.pid()}-{n}"
-    files.create_dir_all(dir) ?? return Err(usage_error("{err}"))
+    files.create_dir_all(dir) !! return Err(usage_error("{err}"))
     Ok(dir)
 }
 
@@ -828,7 +828,7 @@ scratch_dir: fn(root: String, prefix: String) -> String Failure! {
 // when it has no entry point or keeps a fence open.
 extract_source: fn(answer: String) -> String? {
     ^value: answer.trim()
-    if value.starts_with("{{") && str(json.parse(value) ?? Dyn.Null, "source") == .Val(source) {
+    if value.starts_with("{{") && str(json.parse(value) !! Dyn.Null, "source") == .Val(source) {
         value = source
         value = value.trim()
     }
@@ -841,53 +841,53 @@ extract_source: fn(answer: String) -> String? {
 }
 
 call_command: fn(adapter: Adapter, prompt: String, task: String, context: String, env: [String:String], cwd: String) -> String Failure! {
-    command: command_from_env(adapter, env)
-    ^request: Dyn.object()
-    request["schema"] = "jet.cold-agent.request.v1"
-    request["adapter"] = adapter.id
-    request["family"] = adapter.family
-    request["task"] = task
-    request["context"] = context
-    request["prompt"] = prompt
+    command: command_from_env(adapter, env)!
+    ^request_row: Dyn.object()
+    request_row["schema"] = "jet.cold-agent.request.v1"
+    request_row["adapter"] = adapter.id
+    request_row["family"] = adapter.family
+    request_row["task"] = task.copy()
+    request_row["context"] = context.copy()
+    request_row["prompt"] = prompt.copy()
     by_argument: str(adapter.spec, "command/input") == Val("prompt-argument")
     argv: if by_argument { command.concat([prompt]) } else { command }
-    ran: run_command(command_spec(argv, cwd), if by_argument { "" } else { "{json.to_string(request) ?? ""}\n" })
-    if ran.bad() { block("{adapter.id}: command {failure("adapter", ran)}") }
+    ran: run_command(command_spec(argv, cwd), if by_argument { "" } else { "{json.to_string(request_row) !! ""}\n" })
+    if ran.bad() { block("{adapter.id}: command {failure("adapter", ran)}")! }
     Ok(ran.output)
 }
 
 call_api: fn(adapter: Adapter, prompt: String, env: [String:String]) -> String Failure! {
     ^message: Dyn.object()
     message["role"] = "user"
-    message["content"] = prompt
+    message["content"] = prompt.copy()
     ^body: Dyn.object()
     body["model"] = Dyn.Text(setting(adapter, env, "model_env"))
     body["messages"] = [message]
     body["temperature"] = 0
     body["seed"] = 0
     body["max_tokens"] = 4096
-    req: http.request("POST", setting(adapter, env, "endpoint_env")).header("content-type", "application/json").header("authorization", "Bearer {setting(adapter, env, "api_key_env")}").body(json.to_string(body) ?? "").timeout(TIMEOUT_MS)
-    answer: req.send() ?? return Err(blocked("{adapter.id}: API request failed: {if err == .Timeout(_) { "timeout" } else { "network" }}"))
-    if (Int.parse(answer.header("content-length") ?? "0") ?? 0) > OUTPUT_LIMIT {
-        block("{adapter.id}: API response exceeded limit")
+    req: http.request("POST", setting(adapter, env, "endpoint_env")).header("content-type", "application/json").header("authorization", "Bearer {setting(adapter, env, "api_key_env")}").body(json.to_string(body) !! "").timeout(TIMEOUT_MS)
+    answer: req.send() !! return Err(blocked("{adapter.id}: API request failed: {if err == .Timeout(_) { "timeout" } else { "network" }}"))
+    if (Int.parse(answer.header("content-length") ?? "0") !! 0) > OUTPUT_LIMIT {
+        block("{adapter.id}: API response exceeded limit")!
     }
-    content: answer.text(OUTPUT_LIMIT) ?? return Err(blocked(if err == .BodyTooLarge(_) { "{adapter.id}: API response exceeded limit" } else { "{adapter.id}: API response could not be read" }))
+    content: answer.text(OUTPUT_LIMIT) !! return Err(blocked(if err == .BodyTooLarge(_) { "{adapter.id}: API response exceeded limit" } else { "{adapter.id}: API response could not be read" }))
     if answer.status() < 200 || answer.status() > 299 {
-        block("{adapter.id}: API returned HTTP {answer.status()}")
+        block("{adapter.id}: API returned HTTP {answer.status()}")!
     }
-    parsed: json.parse(content) ?? return Err(blocked("{adapter.id}: API response was not JSON"))
+    parsed: json.parse(content) !! return Err(blocked("{adapter.id}: API response was not JSON"))
     str((items(parsed, "choices") ?? []).first(), "message/content") ?? return Err(blocked("{adapter.id}: API response has no message content"))
 }
 
 // The model's answer; a command adapter runs in a fresh scratch directory.
 call_adapter: fn(r: Resolved, prompt: String, task: String, context: String, env: [String:String], root: String) -> String Failure! {
-    if r.transport != "command" { return call_api(r.adapter, prompt, env) }
-    cwd: scratch_dir(root, "request-")
-    answer: call_command(r.adapter, prompt, task, context, env, cwd) ?? {
-        files.remove_all(cwd) ?? ()
+    if r.transport != "command" { return call_api(r.adapter, prompt, env)! }
+    cwd: scratch_dir(root, "request-")!
+    answer: call_command(r.adapter, prompt, task, context, env, cwd) !! {
+        files.remove_all(cwd) !! ()
         return Err(err)
     }
-    files.remove_all(cwd) ?? ()
+    files.remove_all(cwd) !! ()
     Ok(answer)
 }
 
@@ -899,7 +899,7 @@ prompt_for: fn(task: Task, context: String, mode: String) -> String {
         "Task ID: {task.id}",
         "Domain: {shown(member(task.spec, "domain"))}",
         "",
-        task.prompt,
+        task.prompt.copy(),
         "",
         "## {label}",
         context,
@@ -965,23 +965,23 @@ adapter_descriptor: fn(r: Resolved, env: [String:String]) -> Dyn {
         if truthy(member(r.adapter.spec, "api/version_env")) {
             out["version"] = Dyn.Text(setting(r.adapter, env, "version_env"))
         }
-    } else { out["command_sha256"] = hash(command_from_env(r.adapter, env) ?? []) }
+    } else { out["command_sha256"] = hash(command_from_env(r.adapter, env) !! []) }
     out
 }
 
 make_report: fn(inputs: Inputs, resolved: [Resolved], rows: [Dyn], modes: [String], blocked_reasons: [String], env: [String:String]) -> Dyn {
     expected: resolved.flat_map(fn(r) { modes.flat_map(fn(context) { inputs.tasks.map(fn(task) { "{r.adapter.id}{NUL}{context}{NUL}{task.id}" }) }) })
     keys: combinatorics.unique(rows.map(fn(row) { row_key(row) }))
-    complete: rows.len() == inputs.tasks.len() * resolved.len() * modes.len() && keys.len() == rows.len() && keys.all(fn(key: String) { expected.contains(key) })
-    status: if blocked_reasons.len() > 0 || !complete { "blocked" } else { "recorded" }
+    is_complete: rows.len() == inputs.tasks.len() * resolved.len() * modes.len() && keys.len() == rows.len() && keys.all(fn(key: String) { expected.contains(key) })
+    status: if blocked_reasons.len() > 0 || !is_complete { "blocked" } else { "recorded" }
     ^sorted: rows.copy()
     sorted.sort_by(fn(row: Dyn) { row_key(row) })
     ^reasons: combinatorics.unique(blocked_reasons)
     reasons.sort()
     ^out: Dyn.object()
     out["schema"] = "jet.cold-agent.scoreboard.v1"
-    out["status"] = status
-    out["contexts"] = modes
+    out["status"] = status.copy()
+    out["contexts"] = modes.copy()
     out["required_families"] = FAMILIES
     out["capsule"] = inputs.capsule.copy()
     out["control"] = inputs.control.copy()
@@ -1001,22 +1001,22 @@ capsule_rows: fn(report: Dyn) -> [Dyn] {
 
 baseline_from_report: fn(report: Dyn) -> Dyn Failure! {
     if str(report, "status") != Val("recorded") || !truthy(member(report, "summary")) {
-        usage("cannot record a baseline from an incomplete or blocked run")
+        usage("cannot record a baseline from an incomplete or blocked run")!
     }
     if !mentions(member(report, "contexts"), "capsule") {
-        usage("cannot record a baseline without capsule results")
+        usage("cannot record a baseline without capsule results")!
     }
     if !truthy(member(report, "control")) || !truthy(member(report, "fixtures")) || !truthy(member(report, "harness")) {
-        usage("cannot record a baseline without reproducibility metadata")
+        usage("cannot record a baseline without reproducibility metadata")!
     }
     loop key in ["adapters", "tasks", "required_families", "rows"] {
         if items(report, key) == None {
-            usage("cannot record a baseline without reproducibility metadata")
+            usage("cannot record a baseline without reproducibility metadata")!
         }
     }
     rows: capsule_rows(report)
     if rows.len() == 0 || (integer(report, "summary/capsule/cases") ?? -1) != rows.len() {
-        usage("cannot record a baseline without a complete capsule matrix")
+        usage("cannot record a baseline without a complete capsule matrix")!
     }
     ^out: Dyn.object()
     out["schema"] = "jet.cold-agent.baseline.v1"
@@ -1043,53 +1043,53 @@ complete: fn(value: Dyn, path: String) -> Bool {
 
 validate_baseline: fn(b: Dyn) Failure! {
     if str(b, "schema") != Val("jet.cold-agent.baseline.v1") || str(b, "status") != Val("recorded") {
-        block("baseline is not recorded; run --record-baseline with real adapter results first")
+        block("baseline is not recorded; run --record-baseline with real adapter results first")!
     }
     families_named: items(b, "required_families") ?? []
     if !(items(b, "contexts") ?? []).contains(Dyn.Text("capsule")) {
-        block("baseline has no capsule context")
+        block("baseline has no capsule context")!
     }
     if !families_named.contains(Dyn.Text("openai")) || !families_named.contains(Dyn.Text("anthropic")) {
-        block("baseline does not declare both required model families")
+        block("baseline does not declare both required model families")!
     }
-    if !complete(b, "capsule") { block("baseline capsule descriptor is incomplete") }
+    if !complete(b, "capsule") { block("baseline capsule descriptor is incomplete")! }
     if str(b, "control/path") == None || integer(b, "control/source_bytes") == None || str(b, "control/source_sha256") == None || integer(b, "control/context_budget_bytes") == None || str(b, "control/context_sha256") == None {
-        block("baseline control descriptor is incomplete")
+        block("baseline control descriptor is incomplete")!
     }
-    if !complete(b, "fixtures/task_file") { block("baseline task fixture descriptor is incomplete") }
+    if !complete(b, "fixtures/task_file") { block("baseline task fixture descriptor is incomplete")! }
     if !complete(b, "fixtures/adapter_file") {
-        block("baseline adapter fixture descriptor is incomplete")
+        block("baseline adapter fixture descriptor is incomplete")!
     }
-    if !complete(b, "harness") { block("baseline harness descriptor is incomplete") }
+    if !complete(b, "harness") { block("baseline harness descriptor is incomplete")! }
     // Its control budget is an integer, so identities match as `===` does.
     if identity(member(b, "context_budget_bytes")) != identity(member(b, "control/context_budget_bytes")) {
-        block("baseline context budget is inconsistent")
+        block("baseline context budget is inconsistent")!
     }
     cases: integer(b, "summary/capsule/cases") ?? return Err(blocked("baseline summary is incomplete"))
     adapters: items(b, "adapters") ?? []
-    if adapters.len() < 2 { block("baseline has no complete adapter identity") }
+    if adapters.len() < 2 { block("baseline has no complete adapter identity")! }
     tasks: items(b, "tasks") ?? []
-    if tasks.len() == 0 { block("baseline has no task identity") }
+    if tasks.len() == 0 { block("baseline has no task identity")! }
     // The families as a JavaScript Set holds them.
     ^families: [String]{}
     loop (at, adapter) in adapters { families.push(set_key(member(adapter, "family"), at)) }
     if !families.contains(set_key(Val(Dyn.Text("openai")), 0)) || !families.contains(set_key(Val(Dyn.Text("anthropic")), 0)) {
-        block("baseline does not cover both required model families")
+        block("baseline does not cover both required model families")!
     }
     if combinatorics.unique(families).len() != adapters.len() {
-        block("baseline adapter families are duplicated")
+        block("baseline adapter families are duplicated")!
     }
     adapter_ids: unique_ids(adapters) ?? return Err(blocked("baseline adapter identities are invalid"))
     task_ids: unique_ids(tasks) ?? return Err(blocked("baseline task identities are invalid"))
     rows: items(b, "rows") ?? []
-    if rows.len() != adapters.len() * tasks.len() { block("baseline capsule matrix is incomplete") }
+    if rows.len() != adapters.len() * tasks.len() { block("baseline capsule matrix is incomplete")! }
     ^seen: [String]{}
     loop row in rows {
         adapter: str(row, "adapter")
         task: str(row, "task")
         key: "{shown(member(row, "adapter"))}{NUL}{shown(member(row, "task"))}"
         if str(row, "context") != Val("capsule") || adapter == None || !adapter_ids.contains(adapter ?? "") || task == None || !task_ids.contains(task ?? "") || seen.contains(key) || !binary_scores(row) {
-            block("baseline capsule rows are invalid")
+            block("baseline capsule rows are invalid")!
         }
         seen.push(key)
     }
@@ -1097,7 +1097,7 @@ validate_baseline: fn(b: Dyn) Failure! {
     compile: integer(b, "summary/capsule/compile_passes") ?? -1
     run_passes: integer(b, "summary/capsule/run_passes") ?? -1
     if cases != rows.len() || passes < 0 || passes > cases || compile < 0 || compile > cases || run_passes < 0 || run_passes > cases || (number(member(b, "summary/capsule/pass_rate")) ?? -1.0) != Float.from_int(passes) / Float.from_int(cases) {
-        block("baseline summary does not cover its capsule matrix")
+        block("baseline summary does not cover its capsule matrix")!
     }
     Ok()
 }
@@ -1117,38 +1117,38 @@ binary_scores: fn(row: Dyn) -> Bool {
 }
 
 compare_baseline: fn(r: Dyn, b: Dyn) Failure! {
-    validate_baseline(b)
-    if str(r, "status") != Val("recorded") { regress("current scoreboard is incomplete") }
+    validate_baseline(b)!
+    if str(r, "status") != Val("recorded") { regress("current scoreboard is incomplete")! }
     if !(items(r, "contexts") ?? []).contains(Dyn.Text("capsule")) || !truthy(member(r, "summary/capsule")) {
-        regress("current scoreboard has no complete capsule context")
+        regress("current scoreboard has no complete capsule context")!
     }
-    if items(r, "rows") == None { regress("current scoreboard has no result rows") }
+    if items(r, "rows") == None { regress("current scoreboard has no result rows")! }
     if str(r, "control/source_sha256") == None || integer(r, "control/source_bytes") == None || str(r, "control/context_sha256") == None {
-        regress("current scoreboard lacks control provenance")
+        regress("current scoreboard lacks control provenance")!
     }
     // The report holds only strings and integers here, and the baseline's
     // were checked, so identities match as `===` does.
     if identity(member(r, "capsule/sha256")) != identity(member(b, "capsule/sha256")) {
-        regress("capsule artifact changed; record a new baseline")
+        regress("capsule artifact changed; record a new baseline")!
     }
     if identity(member(r, "control/context_budget_bytes")) != identity(member(b, "context_budget_bytes")) {
-        regress("context budget changed; record a new baseline")
+        regress("context budget changed; record a new baseline")!
     }
     if ["source_sha256", "source_bytes", "context_sha256"].any(fn(key) { identity(member(r, "control/{key}")) != identity(member(b, "control/{key}")) }) {
-        regress("control context changed; record a new baseline")
+        regress("control context changed; record a new baseline")!
     }
     if identity(member(r, "harness/sha256")) != identity(member(b, "harness/sha256")) {
-        regress("harness changed; record a new baseline")
+        regress("harness changed; record a new baseline")!
     }
     loop field in
         [{key: "required_families", what: "required model families"}, {key: "fixtures", what: "evaluation fixtures"}, {key: "adapters", what: "model adapter identity"}, {key: "tasks", what: "evaluation task identity"}] {
         if identity(member(r, field.key)) != identity(member(b, field.key)) {
-            regress("{field.what} changed; record a new baseline")
+            regress("{field.what} changed; record a new baseline")!
         }
     }
     current: capsule_rows(r)
     if (integer(r, "summary/capsule/cases") ?? -1) != current.len() || !current.all(fn(row: Dyn) { binary_scores(row) }) {
-        regress("current capsule summary or rows are invalid")
+        regress("current capsule summary or rows are invalid")!
     }
     // The current rows by adapter and task, as a Map keeps them: a later row
     // replaces an earlier one of the same key.
@@ -1157,7 +1157,7 @@ compare_baseline: fn(r: Dyn, b: Dyn) Failure! {
         by_key["{shown(member(row, "adapter"))}{NUL}{shown(member(row, "task"))}"] = row.copy()
     }
     expected: items(b, "rows") ?? []
-    if by_key.len() != expected.len() { regress("current capsule matrix is incomplete") }
+    if by_key.len() != expected.len() { regress("current capsule matrix is incomplete")! }
     ^failures: [String]{}
     loop want in expected {
         adapter: shown(member(want, "adapter"))
@@ -1179,34 +1179,34 @@ compare_baseline: fn(r: Dyn, b: Dyn) Failure! {
         failures.push("capsule:pass-rate")
     }
     failures.sort()
-    if failures.len() > 0 { regress("capsule baseline regression: {failures.join(", ")}") }
+    if failures.len() > 0 { regress("capsule baseline regression: {failures.join(", ")}")! }
     Ok()
 }
 
 write_report: fn(file: String, report: Dyn) Failure! {
-    files.create_dir_all(files.dirname(file)) ?? return Err(usage_error("cannot write {file}: {err}"))
-    files.write(file, "{json.to_string_pretty(report) ?? ""}\n") ?? return Err(usage_error("cannot write {file}: {err}"))
+    files.create_dir_all(files.dirname(file)) !! return Err(usage_error("cannot write {file}: {err}"))
+    files.write(file, "{json.to_string_pretty(report) !! ""}\n") !! return Err(usage_error("cannot write {file}: {err}"))
     Ok()
 }
 
 // ---- run ----
 
 prepare: fn(o: Options, repo: String) -> Inputs Failure! {
-    capsule_text: read_text(o.capsule) ?? return Err(usage_error("{err}"))
-    validate_capsule(capsule_text)
+    capsule_text: read_text(o.capsule) !! return Err(usage_error("{err}"))
+    validate_capsule(capsule_text)!
     ^llms_text: ""
-    if o.llms != "" { llms_text = read_text(o.llms) ?? return Err(usage_error("{err}")) } else {
+    if o.llms != "" { llms_text = read_text(o.llms) !! return Err(usage_error("{err}")) } else {
         digest: run_command(jet_spec(jet_prefix(o.jet_bin, repo).concat(["inspect", "digest"]), repo), "")
-        if digest.bad() { usage("cannot generate control digest: {failure("digest", digest)}") }
+        if digest.bad() { usage("cannot generate control digest: {failure("digest", digest)}")! }
         llms_text = digest.output
     }
     budget: capsule_text.bytes().len()
     if llms_text.bytes().len() < budget {
-        usage("control digest is shorter than the capsule budget")
+        usage("control digest is shorter than the capsule budget")!
     }
-    control_text: build_control(llms_text, budget)
-    tasks: load_tasks(read_json(o.tasks))
-    adapters: load_adapters(read_json(o.config))
+    control_text: build_control(llms_text, budget)!
+    tasks: load_tasks(read_json(o.tasks)!)!
+    adapters: load_adapters(read_json(o.config)!)!
     ^control: Dyn.object()
     control["path"] = if o.llms == "" { Dyn.Text("jet inspect digest") } else { Dyn.Text(rel_path(o.llms, repo)) }
     control["source_bytes"] = llms_text.bytes().len()
@@ -1214,9 +1214,9 @@ prepare: fn(o: Options, repo: String) -> Inputs Failure! {
     control["context_budget_bytes"] = budget
     control["context_sha256"] = Dyn.Text(crypto.sha256(control_text.bytes()).hex())
     ^fixtures: Dyn.object()
-    fixtures["task_file"] = descriptor(o.tasks, repo)
-    fixtures["adapter_file"] = descriptor(o.config, repo)
-    ^harness: descriptor("{repo}{TOOL}", repo)
+    fixtures["task_file"] = descriptor(o.tasks, repo)!
+    fixtures["adapter_file"] = descriptor(o.config, repo)!
+    ^harness: descriptor("{repo}{TOOL}", repo)!
     harness["adapter_timeout_ms"] = TIMEOUT_MS
     // The capsule descriptor sizes and hashes the text as read, as the evaluation used it.
     capsule: described(o.capsule, capsule_text.bytes(), repo)
@@ -1227,17 +1227,17 @@ prepare: fn(o: Options, repo: String) -> Inputs Failure! {
 // $JET_TEST_SCRATCH_DIR or the scratch root of the dev tool roots
 // (Tools/Agent/roots.env).
 scratch_root: fn(name: String, under: String) -> String IOError! {
-    shared: files.resolve(process.env_nonempty("JET_TEST_SCRATCH") ?? process.env_nonempty("JET_TEST_SCRATCH_DIR") ?? roots.value("JET_SCRATCH_ROOT"))
-    files.resolve(process.env_nonempty(name) ?? files.join_all([String]{shared, under}))
+    shared: files.resolve(process.env_nonempty("JET_TEST_SCRATCH") ?? process.env_nonempty("JET_TEST_SCRATCH_DIR") ?? roots.value("JET_SCRATCH_ROOT"))!
+    files.resolve(process.env_nonempty(name) ?? files.join_all([String]{shared, under}))!
 }
 
 evaluate: fn(o: Options, repo: String) -> Int Failure! {
-    inputs: prepare(o, repo)
-    modes: if o.mode == "both" { ["capsule", "control"] } else { [o.mode] }
+    inputs: prepare(o, repo)!
+    modes: if o.mode == "both" { ["capsule", "control"] } else { [o.mode.copy()] }
     env: environment()
-    checked: preflight(inputs.adapters, env)
+    checked: preflight(inputs.adapters, env)!
     if checked.blocked.len() > 0 || checked.resolved.len() == 0 {
-        write_report(o.output, make_report(inputs, [], [], modes, checked.blocked, env))
+        write_report(o.output, make_report(inputs, [], [], modes, checked.blocked, env))!
         loop reason in checked.blocked { eprint("BLOCKED: {reason}") }
         return Ok(78)
     }
@@ -1245,14 +1245,14 @@ evaluate: fn(o: Options, repo: String) -> Int Failure! {
     ^reasons: [String]{}
     cases_root: scratch_root("JET_AGENT_EVAL_SCRATCH_DIR", "agent-eval") !! return Err(usage_error("{err:Debug}"))
     adapter_root: scratch_root("JET_AGENT_EVAL_ADAPTER_SCRATCH_DIR", "agent-eval-adapters") !! return Err(usage_error("{err:Debug}"))
-    files.create_dir_all(cases_root) ?? return Err(usage_error("{err}"))
-    files.create_dir_all(adapter_root) ?? return Err(usage_error("{err}"))
+    files.create_dir_all(cases_root) !! return Err(usage_error("{err}"))
+    files.create_dir_all(adapter_root) !! return Err(usage_error("{err}"))
     prefix: jet_prefix(o.jet_bin, repo)
     loop r in checked.resolved {
         loop mode in modes {
             loop task in inputs.tasks {
                 prompt: prompt_for(task, if mode == "capsule" { inputs.capsule_text } else { inputs.control_text }, mode)
-                answer: call_adapter(r, prompt, task.id, mode, env, adapter_root) ?? {
+                answer: call_adapter(r, prompt, task.id, mode, env, adapter_root) !! {
                     if err.kind != .Blocked { return Err(err) }
                     reasons.push(err.message)
                     skip
@@ -1263,19 +1263,19 @@ evaluate: fn(o: Options, repo: String) -> Int Failure! {
                     rows.push(row)
                     skip
                 }
-                rows.push(run_case(task, r.adapter, mode, source, cases_root, prefix))
+                rows.push(run_case(task, r.adapter, mode, source, cases_root, prefix)!)
             }
         }
     }
     report: make_report(inputs, checked.resolved, rows, modes, reasons, env)
-    write_report(o.output, report)
+    write_report(o.output, report)!
     if reasons.len() > 0 || str(report, "status") != Val("recorded") {
         loop reason in reasons { eprint("BLOCKED: {reason}") }
         return Ok(78)
     }
-    if o.record { write_report(o.baseline, baseline_from_report(report)) }
+    if o.record { write_report(o.baseline, baseline_from_report(report)!)! }
     if o.check {
-        compare_baseline(report, read_json(o.baseline)) ?? {
+        compare_baseline(report, read_json(o.baseline)!) !! {
             if err.kind == .Usage { return Err(err) }
             eprint("{if err.kind == .Blocked { "BLOCKED" } else { "REGRESSION" }}: {err.message}")
             return Ok(if err.kind == .Blocked { 78 } else { 1 })
@@ -1286,43 +1286,43 @@ evaluate: fn(o: Options, repo: String) -> Int Failure! {
 
 run: fn() {
     repo: repo_root()
-    o: parse_args(process.args(), repo) ?? process.fail(64, "ERROR: {err.message}\n{USAGE}")
+    o: parse_args(process.args(), repo) !! process.fail(64, "ERROR: {err.message}\n{USAGE}")
     if o.help {
         print(USAGE)
         return
     }
-    code: evaluate(o, repo) ?? process.fail(if err.kind == .Blocked { 78 } else { 64 }, "{if err.kind == .Blocked { "BLOCKED" } else { "ERROR" }}: {err.message}")
+    code: evaluate(o, repo) !! process.fail(if err.kind == .Blocked { 78 } else { 64 }, "{if err.kind == .Blocked { "BLOCKED" } else { "ERROR" }}: {err.message}")
     if code != 0 { process.exit(code) }
 }
 
 // ---- tests ----
 
 // A recorded scoreboard of two adapters and one task whose capsule rows score `score`.
-cold_report: fn(score: Int) -> Dyn {
-    descriptor: "\"bytes\": 1"
-    rows: "[{{\"adapter\": \"anthropic\", \"family\": \"anthropic\", \"context\": \"capsule\", \"task\": \"hello\", \"compile_score\": {score}, \"run_score\": {score}, \"score\": {score}}}, {{\"adapter\": \"anthropic\", \"family\": \"anthropic\", \"context\": \"control\", \"task\": \"hello\", \"compile_score\": 1, \"run_score\": 1, \"score\": 1}}, {{\"adapter\": \"openai\", \"family\": \"openai\", \"context\": \"capsule\", \"task\": \"hello\", \"compile_score\": {score}, \"run_score\": {score}, \"score\": {score}}}, {{\"adapter\": \"openai\", \"family\": \"openai\", \"context\": \"control\", \"task\": \"hello\", \"compile_score\": 1, \"run_score\": 1, \"score\": 1}}]"
-    js_numbers(json.parse("{{\"schema\": \"jet.cold-agent.scoreboard.v1\", \"status\": \"recorded\", \"contexts\": [\"capsule\", \"control\"], \"required_families\": [\"openai\", \"anthropic\"], \"capsule\": {{\"path\": \"capsule.fixture\", {descriptor}, \"sha256\": \"capsule\"}}, \"control\": {{\"path\": \"jet inspect digest\", \"source_bytes\": 20, \"source_sha256\": \"llms\", \"context_budget_bytes\": 10, \"context_sha256\": \"control\"}}, \"fixtures\": {{\"task_file\": {{\"path\": \"tasks.fixture\", {descriptor}, \"sha256\": \"tasks\"}}, \"adapter_file\": {{\"path\": \"adapters.fixture\", {descriptor}, \"sha256\": \"adapters\"}}}}, \"harness\": {{\"path\": \"harness.fixture\", {descriptor}, \"sha256\": \"harness\"}}, \"adapters\": [{{\"id\": \"anthropic\", \"family\": \"anthropic\", \"transport\": \"command\", \"command_sha256\": \"anthropic-command\"}}, {{\"id\": \"openai\", \"family\": \"openai\", \"transport\": \"api\", \"protocol\": \"openai-chat\", \"model\": \"gpt-stock\", \"endpoint_sha256\": \"openai-endpoint\"}}], \"tasks\": [{{\"id\": \"hello\", \"domain\": \"hello\", \"mode\": \"batch\", \"spec_sha256\": \"hello-task\", \"expected_sha256\": \"hello-output\"}}], \"rows\": {rows}, \"summary\": {{\"capsule\": {{\"cases\": 2, \"passes\": {score * 2}, \"compile_passes\": {score * 2}, \"run_passes\": {score * 2}, \"pass_rate\": {score}}}, \"control\": {{\"cases\": 2, \"passes\": 2, \"compile_passes\": 2, \"run_passes\": 2, \"pass_rate\": 1}}}}, \"blocked_reasons\": []}}") ?? Dyn.Null)
+cold_report: fn(scored: Int) -> Dyn {
+    descriptor_text: "\"bytes\": 1"
+    rows: "[{{\"adapter\": \"anthropic\", \"family\": \"anthropic\", \"context\": \"capsule\", \"task\": \"hello\", \"compile_score\": {scored}, \"run_score\": {scored}, \"score\": {scored}}}, {{\"adapter\": \"anthropic\", \"family\": \"anthropic\", \"context\": \"control\", \"task\": \"hello\", \"compile_score\": 1, \"run_score\": 1, \"score\": 1}}, {{\"adapter\": \"openai\", \"family\": \"openai\", \"context\": \"capsule\", \"task\": \"hello\", \"compile_score\": {scored}, \"run_score\": {scored}, \"score\": {scored}}}, {{\"adapter\": \"openai\", \"family\": \"openai\", \"context\": \"control\", \"task\": \"hello\", \"compile_score\": 1, \"run_score\": 1, \"score\": 1}}]"
+    js_numbers(json.parse("{{\"schema\": \"jet.cold-agent.scoreboard.v1\", \"status\": \"recorded\", \"contexts\": [\"capsule\", \"control\"], \"required_families\": [\"openai\", \"anthropic\"], \"capsule\": {{\"path\": \"capsule.fixture\", {descriptor_text}, \"sha256\": \"capsule\"}}, \"control\": {{\"path\": \"jet inspect digest\", \"source_bytes\": 20, \"source_sha256\": \"llms\", \"context_budget_bytes\": 10, \"context_sha256\": \"control\"}}, \"fixtures\": {{\"task_file\": {{\"path\": \"tasks.fixture\", {descriptor_text}, \"sha256\": \"tasks\"}}, \"adapter_file\": {{\"path\": \"adapters.fixture\", {descriptor_text}, \"sha256\": \"adapters\"}}}}, \"harness\": {{\"path\": \"harness.fixture\", {descriptor_text}, \"sha256\": \"harness\"}}, \"adapters\": [{{\"id\": \"anthropic\", \"family\": \"anthropic\", \"transport\": \"command\", \"command_sha256\": \"anthropic-command\"}}, {{\"id\": \"openai\", \"family\": \"openai\", \"transport\": \"api\", \"protocol\": \"openai-chat\", \"model\": \"gpt-stock\", \"endpoint_sha256\": \"openai-endpoint\"}}], \"tasks\": [{{\"id\": \"hello\", \"domain\": \"hello\", \"mode\": \"batch\", \"spec_sha256\": \"hello-task\", \"expected_sha256\": \"hello-output\"}}], \"rows\": {rows}, \"summary\": {{\"capsule\": {{\"cases\": 2, \"passes\": {scored * 2}, \"compile_passes\": {scored * 2}, \"run_passes\": {scored * 2}, \"pass_rate\": {scored}}}, \"control\": {{\"cases\": 2, \"passes\": 2, \"compile_passes\": 2, \"run_passes\": 2, \"pass_rate\": 1}}}}, \"blocked_reasons\": []}}") !! Dyn.Null)
 }
 
 // load_adapters orders the adapters by id.
 #Test("preflight stays blocked when neither provider path is configured") {
-    config: read_json("{repo_root()}/Tools/AgentEval/adapters.json") ?? Dyn.Null
-    ^adapters: load_adapters(config) ?? [Adapter]{}
+    config: read_json("{repo_root()}/Tools/AgentEval/adapters.json") !! Dyn.Null
+    ^adapters: load_adapters(config) !! [Adapter]{}
     loop i in 0..<adapters.len() {
         ^command: (member(adapters[i].spec, "command") ?? Dyn.Null).copy()
         command["default_argv"] = Dyn.Null
         adapters[i].spec["command"] = command
         adapters[i].spec["default_transport"] = "command"
     }
-    result: preflight(adapters, [String:String]{}) ?? Preflight{resolved: [Resolved]{}, blocked: [String]{}}
+    result: preflight(adapters, [String:String]{}) !! Preflight{resolved: [Resolved]{}, blocked: [String]{}}
     assert_eq(result.resolved.len(), 0)
     assert_eq(result.blocked.join("|"), "anthropic: set JET_COLD_AGENT_ANTHROPIC_COMMAND for command transport|openai: set JET_COLD_AGENT_OPENAI_COMMAND for command transport")
 }
 
 #Test("preflight accepts both built-in OMP command transports") {
-    config: read_json("{repo_root()}/Tools/AgentEval/adapters.json") ?? Dyn.Null
-    adapters: load_adapters(config) ?? [Adapter]{}
-    result: preflight(adapters, [String:String]{}) ?? Preflight{resolved: [Resolved]{}, blocked: [String]{}}
+    config: read_json("{repo_root()}/Tools/AgentEval/adapters.json") !! Dyn.Null
+    adapters: load_adapters(config) !! [Adapter]{}
+    result: preflight(adapters, [String:String]{}) !! Preflight{resolved: [Resolved]{}, blocked: [String]{}}
     ^families: [String]{}
     loop r in result.resolved { families.push(r.adapter.family.copy()) }
     assert_eq(families.join(","), "anthropic,openai")
@@ -1333,7 +1333,7 @@ cold_report: fn(score: Int) -> Dyn {
 
 #Test("truncated llms control is exactly the capsule byte budget") {
     budget: "alpha\nβ".bytes().len()
-    control: build_control("alpha\nβeta\n", budget) ?? ""
+    control: build_control("alpha\nβeta\n", budget) !! ""
     assert_eq(control.bytes().len(), budget)
     assert_eq(control, "alpha\nβ")
     split: if build_control("alpha\nβeta\n", budget - 1) == {
@@ -1344,7 +1344,7 @@ cold_report: fn(score: Int) -> Dyn {
 }
 
 #Test("baseline comparison rejects a lower capsule score") {
-    baseline: baseline_from_report(cold_report(1)) ?? Dyn.Null
+    baseline: baseline_from_report(cold_report(1)) !! Dyn.Null
     lower: if compare_baseline(cold_report(0), baseline) == {
         .Ok(_) -> false
         .Err(failure) -> failure.kind == .Regression
@@ -1358,16 +1358,16 @@ cold_report: fn(score: Int) -> Dyn {
 }
 
 #Test("baseline comparison binds the task and adapter identities") {
-    baseline: baseline_from_report(cold_report(1)) ?? Dyn.Null
+    baseline: baseline_from_report(cold_report(1)) !! Dyn.Null
     ^changed: cold_report(1)
-    changed["tasks"] = json.parse("[{{\"id\": \"hello\", \"domain\": \"hello\", \"mode\": \"batch\", \"spec_sha256\": \"changed-task\", \"expected_sha256\": \"hello-output\"}}]") ?? Dyn.Null
+    changed["tasks"] = json.parse("[{{\"id\": \"hello\", \"domain\": \"hello\", \"mode\": \"batch\", \"spec_sha256\": \"changed-task\", \"expected_sha256\": \"hello-output\"}}]") !! Dyn.Null
     task: if compare_baseline(changed, baseline) == {
         .Ok(_) -> false
         .Err(failure) -> failure.kind == .Regression
     }
     assert(task)
     ^adapter: cold_report(1)
-    adapter["adapters"] = json.parse("[{{\"id\": \"anthropic\", \"family\": \"anthropic\", \"transport\": \"command\", \"command_sha256\": \"anthropic-command\"}}, {{\"id\": \"openai\", \"family\": \"openai\", \"transport\": \"api\", \"protocol\": \"openai-chat\", \"model\": \"different-stock-model\", \"endpoint_sha256\": \"openai-endpoint\"}}]") ?? Dyn.Null
+    adapter["adapters"] = json.parse("[{{\"id\": \"anthropic\", \"family\": \"anthropic\", \"transport\": \"command\", \"command_sha256\": \"anthropic-command\"}}, {{\"id\": \"openai\", \"family\": \"openai\", \"transport\": \"api\", \"protocol\": \"openai-chat\", \"model\": \"different-stock-model\", \"endpoint_sha256\": \"openai-endpoint\"}}]") !! Dyn.Null
     model: if compare_baseline(adapter, baseline) == {
         .Ok(_) -> false
         .Err(failure) -> failure.kind == .Regression
@@ -1376,7 +1376,7 @@ cold_report: fn(score: Int) -> Dyn {
 }
 
 #Test("a baseline needs the scoreboard's reproducibility metadata") {
-    bare: js_numbers(json.parse("{{\"status\":\"recorded\",\"contexts\":[\"capsule\"],\"rows\":[{{\"context\":\"capsule\"}}],\"summary\":{{\"capsule\":{{\"cases\":1}}}}}}") ?? Dyn.Null)
+    bare: js_numbers(json.parse("{{\"status\":\"recorded\",\"contexts\":[\"capsule\"],\"rows\":[{{\"context\":\"capsule\"}}],\"summary\":{{\"capsule\":{{\"cases\":1}}}}}}") !! Dyn.Null)
     ^reports: [bare]
     loop key in ["control", "fixtures", "harness", "adapters", "tasks", "required_families"] {
         ^report: cold_report(1)
@@ -1393,19 +1393,19 @@ cold_report: fn(score: Int) -> Dyn {
 }
 
 #Test("numbers, strings and sets read as JavaScript reads them") {
-    assert_eq(integer(js_numbers(json.parse("{{\"status\": 200.0}}") ?? Dyn.Null), "status") ?? -1, 200)
-    assert_eq(integer(js_numbers(json.parse("{{\"status\": 2e2}}") ?? Dyn.Null), "status") ?? -1, 200)
-    assert(integer(js_numbers(json.parse("{{\"status\": 200.5}}") ?? Dyn.Null), "status") == None)
-    assert_eq(number(Val(js_numbers(json.parse("2.50") ?? Dyn.Null))) ?? 0.0, 2.5)
-    task: js_numbers(json.parse("{{\"id\":\"http\",\"prompt\":\"p\",\"mode\":\"http\",\"args\":[],\"service\":{{\"port_arg\":true,\"ready_path\":\"/\",\"probes\":[{{\"method\":\"GET\",\"path\":\"/\",\"status\":200.0,\"body\":\"\"}}]}}}}") ?? Dyn.Null)
+    assert_eq(integer(js_numbers(json.parse("{{\"status\": 200.0}}") !! Dyn.Null), "status") ?? -1, 200)
+    assert_eq(integer(js_numbers(json.parse("{{\"status\": 2e2}}") !! Dyn.Null), "status") ?? -1, 200)
+    assert(integer(js_numbers(json.parse("{{\"status\": 200.5}}") !! Dyn.Null), "status") == None)
+    assert_eq(number(Val(js_numbers(json.parse("2.50") !! Dyn.Null))) ?? 0.0, 2.5)
+    task: js_numbers(json.parse("{{\"id\":\"http\",\"prompt\":\"p\",\"mode\":\"http\",\"args\":[],\"service\":{{\"port_arg\":true,\"ready_path\":\"/\",\"probes\":[{{\"method\":\"GET\",\"path\":\"/\",\"status\":200.0,\"body\":\"\"}}]}}}}") !! Dyn.Null)
     accepted: if validate_task(task) == {
         .Ok(_) -> ""
         .Err(failure) -> failure.message.copy()
     }
     assert_eq(accepted, "")
-    assert(identity(Val(js_numbers(json.parse("2131.0") ?? Dyn.Null))) == identity(Val(Dyn.Int(2131))))
+    assert(identity(Val(js_numbers(json.parse("2131.0") !! Dyn.Null))) == identity(Val(Dyn.Int(2131))))
     assert(identity(Val(Dyn.Text("2131"))) != identity(Val(Dyn.Int(2131))))
-    assert_eq(shown(json.parse("[\"capsule\", 1, null, [2, 3]]") ?? Dyn.Null), "capsule,1,,2,3")
+    assert_eq(shown(json.parse("[\"capsule\", 1, null, [2, 3]]") !! Dyn.Null), "capsule,1,,2,3")
     assert(set_key(Dyn.Int(1), 0) != set_key(Dyn.Text("1"), 1))
     assert(set_key(Dyn.Array([Dyn]{}), 0) != set_key(Dyn.Array([Dyn]{}), 1))
 }
@@ -1413,8 +1413,8 @@ cold_report: fn(score: Int) -> Dyn {
 #Test("control-only runs cannot become capsule baselines") {
     ^control: cold_report(1)
     control["contexts"] = ["control"]
-    control["rows"] = js_numbers(json.parse("[{{\"adapter\": \"anthropic\", \"family\": \"anthropic\", \"context\": \"control\", \"task\": \"hello\", \"compile_score\": 1, \"run_score\": 1, \"score\": 1}}]") ?? Dyn.Null)
-    control["summary"] = js_numbers(json.parse("{{\"capsule\": {{\"cases\": 0, \"passes\": 0, \"compile_passes\": 0, \"run_passes\": 0, \"pass_rate\": null}}, \"control\": {{\"cases\": 2, \"passes\": 2, \"compile_passes\": 2, \"run_passes\": 2, \"pass_rate\": 1}}}}") ?? Dyn.Null)
+    control["rows"] = js_numbers(json.parse("[{{\"adapter\": \"anthropic\", \"family\": \"anthropic\", \"context\": \"control\", \"task\": \"hello\", \"compile_score\": 1, \"run_score\": 1, \"score\": 1}}]") !! Dyn.Null)
+    control["summary"] = js_numbers(json.parse("{{\"capsule\": {{\"cases\": 0, \"passes\": 0, \"compile_passes\": 0, \"run_passes\": 0, \"pass_rate\": null}}, \"control\": {{\"cases\": 2, \"passes\": 2, \"compile_passes\": 2, \"run_passes\": 2, \"pass_rate\": 1}}}}") !! Dyn.Null)
     refused: if baseline_from_report(control) == {
         .Ok(_) -> false
         .Err(failure) -> failure.kind == .Usage
@@ -1423,12 +1423,12 @@ cold_report: fn(score: Int) -> Dyn {
 }
 
 #Test("baseline comparison fails closed before any score is claimed") {
-    unrecorded: if compare_baseline(cold_report(1), json.parse("{{\"schema\": \"jet.cold-agent.baseline.v1\", \"status\": \"blocked\"}}") ?? Dyn.Null) == {
+    unrecorded: if compare_baseline(cold_report(1), json.parse("{{\"schema\": \"jet.cold-agent.baseline.v1\", \"status\": \"blocked\"}}") !! Dyn.Null) == {
         .Ok(_) -> false
         .Err(failure) -> failure.kind == .Blocked
     }
     assert(unrecorded)
-    ^empty: baseline_from_report(cold_report(1)) ?? Dyn.Null
+    ^empty: baseline_from_report(cold_report(1)) !! Dyn.Null
     empty["rows"] = Dyn.Array([Dyn]{})
     no_rows: if compare_baseline(cold_report(1), empty) == {
         .Ok(_) -> false
@@ -1438,7 +1438,7 @@ cold_report: fn(score: Int) -> Dyn {
 }
 
 #Test("capsule removal canary rejects a changed verb or missing program") {
-    capsule: files.read("{repo_root()}/Tools/AgentEval/jet-context-capsule.md") ?? ""
+    capsule: files.read("{repo_root()}/Tools/AgentEval/jet-context-capsule.md") !! ""
     whole: if validate_capsule(capsule) == {
         .Ok(_) -> ""
         .Err(failure) -> failure.message.copy()

@@ -399,11 +399,12 @@ guided_mode: fn() -[IO, Context.Read]> GuidedMode {
 /// correction shown under it: it runs on each change of a field the user
 /// edited, on Enter, and on every field at submit. A value that fails stays in
 /// the field to be corrected. `submit(values)` then judges the whole page; an
-/// issue keeps the page open on the field it names. The editor reads keys as
+/// issue keeps the page open on the field it names. A failure of `check` or
+/// `submit` ends the page and is the call's failure. The editor reads keys as
 /// the terminal keyboard model does (Enter next or submit, Tab and Shift-Tab
 /// move, Esc back, Ctrl-C cancel, Ctrl-D end of input) and restores the
 /// terminal on every exit.
-guided_page: fn(title: String, fields: [GuidedField], check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd IOError! {
+guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)! {
     if fields.len() == 0 { return Ok(GuidedEnd.Submit([String]{})) }
     mode: guided_mode()
     if mode == .Closed { return Ok(GuidedEnd.Ended) }
@@ -549,16 +550,16 @@ terminal_height: fn() -[IO]> Int {
     24
 }
 
-style: fn(style: String, text: String) -[IO]> String {
+style: fn(style_name: String, text: String) -[IO]> String {
     if !terminal_style_enabled() { return text.copy() }
-    code: legacy_style_code(style)
+    code: legacy_style_code(style_name)
     if code.is_empty() { return text.copy() }
     esc: String.from_bytes([U8]{27}) !! panic("core.term.term.style: Core-built text is not UTF-8: {err:Debug}")
     "{esc}[{code}m{text}{esc}[0m"
 }
 
-style_force: fn(style: String, text: String) -> String {
-    codes: sgr(style)
+style_force: fn(style_name: String, text: String) -> String {
+    codes: sgr(style_name)
     if codes.len() == 0 { return text.copy() }
     esc: String.from_bytes([U8]{27}) !! panic("core.term.term.style_force: Core-built text is not UTF-8: {err:Debug}")
     return "{esc}[{codes}m{text}{esc}[0m"
@@ -679,11 +680,11 @@ priv terminal_write_preflight: fn(resource: String) -[IO, Time.Wait]> IOError! {
     Ok()
 }
 
-priv terminal_prompt: fn(text: String, choose: Bool) -[IO, Time.Wait]> IOError! {
+priv terminal_prompt: fn(text: String, choosing: Bool) -[IO, Time.Wait]> IOError! {
     terminal_write_preflight("stdout")!
     cause: rt.terminal8_write_stdout(text, true)
     if cause != None {
-        if choose { return Err(terminal_other(.Write, Val("stdout"), cause)) }
+        if choosing { return Err(terminal_other(.Write, Val("stdout"), cause)) }
         return Err(terminal_other(.Flush, None, cause))
     }
     Ok()
@@ -761,8 +762,8 @@ priv terminal_style_enabled: fn() -[IO]> Bool {
     rt.terminal8_stdout_tty()
 }
 
-priv legacy_style_code: fn(style: String) -> String {
-    if style == {
+priv legacy_style_code: fn(style_name: String) -> String {
+    if style_name == {
         "black" -> "30"
         "red" -> "31"
         "green" -> "32"
@@ -939,22 +940,22 @@ priv stdio_result: fn(cause: String?, operation: IOOperation, resource: String) 
 // buffered bytes are written: at each LF on a terminal, else when the buffer
 // fills, at an explicit flush or at a named boundary. stderr is never held.
 // So a write never asks for a flush of its own.
-priv stdio_write: fn(text: String, newline: Bool, stderr: Bool) -[IO]> IOError! {
-    resource: if stderr { "stderr" } else { "stdout" }
+priv stdio_write: fn(text: String, newline: Bool, to_stderr: Bool) -[IO]> IOError! {
+    resource: if to_stderr { "stderr" } else { "stdout" }
     stdio_checkpoint(.Write, resource, "IO.Write")!
-    stdio_result(rt.stdio_put_text(text, newline, stderr), .Write, resource)!
+    stdio_result(rt.stdio_put_text(text, newline, to_stderr), .Write, resource)!
 }
 
-priv stdio_bytes: fn(bytes: [U8], stderr: Bool) -[IO]> IOError! {
-    resource: if stderr { "stderr" } else { "stdout" }
+priv stdio_bytes: fn(bytes: [U8], to_stderr: Bool) -[IO]> IOError! {
+    resource: if to_stderr { "stderr" } else { "stdout" }
     stdio_checkpoint(.Write, resource, "IO.Write")!
-    stdio_result(rt.stdio_put_bytes(bytes, stderr), .Write, resource)!
+    stdio_result(rt.stdio_put_bytes(bytes, to_stderr), .Write, resource)!
 }
 
-priv stdio_flush: fn(stderr: Bool) -[IO]> IOError! {
-    resource: if stderr { "stderr" } else { "stdout" }
+priv stdio_flush: fn(to_stderr: Bool) -[IO]> IOError! {
+    resource: if to_stderr { "stderr" } else { "stdout" }
     stdio_checkpoint(.Flush, resource, "IO.Flush")!
-    stdio_result(rt.stdio_flush(stderr), .Flush, resource)!
+    stdio_result(rt.stdio_flush(to_stderr), .Flush, resource)!
 }
 
 #Test("stdio source tokens retain declared fields and record equality") {
@@ -1247,7 +1248,7 @@ priv guided_problem: fn(field: GuidedField, value: String, checked: String) -> S
 // One question per field: labeled lines on the terminal, or the installed
 // provider's own prompts. A refused answer is reported and asked again; a
 // provider gets ten tries, as `choose` does.
-priv guided_lines: fn(title: String, fields: [GuidedField], check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd IOError! {
+priv guided_lines: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)! {
     provider: context.interaction
     terminal: if provider == {
         .TerminalInteraction(_) -> true
@@ -1265,12 +1266,12 @@ priv guided_lines: fn(title: String, fields: [GuidedField], check: fn(Int, Strin
             answer = Val(guided_provider_answer(provider, fields[at], values[at])!)
         }
         text: answer ?? return Ok(GuidedEnd.Ended)
-        ^problem: guided_problem(fields[at], text, check(at, text))
+        ^problem: guided_problem(fields[at], text, check(at, text)!)
         if problem.is_empty() {
             values[at] = text.copy()
             at += 1
             if at == fields.len() {
-                if submit(values) == .Val(issue) {
+                if submit(values)! == .Val(issue) {
                     problem = issue.message.copy()
                     at = if issue.field >= 0 && issue.field < fields.len() { issue.field } else { 0 }
                 }
@@ -1432,9 +1433,9 @@ priv guided_line_end: fn(units: [String], from: Int) -> Int {
 }
 
 // The terminal cells a cluster takes: one for each masked cluster.
-priv guided_unit_width: fn(unit: String, secret: Bool) -> Int {
+priv guided_unit_width: fn(unit: String, is_secret: Bool) -> Int {
     if unit == "\n" { return 0 }
-    if secret { return 1 }
+    if is_secret { return 1 }
     core.text.display_width(unit)
 }
 
@@ -1474,8 +1475,8 @@ priv GuidedClip: struct {
     col: Int,
 }
 
-priv guided_clip: fn(units: [String], cursor: Int, width: Int, secret: Bool) -> GuidedClip {
-    widths: [loop unit in units { guided_unit_width(unit, secret) }]
+priv guided_clip: fn(units: [String], cursor: Int, width: Int, is_secret: Bool) -> GuidedClip {
+    widths: [loop unit in units { guided_unit_width(unit, is_secret) }]
     ^start: 0
     if cursor > 0 {
         ^before: 0
@@ -1499,7 +1500,7 @@ priv guided_clip: fn(units: [String], cursor: Int, width: Int, secret: Bool) -> 
             break
         }
         if k < cursor { col += widths[k] }
-        shown: if secret { "*" } else { units[k].copy() }
+        shown: if is_secret { "*" } else { units[k].copy() }
         text = "{text}{shown}"
         used += widths[k]
     }
@@ -1768,14 +1769,14 @@ priv guided_set: fn(form: ^GuidedForm, at: Int, text: String) {
 
 // Applies one key. A change to a field runs `check` on it at once, and the
 // value stays as typed whatever the check says.
-priv guided_apply: fn(form: ^GuidedForm, key: GuidedKey, check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -> Int {
+priv guided_apply: fn<E>(form: ^GuidedForm, key: GuidedKey, check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -> Int E! {
     at: form.focus
     field: form.fields[at].copy()
     if key == {
         .Cancel -> return GUIDED_CANCEL
         .EOF -> return GUIDED_ENDED
         .Escape -> return GUIDED_BACK
-        .Enter -> return guided_enter(^form, check, submit)
+        .Enter -> return guided_enter(^form, check, submit)!
         .Tab -> {
             guided_focus(^form, at + 1)
             return GUIDED_GOING
@@ -1889,7 +1890,7 @@ priv guided_apply: fn(form: ^GuidedForm, key: GuidedKey, check: fn(Int, String) 
     if changed {
         form.touched[at] = true
         value: guided_value(form, at)
-        form.errors[at] = guided_problem(field, value, check(at, value))
+        form.errors[at] = guided_problem(field, value, check(at, value)!)
     }
     GUIDED_GOING
 }
@@ -1897,10 +1898,10 @@ priv guided_apply: fn(form: ^GuidedForm, key: GuidedKey, check: fn(Int, String) 
 // Enter: a field that fails its check keeps the focus with its correction;
 // else the next field takes it; on the last field every field is checked and
 // then the page as a whole, and the first failure takes the focus.
-priv guided_enter: fn(form: ^GuidedForm, check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -> Int {
+priv guided_enter: fn<E>(form: ^GuidedForm, check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -> Int E! {
     at: form.focus
     value: guided_value(form, at)
-    problem: guided_problem(form.fields[at], value, check(at, value))
+    problem: guided_problem(form.fields[at], value, check(at, value)!)
     form.touched[at] = true
     form.errors[at] = problem.copy()
     if !problem.is_empty() { return GUIDED_GOING }
@@ -1911,7 +1912,7 @@ priv guided_enter: fn(form: ^GuidedForm, check: fn(Int, String) -> String, submi
     ^first: -1
     loop k in 0..<form.fields.len() {
         text: guided_value(form, k)
-        found: guided_problem(form.fields[k], text, check(k, text))
+        found: guided_problem(form.fields[k], text, check(k, text)!)
         form.errors[k] = found.copy()
         if !found.is_empty() && first < 0 { first = k }
     }
@@ -1919,7 +1920,7 @@ priv guided_enter: fn(form: ^GuidedForm, check: fn(Int, String) -> String, submi
         form.focus = first
         return GUIDED_GOING
     }
-    if submit(guided_values(form)) == .Val(issue) {
+    if submit(guided_values(form))! == .Val(issue) {
         if issue.field >= 0 && issue.field < form.fields.len() {
             form.errors[issue.field] = issue.message.copy()
             form.focus = issue.field
@@ -2047,7 +2048,7 @@ priv guided_draw: fn(frame: GuidedFrame, drawn: Int, at_row: Int, active: Bool) 
 
 // The Editor: raw mode and bracketed paste for the page's life, both undone
 // on every exit. A terminal that refuses raw mode gets the Lines questions.
-priv guided_editor: fn(title: String, fields: [GuidedField], check: fn(Int, String) -> String, submit: fn([String]) -> GuidedIssue?) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd IOError! {
+priv guided_editor: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)! {
     terminal_write_preflight("stderr")!
     if !rt.terminal8_mode_enter(true) { return guided_lines(title, fields, check, submit)! }
     #Defer {
@@ -2075,7 +2076,7 @@ priv guided_editor: fn(title: String, fields: [GuidedField], check: fn(Int, Stri
         keys: decoder.keys.copy()
         decoder.keys = [GuidedKey]{}
         loop key in keys {
-            outcome = guided_apply(^form, key, check, submit)
+            outcome = guided_apply(^form, key, check, submit)!
             if outcome != GUIDED_GOING { break }
         }
     }

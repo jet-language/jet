@@ -1018,8 +1018,12 @@ closed_list_mirror_pair: fn(pair: String, copies: [String]) -> Bool {
 // - `layer`: the files are in different packages and neither package's
 //   dependency closure reaches the other, so neither can import the other's
 //   list. Every package imports Core without naming it (CLOSED_LIST_CORE),
-//   so a Core list is never split from another package's by a layer.
-CLOSED_LIST_PAIR_REASONS: [String]{"value-model", "layer"}
+//   so a Core list is never split from another package's by a layer;
+// - `effect-family`: both lists are top-level enums that implement `Effect`.
+//   An effect family's cases are its access leaves (`Read`, `Add`,
+//   `Replace`), which every family names alike by design, so sharing them is
+//   not a second home for one vocabulary.
+CLOSED_LIST_PAIR_REASONS: [String]{"value-model", "layer", "effect-family"}
 
 CLOSED_LIST_CORE: "Core"
 
@@ -1165,6 +1169,14 @@ closed_list_layer: fn(left: String, right: String) -> Bool {
     !forward && !backward
 }
 
+// Whether `text` declares the top-level enum `name` with an `impl Effect`
+// in its body.
+closed_list_effect_family: fn(text: String, name: String) -> Bool {
+    opened: text.split_once("\n{name}: enum {{") ?? return false
+    body: opened.after.split_once("\n}}") ?? return false
+    body.before.contains("impl Effect")
+}
+
 // The failure for a duplicate baseline row whose sixth field gives `reason`,
 // or "" when the sources bear the reason out.
 closed_list_pair_reason_problem: fn(row: [String], reason: String) -> String {
@@ -1178,6 +1190,12 @@ closed_list_pair_reason_problem: fn(row: [String], reason: String) -> String {
     if reason == "layer" {
         if closed_list_layer(row[0], row[2]) { return "" }
         return "{key} are not split by a layer: they must be in different packages, neither of whose dependency closures reaches the other. Keep one hand-written home: {CLOSED_LIST_DECLARE}"
+    }
+    if reason == "effect-family" {
+        left: closed_list_files.read(row[0]) !! ""
+        right: closed_list_files.read(row[2]) !! ""
+        if closed_list_effect_family(left, row[1]) && closed_list_effect_family(right, row[3]) { return "" }
+        return "{key} are not two effect families: both must be top-level enums that implement `Effect`. Keep one hand-written home: {CLOSED_LIST_DECLARE}"
     }
     "duplicate baseline row {key} gives the reason `{reason}`; a reason is one of {CLOSED_LIST_PAIR_REASONS.join(", ")}"
 }

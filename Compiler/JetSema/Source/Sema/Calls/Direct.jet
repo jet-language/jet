@@ -345,7 +345,7 @@ sema_call_check_special_debug: fn(type_delta: ^[InternerDelta], tables: ASTTable
             authored = Val(recorded.text.copy())
             kept: if recorded.grouped { "({recorded.text})" } else { recorded.text.copy() }
             // No CallClose row (a call the compiler built): no edit.
-            if ast_call_close_end(tables, check.tables_own, call.name_span.start) == .Val(close_end) {
+            if ast_call_close_end(tables, call.name_span.start) == .Val(close_end) {
                 unwrap = Val(TextEdit{span: Span{start: call.name_span.start, end: close_end}, new_text: kept})
             }
             break
@@ -356,13 +356,15 @@ sema_call_check_special_debug: fn(type_delta: ^[InternerDelta], tables: ASTTable
     // checks it captures (CoreBodies.jet) load in a `jet build` as well as in
     // a run, so no Core body may hold a trace either would refuse.
     graph: program.registration_graph
-    // Snapshot: a lone program's check has no build to refuse a trace.
-    if graph.mode == .Program && (graph.core_seal || sema_build_facts_reject_debug_traces(graph.build_facts)) {
+    // Snapshot: a lone program's check has no build to refuse a trace and no
+    // package whose traces it lints.
+    in_program: graph.mode == .Program
+    if in_program && (graph.core_seal || sema_build_facts_reject_debug_traces(graph.build_facts)) {
         diagnostic: sema_error("E3405", call.name_span, "A `debug` trace is left at `{site}`.", "`debug(value)` is a development trace: it prints while you run, test, or evaluate a program and adds no effect, so a shipped artifact (`jet build`) or a release-profile build must not contain it.", "Remove the `debug(…)` wrapper and keep the expression; `jet fix` applies this edit.")
         if unwrap == .Val(edit) { check.diagnostics.push(diagnostic_with_edit(diagnostic, edit)) } else {
             check.diagnostics.push(diagnostic)
         }
-    } else if graph.mode == .Program && !module_is_core(environment.module_identity) && environment.package_identity == graph.package_identity {
+    } else if in_program && !module_is_core(environment.module_identity) && environment.package_identity == graph.package_identity {
         diagnostic: sema_lint("L3405", call.name_span, "A `debug` trace is left at `{site}`.", "`debug(value)` is a development trace that prints while you run, test, or evaluate code and adds no effect; remove it before checking under `--deny-warnings`, shipping a build, or publishing a package.", "Remove the `debug(…)` wrapper and keep the expression; `jet fix` applies this edit.")
         if unwrap == .Val(edit) { check.diagnostics.push(diagnostic_with_edit(diagnostic, edit)) } else {
             check.diagnostics.push(diagnostic)
@@ -1685,11 +1687,14 @@ sema_call_inference_needs_context: fn(ast_names: NameTable, tables: ASTTables, o
 }
 
 // The value type of a function named as an argument (`apply(add_item, …)`),
-// for inference to learn from. Its probe alone fails on a function with a
-// `^` or `^^` parameter, since only a function type that marks the same
-// parameters takes it (E0227); the argument is checked against its settled
-// parameter type once inference is done, which reports a mark that differs.
-sema_call_function_name_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+// or of a payload case read without a call (`attempt(Message.Text, …)`,
+// sema_expression_enum_constructor_own_type), for inference to learn from.
+// Its probe alone fails on a function with a `^` or `^^` parameter, or a
+// constructor that takes its payload, since only a function type that marks
+// the same parameters takes it (E0227); the argument is checked against its
+// settled parameter type once inference is done, which reports a mark that
+// differs.
+sema_call_function_name_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TypeID {
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
         name: ident_view.name
@@ -1699,7 +1704,7 @@ sema_call_function_name_value: fn(type_delta: ^[InternerDelta], tables: ASTTable
         if type_is_none(ty) { return type_none() }
         return sema_function_value_type(^type_delta, program, ty, check.scopes.bindings[index].symbol.module_identity, type_none())
     }
-    type_none()
+    sema_expression_enum_constructor_own_type(^type_delta, tables, expr, program, environment, ^check)
 }
 
 SemaCallDeferredSelector: struct {
@@ -1762,7 +1767,7 @@ sema_call_collect_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTT
                         parameter_types.push(required2)
                         argument_types.push(checked.ty)
                     } else {
-                        named: sema_call_function_name_value(^type_delta, tables, args[index].expr, program, environment, check)
+                        named: sema_call_function_name_value(^type_delta, tables, args[index].expr, program, environment, ^check)
                         if !type_is_none(named) {
                             parameter_types.push(required2)
                             argument_types.push(named)

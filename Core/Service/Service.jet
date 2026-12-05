@@ -322,8 +322,8 @@ priv authority_validate_snapshot: fn(identity: ServiceEndpoint, exact: EndpointS
     }
 }
 
-priv endpoint_state_fixture: fn(authority: String, tree: String, worker: String, generation: Int, started: Bool, partitioned: Bool) -> EndpointState {
-    EndpointState{tree: tree.copy(), worker: worker.copy(), authority: authority.copy(), generation: generation, started: started, draining: false, partitioned: partitioned, store: None, store_generation: 0}
+priv endpoint_state_fixture: fn(authority: String, service_tree: String, worker: String, generation: Int, started: Bool, partitioned: Bool) -> EndpointState {
+    EndpointState{tree: service_tree.copy(), worker: worker.copy(), authority: authority.copy(), generation: generation, started: started, draining: false, partitioned: partitioned, store: None, store_generation: 0}
 }
 
 #Test("endpoint snapshot preserves mismatch partition stale and stopped priorities") {
@@ -394,8 +394,8 @@ priv endpoint_state_fixture: fn(authority: String, tree: String, worker: String,
     )
 }
 
-priv validate_endpoint_identity: fn(authority: String, tree: String, worker: String, generation: Int) ServiceError! {
-    if !valid_service_text(tree, 256) {
+priv validate_endpoint_identity: fn(authority: String, service_tree: String, worker: String, generation: Int) ServiceError! {
+    if !valid_service_text(service_tree, 256) {
         return Err(ServiceError.Policy("service tree is empty, too long, or contains control characters"))
     }
     if !valid_service_text(worker, 256) {
@@ -461,35 +461,35 @@ priv endpoint_show: fn(endpoint: ServiceEndpoint) -> String {
     "Endpoint({endpoint.tree}/{endpoint.worker}@g{endpoint.generation})"
 }
 
-priv set_delivery: fn(tree: ^ServiceTree, delivery: ServiceDelivery) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot change delivery after start")) }
-    tree.delivery = delivery
+priv set_delivery: fn(service_tree: ^ServiceTree, delivery: ServiceDelivery) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot change delivery after start")) }
+    service_tree.delivery = delivery
 }
 
 // The root policy is written first, then every declared group's policy.
-priv set_restart: fn(tree: ^ServiceTree, restart: ServiceRestart) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot change restart policy after start")) }
-    tree.restart = restart
-    loop index in 0..<tree.groups.len() { tree.groups[index].restart = restart }
+priv set_restart: fn(service_tree: ^ServiceTree, restart: ServiceRestart) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot change restart policy after start")) }
+    service_tree.restart = restart
+    loop index in 0..<service_tree.groups.len() { service_tree.groups[index].restart = restart }
 }
 
 // Configures the windowed restart budget (limit, window, backoff) for the
 // tree and every declared group before start.
-priv set_restart_policy: fn(tree: ^ServiceTree, limit: Int, window: service_time.Duration, backoff: service_time.Duration) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot change restart policy after start")) }
+priv set_restart_policy: fn(service_tree: ^ServiceTree, limit: Int, window: service_time.Duration, backoff: service_time.Duration) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot change restart policy after start")) }
     if limit < 0 { return Err(ServiceError.Policy("restart policy limit must be non-negative")) }
     window_ms: window.ns /% 1000000
     if window.ns <= 0 || window_ms <= 0 { return Err(ServiceError.Policy("restart policy window must be positive")) }
     if backoff.ns < 0 { return Err(ServiceError.Policy("restart policy backoff must be non-negative")) }
     backoff_ms: backoff.ns /% 1000000
-    tree.budget_max = limit
-    tree.budget_per_ms = window_ms
-    tree.budget_backoff_ms = backoff_ms
-    budget_policy_write(tree.budget_policy, RestartBudget{limit: limit, window_ms: window_ms, backoff_ms: backoff_ms})
-    loop index in 0..<tree.groups.len() {
-        tree.groups[index].budget_max = limit
-        tree.groups[index].budget_per_ms = window_ms
-        tree.groups[index].budget_backoff_ms = backoff_ms
+    service_tree.budget_max = limit
+    service_tree.budget_per_ms = window_ms
+    service_tree.budget_backoff_ms = backoff_ms
+    budget_policy_write(service_tree.budget_policy, RestartBudget{limit: limit, window_ms: window_ms, backoff_ms: backoff_ms})
+    loop index in 0..<service_tree.groups.len() {
+        service_tree.groups[index].budget_max = limit
+        service_tree.groups[index].budget_per_ms = window_ms
+        service_tree.groups[index].budget_backoff_ms = backoff_ms
     }
 }
 
@@ -498,34 +498,34 @@ priv budget_policy_write: fn(cell: Shared<RestartBudget>, value: RestartBudget) 
     guard.value = value
 }
 
-priv drain_dead_letters: fn(tree: ^ServiceTree) -> Int ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    count: tree.dead_letters.len()
-    tree.dead_letters.clear()
+priv drain_dead_letters: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    count: service_tree.dead_letters.len()
+    service_tree.dead_letters.clear()
     Ok(count)
 }
 
-priv set_state_empty: fn(tree: ^ServiceTree) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot change state adapter after start")) }
-    if tree.snapshot != None || tree.event_log.len() != 0 {
+priv set_state_empty: fn(service_tree: ^ServiceTree) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot change state adapter after start")) }
+    if service_tree.snapshot != None || service_tree.event_log.len() != 0 {
         return Err(ServiceError.Policy("cannot discard state records while selecting Empty state adapter"))
     }
-    tree.state_adapter = TreeStateAdapter.Empty
-    tree.state_authority = None
+    service_tree.state_adapter = TreeStateAdapter.Empty
+    service_tree.state_authority = None
 }
 
 // Services3247/3274: identical checks, then adapter followed by authority.
-priv set_state_snapshot: fn(tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String) ServiceError! {
-    select_state_adapter(^tree, store, schema, version, migration, false)!
+priv set_state_snapshot: fn(service_tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String) ServiceError! {
+    select_state_adapter(^service_tree, store, schema, version, migration, false)!
 }
 
-priv set_state_event_log: fn(tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String) ServiceError! {
-    select_state_adapter(^tree, store, schema, version, migration, true)!
+priv set_state_event_log: fn(service_tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String) ServiceError! {
+    select_state_adapter(^service_tree, store, schema, version, migration, true)!
 }
 
-priv select_state_adapter: fn(tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String, event_log: Bool) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot change state adapter after start")) }
-    if tree.snapshot != None || tree.event_log.len() != 0 {
+priv select_state_adapter: fn(service_tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String, event_log: Bool) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot change state adapter after start")) }
+    if service_tree.snapshot != None || service_tree.event_log.len() != 0 {
         return Err(ServiceError.Policy("cannot replace a state adapter after it has records"))
     }
     if migration != "reversible" && migration != "dual_write" && migration != "forward_only" {
@@ -541,8 +541,8 @@ priv select_state_adapter: fn(tree: ^ServiceTree, store: ServiceStateStore, sche
         return Err(ServiceError.Policy("service state schema version must be positive"))
     }
     adapter: if event_log { TreeStateAdapter.EventLog } else { TreeStateAdapter.Snapshot }
-    tree.state_adapter = adapter
-    tree.state_authority = Val(TreeStateAuthority{store: store.path.copy(), schema: schema.copy(), version: version, migration: migration.copy(), adapter: adapter})
+    service_tree.state_adapter = adapter
+    service_tree.state_authority = Val(TreeStateAuthority{store: store.path.copy(), schema: schema.copy(), version: version, migration: migration.copy(), adapter: adapter})
 }
 
 priv valid_service_text: fn(text: String, limit: Int) -> Bool {
@@ -559,21 +559,21 @@ priv valid_service_text: fn(text: String, limit: Int) -> Bool {
     true
 }
 
-priv restore_snapshot: fn(tree: ServiceTree) -> String ServiceError! {
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("Snapshot state has no injected authority"))
+priv restore_snapshot: fn(service_tree: ServiceTree) -> String ServiceError! {
+    authority: service_tree.state_authority ?? return Err(ServiceError.Policy("Snapshot state has no injected authority"))
     records: state_load(authority, TreeStateAdapter.Snapshot)!
     if records.len() == 0 { return Err(ServiceError.Policy("no snapshot committed")) }
     read_state_record("v{authority.version}:", records[0])!
 }
 
 // Replays the in-memory records; no store read.
-priv replay_events: fn(tree: ServiceTree) -> String {
-    version: if tree.state_authority == {
+priv replay_events: fn(service_tree: ServiceTree) -> String {
+    version: if service_tree.state_authority == {
         .Val(value) -> value.version
         .None -> 1
     }
     ^events: [String]{}
-    loop record in tree.event_log {
+    loop record in service_tree.event_log {
         event: read_state_record("v{version}:", record) !! return "StateReplayError(invalid_record)"
         events.push(event)
     }
@@ -585,11 +585,11 @@ priv read_state_record: fn(prefix: String, record: String) -> String ServiceErro
         return Err(ServiceError.Policy("state record schema is incompatible"))
     }
     raw: record.bytes()
-    start: prefix.bytes().len()
-    ^separator: start
+    start_at: prefix.bytes().len()
+    ^separator: start_at
     loop separator < raw.len() && raw[separator] != (U8{58}) { separator += 1 }
     if separator == raw.len() { return Err(ServiceError.Policy("state record is truncated")) }
-    ^digits_start: start
+    ^digits_start: start_at
     if digits_start < separator && raw[digits_start] == (U8{43}) { digits_start += 1 }
     if digits_start == separator {
         return Err(ServiceError.Policy("state record length is invalid"))
@@ -609,8 +609,8 @@ priv read_state_record: fn(prefix: String, record: String) -> String ServiceErro
     String.from_bytes(raw.slice(separator + 1, raw.len())) !! return Err(ServiceError.Policy("state record length does not match payload"))
 }
 
-priv upgrade_receipt: fn(tree: ServiceTree) -> ServiceUpgradeReceipt ServiceError! {
-    tree.last_upgrade.copy() ?? return Err(ServiceError.Policy("service tree has no completed generation handoff"))
+priv upgrade_receipt: fn(service_tree: ServiceTree) -> ServiceUpgradeReceipt ServiceError! {
+    service_tree.last_upgrade.copy() ?? return Err(ServiceError.Policy("service tree has no completed generation handoff"))
 }
 
 // The rollback store is omitted from every text view.
@@ -618,34 +618,34 @@ priv __upgrade_receipt_display: fn(receipt: ServiceUpgradeReceipt) -> String {
     "ServiceUpgradeReceipt(from={receipt.from_generation}, to={receipt.to_generation}, migration={receipt.migration}, rollback_available={receipt.rollback_available}, pinned={receipt.pinned_shards.join(",")})"
 }
 
-priv tree_show: fn(tree: ServiceTree) -> String {
+priv tree_show: fn(service_tree: ServiceTree) -> String {
     ^handlers: [String]{}
-    loop worker in tree.workers { handlers.push("{worker.name}:{worker.handler_name}") }
-    restart: if tree.restart == {
+    loop worker in service_tree.workers { handlers.push("{worker.name}:{worker.handler_name}") }
+    restart: if service_tree.restart == {
         .OneForOne -> "OneForOne"
         .OneForAll -> "OneForAll"
         .RestForOne -> "RestForOne"
     }
-    delivery: if tree.delivery == {
+    delivery: if service_tree.delivery == {
         .AtMostOnce -> "AtMostOnce"
         .DurableAtLeastOnce -> "DurableAtLeastOnce"
     }
-    "ServiceTree(name={tree.name}, workers={tree.workers.len()}, handlers=[{handlers.join(",")}], started={tree.started}, restart={restart}, budget={tree.budget_max}/{tree.budget_per_ms}ms, delivery={delivery})"
+    "ServiceTree(name={service_tree.name}, workers={service_tree.workers.len()}, handlers=[{handlers.join(",")}], started={service_tree.started}, restart={restart}, budget={service_tree.budget_max}/{service_tree.budget_per_ms}ms, delivery={delivery})"
 }
 
 // Durable replay precedes lookup; the first matching run wins.
-priv workflow_history: fn(tree: ServiceTree, run: Int | ServiceWorkflow) -> String ServiceError! {
+priv workflow_history: fn(service_tree: ServiceTree, run: Int | ServiceWorkflow) -> String ServiceError! {
     run_id: workflow_run_id(run)
-    loop workflow in workflow_replay(tree)! {
+    loop workflow in workflow_replay(service_tree)! {
         if workflow.run_id == run_id { return Ok(workflow.history.join("|")) }
     }
     Err(ServiceError.Unknown("workflow run {run_id} not found"))
 }
 
 // A missing or nonterminal run is Policy.
-priv workflow_outcome: fn(tree: ServiceTree, run: Int | ServiceWorkflow) -> TaskOutcome ServiceError! {
+priv workflow_outcome: fn(service_tree: ServiceTree, run: Int | ServiceWorkflow) -> TaskOutcome ServiceError! {
     run_id: workflow_run_id(run)
-    loop workflow in workflow_replay(tree)! {
+    loop workflow in workflow_replay(service_tree)! {
         if workflow.run_id == run_id {
             return workflow.outcome ?? return Err(ServiceError.Policy("workflow run {run_id} has no recorded terminal outcome"))
         }
@@ -653,7 +653,7 @@ priv workflow_outcome: fn(tree: ServiceTree, run: Int | ServiceWorkflow) -> Task
     Err(ServiceError.Policy("workflow run {run_id} has no recorded terminal outcome"))
 }
 
-priv observe: fn(tree: ServiceTree) -> String {
+priv observe: fn(service_tree: ServiceTree) -> String {
     ^running: 0
     ^paused: 0
     ^cancel_requested: 0
@@ -662,7 +662,7 @@ priv observe: fn(tree: ServiceTree) -> String {
     ^panicked: 0
     ^canceled: 0
     ^deadline_blown: 0
-    loop workflow in tree.workflows {
+    loop workflow in service_tree.workflows {
         if workflow.status == {
             .Running -> { running += 1 }
             .Paused -> { paused += 1 }
@@ -676,11 +676,11 @@ priv observe: fn(tree: ServiceTree) -> String {
             .Val(.Failed(.DeadlineBlown)) -> deadline_blown += 1
         }
     }
-    rollback: if tree.last_upgrade == {
+    rollback: if service_tree.last_upgrade == {
         .Val(receipt) -> receipt.rollback_available
         .None -> false
     }
-    "Observe(workers={tree.workers.len()}, started={tree.started}, generation={tree.generation}, dead_letters={tree.dead_letters.len()}, events={tree.event_log.len()}, chaos={tree.chaos_fails}, draining={tree.draining.len()}, partitions={tree.partitioned.len()}, rollback={rollback}, workflows={tree.workflows.len()},statuses={{running:{running},paused:{paused},cancel_requested:{cancel_requested}}},outcomes={{pending:{pending},finished:{finished},panicked:{panicked},canceled:{canceled},deadline_blown:{deadline_blown}}})"
+    "Observe(workers={service_tree.workers.len()}, started={service_tree.started}, generation={service_tree.generation}, dead_letters={service_tree.dead_letters.len()}, events={service_tree.event_log.len()}, chaos={service_tree.chaos_fails}, draining={service_tree.draining.len()}, partitions={service_tree.partitioned.len()}, rollback={rollback}, workflows={service_tree.workflows.len()},statuses={{running:{running},paused:{paused},cancel_requested:{cancel_requested}}},outcomes={{pending:{pending},finished:{finished},panicked:{panicked},canceled:{canceled},deadline_blown:{deadline_blown}}})"
 }
 
 #Test("service state records use UTF-8 byte lengths and exact corruption errors") {
@@ -1460,12 +1460,12 @@ priv authority_validate_store_path: fn(store: String) ServiceError! {
     }
 }
 
-priv authority_validate_runtime: fn(runtime: ServiceRuntime) ServiceError! {
-    authority_validate_text(runtime.store, "service store", 4096, false)!
-    if runtime.retention_ms < 0 {
+priv authority_validate_runtime: fn(service_runtime: ServiceRuntime) ServiceError! {
+    authority_validate_text(service_runtime.store, "service store", 4096, false)!
+    if service_runtime.retention_ms < 0 {
         return Err(ServiceError.Policy("service retention must be zero or positive"))
     }
-    authority_validate_store_path(runtime.store)!
+    authority_validate_store_path(service_runtime.store)!
 }
 
 // Cross-process exclusion: `{store}.{suffix}.lock` is created exclusively
@@ -1526,9 +1526,9 @@ priv authority_lock_stale: fn(path: String, now: Int) -> Bool {
     now - modified_ms >= 120000
 }
 
-priv authority_operation_lock: fn(runtime: ServiceRuntime, operation: String) -> ServiceFileLock ServiceError! {
-    digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(runtime.store), operation})).bytes
-    authority_file_lock(runtime.store, "op-{service_encoding.bytes_to_hex(digest)}")!
+priv authority_operation_lock: fn(service_runtime: ServiceRuntime, operation: String) -> ServiceFileLock ServiceError! {
+    digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(service_runtime.store), operation})).bytes
+    authority_file_lock(service_runtime.store, "op-{service_encoding.bytes_to_hex(digest)}")!
 }
 
 priv authority_retention_deadline: fn(now: Int, retention_ms: Int) -> Int {
@@ -1611,9 +1611,9 @@ priv registry_index: fn(endpoints: [EndpointState], authority: String, worker: S
     -1
 }
 
-priv endpoint_new: fn(tree: String, worker: String, generation: Int, authority: String) -> ServiceEndpoint ServiceError! {
-    validate_endpoint_identity(authority, tree, worker, generation)!
-    Ok(ServiceEndpoint{tree: tree.copy(), worker: worker.copy(), generation: generation, authority: authority.copy()})
+priv endpoint_new: fn(service_tree: String, worker: String, generation: Int, authority: String) -> ServiceEndpoint ServiceError! {
+    validate_endpoint_identity(authority, service_tree, worker, generation)!
+    Ok(ServiceEndpoint{tree: service_tree.copy(), worker: worker.copy(), generation: generation, authority: authority.copy()})
 }
 
 priv authority_register: fn(endpoint: ServiceEndpoint, started: Bool) ServiceError! {
@@ -1715,9 +1715,9 @@ priv feed_register: fn(endpoint: ServiceEndpoint, wake: service_tasks.Semaphore)
 // feeder is found by its worker, not by the generation it was declared at.
 priv feed_wake: fn(endpoint: ServiceEndpoint) {
     registry: feed_registry().guard_read()
-    loop feed in registry.value.feeds {
-        if feed.endpoint.authority == endpoint.authority && feed.endpoint.tree == endpoint.tree && feed.endpoint.worker == endpoint.worker {
-            feed.wake.release()
+    loop feed_entry in registry.value.feeds {
+        if feed_entry.endpoint.authority == endpoint.authority && feed_entry.endpoint.tree == endpoint.tree && feed_entry.endpoint.worker == endpoint.worker {
+            feed_entry.wake.release()
         }
     }
 }
@@ -1873,10 +1873,10 @@ priv registry_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
     Ok(state.store)
 }
 
-priv authority_bind_store: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint) -> String ServiceError! {
-    authority_validate_runtime(runtime)!
+priv authority_bind_store: fn(service_runtime: ServiceRuntime, endpoint: ServiceEndpoint) -> String ServiceError! {
+    authority_validate_runtime(service_runtime)!
     __authority_validate(endpoint)!
-    store: authority_store_identity(runtime.store)
+    store: authority_store_identity(service_runtime.store)
     ^registry: service_registry().guard_edit()
     index: registry_row(registry.value.endpoints, endpoint)!
     if registry.value.endpoints[index].store == {
@@ -1985,15 +1985,15 @@ priv authority_has_uncommitted: fn(endpoint: ServiceEndpoint) -> Bool ServiceErr
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
     bound: registry_store(endpoint)!
     store: bound ?? return Ok(false)
-    runtime: ServiceRuntime{store: store, retention_ms: 0}
+    service_runtime: ServiceRuntime{store: store, retention_ms: 0}
     _gate: authority_gate().guard_edit()
-    entries: authority_entries(runtime, authority_read(runtime)!)!
+    entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
     loop entry in entries {
         if entry.tree != endpoint.tree || entry.worker != endpoint.worker || entry.state == DeliveryState.Canceled {
             skip
         }
-        if !delivery_routes_to_endpoint(runtime, entry, endpoint) { skip }
+        if !delivery_routes_to_endpoint(service_runtime, entry, endpoint) { skip }
         if !entry.delivered && !entry.dead && entry.retained_until == None && !delivery_entry_expired(entry, now) {
             return Ok(true)
         }
@@ -2061,11 +2061,11 @@ delivery_at_most_once: fn() -> ServiceDelivery { ServiceDelivery.AtMostOnce }
 
 delivery_durable: fn() -> ServiceDelivery { ServiceDelivery.DurableAtLeastOnce }
 
-priv directory_generation: fn(tree: ServiceTree) -> Int { tree.generation }
+priv directory_generation: fn(service_tree: ServiceTree) -> Int { service_tree.generation }
 
-priv event_count: fn(tree: ServiceTree) -> Int { tree.event_log.len() }
+priv event_count: fn(service_tree: ServiceTree) -> Int { service_tree.event_log.len() }
 
-priv dead_letter_count: fn(tree: ServiceTree) -> Int { tree.dead_letters.len() }
+priv dead_letter_count: fn(service_tree: ServiceTree) -> Int { service_tree.dead_letters.len() }
 
 #Test("service policy constructors retain their nominal values") {
     assert(restart_one_for_one() == ServiceRestart.OneForOne)
@@ -2155,9 +2155,9 @@ priv state_separator: fn(value: U8, windows: Bool, verbatim: Bool) -> Bool {
 }
 
 priv state_component_begin: fn(raw: [U8], end: Int, floor: Int, windows: Bool, verbatim: Bool) -> Int {
-    ^start: end
-    loop start > floor && !state_separator(raw[start - 1], windows, verbatim) { start -= 1 }
-    start
+    ^start_at: end
+    loop start_at > floor && !state_separator(raw[start_at - 1], windows, verbatim) { start_at -= 1 }
+    start_at
 }
 
 priv state_trim_suffix: fn(raw: [U8], limit: Int, floor: Int, windows: Bool, verbatim: Bool) -> Int {
@@ -2178,15 +2178,15 @@ priv state_path_slice: fn(raw: [U8], end: Int) -> String {
     String.from_bytes(bytes) !! panic("path component boundary is not UTF-8")
 }
 
-priv state_next_separator: fn(raw: [U8], start: Int, verbatim: Bool) -> Int {
-    ^i: start
+priv state_next_separator: fn(raw: [U8], start_at: Int, verbatim: Bool) -> Int {
+    ^i: start_at
     loop i < raw.len() && !state_separator(raw[i], true, verbatim) { i += 1 }
     i
 }
 
-priv state_drive: fn(raw: [U8], start: Int) -> Bool {
-    if start + 1 >= raw.len() || raw[start + 1] != (U8{58}) { return false }
-    value: Int{raw[start]}
+priv state_drive: fn(raw: [U8], start_at: Int) -> Bool {
+    if start_at + 1 >= raw.len() || raw[start_at + 1] != (U8{58}) { return false }
+    value: Int{raw[start_at]}
     (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
 }
 
@@ -2312,12 +2312,12 @@ priv state_read_line: fn(cursor: ^StateCursor, label: String) -> String ServiceE
 }
 
 priv state_read_frame: fn(cursor: ^StateCursor, label: String) -> String ServiceError! {
-    start: cursor.offset
-    if start > cursor.bytes.len() { return Err(state_error("{label} is truncated")) }
-    ^colon: start
+    start_at: cursor.offset
+    if start_at > cursor.bytes.len() { return Err(state_error("{label} is truncated")) }
+    ^colon: start_at
     loop colon < cursor.bytes.len() && cursor.bytes[colon] != (U8{58}) { colon += 1 }
     if colon == cursor.bytes.len() { return Err(state_error("{label} length is missing")) }
-    length_text: String.from_bytes(cursor.bytes.slice(start, colon)) !! return Err(state_error("{label} length is invalid"))
+    length_text: String.from_bytes(cursor.bytes.slice(start_at, colon)) !! return Err(state_error("{label} length is invalid"))
     length: service_parse_count(length_text) ?? return Err(state_error("{label} length is invalid"))
     if length > 1048576 { return Err(state_error("{label} exceeds the state record limit")) }
     payload_end: colon + 1 + length
@@ -2537,16 +2537,16 @@ priv RolloutState: struct {
     directory: [RolloutDirectory],
 }
 
-priv rollout_snapshot: fn(tree: ServiceTree) -> RolloutState {
+priv rollout_snapshot: fn(service_tree: ServiceTree) -> RolloutState {
     ^workers: [RolloutWorker]{}
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         workers.push(RolloutWorker{name: worker.name.copy(), generation: worker.endpoint.generation})
     }
     ^directory: [RolloutDirectory]{}
-    loop record in tree.directory {
+    loop record in service_tree.directory {
         directory.push(RolloutDirectory{name: record.name.copy(), worker: record.endpoint.worker.copy(), generation: record.endpoint.generation})
     }
-    RolloutState{generation: tree.generation, previous_generation: tree.previous_generation, last_upgrade: tree.last_upgrade.copy(), workers: workers, draining: tree.draining.copy(), partitioned: tree.partitioned.copy(), directory: directory}
+    RolloutState{generation: service_tree.generation, previous_generation: service_tree.previous_generation, last_upgrade: service_tree.last_upgrade.copy(), workers: workers, draining: service_tree.draining.copy(), partitioned: service_tree.partitioned.copy(), directory: directory}
 }
 
 priv rollout_scalar: fn(lines: ^[String], label: String, value: String) {
@@ -2655,17 +2655,17 @@ priv rollout_name: fn(value: String, label: String) ServiceError! {
 // The start of the last `\nchecksum:` in `bytes`.
 priv rollout_checksum_marker: fn(bytes: [U8]) -> Int? {
     marker: "\nchecksum:".bytes()
-    ^start: bytes.len() - marker.len()
-    loop start >= 0 {
+    ^start_at: bytes.len() - marker.len()
+    loop start_at >= 0 {
         ^matched: true
         loop offset in 0..<marker.len() {
-            if bytes[start + offset] != marker[offset] {
+            if bytes[start_at + offset] != marker[offset] {
                 matched = false
                 break
             }
         }
-        if matched { return Val(start) }
-        start -= 1
+        if matched { return Val(start_at) }
+        start_at -= 1
     }
     None
 }
@@ -2828,13 +2828,13 @@ priv state_authority_at: fn(authority: TreeStateAuthority, store: String) -> Tre
 }
 
 // Serializes lifecycle operations across controllers of one state store.
-priv rollout_operation_lock: fn(tree: ServiceTree) -> ServiceFileLock ServiceError! {
-    authority: tree.state_authority ?? return Ok(ServiceFileLock{path: ""})
+priv rollout_operation_lock: fn(service_tree: ServiceTree) -> ServiceFileLock ServiceError! {
+    authority: service_tree.state_authority ?? return Ok(ServiceFileLock{path: ""})
     authority_file_lock(authority.store, "rollout-operation")!
 }
 
-priv rollout_store_load: fn(tree: ServiceTree) -> RolloutState? ServiceError! {
-    authority: tree.state_authority ?? return Ok(None)
+priv rollout_store_load: fn(service_tree: ServiceTree) -> RolloutState? ServiceError! {
+    authority: service_tree.state_authority ?? return Ok(None)
     path: rollout_path(authority)!
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(path, "rollout")!
@@ -2845,13 +2845,13 @@ priv rollout_store_load: fn(tree: ServiceTree) -> RolloutState? ServiceError! {
     }
     if row[1] > 4194304 { return Err(state_error("service rollout journal exceeds its byte limit")) }
     bytes: service_read_bytes(path) !! return Err(state_error("cannot read service rollout journal: {err:Debug}"))
-    Ok(Val(rollout_decode(tree.name, bytes)!))
+    Ok(Val(rollout_decode(service_tree.name, bytes)!))
 }
 
-priv rollout_store_write: fn(tree: ServiceTree) ServiceError! {
-    authority: tree.state_authority ?? return Ok()
+priv rollout_store_write: fn(service_tree: ServiceTree) ServiceError! {
+    authority: service_tree.state_authority ?? return Ok()
     path: rollout_path(authority)!
-    bytes: rollout_encode(tree.name, rollout_snapshot(tree))!
+    bytes: rollout_encode(service_tree.name, rollout_snapshot(service_tree))!
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(path, "rollout")!
     state_create_parent(path, "rollout")!
@@ -2859,10 +2859,10 @@ priv rollout_store_write: fn(tree: ServiceTree) ServiceError! {
     state_publish(path, "{path}.jet-rollout-{service_pid()}-{service_now()}-{state_temp_sequence()}", bytes, "rollout journal")!
 }
 
-priv rollout_store_assert_current: fn(tree: ServiceTree) ServiceError! {
-    loaded: rollout_store_load(tree)!
+priv rollout_store_assert_current: fn(service_tree: ServiceTree) ServiceError! {
+    loaded: rollout_store_load(service_tree)!
     persisted: loaded ?? return Ok()
-    if persisted != rollout_snapshot(tree) {
+    if persisted != rollout_snapshot(service_tree) {
         return Err(ServiceError.Stale("service rollout state changed since this controller started"))
     }
 }
@@ -2876,16 +2876,16 @@ priv service_is_file: fn(path: String) -> Bool {
 
 // Re-apply a persisted rollout to a freshly declared tree before start: the
 // journal wins over the declaration's default generation and route state.
-priv restore_rollout_state: fn(tree: ^ServiceTree) ServiceError! {
-    loaded: rollout_store_load(tree)!
+priv restore_rollout_state: fn(service_tree: ^ServiceTree) ServiceError! {
+    loaded: rollout_store_load(service_tree)!
     state: loaded ?? return Ok()
-    if state.workers.len() != tree.workers.len() {
+    if state.workers.len() != service_tree.workers.len() {
         return Err(state_error("rollout journal worker topology does not match the service declaration"))
     }
     if state.last_upgrade == {
         .Val(receipt) -> {
             if receipt.rollback_available {
-                authority: tree.state_authority ?? return Err(state_error("rollout receipt has no state authority"))
+                authority: service_tree.state_authority ?? return Err(state_error("rollout receipt has no state authority"))
                 if receipt.rollback_store != rollback_store_path(authority, receipt.from_generation)! {
                     return Err(state_error("rollout receipt names a rollback store outside its state authority"))
                 }
@@ -2893,13 +2893,13 @@ priv restore_rollout_state: fn(tree: ^ServiceTree) ServiceError! {
                 if !service_is_file(receipt.rollback_store) {
                     return Err(state_error("rollout receipt names a missing rollback store"))
                 }
-                _: state_load(state_authority_at(authority, receipt.rollback_store), tree.state_adapter)!
+                _: state_load(state_authority_at(authority, receipt.rollback_store), service_tree.state_adapter)!
             }
         }
         .None -> {}
     }
     ^generations: [Int]{}
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         ^found: 0
         loop entry in state.workers {
             if entry.name == worker.name {
@@ -2918,33 +2918,33 @@ priv restore_rollout_state: fn(tree: ^ServiceTree) ServiceError! {
                 break
             }
         }
-        if recorded < 1 || worker_named(tree, entry.worker) == None {
+        if recorded < 1 || worker_named(service_tree, entry.worker) == None {
             return Err(state_error("rollout journal directory entry {entry.name} names an unknown worker"))
         }
         if recorded != entry.generation {
             return Err(state_error("rollout journal directory generation is inconsistent"))
         }
     }
-    tree.generation = state.generation
-    tree.previous_generation = state.previous_generation
-    tree.last_upgrade = state.last_upgrade
-    tree.draining = state.draining
-    tree.partitioned = state.partitioned
-    loop index in 0..<tree.workers.len() {
-        tree.workers[index].endpoint.generation = generations[index]
-        endpoint: tree.workers[index].endpoint
+    service_tree.generation = state.generation
+    service_tree.previous_generation = state.previous_generation
+    service_tree.last_upgrade = state.last_upgrade
+    service_tree.draining = state.draining
+    service_tree.partitioned = state.partitioned
+    loop index in 0..<service_tree.workers.len() {
+        service_tree.workers[index].endpoint.generation = generations[index]
+        endpoint: service_tree.workers[index].endpoint
         authority_register(endpoint, false)!
-        authority_update_partitioned(endpoint, worker_contains(tree.partitioned, endpoint.worker))!
-        authority_update_draining(endpoint, worker_contains(tree.draining, endpoint.worker))!
+        authority_update_partitioned(endpoint, worker_contains(service_tree.partitioned, endpoint.worker))!
+        authority_update_draining(endpoint, worker_contains(service_tree.draining, endpoint.worker))!
     }
-    tree.directory.clear()
+    service_tree.directory.clear()
     loop entry in state.directory {
-        index: worker_named(tree, entry.worker) ?? return Err(ServiceError.Unknown("restored directory worker disappeared"))
-        endpoint: tree.workers[index].endpoint
+        index: worker_named(service_tree, entry.worker) ?? return Err(ServiceError.Unknown("restored directory worker disappeared"))
+        endpoint: service_tree.workers[index].endpoint
         if endpoint.generation != entry.generation {
             return Err(state_error("rollout journal directory generation does not match its worker"))
         }
-        tree.directory.push(DirectoryRecord{name: entry.name, endpoint: endpoint.copy(), proof: directory_sign(tree.authority, tree.name, entry.name, endpoint)!})
+        service_tree.directory.push(DirectoryRecord{name: entry.name, endpoint: endpoint.copy(), proof: directory_sign(service_tree.authority, service_tree.name, entry.name, endpoint)!})
     }
 }
 
@@ -2995,16 +2995,16 @@ priv workflow_run_id: fn(run: Int | ServiceWorkflow) -> Int {
     }
 }
 
-priv workflow_authority: fn(tree: ServiceTree) -> TreeStateAuthority ServiceError! {
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("durable workflow history needs the injected service state authority"))
+priv workflow_authority: fn(service_tree: ServiceTree) -> TreeStateAuthority ServiceError! {
+    authority: service_tree.state_authority ?? return Err(ServiceError.Policy("durable workflow history needs the injected service state authority"))
     store: "{authority.store}.workflows"
     authority_validate_text(store, "service workflow store", 4096, false)!
     Ok(TreeStateAuthority{store: store, schema: authority.schema.copy(), version: authority.version, migration: authority.migration.copy(), adapter: TreeStateAdapter.EventLog})
 }
 
-priv workflow_handle: fn(tree: ServiceTree, run_id: Int) -> ServiceWorkflow ServiceError! {
-    authority: workflow_authority(tree)!
-    loop workflow in tree.workflows {
+priv workflow_handle: fn(service_tree: ServiceTree, run_id: Int) -> ServiceWorkflow ServiceError! {
+    authority: workflow_authority(service_tree)!
+    loop workflow in service_tree.workflows {
         if workflow.run_id == run_id {
             return Ok(
                 ServiceWorkflow{
@@ -3037,17 +3037,17 @@ priv workflow_replay_authority: fn(authority: TreeStateAuthority) -> [TreeWorkfl
     Ok(workflows)
 }
 
-priv workflow_replay: fn(tree: ServiceTree) -> [TreeWorkflowState] ServiceError! {
-    workflow_replay_authority(workflow_authority(tree)!)!
+priv workflow_replay: fn(service_tree: ServiceTree) -> [TreeWorkflowState] ServiceError! {
+    workflow_replay_authority(workflow_authority(service_tree)!)!
 }
 
 // Reload from the durable log, keeping each run's in-memory replay cursor.
-priv workflow_sync_tree: fn(tree: ^ServiceTree) ServiceError! {
-    ^workflows: workflow_replay(tree)!
+priv workflow_sync_tree: fn(service_tree: ^ServiceTree) ServiceError! {
+    ^workflows: workflow_replay(service_tree)!
     loop index in 0..<workflows.len() {
-        workflows[index].replay_cursor = workflow_cursor(tree.workflows, workflows[index].run_id)
+        workflows[index].replay_cursor = workflow_cursor(service_tree.workflows, workflows[index].run_id)
     }
-    tree.workflows = workflows
+    service_tree.workflows = workflows
 }
 
 priv workflow_cursor: fn(workflows: [TreeWorkflowState], run_id: Int) -> Int {
@@ -3339,41 +3339,41 @@ priv workflow_last_is_sleep: fn(history: [String]) -> Bool {
 // Append one record after replaying it onto the durable log, so a record the
 // reader would reject never reaches the store and drifted history is
 // reported instead of extended. The workflow file lock orders writers.
-priv workflow_append: fn(tree: ^ServiceTree, payload: String) ServiceError! {
-    authority: workflow_authority(tree)!
+priv workflow_append: fn(service_tree: ^ServiceTree, payload: String) ServiceError! {
+    authority: workflow_authority(service_tree)!
     lock: authority_file_lock(authority.store, "workflow")!
     ^applied: workflow_replay_authority(authority)!
     loop index in 0..<applied.len() {
-        loop current in tree.workflows {
+        loop current in service_tree.workflows {
             if current.run_id == applied[index].run_id {
                 applied[index].replay_cursor = current.replay_cursor
             }
         }
     }
-    if applied != tree.workflows {
+    if applied != service_tree.workflows {
         return Err(state_error("in-memory workflow history does not match the durable workflow log"))
     }
     workflow_apply(^applied, payload)!
     if applied.len() > 100000 { return Err(ServiceError.Policy("workflow run limit exceeded")) }
     state_append(authority, state_record("v{authority.version}:", payload))!
-    tree.workflows = applied
+    service_tree.workflows = applied
 }
 
-priv workflow_start: fn(tree: ^ServiceTree, id: String, version: Int) -> ServiceWorkflow ServiceError! {
-    workflow_prepare(^tree)!
+priv workflow_start: fn(service_tree: ^ServiceTree, id: String, version: Int) -> ServiceWorkflow ServiceError! {
+    workflow_prepare(^service_tree)!
     if id.trim() == "" || !workflow_visible(id, 256) {
         return Err(ServiceError.Policy("workflow id must be non-empty and visible"))
     }
     if version < 1 { return Err(ServiceError.Policy("workflow version must be >= 1")) }
     // Starting an existing version begins one deterministic replay pass.
-    loop index in 0..<tree.workflows.len() {
-        if tree.workflows[index].id == id && tree.workflows[index].version == version {
-            tree.workflows[index].replay_cursor = 1
-            return workflow_handle(tree, tree.workflows[index].run_id)!
+    loop index in 0..<service_tree.workflows.len() {
+        if service_tree.workflows[index].id == id && service_tree.workflows[index].version == version {
+            service_tree.workflows[index].replay_cursor = 1
+            return workflow_handle(service_tree, service_tree.workflows[index].run_id)!
         }
     }
     ^maximum: 0
-    loop workflow in tree.workflows {
+    loop workflow in service_tree.workflows {
         if workflow.id == id && workflow.version != version && workflow.outcome == None {
             return Err(ServiceError.Policy("workflow `{id}` already has a different active version"))
         }
@@ -3383,35 +3383,35 @@ priv workflow_start: fn(tree: ^ServiceTree, id: String, version: Int) -> Service
         return Err(ServiceError.Policy("workflow run id exhausted"))
     }
     run_id: maximum + 1
-    workflow_append(^tree, "workflow-start:{run_id}:{version}:{workflow_frame(id)}")!
-    loop index in 0..<tree.workflows.len() {
-        if tree.workflows[index].run_id == run_id { tree.workflows[index].replay_cursor = 1 }
+    workflow_append(^service_tree, "workflow-start:{run_id}:{version}:{workflow_frame(id)}")!
+    loop index in 0..<service_tree.workflows.len() {
+        if service_tree.workflows[index].run_id == run_id { service_tree.workflows[index].replay_cursor = 1 }
     }
-    workflow_handle(tree, run_id)!
+    workflow_handle(service_tree, run_id)!
 }
 
-priv workflow_step: fn(tree: ^ServiceTree, run: Int | ServiceWorkflow, step: String) ServiceError! {
+priv workflow_step: fn(service_tree: ^ServiceTree, run: Int | ServiceWorkflow, step: String) ServiceError! {
     run_id: workflow_run_id(run)
-    workflow_prepare(^tree)!
+    workflow_prepare(^service_tree)!
     if step.trim() == "" || !workflow_visible(step, 1048576) {
         return Err(ServiceError.Policy("workflow step must be non-empty and visible"))
     }
     if !workflow_step_valid(step) {
         return Err(ServiceError.Policy("workflow step reaches a non-deterministic effect; use a recorded activity"))
     }
-    index: workflow_find(tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
-    replaying: tree.workflows[index].replay_cursor != 0
+    index: workflow_find(service_tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
+    replaying: service_tree.workflows[index].replay_cursor != 0
     if replaying {
-        if workflow_replay_decision(^tree, index, "step:{step}")! { return Ok() }
-    } else { workflow_advance(^tree, index, false, 0) }
-    if tree.workflows[index].outcome != None {
+        if workflow_replay_decision(^service_tree, index, "step:{step}")! { return Ok() }
+    } else { workflow_advance(^service_tree, index, false, 0) }
+    if service_tree.workflows[index].outcome != None {
         return Err(ServiceError.Policy("workflow step follows a terminal workflow outcome"))
     }
-    if tree.workflows[index].steps.len() >= 100000 {
+    if service_tree.workflows[index].steps.len() >= 100000 {
         return Err(ServiceError.Policy("workflow step history limit exceeded"))
     }
-    workflow_append(^tree, "workflow-step:{run_id}:{workflow_frame(step)}")!
-    workflow_advance(^tree, index, replaying, 1)
+    workflow_append(^service_tree, "workflow-step:{run_id}:{workflow_frame(step)}")!
+    workflow_advance(^service_tree, index, replaying, 1)
 }
 
 // Wait points on a detached handle. Replay consumes the recorded decision;
@@ -3523,54 +3523,54 @@ priv workflow_all: fn(workflow: ServiceWorkflow, values: [String]) -> [String] S
     Ok(values)
 }
 
-priv workflow_activity: fn(tree: ^ServiceTree, run: Int | ServiceWorkflow, activity: String, key: String, max_attempts: Int) -> TaskStatus ServiceError! {
+priv workflow_activity: fn(service_tree: ^ServiceTree, run: Int | ServiceWorkflow, activity: String, key: String, max_attempts: Int) -> TaskStatus ServiceError! {
     run_id: workflow_run_id(run)
-    workflow_prepare(^tree)!
+    workflow_prepare(^service_tree)!
     workflow_token(activity, "activity")!
     workflow_token(key, "idempotency key")!
     if max_attempts < 1 || max_attempts > 1000 {
         return Err(ServiceError.Policy("workflow activity retry limit is outside the bounded range"))
     }
-    index: workflow_find(tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
-    replaying: tree.workflows[index].replay_cursor != 0
+    index: workflow_find(service_tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
+    replaying: service_tree.workflows[index].replay_cursor != 0
     expected: "activity:{activity}:{key}@1/{max_attempts}"
-    if workflow_activity_definition(tree.workflows[index], key) == {
+    if workflow_activity_definition(service_tree.workflows[index], key) == {
         .Val(existing) -> {
             if existing.activity != activity || existing.max_attempts != max_attempts {
                 return Err(ServiceError.Policy("workflow activity `{key}` does not match its recorded definition"))
             }
             if replaying {
-                if workflow_replay_decision(^tree, index, expected)! { return Ok(TaskStatus.Running) }
+                if workflow_replay_decision(^service_tree, index, expected)! { return Ok(TaskStatus.Running) }
             }
-            return Ok(tree.workflows[index].status)
+            return Ok(service_tree.workflows[index].status)
         }
         .None -> {}
     }
-    if !replaying { workflow_advance(^tree, index, false, 0) } else {
-        cursor: tree.workflows[index].replay_cursor
-        if cursor < tree.workflows[index].history.len() {
-            actual: tree.workflows[index].history[cursor]
+    if !replaying { workflow_advance(^service_tree, index, false, 0) } else {
+        cursor: service_tree.workflows[index].replay_cursor
+        if cursor < service_tree.workflows[index].history.len() {
+            actual: service_tree.workflows[index].history[cursor]
             if actual == expected {
                 return Err(ServiceError.Policy("workflow replay activity is missing its durable state"))
             }
             return Err(ServiceError.Policy("workflow replay diverged: expected `{actual}`, got `{expected}`"))
         }
     }
-    if tree.workflows[index].outcome != None {
+    if service_tree.workflows[index].outcome != None {
         return Err(ServiceError.Policy("workflow activity follows a terminal workflow outcome"))
     }
-    workflow_append(^tree, "workflow-activity:{run_id}:1:{max_attempts}:{workflow_frame(activity)}{workflow_frame(key)}")!
-    workflow_advance(^tree, index, false, 0)
+    workflow_append(^service_tree, "workflow-activity:{run_id}:1:{max_attempts}:{workflow_frame(activity)}{workflow_frame(key)}")!
+    workflow_advance(^service_tree, index, false, 0)
     Ok(TaskStatus.Running)
 }
 
-priv workflow_activity_retry: fn(tree: ^ServiceTree, run: Int | ServiceWorkflow, key: String, outcome: TaskOutcome) -> TaskStatus ServiceError! {
+priv workflow_activity_retry: fn(service_tree: ^ServiceTree, run: Int | ServiceWorkflow, key: String, outcome: TaskOutcome) -> TaskStatus ServiceError! {
     run_id: workflow_run_id(run)
-    workflow_prepare(^tree)!
+    workflow_prepare(^service_tree)!
     workflow_token(key, "idempotency key")!
-    index: workflow_find(tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
-    replaying: tree.workflows[index].replay_cursor != 0
-    activity: workflow_activity_definition(tree.workflows[index], key) ?? return Err(ServiceError.Unknown("activity key `{key}` not found"))
+    index: workflow_find(service_tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
+    replaying: service_tree.workflows[index].replay_cursor != 0
+    activity: workflow_activity_definition(service_tree.workflows[index], key) ?? return Err(ServiceError.Unknown("activity key `{key}` not found"))
     if outcome == TaskOutcome.Finished {
         return Err(ServiceError.Policy("a finished activity cannot be retried"))
     }
@@ -3578,69 +3578,69 @@ priv workflow_activity_retry: fn(tree: ^ServiceTree, run: Int | ServiceWorkflow,
         return Err(ServiceError.Policy("workflow activity outcome is invalid"))
     }
     if replaying {
-        if workflow_replay_retry(^tree, index, key, activity.max_attempts, outcome)! {
+        if workflow_replay_retry(^service_tree, index, key, activity.max_attempts, outcome)! {
             return Ok(TaskStatus.Paused)
         }
     }
-    if tree.workflows[index].outcome != None || workflow_activity_outcome(tree.workflows[index].activity_outcomes, key) != None {
+    if service_tree.workflows[index].outcome != None || workflow_activity_outcome(service_tree.workflows[index].activity_outcomes, key) != None {
         return Err(ServiceError.Policy("workflow activity retry follows a terminal activity"))
     }
     if activity.attempt >= activity.max_attempts {
         return Err(ServiceError.Policy("workflow activity retry limit exhausted"))
     }
-    if !replaying { workflow_advance(^tree, index, false, 0) }
+    if !replaying { workflow_advance(^service_tree, index, false, 0) }
     next_attempt: activity.attempt + 1
-    workflow_append(^tree, "workflow-activity-retry:{run_id}:{next_attempt}:{workflow_frame(key)}{workflow_frame(workflow_outcome_wire(outcome))}")!
-    workflow_advance(^tree, index, replaying, 1)
+    workflow_append(^service_tree, "workflow-activity-retry:{run_id}:{next_attempt}:{workflow_frame(key)}{workflow_frame(workflow_outcome_wire(outcome))}")!
+    workflow_advance(^service_tree, index, replaying, 1)
     Ok(TaskStatus.Paused)
 }
 
-priv workflow_activity_complete: fn(tree: ^ServiceTree, run: Int | ServiceWorkflow, key: String, outcome: TaskOutcome) -> TaskOutcome ServiceError! {
+priv workflow_activity_complete: fn(service_tree: ^ServiceTree, run: Int | ServiceWorkflow, key: String, outcome: TaskOutcome) -> TaskOutcome ServiceError! {
     run_id: workflow_run_id(run)
-    workflow_prepare(^tree)!
+    workflow_prepare(^service_tree)!
     workflow_token(key, "idempotency key")!
     if !workflow_valid_outcome(outcome) {
         return Err(ServiceError.Policy("workflow activity outcome is invalid"))
     }
-    index: workflow_find(tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
-    if workflow_activity_definition(tree.workflows[index], key) == None {
+    index: workflow_find(service_tree, run_id) ?? return Err(ServiceError.Unknown("workflow run {run_id} not found"))
+    if workflow_activity_definition(service_tree.workflows[index], key) == None {
         return Err(ServiceError.Unknown("activity key `{key}` not found"))
     }
-    replaying: tree.workflows[index].replay_cursor != 0
+    replaying: service_tree.workflows[index].replay_cursor != 0
     if replaying {
-        cursor: tree.workflows[index].replay_cursor
-        history: tree.workflows[index].history
+        cursor: service_tree.workflows[index].replay_cursor
+        history: service_tree.workflows[index].history
         done: "activity-done:{key}"
         result: "activity-result:{task_outcome_show(outcome)}"
         if cursor + 1 < history.len() && history[cursor] == done && history[cursor + 1] == result {
-            tree.workflows[index].replay_cursor = cursor + 2
+            service_tree.workflows[index].replay_cursor = cursor + 2
             return Ok(outcome)
         }
         if cursor < history.len() {
             return Err(ServiceError.Policy("workflow replay diverged: expected completion for `{key}`, got `{history[cursor]}`"))
         }
     }
-    if workflow_activity_outcome(tree.workflows[index].activity_outcomes, key) == {
+    if workflow_activity_outcome(service_tree.workflows[index].activity_outcomes, key) == {
         .Val(existing) -> {
             if existing == outcome { return Ok(outcome) }
             return Err(ServiceError.Policy("workflow activity completion conflicts with its recorded outcome"))
         }
         .None -> {}
     }
-    if !replaying { workflow_advance(^tree, index, false, 0) }
-    workflow_append(^tree, "workflow-activity-done:{run_id}:{workflow_frame(key)}{workflow_frame(workflow_outcome_wire(outcome))}")!
-    workflow_advance(^tree, index, replaying, 2)
+    if !replaying { workflow_advance(^service_tree, index, false, 0) }
+    workflow_append(^service_tree, "workflow-activity-done:{run_id}:{workflow_frame(key)}{workflow_frame(workflow_outcome_wire(outcome))}")!
+    workflow_advance(^service_tree, index, replaying, 2)
     Ok(outcome)
 }
 
-priv workflow_prepare: fn(tree: ^ServiceTree) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    workflow_sync_tree(^tree)!
+priv workflow_prepare: fn(service_tree: ^ServiceTree) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    workflow_sync_tree(^service_tree)!
 }
 
-priv workflow_find: fn(tree: ServiceTree, run_id: Int) -> Int? {
-    loop index in 0..<tree.workflows.len() {
-        if tree.workflows[index].run_id == run_id { return Val(index) }
+priv workflow_find: fn(service_tree: ServiceTree, run_id: Int) -> Int? {
+    loop index in 0..<service_tree.workflows.len() {
+        if service_tree.workflows[index].run_id == run_id { return Val(index) }
     }
     None
 }
@@ -3675,19 +3675,19 @@ priv workflow_outcome_wire: fn(outcome: TaskOutcome) -> String {
 
 // Consume one recorded decision. A mismatch is a safety error, never a new
 // history entry.
-priv workflow_replay_decision: fn(tree: ^ServiceTree, index: Int, expected: String) -> Bool ServiceError! {
-    cursor: tree.workflows[index].replay_cursor
-    if cursor == 0 || cursor >= tree.workflows[index].history.len() { return Ok(false) }
-    actual: tree.workflows[index].history[cursor]
+priv workflow_replay_decision: fn(service_tree: ^ServiceTree, index: Int, expected: String) -> Bool ServiceError! {
+    cursor: service_tree.workflows[index].replay_cursor
+    if cursor == 0 || cursor >= service_tree.workflows[index].history.len() { return Ok(false) }
+    actual: service_tree.workflows[index].history[cursor]
     if actual != expected {
         return Err(ServiceError.Policy("workflow replay diverged: expected `{actual}`, got `{expected}`"))
     }
-    tree.workflows[index].replay_cursor = cursor + 1
+    service_tree.workflows[index].replay_cursor = cursor + 1
     Ok(true)
 }
 
-priv workflow_advance: fn(tree: ^ServiceTree, index: Int, replaying: Bool, amount: Int) {
-    tree.workflows[index].replay_cursor = if replaying { tree.workflows[index].replay_cursor + amount } else { tree.workflows[index].history.len() }
+priv workflow_advance: fn(service_tree: ^ServiceTree, index: Int, replaying: Bool, amount: Int) {
+    service_tree.workflows[index].replay_cursor = if replaying { service_tree.workflows[index].replay_cursor + amount } else { service_tree.workflows[index].history.len() }
 }
 
 priv WorkflowActivityDefinition: struct {
@@ -3728,17 +3728,17 @@ priv workflow_activity_outcome: fn(outcomes: [ActivityOutcome], key: String) -> 
 priv workflow_i64: fn(text: String) -> Int? {
     raw: text.bytes()
     if raw.len() == 0 { return None }
-    ^start: 0
+    ^start_at: 0
     ^negative: false
-    if raw[0] == (U8{43}) { start = 1 }
+    if raw[0] == (U8{43}) { start_at = 1 }
     if raw[0] == (U8{45}) {
-        start = 1
+        start_at = 1
         negative = true
     }
-    if start == raw.len() { return None }
+    if start_at == raw.len() { return None }
     limit: if negative { 9223372036854775808 } else { 9223372036854775807 }
     ^value: 0
-    loop i in start..<raw.len() {
+    loop i in start_at..<raw.len() {
         digit: Int{raw[i]} - 48
         if digit < 0 || digit > 9 || value > (limit - digit) /% 10 { return None }
         value = value * 10 + digit
@@ -3748,10 +3748,10 @@ priv workflow_i64: fn(text: String) -> Int? {
 
 // Retry records carry the attempt assigned by the durable log; replay
 // consumes that number instead of deriving another from replayed state.
-priv workflow_replay_retry: fn(tree: ^ServiceTree, index: Int, key: String, maximum: Int, outcome: TaskOutcome) -> Bool ServiceError! {
-    cursor: tree.workflows[index].replay_cursor
-    if cursor == 0 || cursor >= tree.workflows[index].history.len() { return Ok(false) }
-    actual: tree.workflows[index].history[cursor]
+priv workflow_replay_retry: fn(service_tree: ^ServiceTree, index: Int, key: String, maximum: Int, outcome: TaskOutcome) -> Bool ServiceError! {
+    cursor: service_tree.workflows[index].replay_cursor
+    if cursor == 0 || cursor >= service_tree.workflows[index].history.len() { return Ok(false) }
+    actual: service_tree.workflows[index].history[cursor]
     prefix: "activity-retry:{key}@"
     suffix: ":{task_outcome_show(outcome)}"
     if !actual.starts_with(prefix) || !actual.ends_with(suffix) {
@@ -3765,7 +3765,7 @@ priv workflow_replay_retry: fn(tree: ^ServiceTree, index: Int, key: String, maxi
     if attempt < 2 || attempt > maximum || recorded_limit != maximum {
         return Err(ServiceError.Policy("workflow replay retry definition for `{key}` changed"))
     }
-    tree.workflows[index].replay_cursor = cursor + 1
+    service_tree.workflows[index].replay_cursor = cursor + 1
     Ok(true)
 }
 
@@ -3782,14 +3782,14 @@ priv workflow_replay_retry: fn(tree: ^ServiceTree, index: Int, key: String, maxi
     assert(workflow_outcome_wire(TaskOutcome.Failed(.Panicked("λ"))) == "Panicked:2:λ")
 }
 
-priv group: fn(tree: ^ServiceTree, name: String, workers: [String]) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot add groups after start")) }
+priv group: fn(service_tree: ^ServiceTree, name: String, workers: [String]) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot add groups after start")) }
     ^known: [String]{}
-    loop worker in tree.workers { known.push(worker.name.copy()) }
+    loop worker in service_tree.workers { known.push(worker.name.copy()) }
     ^groups: [{name: String, workers: [String]}]{}
-    loop existing in tree.groups { groups.push({name: existing.name.copy(), workers: existing.workers.copy()}) }
+    loop existing in service_tree.groups { groups.push({name: existing.name.copy(), workers: existing.workers.copy()}) }
     validate_group(name, workers, known, groups)!
-    tree.groups.push(TreeGroup{name: name.copy(), restart: tree.restart, budget_max: tree.budget_max, budget_per_ms: tree.budget_per_ms, budget_backoff_ms: tree.budget_backoff_ms, workers: workers.copy()})
+    service_tree.groups.push(TreeGroup{name: name.copy(), restart: service_tree.restart, budget_max: service_tree.budget_max, budget_per_ms: service_tree.budget_per_ms, budget_backoff_ms: service_tree.budget_backoff_ms, workers: workers.copy()})
 }
 
 priv validate_group: fn(name: String, workers: [String], known: [String], groups: [{name: String, workers: [String]}]) ServiceError! {
@@ -3827,55 +3827,55 @@ priv validate_group: fn(name: String, workers: [String], known: [String], groups
 }
 
 // The counter advances before a running worker is chosen and failed.
-priv chaos_fail: fn(tree: ^ServiceTree) -> Int ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    if tree.chaos_fails == 9223372036854775807 {
+priv chaos_fail: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    if service_tree.chaos_fails == 9223372036854775807 {
         return Err(ServiceError.Policy("chaos failure counter exhausted"))
     }
-    tree.chaos_fails += 1
+    service_tree.chaos_fails += 1
     ^endpoint: ServiceEndpoint?{None}
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         if worker.running {
             endpoint = Val(worker.endpoint.copy())
             break
         }
     }
     target: endpoint ?? return Err(ServiceError.Partitioned("chaos failure has no reachable service worker"))
-    fail_worker(^tree, target)!
-    Ok(tree.chaos_fails)
+    fail_worker(^service_tree, target)!
+    Ok(service_tree.chaos_fails)
 }
 
 // The durable append precedes the in-memory push.
-priv append_event: fn(tree: ^ServiceTree, event: String) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    if tree.state_adapter != TreeStateAdapter.EventLog {
+priv append_event: fn(service_tree: ^ServiceTree, event: String) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    if service_tree.state_adapter != TreeStateAdapter.EventLog {
         return Err(ServiceError.Policy("append_event requires EventLog state adapter"))
     }
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("EventLog state has no injected authority"))
+    authority: service_tree.state_authority ?? return Err(ServiceError.Policy("EventLog state has no injected authority"))
     if !valid_record_payload(event) {
         return Err(ServiceError.Policy("event record exceeds the state record limit"))
     }
-    if tree.event_log.len() >= 100000 {
+    if service_tree.event_log.len() >= 100000 {
         return Err(ServiceError.Policy("event-log record limit exceeded"))
     }
     record: state_record("v{authority.version}:", event)
     state_append(authority, record)!
-    tree.event_log.push(record)
+    service_tree.event_log.push(record)
 }
 
-priv commit_snapshot: fn(tree: ^ServiceTree, payload: String) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    if tree.state_adapter != TreeStateAdapter.Snapshot {
+priv commit_snapshot: fn(service_tree: ^ServiceTree, payload: String) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    if service_tree.state_adapter != TreeStateAdapter.Snapshot {
         return Err(ServiceError.Policy("commit_snapshot requires Snapshot state adapter"))
     }
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("Snapshot state has no injected authority"))
+    authority: service_tree.state_authority ?? return Err(ServiceError.Policy("Snapshot state has no injected authority"))
     if !valid_record_payload(payload) {
         return Err(ServiceError.Policy("snapshot record exceeds the state record limit"))
     }
     record: state_record("v{authority.version}:", payload)
     _gate: authority_gate().guard_edit()
     state_write(authority, TreeStateAdapter.Snapshot, [String]{record.copy()})!
-    tree.snapshot = Val(record)
+    service_tree.snapshot = Val(record)
 }
 
 priv valid_record_payload: fn(text: String) -> Bool {
@@ -3959,12 +3959,12 @@ priv valid_record_payload: fn(text: String) -> Bool {
 }
 
 // Identity and pinned-generation checks precede authority validation.
-priv validate_tree_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    if endpoint.authority != tree.authority || endpoint.tree != tree.name {
+priv validate_tree_endpoint: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+    if endpoint.authority != service_tree.authority || endpoint.tree != service_tree.name {
         return Err(ServiceError.Revoked("service endpoint {endpoint.tree}/{endpoint.worker} is not issued by this authority"))
     }
-    if !route_generation_allowed(tree.generation, tree.last_upgrade, endpoint.worker, endpoint.generation) {
-        return Err(stale_tree_endpoint(endpoint.tree, endpoint.worker, endpoint.generation, tree.generation))
+    if !route_generation_allowed(service_tree.generation, service_tree.last_upgrade, endpoint.worker, endpoint.generation) {
+        return Err(stale_tree_endpoint(endpoint.tree, endpoint.worker, endpoint.generation, service_tree.generation))
     }
     __authority_validate(endpoint)!
 }
@@ -3986,10 +3986,10 @@ priv route_generation_allowed: fn(generation: Int, upgrade: ServiceUpgradeReceip
 }
 
 // The worker slot whose endpoint is exactly `endpoint`.
-priv worker_slot: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? {
-    loop index in 0..<tree.workers.len() {
-        current: tree.workers[index].endpoint
-        if tree.workers[index].name == endpoint.worker && current.tree == endpoint.tree && current.authority == endpoint.authority && current.generation == endpoint.generation {
+priv worker_slot: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? {
+    loop index in 0..<service_tree.workers.len() {
+        current: service_tree.workers[index].endpoint
+        if service_tree.workers[index].name == endpoint.worker && current.tree == endpoint.tree && current.authority == endpoint.authority && current.generation == endpoint.generation {
             return Val(index)
         }
     }
@@ -4028,9 +4028,9 @@ priv directory_validate: fn(authority: String, tree_name: String, name: String, 
 }
 
 // Exact lookup, then generation, proof, authority, running and draining.
-priv directory_resolve: fn(tree: ServiceTree, name: String) -> ServiceEndpoint ServiceError! {
+priv directory_resolve: fn(service_tree: ServiceTree, name: String) -> ServiceEndpoint ServiceError! {
     ^entry: DirectoryRecord?{None}
-    loop record in tree.directory {
+    loop record in service_tree.directory {
         if record.name == name {
             entry = Val(record.copy())
             break
@@ -4038,20 +4038,20 @@ priv directory_resolve: fn(tree: ServiceTree, name: String) -> ServiceEndpoint S
     }
     found: entry ?? return Err(ServiceError.Unknown("directory has no entry `{name}`"))
     endpoint: found.endpoint
-    if !route_generation_allowed(tree.generation, tree.last_upgrade, endpoint.worker, endpoint.generation) {
+    if !route_generation_allowed(service_tree.generation, service_tree.last_upgrade, endpoint.worker, endpoint.generation) {
         return Err(ServiceError.Stale("directory entry `{name}` is from generation {endpoint.generation}"))
     }
-    directory_validate(tree.authority, tree.name, found.name, endpoint, found.proof)!
+    directory_validate(service_tree.authority, service_tree.name, found.name, endpoint, found.proof)!
     if __authority_validate(endpoint) == {
         .Err(.NotStarted(message)) -> return Err(ServiceError.Expired(message))
         .Err(error) -> return Err(error)
         .Ok(_) -> {}
     }
-    index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Expired("directory entry `{name}` no longer names a running worker"))
-    if !tree.workers[index].running {
+    index: worker_slot(service_tree, endpoint) ?? return Err(ServiceError.Expired("directory entry `{name}` no longer names a running worker"))
+    if !service_tree.workers[index].running {
         return Err(ServiceError.Expired("directory entry `{name}` no longer names a running worker"))
     }
-    loop draining in tree.draining {
+    loop draining in service_tree.draining {
         if draining == endpoint.worker {
             return Err(ServiceError.Unavailable("directory entry `{name}` is draining"))
         }
@@ -4073,8 +4073,8 @@ priv service_saturating_add: fn(left: Int, right: Int) -> Int {
     assert(!route_generation_allowed(3, receipt, "w", 1))
 }
 
-priv stale_tree_endpoint: fn(tree: String, worker: String, generation: Int, current: Int) -> ServiceError {
-    ServiceError.Stale("service endpoint {tree}/{worker}@g{generation} is stale (current generation {current})")
+priv stale_tree_endpoint: fn(service_tree: String, worker: String, generation: Int, current: Int) -> ServiceError {
+    ServiceError.Stale("service endpoint {service_tree}/{worker}@g{generation} is stale (current generation {current})")
 }
 
 priv full_tree_mailbox: fn(worker: String, capacity: Int) -> ServiceError {
@@ -4160,15 +4160,15 @@ priv authority_unhex: fn(text: String) -> [U8]? {
 // field around `at`, which lacks its `:`, or has a bad length before it or
 // bad hex after it.
 priv authority_record_fault: fn(raw: [U8], at: Int) -> String {
-    ^start: at
-    loop start > 0 && raw[start - 1] != (U8{124}) { start -= 1 }
-    if start == 0 {
+    ^start_at: at
+    loop start_at > 0 && raw[start_at - 1] != (U8{124}) { start_at -= 1 }
+    if start_at == 0 {
         if raw.len() == 0 || raw[0] == (U8{124}) { return "service authority record has no operation" }
         return "service authority record operation is malformed"
     }
     ^end: at
     loop end < raw.len() && raw[end] != (U8{124}) { end += 1 }
-    ^colon: start
+    ^colon: start_at
     loop colon < end && raw[colon] != (U8{58}) { colon += 1 }
     if colon == end { return "service authority field is malformed" }
     if at <= colon { return "service authority field length is malformed" }
@@ -4228,11 +4228,11 @@ priv authority_tail_is_record: fn(bytes: [U8], complete_end: Int) -> Bool {
     }
 }
 
-priv authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceError! {
-    authority_validate_store_path(runtime.store)!
-    lock: authority_file_lock(runtime.store, "store")!
+priv authority_read: fn(service_runtime: ServiceRuntime) -> [DeliveryRecord] ServiceError! {
+    authority_validate_store_path(service_runtime.store)!
+    lock: authority_file_lock(service_runtime.store, "store")!
     ^row: [Int]{}
-    if service_stat(runtime.store) == {
+    if service_stat(service_runtime.store) == {
         .Ok(value) -> row = value
         .Err(.NotFound(_)) -> return Ok([DeliveryRecord]{})
         .Err(error) -> return Err(authority_error("could not open service store: {error:Debug}"))
@@ -4240,7 +4240,7 @@ priv authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceErro
     if row[1] > 134217728 {
         return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
     }
-    bytes: service_read_bytes(runtime.store) !! return Err(authority_error("could not read service store: {err:Debug}"))
+    bytes: service_read_bytes(service_runtime.store) !! return Err(authority_error("could not read service store: {err:Debug}"))
     if !service_utf8(bytes) {
         return Err(authority_error("could not read service store: stream did not contain valid UTF-8"))
     }
@@ -4259,29 +4259,29 @@ priv authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceErro
     // Lines of the complete prefix without its final newline; a last empty
     // line before that newline is not a record.
     end: complete_end - 1
-    ^start: 0
+    ^start_at: 0
     loop index in 0..<end {
         if bytes[index] == (U8{10}) {
-            records.push(authority_parse_line(bytes.slice(start, index))!)
-            start = index + 1
+            records.push(authority_parse_line(bytes.slice(start_at, index))!)
+            start_at = index + 1
         }
     }
-    if start < end { records.push(authority_parse_line(bytes.slice(start, end))!) }
+    if start_at < end { records.push(authority_parse_line(bytes.slice(start_at, end))!) }
     Ok(records)
 }
 
-priv authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String]) ServiceError! {
-    authority_validate_store_path(runtime.store)!
-    lock: authority_file_lock(runtime.store, "store")!
+priv authority_append: fn(service_runtime: ServiceRuntime, op: String, fields: [String]) ServiceError! {
+    authority_validate_store_path(service_runtime.store)!
+    lock: authority_file_lock(service_runtime.store, "store")!
     record: authority_record(op, fields).bytes()
     ^existing: [U8]{}
-    if service_read_bytes(runtime.store) == {
+    if service_read_bytes(service_runtime.store) == {
         .Ok(value) -> existing = value
         .Err(.NotFound(_)) -> {
             if record.len() > 134217728 {
                 return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
             }
-            if service_create_private(runtime.store, record) == {
+            if service_create_private(service_runtime.store, record) == {
                 .Err(error) -> return Err(authority_error("could not open service store: {error:Debug}"))
                 .Ok(_) -> return Ok()
             }
@@ -4302,17 +4302,17 @@ priv authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String])
         // Drop the incomplete tail and add the record in one atomic replacement.
         ^repaired: existing.slice(0, complete_end)
         loop byte in record { repaired.push(byte) }
-        temporary: "{runtime.store}.jet-repair-{service_pid()}-{service_now()}-{state_temp_sequence()}"
-        if service_replace_private(runtime.store, temporary, repaired) == {
+        temporary: "{service_runtime.store}.jet-repair-{service_pid()}-{service_now()}-{state_temp_sequence()}"
+        if service_replace_private(service_runtime.store, temporary, repaired) == {
             .Err(error) -> return Err(authority_error("could not repair service authority log tail: {error:Debug}"))
             .Ok(_) -> return Ok()
         }
     }
-    if service_files_rt.append_bytes_os(runtime.store, record) == {
+    if service_files_rt.append_bytes_os(service_runtime.store, record) == {
         .Err(error) -> return Err(authority_error("could not append service receipt: {error:Debug}"))
         .Ok(_) -> {}
     }
-    if service_files_rt.fsync_raw(runtime.store) == {
+    if service_files_rt.fsync_raw(service_runtime.store) == {
         .Err(error) -> { Err(authority_error("could not commit service receipt: {error:Debug}")) }
         .Ok(_) -> Ok()
     }
@@ -4320,8 +4320,8 @@ priv authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String])
 
 // Receipt ids name the logical operation: store, tree, worker, message and
 // key, never the generation-scoped authority token.
-priv authority_delivery_id: fn(store: String, tree: String, worker: String, message: String, key: String) -> String {
-    digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(store), tree, worker, message, key})).bytes
+priv authority_delivery_id: fn(store: String, service_tree: String, worker: String, message: String, key: String) -> String {
+    digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(store), service_tree, worker, message, key})).bytes
     "svc-{service_encoding.bytes_to_hex(digest)}"
 }
 
@@ -4341,9 +4341,9 @@ priv delivery_transition_allowed: fn(entry: DeliveryEntry, state: DeliveryState,
     }
 }
 
-priv delivery_acceptance_signature: fn(authority: String, generation: Int, id: String, key: String, tree: String, worker: String, message: String, created: Int, expires: Int) -> [U8] ServiceError! {
+priv delivery_acceptance_signature: fn(authority: String, generation: Int, id: String, key: String, service_tree: String, worker: String, message: String, created: Int, expires: Int) -> [U8] ServiceError! {
     signing_key: delivery_generation_key(authority, generation)!
-    fields: [String]{"jet-service-delivery-acceptance-v2", id, key, authority, tree, worker, "{generation}", message, "{created}", "{expires}"}
+    fields: [String]{"jet-service-delivery-acceptance-v2", id, key, authority, service_tree, worker, "{generation}", message, "{created}", "{expires}"}
     Ok(service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields)))
 }
 
@@ -4369,7 +4369,7 @@ priv delivery_entry_index: fn(entries: [DeliveryEntry], id: String) -> Int? {
 
 // Replay the log: acceptances, retention extensions and signed lifecycle
 // events, each validated before it changes an entry.
-priv authority_entries: fn(runtime: ServiceRuntime, records: [DeliveryRecord]) -> [DeliveryEntry] ServiceError! {
+priv authority_entries: fn(service_runtime: ServiceRuntime, records: [DeliveryRecord]) -> [DeliveryEntry] ServiceError! {
     ^entries: [DeliveryEntry]{}
     loop record in records {
         fields: record.fields
@@ -4380,7 +4380,7 @@ priv authority_entries: fn(runtime: ServiceRuntime, records: [DeliveryRecord]) -
             validate_endpoint_identity(fields[2], fields[3], fields[4], generation)!
             authority_validate_text(fields[1], "service idempotency key", 1024, false)!
             authority_validate_text(fields[6], "service message", 1048576, true)!
-            if fields[0] != authority_delivery_id(runtime.store, fields[3], fields[4], fields[6], fields[1]) {
+            if fields[0] != authority_delivery_id(service_runtime.store, fields[3], fields[4], fields[6], fields[1]) {
                 return Err(authority_error("service receipt identity does not match its authority fields"))
             }
             expected: delivery_acceptance_signature(fields[2], generation, fields[0], fields[1], fields[3], fields[4], fields[6], created, expires)!
@@ -4435,15 +4435,15 @@ priv delivery_entry_expired: fn(entry: DeliveryEntry, now: Int) -> Bool {
     }
 }
 
-priv delivery_for_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry, duplicate: Bool) -> Delivery {
-    Delivery{id: entry.id.copy(), store: authority_store_identity(runtime.store), duplicate: duplicate, authority: entry.authority.copy(), generation: entry.generation}
+priv delivery_for_entry: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry, duplicate: Bool) -> Delivery {
+    Delivery{id: entry.id.copy(), store: authority_store_identity(service_runtime.store), duplicate: duplicate, authority: entry.authority.copy(), generation: entry.generation}
 }
 
-priv authority_append_event: fn(runtime: ServiceRuntime, entry: DeliveryEntry, state: DeliveryState, attempts: Int, timestamp: Int) ServiceError! {
+priv authority_append_event: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry, state: DeliveryState, attempts: Int, timestamp: Int) ServiceError! {
     delivery_transition_allowed(entry, state, attempts)!
     sequence: service_saturating_add(entry.event_sequence, 1)
     signature: delivery_event_signature(entry.authority, entry.generation, entry.id, sequence, state, attempts, timestamp)!
-    authority_append(runtime, "E", [String]{entry.id.copy(), "{sequence}", delivery_state_show(state), "{attempts}", "{timestamp}", service_encoding.bytes_to_hex(signature)})!
+    authority_append(service_runtime, "E", [String]{entry.id.copy(), "{sequence}", delivery_state_show(state), "{attempts}", "{timestamp}", service_encoding.bytes_to_hex(signature)})!
 }
 
 // Pending delivery queues: one per (store, authority, worker, generation).
@@ -4473,11 +4473,11 @@ priv pending_remove: fn(store: String, id: String) {
     }
 }
 
-priv pending_remove_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) {
+priv pending_remove_entry: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry) {
     if entry.authority == "" {
         return
     }
-    pending_remove(runtime.store, entry.id)
+    pending_remove(service_runtime.store, entry.id)
 }
 
 priv pending_contains: fn(entries: [PendingEntry], candidate: PendingEntry) -> Bool {
@@ -4489,12 +4489,12 @@ priv pending_contains: fn(entries: [PendingEntry], candidate: PendingEntry) -> B
     false
 }
 
-priv authority_cleanup_expired: fn(runtime: ServiceRuntime, entries: [DeliveryEntry], now: Int) -> Bool ServiceError! {
+priv authority_cleanup_expired: fn(service_runtime: ServiceRuntime, entries: [DeliveryEntry], now: Int) -> Bool ServiceError! {
     ^cleaned: false
     loop entry in entries {
         if delivery_entry_expired(entry, now) {
-            authority_append_event(runtime, entry, DeliveryState.DeadLettered, entry.attempts, now)!
-            pending_remove_entry(runtime, entry)
+            authority_append_event(service_runtime, entry, DeliveryState.DeadLettered, entry.attempts, now)!
+            pending_remove_entry(service_runtime, entry)
             cleaned = true
         }
     }
@@ -4502,18 +4502,18 @@ priv authority_cleanup_expired: fn(runtime: ServiceRuntime, entries: [DeliveryEn
 }
 
 // Read and replay the log; an expiry sweep that appended events reads again.
-priv authority_load: fn(runtime: ServiceRuntime) -> [DeliveryEntry] ServiceError! {
-    entries: authority_entries(runtime, authority_read(runtime)!)!
-    if authority_cleanup_expired(runtime, entries, service_now())! {
-        return authority_entries(runtime, authority_read(runtime)!)!
+priv authority_load: fn(service_runtime: ServiceRuntime) -> [DeliveryEntry] ServiceError! {
+    entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
+    if authority_cleanup_expired(service_runtime, entries, service_now())! {
+        return authority_entries(service_runtime, authority_read(service_runtime)!)!
     }
     Ok(entries)
 }
 
-priv authority_enqueue: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, id: String, message: String) ServiceError! {
-    authority_validate_runtime(runtime)!
+priv authority_enqueue: fn(service_runtime: ServiceRuntime, endpoint: ServiceEndpoint, id: String, message: String) ServiceError! {
+    authority_validate_runtime(service_runtime)!
     __authority_validate(endpoint)!
-    store: authority_bind_store(runtime, endpoint)!
+    store: authority_bind_store(service_runtime, endpoint)!
     authority_validate_text(id, "service id", 1024, false)!
     authority_validate_text(message, "service message", 1048576, true)!
     ^pending: pending_registry().guard_edit()
@@ -4608,34 +4608,34 @@ priv authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryE
 // The live endpoint for a durable receipt. A restarted provider holds a new
 // authority for the same shard; the receipt's authority becomes its alias,
 // while queueing and feeder wakes target the live provider endpoint.
-priv authority_current_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry) -> ServiceEndpoint ServiceError! {
-    selected: authority_route_select(authority_route_scan(entry), authority_store_identity(runtime.store), entry)!
+priv authority_current_endpoint: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry) -> ServiceEndpoint ServiceError! {
+    selected: authority_route_select(authority_route_scan(entry), authority_store_identity(service_runtime.store), entry)!
     endpoint: endpoint_new(selected.tree, selected.worker, selected.generation, selected.authority)!
-    _: authority_bind_store(runtime, endpoint)!
+    _: authority_bind_store(service_runtime, endpoint)!
     if endpoint.authority != entry.authority {
         alias: authority_adopt_alias(endpoint, entry.authority)!
-        _: authority_bind_store(runtime, alias)!
+        _: authority_bind_store(service_runtime, alias)!
     }
     Ok(endpoint)
 }
 
-priv delivery_routes_to_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry, endpoint: ServiceEndpoint) -> Bool {
+priv delivery_routes_to_endpoint: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry, endpoint: ServiceEndpoint) -> Bool {
     if entry.tree != endpoint.tree || entry.worker != endpoint.worker { return false }
     if entry.authority == endpoint.authority && entry.generation == endpoint.generation {
         return true
     }
-    if authority_current_endpoint(runtime, entry) == {
+    if authority_current_endpoint(service_runtime, entry) == {
         .Ok(current) -> current.tree == endpoint.tree && current.worker == endpoint.worker && current.generation == endpoint.generation
         .Err(_) -> false
     }
 }
 
-priv authority_enqueue_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) ServiceError! {
-    endpoint: authority_current_endpoint(runtime, entry)!
+priv authority_enqueue_entry: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry) ServiceError! {
+    endpoint: authority_current_endpoint(service_runtime, entry)!
     if endpoint.tree != entry.tree || endpoint.worker != entry.worker {
         return Err(ServiceError.Revoked("service receipt endpoint no longer names its worker"))
     }
-    authority_enqueue(runtime, endpoint, entry.id, entry.message)!
+    authority_enqueue(service_runtime, endpoint, entry.id, entry.message)!
 }
 
 priv pending_skipped: fn(skip_ids: [String], id: String) -> Bool {
@@ -4652,9 +4652,9 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
     if capacity <= 0 { return Ok([PendingEntry]{}) }
     bound: authority_bound_store(endpoint)!
     store: bound ?? return Ok([PendingEntry]{})
-    runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
+    service_runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
     _gate: authority_gate().guard_edit()
-    entries: authority_load(runtime)!
+    entries: authority_load(service_runtime)!
     ^pending: pending_registry().guard_edit()
     slot: pending_queue_slot(^pending.value, store, endpoint)
     identity: authority_store_identity(store)
@@ -4668,7 +4668,7 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
         if entry.authority == "" || entry.tree != endpoint.tree || entry.worker != endpoint.worker || entry.state == DeliveryState.Canceled || entry.dead {
             skip
         }
-        if !delivery_routes_to_endpoint(runtime, entry, endpoint) { skip }
+        if !delivery_routes_to_endpoint(service_runtime, entry, endpoint) { skip }
         if entry.delivered_to_worker && entry.delivered { skip }
         // A retained receipt is eligible only after an explicit retry queues it.
         if entry.retained_until != None && !queued { skip }
@@ -4698,26 +4698,26 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
 // commit: a crash after this marker and before commit stays retryable.
 priv authority_mark_delivered: fn(store: String, id: String) ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
-    runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
-    authority_validate_runtime(runtime)!
-    operation: authority_operation_lock(runtime, id)!
+    service_runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
+    authority_validate_runtime(service_runtime)!
+    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
-    entries: authority_entries(runtime, authority_read(runtime)!)!
+    entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
     if entry.dead {
-        pending_remove_entry(runtime, entry)
+        pending_remove_entry(service_runtime, entry)
         return Err(ServiceError.Unavailable("cannot deliver a dead-lettered service receipt"))
     }
     if entry.state == DeliveryState.Canceled {
-        pending_remove_entry(runtime, entry)
+        pending_remove_entry(service_runtime, entry)
         return Err(ServiceError.Unavailable("cannot deliver a canceled delivery"))
     }
     // The reservation goes before the durable marker: if the marker append
     // fails, the log stays the recovery source.
-    pending_remove_entry(runtime, entry)
+    pending_remove_entry(service_runtime, entry)
     if !entry.delivered_to_worker {
-        authority_append_event(runtime, entry, DeliveryState.Delivering, entry.attempts, service_now())!
+        authority_append_event(service_runtime, entry, DeliveryState.Delivering, entry.attempts, service_now())!
     }
 }
 
@@ -4729,15 +4729,15 @@ priv DeliveryRead: struct {
 // The receipt behind a delivery handle, checked against the handle.
 priv delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     authority_validate_text(delivery.id, "delivery id", 1024, false)!
-    runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
-    authority_validate_runtime(runtime)!
-    operation: authority_operation_lock(runtime, delivery.id)!
+    service_runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
+    authority_validate_runtime(service_runtime)!
+    operation: authority_operation_lock(service_runtime, delivery.id)!
     _gate: authority_gate().guard_edit()
-    ^records: authority_read(runtime)!
-    ^entries: authority_entries(runtime, records)!
-    if authority_cleanup_expired(runtime, entries, service_now())! {
-        records = authority_read(runtime)!
-        entries = authority_entries(runtime, records)!
+    ^records: authority_read(service_runtime)!
+    ^entries: authority_entries(service_runtime, records)!
+    if authority_cleanup_expired(service_runtime, entries, service_now())! {
+        records = authority_read(service_runtime)!
+        entries = authority_entries(service_runtime, records)!
     }
     index: delivery_entry_index(entries, delivery.id) ?? return Err(ServiceError.Unknown("delivery `{delivery.id}` is unknown"))
     entry: entries[index]
@@ -4750,8 +4750,8 @@ priv delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     Ok(DeliveryRead{entry: entry.copy(), records: records})
 }
 
-priv delivery_validate_runtime: fn(runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
-    if authority_store_identity(runtime.store) != delivery.store {
+priv delivery_validate_runtime: fn(service_runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
+    if authority_store_identity(service_runtime.store) != delivery.store {
         return Err(ServiceError.Revoked("delivery handle belongs to another authority store"))
     }
     _: delivery_entry(delivery)!
@@ -4815,11 +4815,11 @@ priv delivery_retry: fn(delivery: Delivery) -> Delivery ServiceError! {
 
 priv delivery_cancel: fn(delivery: Delivery) -> Delivery ServiceError! {
     _: delivery_entry(delivery)!
-    runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
-    authority_validate_runtime(runtime)!
-    operation: authority_operation_lock(runtime, delivery.id)!
+    service_runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
+    authority_validate_runtime(service_runtime)!
+    operation: authority_operation_lock(service_runtime, delivery.id)!
     _gate: authority_gate().guard_edit()
-    entries: authority_entries(runtime, authority_read(runtime)!)!
+    entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     index: delivery_entry_index(entries, delivery.id) ?? return Err(ServiceError.Unknown("delivery `{delivery.id}` is unknown"))
     entry: entries[index]
     if entry.state == DeliveryState.DeadLettered {
@@ -4829,25 +4829,25 @@ priv delivery_cancel: fn(delivery: Delivery) -> Delivery ServiceError! {
         return Err(ServiceError.Policy("delivered work cannot be canceled"))
     }
     if entry.state != DeliveryState.Canceled {
-        authority_append_event(runtime, entry, DeliveryState.Canceled, entry.attempts, service_now())!
-        pending_remove_entry(runtime, entry)
+        authority_append_event(service_runtime, entry, DeliveryState.Canceled, entry.attempts, service_now())!
+        pending_remove_entry(service_runtime, entry)
     }
     Ok(delivery)
 }
 
-priv runtime_send_checked: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, message: String, key: String, room: service_tasks.Semaphore?, capacity: Int) -> Delivery ServiceError! {
-    authority_validate_runtime(runtime)!
+priv runtime_send_checked: fn(service_runtime: ServiceRuntime, endpoint: ServiceEndpoint, message: String, key: String, room: service_tasks.Semaphore?, capacity: Int) -> Delivery ServiceError! {
+    authority_validate_runtime(service_runtime)!
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
     __authority_validate(endpoint)!
-    _: authority_bind_store(runtime, endpoint)!
+    _: authority_bind_store(service_runtime, endpoint)!
     authority_validate_text(key, "idempotency key", 1024, false)!
     authority_validate_text(message, "service message", 1048576, true)!
-    operation: authority_operation_lock(runtime, key)!
+    operation: authority_operation_lock(service_runtime, key)!
     _gate: authority_gate().guard_edit()
-    ^entries: authority_entries(runtime, authority_read(runtime)!)!
+    ^entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
-    if authority_cleanup_expired(runtime, entries, now)! {
-        entries = authority_entries(runtime, authority_read(runtime)!)!
+    if authority_cleanup_expired(service_runtime, entries, now)! {
+        entries = authority_entries(service_runtime, authority_read(service_runtime)!)!
     }
     loop entry in entries {
         if entry.key != key || entry.authority == "" { skip }
@@ -4858,47 +4858,47 @@ priv runtime_send_checked: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint
             return Err(ServiceError.Policy("idempotency key was already used by another service authority or delivery"))
         }
         if !entry.dead && entry.expires > now && !entry.delivered && entry.state != DeliveryState.Canceled {
-            authority_enqueue_entry(runtime, entry)!
+            authority_enqueue_entry(service_runtime, entry)!
         }
-        return Ok(delivery_for_entry(runtime, entry, true))
+        return Ok(delivery_for_entry(service_runtime, entry, true))
     }
     if room == .Val(places) {
         if !places.try_acquire() { return Err(full_tree_mailbox(endpoint.worker, capacity)) }
         places.release()
     }
-    id: authority_delivery_id(runtime.store, endpoint.tree, endpoint.worker, message, key)
-    expires: authority_retention_deadline(now, runtime.retention_ms)
+    id: authority_delivery_id(service_runtime.store, endpoint.tree, endpoint.worker, message, key)
+    expires: authority_retention_deadline(now, service_runtime.retention_ms)
     signature: delivery_acceptance_signature(endpoint.authority, endpoint.generation, id, key, endpoint.tree, endpoint.worker, message, now, expires)!
-    authority_append(runtime, "S", [String]{id.copy(), key, endpoint.authority.copy(), endpoint.tree.copy(), endpoint.worker.copy(), "{endpoint.generation}", message, "{now}", "{expires}", service_encoding.bytes_to_hex(signature)})!
-    authority_enqueue(runtime, endpoint, id, message)!
-    Ok(Delivery{id: id, store: authority_store_identity(runtime.store), duplicate: false, authority: endpoint.authority.copy(), generation: endpoint.generation})
+    authority_append(service_runtime, "S", [String]{id.copy(), key, endpoint.authority.copy(), endpoint.tree.copy(), endpoint.worker.copy(), "{endpoint.generation}", message, "{now}", "{expires}", service_encoding.bytes_to_hex(signature)})!
+    authority_enqueue(service_runtime, endpoint, id, message)!
+    Ok(Delivery{id: id, store: authority_store_identity(service_runtime.store), duplicate: false, authority: endpoint.authority.copy(), generation: endpoint.generation})
 }
 
 // The one explicit operation that may reset a receipt already handed to a
 // worker but not committed. A typed worker takes the retried receipt at once.
-priv runtime_retry: fn(runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
-    entry: retry_accept(runtime, delivery)!
+priv runtime_retry: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
+    entry: retry_accept(service_runtime, delivery)!
     // A typed worker's feeder hands the retried receipt over; a receipt whose
     // worker no longer resolves stays queued for its next endpoint.
-    if authority_current_endpoint(runtime, entry) == {
+    if authority_current_endpoint(service_runtime, entry) == {
         .Ok(endpoint) -> { feed_wake(endpoint) }
         .Err(_) -> {}
     }
-    Ok(delivery_for_entry(runtime, entry, false))
+    Ok(delivery_for_entry(service_runtime, entry, false))
 }
 
 // Accepts `delivery` again and queues it; answers its receipt as it was.
-priv retry_accept: fn(runtime: ServiceRuntime, delivery: Delivery) -> DeliveryEntry ServiceError! {
-    authority_validate_runtime(runtime)!
-    delivery_validate_runtime(runtime, delivery)!
+priv retry_accept: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> DeliveryEntry ServiceError! {
+    authority_validate_runtime(service_runtime)!
+    delivery_validate_runtime(service_runtime, delivery)!
     id: delivery.id
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(runtime, id)!
+    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
-    ^entries: authority_entries(runtime, authority_read(runtime)!)!
+    ^entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
-    if authority_cleanup_expired(runtime, entries, now)! {
-        entries = authority_entries(runtime, authority_read(runtime)!)!
+    if authority_cleanup_expired(service_runtime, entries, now)! {
+        entries = authority_entries(service_runtime, authority_read(service_runtime)!)!
     }
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
@@ -4910,78 +4910,78 @@ priv retry_accept: fn(runtime: ServiceRuntime, delivery: Delivery) -> DeliveryEn
         return Err(ServiceError.Policy("canceled delivery cannot be retried"))
     }
     if entry.delivered && entry.retained_until == None { return Ok(entry.copy()) }
-    authority_append_event(runtime, entry, DeliveryState.Accepted, service_saturating_add(entry.attempts, 1), now)!
-    authority_enqueue_entry(runtime, entry)!
+    authority_append_event(service_runtime, entry, DeliveryState.Accepted, service_saturating_add(entry.attempts, 1), now)!
+    authority_enqueue_entry(service_runtime, entry)!
     Ok(entry.copy())
 }
 
-priv runtime_dead_letter: fn(runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
-    authority_validate_runtime(runtime)!
-    delivery_validate_runtime(runtime, delivery)!
-    entry: authority_dead_letter(runtime, delivery.id)!
-    Ok(delivery_for_entry(runtime, entry, false))
+priv runtime_dead_letter: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
+    authority_validate_runtime(service_runtime)!
+    delivery_validate_runtime(service_runtime, delivery)!
+    entry: authority_dead_letter(service_runtime, delivery.id)!
+    Ok(delivery_for_entry(service_runtime, entry, false))
 }
 
 // Dead-letters receipt `id`; answers the receipt as it was.
-priv authority_dead_letter: fn(runtime: ServiceRuntime, id: String) -> DeliveryEntry ServiceError! {
+priv authority_dead_letter: fn(service_runtime: ServiceRuntime, id: String) -> DeliveryEntry ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(runtime, id)!
+    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
-    entries: authority_load(runtime)!
+    entries: authority_load(service_runtime)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
     if entry.dead { return Ok(entry.copy()) }
-    authority_append_event(runtime, entry, DeliveryState.DeadLettered, entry.attempts, service_now())!
-    pending_remove_entry(runtime, entry)
+    authority_append_event(service_runtime, entry, DeliveryState.DeadLettered, entry.attempts, service_now())!
+    pending_remove_entry(service_runtime, entry)
     Ok(entry.copy())
 }
 
-priv runtime_retain: fn(runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
-    authority_validate_runtime(runtime)!
-    delivery_validate_runtime(runtime, delivery)!
+priv runtime_retain: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
+    authority_validate_runtime(service_runtime)!
+    delivery_validate_runtime(service_runtime, delivery)!
     id: delivery.id
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(runtime, id)!
+    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
-    entries: authority_load(runtime)!
+    entries: authority_load(service_runtime)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
-    if entry.dead { return Ok(delivery_for_entry(runtime, entry, false)) }
+    if entry.dead { return Ok(delivery_for_entry(service_runtime, entry, false)) }
     if entry.state == DeliveryState.Canceled {
         return Err(ServiceError.Policy("canceled delivery cannot be retained"))
     }
-    until: authority_retention_deadline(service_now(), runtime.retention_ms)
+    until: authority_retention_deadline(service_now(), service_runtime.retention_ms)
     signature: delivery_retention_signature(entry, until)!
-    authority_append(runtime, "K", [String]{id.copy(), "{until}", service_encoding.bytes_to_hex(signature)})!
-    Ok(delivery_for_entry(runtime, entry, false))
+    authority_append(service_runtime, "K", [String]{id.copy(), "{until}", service_encoding.bytes_to_hex(signature)})!
+    Ok(delivery_for_entry(service_runtime, entry, false))
 }
 
 // Durably acknowledge a delivered receipt; an acknowledged receipt is
 // idempotent.
-priv runtime_commit: fn(runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
-    authority_validate_runtime(runtime)!
-    delivery_validate_runtime(runtime, delivery)!
-    authority_commit(runtime, delivery.id)!
+priv runtime_commit: fn(service_runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
+    authority_validate_runtime(service_runtime)!
+    delivery_validate_runtime(service_runtime, delivery)!
+    authority_commit(service_runtime, delivery.id)!
 }
 
-priv authority_commit: fn(runtime: ServiceRuntime, id: String) ServiceError! {
+priv authority_commit: fn(service_runtime: ServiceRuntime, id: String) ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(runtime, id)!
+    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
-    ^entries: authority_entries(runtime, authority_read(runtime)!)!
+    ^entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
     ^target_expired: false
     if delivery_entry_index(entries, id) == {
         .Val(found) -> { target_expired = delivery_entry_expired(entries[found], now) }
         .None -> {}
     }
-    if authority_cleanup_expired(runtime, entries, now)! {
-        entries = authority_entries(runtime, authority_read(runtime)!)!
+    if authority_cleanup_expired(service_runtime, entries, now)! {
+        entries = authority_entries(service_runtime, authority_read(service_runtime)!)!
     }
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
     if entry.dead {
-        pending_remove_entry(runtime, entry)
+        pending_remove_entry(service_runtime, entry)
         if target_expired { return Err(ServiceError.Expired("service receipt retention expired")) }
         return Err(ServiceError.Unavailable("cannot commit a dead-lettered service receipt"))
     }
@@ -4989,9 +4989,9 @@ priv authority_commit: fn(runtime: ServiceRuntime, id: String) ServiceError! {
         return Err(ServiceError.Unavailable("service receipt has not reached its worker"))
     }
     if !entry.delivered {
-        authority_append_event(runtime, entry, DeliveryState.Delivered, entry.attempts, service_now())!
+        authority_append_event(service_runtime, entry, DeliveryState.Delivered, entry.attempts, service_now())!
     }
-    pending_remove_entry(runtime, entry)
+    pending_remove_entry(service_runtime, entry)
 }
 
 priv delivery_receipt_signature: fn(entry: DeliveryEntry, duplicate: Bool) -> String ServiceError! {
@@ -5111,15 +5111,15 @@ priv delivery_parse_state: fn(text: String) -> DeliveryState? {
 }
 
 // The validated worker slot for `endpoint`.
-priv find_worker: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
-    validate_tree_endpoint(tree, endpoint)!
-    index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
+priv find_worker: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
+    validate_tree_endpoint(service_tree, endpoint)!
+    index: worker_slot(service_tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
     Ok(index)
 }
 
-priv worker_named: fn(tree: ServiceTree, name: String) -> Int? {
-    loop index in 0..<tree.workers.len() {
-        if tree.workers[index].name == name { return Val(index) }
+priv worker_named: fn(service_tree: ServiceTree, name: String) -> Int? {
+    loop index in 0..<service_tree.workers.len() {
+        if service_tree.workers[index].name == name { return Val(index) }
     }
     None
 }
@@ -5128,15 +5128,15 @@ priv worker_named: fn(tree: ServiceTree, name: String) -> Int? {
 priv delivery_store: fn(store: String) -> String { "{store}.delivery" }
 
 // The worker whose endpoint equals `endpoint` in every identity field.
-priv worker_exact: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? {
-    loop index in 0..<tree.workers.len() {
-        if tree.workers[index].endpoint == endpoint { return Val(index) }
+priv worker_exact: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? {
+    loop index in 0..<service_tree.workers.len() {
+        if service_tree.workers[index].endpoint == endpoint { return Val(index) }
     }
     None
 }
 
-priv pending_rollback_error: fn(error: ServiceError, authority_error: ServiceError?, mailbox_error: ServiceError?) -> ServiceError {
-    if authority_error == {
+priv pending_rollback_error: fn(error: ServiceError, authority_failure: ServiceError?, mailbox_error: ServiceError?) -> ServiceError {
+    if authority_failure == {
         .Val(rollback) -> {
             if mailbox_error == {
                 .Val(mailbox) -> return ServiceError.Policy("{error.debug()}; authority rollback failed: {rollback.debug()}; mailbox rollback failed: {mailbox.debug()}")
@@ -5167,8 +5167,8 @@ priv pending_rollback_error: fn(error: ServiceError, authority_error: ServiceErr
 // Workers are declared before start. The tree mailbox and the endpoint
 // registry share one bounded channel per worker.
 // Checks a worker declaration and registers its route, not yet published.
-priv declare_worker: fn(tree: ^ServiceTree, name: String, handler_name: String, capacity: Int, room: service_tasks.Semaphore) -> ServiceEndpoint ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("cannot add workers after start")) }
+priv declare_worker: fn(service_tree: ^ServiceTree, name: String, handler_name: String, capacity: Int, room: service_tasks.Semaphore) -> ServiceEndpoint ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("cannot add workers after start")) }
     if capacity <= 0 || capacity > 1000000 {
         return Err(ServiceError.Policy("mailbox capacity must be positive and bounded"))
     }
@@ -5178,21 +5178,21 @@ priv declare_worker: fn(tree: ^ServiceTree, name: String, handler_name: String, 
     if handler_name.trim().len() == 0 || !valid_service_text(handler_name, 256) {
         return Err(ServiceError.Policy("worker handler name must be non-empty and visible"))
     }
-    if tree.workers.len() >= 4096 {
+    if service_tree.workers.len() >= 4096 {
         return Err(ServiceError.Policy("service tree worker limit exceeded"))
     }
-    if worker_named(tree, name) != None {
-        return Err(ServiceError.Unknown("worker `{name}` already exists in tree `{tree.name}`"))
+    if worker_named(service_tree, name) != None {
+        return Err(ServiceError.Unknown("worker `{name}` already exists in tree `{service_tree.name}`"))
     }
-    if tree.authority == "" { tree.authority = service_issue_authority()! }
-    endpoint: endpoint_new(tree.name, name, tree.generation, tree.authority)!
+    if service_tree.authority == "" { service_tree.authority = service_issue_authority()! }
+    endpoint: endpoint_new(service_tree.name, name, service_tree.generation, service_tree.authority)!
     authority_register(endpoint, false)!
-    tree.workers.push(TreeWorker{name: name.copy(), handler_name: handler_name.copy(), endpoint: endpoint.copy(), capacity: capacity, room: room.copy(), restarts: [Int]{}, live_restarts: Shared{[Int]{}}, running: false})
+    service_tree.workers.push(TreeWorker{name: name.copy(), handler_name: handler_name.copy(), endpoint: endpoint.copy(), capacity: capacity, room: room.copy(), restarts: [Int]{}, live_restarts: Shared{[Int]{}}, running: false})
     Ok(endpoint)
 }
 
-priv worker_live_restarts_cell: fn(tree: ServiceTree, id: ServiceEndpoint) -> Shared<[Int]> {
-    loop worker in tree.workers {
+priv worker_live_restarts_cell: fn(service_tree: ServiceTree, id: ServiceEndpoint) -> Shared<[Int]> {
+    loop worker in service_tree.workers {
         if worker.name == id.worker && worker.endpoint.tree == id.tree { return worker.live_restarts.copy() }
     }
     Shared{[Int]{}}
@@ -5281,12 +5281,12 @@ priv spawn_batch_box: fn<Q>(state: ^^BatchState<Q>, step: ^^fn(BatchState<Q>, Wo
     WorkerBox<Job<Q, ()>>{inbox: inbox, open: open}
 }
 
-priv supervise_worker_box: fn<S, M>(start: ^^fn() -> S Err!, handler: ^^fn(S, M) -> S Err!, policy: Shared<RestartBudget>, live_restarts: Shared<[Int]>) -> WorkerBox<M> Err! {
+priv supervise_worker_box: fn<S, M>(start_fn: ^^fn() -> S Err!, handler: ^^fn(S, M) -> S Err!, policy: Shared<RestartBudget>, live_restarts: Shared<[Int]>) -> WorkerBox<M> Err! {
     { sender: inbox, receiver: mailbox }: channel<WorkerEnvelope<M>>()
     open: Shared<Bool>{true}
     worker_open: open.copy()
     worker: task ^^mailbox {
-        ^current: start()!
+        ^current: start_fn()!
         ^restarts: [Int]{}
         loop envelope in mailbox {
             if !supervised_worker_turn(^current, handler, envelope)! {
@@ -5296,7 +5296,7 @@ priv supervise_worker_box: fn<S, M>(start: ^^fn() -> S Err!, handler: ^^fn(S, M)
                 if budget.backoff_ms > 0 { service_time.sleep(service_time.duration_ms(budget.backoff_ms)) }
                 restarts = worker_pruned(restarts, service_now(), budget.window_ms)
                 worker_record_live_restarts(live_restarts, restarts)
-                current = start()!
+                current = start_fn()!
             }
         }
         close_worker_box(worker_open, mailbox)
@@ -5307,7 +5307,7 @@ priv supervise_worker_box: fn<S, M>(start: ^^fn() -> S Err!, handler: ^^fn(S, M)
 
 priv supervised_worker_turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S Err!, envelope: WorkerEnvelope<M>) -> Bool Err! {
     ^outcome: S?{None}
-    group: #Task(.Group) {
+    task_group: #Task(.Group) {
         attempt: #Task handler(current, envelope.message)!
         if attempt.join() == {
             .Ok(next) -> { outcome = Val(next) }
@@ -5395,21 +5395,21 @@ priv BatchState: struct<Q> {
 
 /// Declares a worker whose handler takes each message: `fn(q: Q)` or, for
 /// a worker that answers `call`, `fn(q: Q) -> R`.
-priv typed_worker: fn<Q, R>(tree: ^ServiceTree, name: String, handler: ^^fn(Q) -> R Err!, handler_name: String, capacity: Int) -> Endpoint<Q, R> ServiceError! {
-    typed_declare(^tree, name, handler_name, capacity, false, fn(state: ^Bool, message: Q) -> R Err! { handler(message)! })!
+priv typed_worker: fn<Q, R>(service_tree: ^ServiceTree, name: String, handler: ^^fn(Q) -> R Err!, handler_name: String, capacity: Int) -> Endpoint<Q, R> ServiceError! {
+    typed_declare(^service_tree, name, handler_name, capacity, false, fn(state: ^Bool, message: Q) -> R Err! { handler(message)! })!
 }
 
 /// Declares a worker whose task keeps `state` for its handler `fn(s: ^S,
 /// q: Q) -> R`; a restart begins again from `state`.
-priv stateful_worker: fn<S, Q, R>(tree: ^ServiceTree, name: String, handler: ^^fn(^S, Q) -> R Err!, handler_name: String, state: ^^S, capacity: Int) -> Endpoint<Q, R> ServiceError! {
-    typed_declare(^tree, name, handler_name, capacity, state, handler)!
+priv stateful_worker: fn<S, Q, R>(service_tree: ^ServiceTree, name: String, handler: ^^fn(^S, Q) -> R Err!, handler_name: String, state: ^^S, capacity: Int) -> Endpoint<Q, R> ServiceError! {
+    typed_declare(^service_tree, name, handler_name, capacity, state, handler)!
 }
 
 /// Declares a worker whose handler takes a list of up to `batch` messages:
 /// once a message arrives, the worker waits at most `wait` for the rest of
 /// its batch. A failed batch is handed over again on each restart.
-priv batched_worker: fn<Q>(tree: ^ServiceTree, name: String, handler: ^^fn([Q]) Err!, handler_name: String, batch: Int, wait: service_time.Duration, capacity: Int) -> Endpoint<Q, ()> ServiceError! {
-    batched_declare(^tree, name, handler, handler_name, batch, wait, capacity)!
+priv batched_worker: fn<Q>(service_tree: ^ServiceTree, name: String, handler: ^^fn([Q]) Err!, handler_name: String, batch: Int, wait: service_time.Duration, capacity: Int) -> Endpoint<Q, ()> ServiceError! {
+    batched_declare(^service_tree, name, handler, handler_name, batch, wait, capacity)!
 }
 
 priv message_decoder: fn<Q: Decode>() -> (fn(String) -> Q ServiceError!) {
@@ -5419,7 +5419,7 @@ priv message_decoder: fn<Q: Decode>() -> (fn(String) -> Q ServiceError!) {
     }
 }
 
-priv batched_declare: fn<Q>(tree: ^ServiceTree, name: String, handler: ^^fn([Q]) Err!, handler_name: String, batch: Int, wait: service_time.Duration, capacity: Int) -> Endpoint<Q, ()> ServiceError! {
+priv batched_declare: fn<Q>(service_tree: ^ServiceTree, name: String, handler: ^^fn([Q]) Err!, handler_name: String, batch: Int, wait: service_time.Duration, capacity: Int) -> Endpoint<Q, ()> ServiceError! {
     if batch < 1 || batch > capacity {
         return Err(ServiceError.Policy("batch must be positive and no larger than the mailbox capacity"))
     }
@@ -5427,9 +5427,9 @@ priv batched_declare: fn<Q>(tree: ^ServiceTree, name: String, handler: ^^fn([Q])
         return Err(ServiceError.Policy("batch wait duration must be non-negative"))
     }
     room: service_tasks.Semaphore.new(capacity)
-    id: declare_worker(^tree, name, handler_name, capacity, room)!
-    live_restarts: worker_live_restarts_cell(tree, id)
-    policy: tree.budget_policy.copy()
+    id: declare_worker(^service_tree, name, handler_name, capacity, room)!
+    live_restarts: worker_live_restarts_cell(service_tree, id)
+    policy: service_tree.budget_policy.copy()
     starved: Shared<Bool>{false}
     wake: service_tasks.Semaphore.new(0)
     // The timer reaches the worker through its own mailbox, which exists
@@ -5471,11 +5471,11 @@ priv worker_task_failed: fn(name: String) -> ServiceError {
 // leaves the mailbox before the handler runs, so a failing handler frees
 // its place too; the answer goes to the asker of a `call`, and a durable
 // receipt is committed once its handler succeeds.
-priv typed_declare: fn<S, Q, R>(tree: ^ServiceTree, name: String, handler_name: String, capacity: Int, state: ^^S, handler: ^^fn(^S, Q) -> R Err!) -> Endpoint<Q, R> ServiceError! {
+priv typed_declare: fn<S, Q, R>(service_tree: ^ServiceTree, name: String, handler_name: String, capacity: Int, state: ^^S, handler: ^^fn(^S, Q) -> R Err!) -> Endpoint<Q, R> ServiceError! {
     room: service_tasks.Semaphore.new(capacity)
-    id: declare_worker(^tree, name, handler_name, capacity, room)!
-    live_restarts: worker_live_restarts_cell(tree, id)
-    policy: tree.budget_policy.copy()
+    id: declare_worker(^service_tree, name, handler_name, capacity, room)!
+    live_restarts: worker_live_restarts_cell(service_tree, id)
+    policy: service_tree.budget_policy.copy()
     starved: Shared<Bool>{false}
     wake: service_tasks.Semaphore.new(0)
     step: fn(held: S, job: Job<Q, R>) -> S Err! {
@@ -5615,9 +5615,9 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: 
 // handled batch commits its durable receipts.
 priv hand_over: fn<Q>(state: ^BatchState<Q>, handler: fn([Q]) Err!, policy: Shared<RestartBudget>, live_restarts: Shared<[Int]>) Err! {
     ^handled: false
-    ^restarts: worker_read_live_restarts(live_restarts)
+    ^restart_times: worker_read_live_restarts(live_restarts)
     loop {
-        group: #Task(.Group) {
+        task_group: #Task(.Group) {
             attempt: #Task handler(state.pending)!
             if attempt.join() == {
                 .Ok(_) -> { handled = true }
@@ -5626,10 +5626,10 @@ priv hand_over: fn<Q>(state: ^BatchState<Q>, handler: fn([Q]) Err!, policy: Shar
         }
         if handled { break }
         budget: policy.guard_read().value
-        if worker_spent(restarts, service_now(), budget.window_ms) >= budget.limit { break }
+        if worker_spent(restart_times, service_now(), budget.window_ms) >= budget.limit { break }
         if budget.backoff_ms > 0 { service_time.sleep(service_time.duration_ms(budget.backoff_ms)) }
-        restarts = worker_pruned(restarts, service_now(), budget.window_ms)
-        worker_record_live_restarts(live_restarts, restarts)
+        restart_times = worker_pruned(restart_times, service_now(), budget.window_ms)
+        worker_record_live_restarts(live_restarts, restart_times)
     }
     if !handled {
         loop d in state.dones { d.close() }
@@ -5719,9 +5719,9 @@ priv endpoint_typed_resolve: fn(endpoint: ServiceEndpoint, allow_draining: Bool)
     registry_resolve_typed(registry.value.endpoints, endpoint, allow_draining)!
 }
 
-priv tree_check_endpoint: fn(tree: ServiceTree, id: ServiceEndpoint) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    if id.authority != tree.authority || id.tree != tree.name {
+priv tree_check_endpoint: fn(service_tree: ServiceTree, id: ServiceEndpoint) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    if id.authority != service_tree.authority || id.tree != service_tree.name {
         return Err(ServiceError.Revoked("service endpoint authority does not match its tree"))
     }
     Ok()
@@ -5729,12 +5729,12 @@ priv tree_check_endpoint: fn(tree: ServiceTree, id: ServiceEndpoint) ServiceErro
 
 // Resolves a stable `Endpoint<Q, R>` to the worker's current generation in
 // `tree`, while preserving generation-pinned `ServiceEndpoint` values as-is.
-priv tree_ref_endpoint: fn<W: ServiceWorkerRef>(tree: ServiceTree, reference: W) -> ServiceEndpoint {
+priv tree_ref_endpoint: fn<W: ServiceWorkerRef>(service_tree: ServiceTree, reference: W) -> ServiceEndpoint {
     endpoint: reference.__service_endpoint()
     if !reference.__service_stable() { return endpoint }
-    if endpoint.authority != tree.authority || endpoint.tree != tree.name { return endpoint }
-    index: worker_named(tree, endpoint.worker) ?? return endpoint
-    tree.workers[index].endpoint.copy()
+    if endpoint.authority != service_tree.authority || endpoint.tree != service_tree.name { return endpoint }
+    index: worker_named(service_tree, endpoint.worker) ?? return endpoint
+    service_tree.workers[index].endpoint.copy()
 }
 
 // Linearizes route validation, mailbox reservation, and enqueue under the
@@ -5791,16 +5791,16 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     current: endpoint_typed_resolve(endpoint.id, false)!
     bound_opt: authority_bound_store(current)!
     store: bound_opt ?? return Err(ServiceError.Policy("send_durable requires DurableAtLeastOnce delivery"))
-    runtime: ServiceRuntime{store: store, retention_ms: 0}
-    delivery: runtime_send_checked(runtime, current, text, key, Val(endpoint.room), endpoint.capacity)!
+    service_runtime: ServiceRuntime{store: store, retention_ms: 0}
+    delivery: runtime_send_checked(service_runtime, current, text, key, Val(endpoint.room), endpoint.capacity)!
     feed_wake(current)
     Ok(delivery)
 }
 
-priv endpoint_typed_runtime_send: fn<Q: [Encode, Decode], R>(runtime: ServiceRuntime, endpoint: Endpoint<Q, R>, message: ^^Q, key: String) -> Delivery ServiceError! {
+priv endpoint_typed_runtime_send: fn<Q: [Encode, Decode], R>(service_runtime: ServiceRuntime, endpoint: Endpoint<Q, R>, message: ^^Q, key: String) -> Delivery ServiceError! {
     text: service_json.stringify(message)
     current: endpoint_typed_resolve(endpoint.id, true)!
-    delivery: runtime_send_checked(runtime, current, text, key, None, 0)!
+    delivery: runtime_send_checked(service_runtime, current, text, key, None, 0)!
     feed_wake(current)
     Ok(delivery)
 }
@@ -6326,15 +6326,15 @@ priv worker_index: fn(names: [String], name: String) -> Int? {
     None
 }
 
-priv worker_names: fn(tree: ServiceTree) -> [String] {
+priv worker_names: fn(service_tree: ServiceTree) -> [String] {
     ^names: [String]{}
-    loop worker in tree.workers { names.push(worker.name.copy()) }
+    loop worker in service_tree.workers { names.push(worker.name.copy()) }
     names
 }
 
-priv group_members: fn(tree: ServiceTree) -> [[String]] {
+priv group_members: fn(service_tree: ServiceTree) -> [[String]] {
     ^members: [[String]]{}
-    loop group in tree.groups { members.push(group.workers.copy()) }
+    loop tree_group in service_tree.groups { members.push(tree_group.workers.copy()) }
     members
 }
 
@@ -6361,8 +6361,8 @@ priv worker_scope: fn(names: [String], groups: [[String]], worker: String) -> {s
     ^scope: [Int]{}
     loop i in 0..<names.len() {
         ^grouped: false
-        loop group in groups {
-            if worker_contains(group, names[i]) { grouped = true }
+        loop tree_group in groups {
+            if worker_contains(tree_group, names[i]) { grouped = true }
         }
         if !grouped { scope.push(i) }
     }
@@ -6397,75 +6397,75 @@ priv worker_window_start: fn(now: Int, per: Int) -> Int {
     now - per
 }
 
-priv worker_spent: fn(restarts: [Int], now: Int, per: Int) -> Int {
-    start: worker_window_start(now, per)
+priv worker_spent: fn(restart_times: [Int], now: Int, per: Int) -> Int {
+    window_start: worker_window_start(now, per)
     ^spent: 0
-    loop at in restarts {
-        if at > start { spent += 1 }
+    loop at in restart_times {
+        if at > window_start { spent += 1 }
     }
     spent
 }
 
 // Record a restart at `now`, keeping only the instants the budget counts.
-priv worker_pruned: fn(restarts: [Int], now: Int, per: Int) -> [Int] {
-    start: worker_window_start(now, per)
+priv worker_pruned: fn(restart_times: [Int], now: Int, per: Int) -> [Int] {
+    window_start: worker_window_start(now, per)
     ^out: [Int]{}
-    loop at in restarts {
-        if at > start { out.push(at) }
+    loop at in restart_times {
+        if at > window_start { out.push(at) }
     }
-    if now > start { out.push(now) }
+    if now > window_start { out.push(now) }
     out
 }
 
 // One policy lookup: the supervising group's row carries both the restart
 // strategy and the budget that decides escalation.
-priv fail_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    validate_tree_endpoint(tree, endpoint)!
-    names: worker_names(tree)
-    scope: worker_scope(names, group_members(tree), endpoint.worker)
-    ^restart: tree.restart
-    ^max: tree.budget_max
-    ^per: tree.budget_per_ms
-    ^backoff: tree.budget_backoff_ms
-    if scope.supervisor < tree.groups.len() {
-        restart = tree.groups[scope.supervisor].restart
-        max = tree.groups[scope.supervisor].budget_max
-        per = tree.groups[scope.supervisor].budget_per_ms
-        backoff = tree.groups[scope.supervisor].budget_backoff_ms
+priv fail_worker: fn(service_tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    validate_tree_endpoint(service_tree, endpoint)!
+    names: worker_names(service_tree)
+    scope: worker_scope(names, group_members(service_tree), endpoint.worker)
+    ^restart: service_tree.restart
+    ^max: service_tree.budget_max
+    ^per: service_tree.budget_per_ms
+    ^backoff: service_tree.budget_backoff_ms
+    if scope.supervisor < service_tree.groups.len() {
+        restart = service_tree.groups[scope.supervisor].restart
+        max = service_tree.groups[scope.supervisor].budget_max
+        per = service_tree.groups[scope.supervisor].budget_per_ms
+        backoff = service_tree.groups[scope.supervisor].budget_backoff_ms
     }
     now: service_now()
     failed: worker_index(names, endpoint.worker) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
     targets: worker_targets(restart, scope.scope, failed)
     loop index in targets {
-        if worker_spent(tree.workers[index].restarts, now, per) >= max {
-            reason: "worker `{tree.workers[index].name}` spent its restart budget of {max} per {per}ms; the supervisor escalates to its parent group"
-            loop i in 0..<tree.workers.len() {
-                tree.workers[i].running = false
-                if authority_update(tree.workers[i].endpoint, false) == {
+        if worker_spent(service_tree.workers[index].restarts, now, per) >= max {
+            reason: "worker `{service_tree.workers[index].name}` spent its restart budget of {max} per {per}ms; the supervisor escalates to its parent group"
+            loop i in 0..<service_tree.workers.len() {
+                service_tree.workers[i].running = false
+                if authority_update(service_tree.workers[i].endpoint, false) == {
                     .Err(_) -> {
-                        authority_register(tree.workers[i].endpoint, false).drop("escalation reports the budget failure, not the registry fallback")
+                        authority_register(service_tree.workers[i].endpoint, false).drop("escalation reports the budget failure, not the registry fallback")
                     }
                     .Ok(_) -> {}
                 }
             }
-            tree.started = false
+            service_tree.started = false
             return Err(ServiceError.Unavailable(reason))
         }
     }
     if backoff > 0 { service_time.sleep(service_time.duration_ms(backoff)) }
     restarted_at: service_now()
     ^desired: [Bool]{}
-    loop i in 0..<tree.workers.len() {
-        desired.push(if index_listed(targets, i) { !worker_contains(tree.partitioned, tree.workers[i].name) } else { tree.workers[i].running })
+    loop i in 0..<service_tree.workers.len() {
+        desired.push(if index_listed(targets, i) { !worker_contains(service_tree.partitioned, service_tree.workers[i].name) } else { service_tree.workers[i].running })
     }
-    loop i in 0..<tree.workers.len() {
-        if authority_update(tree.workers[i].endpoint, desired[i]) == {
+    loop i in 0..<service_tree.workers.len() {
+        if authority_update(service_tree.workers[i].endpoint, desired[i]) == {
             .Err(error) -> {
                 ^rollback: ServiceError?{None}
                 loop k in 0..<i {
                     undo: i - 1 - k
-                    if authority_update(tree.workers[undo].endpoint, tree.workers[undo].running) == {
+                    if authority_update(service_tree.workers[undo].endpoint, service_tree.workers[undo].running) == {
                         .Err(failure) -> {
                             if rollback == None { rollback = Val(failure) }
                         }
@@ -6481,26 +6481,26 @@ priv fail_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError
         }
     }
     loop index in targets {
-        tree.workers[index].restarts = worker_pruned(tree.workers[index].restarts, restarted_at, per)
-        tree.workers[index].running = true
-        authority_update(tree.workers[index].endpoint, desired[index])!
+        service_tree.workers[index].restarts = worker_pruned(service_tree.workers[index].restarts, restarted_at, per)
+        service_tree.workers[index].running = true
+        authority_update(service_tree.workers[index].endpoint, desired[index])!
     }
     // A partition is an authority decision: restart policy may revive a
     // crashed worker but never rejoins a partitioned side.
-    loop i in 0..<tree.workers.len() {
-        if worker_contains(tree.partitioned, tree.workers[i].name) {
-            tree.workers[i].running = false
+    loop i in 0..<service_tree.workers.len() {
+        if worker_contains(service_tree.partitioned, service_tree.workers[i].name) {
+            service_tree.workers[i].running = false
         }
     }
 }
 
 // The observable count is the spent budget under the supervising policy.
-priv restarts: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
-    validate_tree_endpoint(tree, endpoint)!
-    supervisor: worker_supervisor(group_members(tree), endpoint.worker)
-    per: if supervisor < tree.groups.len() { tree.groups[supervisor].budget_per_ms } else { tree.budget_per_ms }
+priv restarts: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
+    validate_tree_endpoint(service_tree, endpoint)!
+    supervisor: worker_supervisor(group_members(service_tree), endpoint.worker)
+    per: if supervisor < service_tree.groups.len() { service_tree.groups[supervisor].budget_per_ms } else { service_tree.budget_per_ms }
     now: service_now()
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         if worker.name == endpoint.worker && worker.endpoint.tree == endpoint.tree {
             return Ok(worker_spent(worker.restarts, now, per) + worker_spent(worker_read_live_restarts(worker.live_restarts), now, per))
         }
@@ -6508,9 +6508,9 @@ priv restarts: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceEr
     Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
 }
 
-priv mailbox_depth: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
-    validate_tree_endpoint(tree, endpoint)!
-    loop worker in tree.workers {
+priv mailbox_depth: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
+    validate_tree_endpoint(service_tree, endpoint)!
+    loop worker in service_tree.workers {
         if worker.name == endpoint.worker && worker.endpoint.tree == endpoint.tree {
             return Ok(worker_depth(worker))
         }
@@ -6521,15 +6521,15 @@ priv mailbox_depth: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int Serv
 // --- Lifecycle and rollout -------------------------------------------------
 
 // A worker still routed at `generation` after a handoff pinned its shard.
-priv generation_is_pinned: fn(tree: ServiceTree, worker: String, generation: Int) -> Bool {
-    receipt: tree.last_upgrade ?? return false
-    receipt.to_generation == tree.generation && receipt.from_generation == generation && worker_contains(receipt.pinned_shards, worker)
+priv generation_is_pinned: fn(service_tree: ServiceTree, worker: String, generation: Int) -> Bool {
+    receipt: service_tree.last_upgrade ?? return false
+    receipt.to_generation == service_tree.generation && receipt.from_generation == generation && worker_contains(receipt.pinned_shards, worker)
 }
 
 // Durable delivery binds every running endpoint to the tree's delivery store.
-priv bind_delivery_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    if tree.delivery != ServiceDelivery.DurableAtLeastOnce { return Ok() }
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("durable service delivery needs its injected authority"))
+priv bind_delivery_endpoint: fn(service_tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+    if service_tree.delivery != ServiceDelivery.DurableAtLeastOnce { return Ok() }
+    authority: service_tree.state_authority ?? return Err(ServiceError.Policy("durable service delivery needs its injected authority"))
     _: authority_bind_store(ServiceRuntime{store: delivery_store(authority.store), retention_ms: 0}, endpoint)!
 }
 
@@ -6551,16 +6551,16 @@ priv receipt_unpinned: fn(receipt: ServiceUpgradeReceipt?, name: String) -> Serv
 
 // Move a pinned shard to the active generation once no durable receipt still
 // routes to its old endpoint; false leaves it pinned.
-priv promote_worker_generation: fn(tree: ^ServiceTree, name: String) -> Bool ServiceError! {
-    index: worker_named(tree, name) ?? return Err(ServiceError.Unknown("worker `{name}` disappeared"))
-    old: tree.workers[index].endpoint
-    next: endpoint_new(old.tree, old.worker, tree.generation, old.authority)!
-    running: !worker_contains(tree.partitioned, name)
+priv promote_worker_generation: fn(service_tree: ^ServiceTree, name: String) -> Bool ServiceError! {
+    index: worker_named(service_tree, name) ?? return Err(ServiceError.Unknown("worker `{name}` disappeared"))
+    old: service_tree.workers[index].endpoint
+    next: endpoint_new(old.tree, old.worker, service_tree.generation, old.authority)!
+    running: !worker_contains(service_tree.partitioned, name)
     if authority_has_uncommitted(old)! { return Ok(false) }
-    old_draining: worker_contains(tree.draining, name)
+    old_draining: worker_contains(service_tree.draining, name)
     authority_rotate(old, next, running, false)!
     if running {
-        if bind_delivery_endpoint(tree, next) == {
+        if bind_delivery_endpoint(service_tree, next) == {
             .Err(error) -> {
                 ^recovery: ServiceError?{None}
                 if authority_rotate(old: next, next: old, started: running, draining: old_draining) == {
@@ -6572,77 +6572,77 @@ priv promote_worker_generation: fn(tree: ^ServiceTree, name: String) -> Bool Ser
             .Ok(_) -> {}
         }
     }
-    tree.workers[index].endpoint = next
-    tree.workers[index].running = running
-    loop entry in 0..<tree.directory.len() {
-        if tree.directory[entry].endpoint.worker == name {
-            tree.directory[entry].endpoint.generation = tree.generation
-            tree.directory[entry].proof = directory_sign(tree.authority, tree.name, tree.directory[entry].name, tree.directory[entry].endpoint)!
+    service_tree.workers[index].endpoint = next
+    service_tree.workers[index].running = running
+    loop entry in 0..<service_tree.directory.len() {
+        if service_tree.directory[entry].endpoint.worker == name {
+            service_tree.directory[entry].endpoint.generation = service_tree.generation
+            service_tree.directory[entry].proof = directory_sign(service_tree.authority, service_tree.name, service_tree.directory[entry].name, service_tree.directory[entry].endpoint)!
         }
     }
-    loop record in 0..<tree.idempotency.len() {
-        if tree.idempotency[record].endpoint.worker == name {
-            tree.idempotency[record].endpoint.generation = tree.generation
+    loop record in 0..<service_tree.idempotency.len() {
+        if service_tree.idempotency[record].endpoint.worker == name {
+            service_tree.idempotency[record].endpoint.generation = service_tree.generation
         }
     }
-    tree.last_upgrade = receipt_unpinned(tree.last_upgrade, name)
-    names_remove(^tree.draining, name)
-    rollout_store_write(tree)!
+    service_tree.last_upgrade = receipt_unpinned(service_tree.last_upgrade, name)
+    names_remove(^service_tree.draining, name)
+    rollout_store_write(service_tree)!
     Ok(true)
 }
 
 // The durable records a restart resumes from, when the tree has an authority.
-priv start_load_state: fn(tree: ^ServiceTree) ServiceError! {
-    authority: tree.state_authority ?? return Ok()
-    records: state_load(authority, tree.state_adapter)!
-    if tree.state_adapter == TreeStateAdapter.Snapshot {
-        tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
-    } else if tree.state_adapter == TreeStateAdapter.EventLog { tree.event_log = records }
-    ^materialized: tree.workflows.copy()  // copy: the comparison must not move the live cursors
+priv start_load_state: fn(service_tree: ^ServiceTree) ServiceError! {
+    authority: service_tree.state_authority ?? return Ok()
+    records: state_load(authority, service_tree.state_adapter)!
+    if service_tree.state_adapter == TreeStateAdapter.Snapshot {
+        service_tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
+    } else if service_tree.state_adapter == TreeStateAdapter.EventLog { service_tree.event_log = records }
+    ^materialized: service_tree.workflows.copy()  // copy: the comparison must not move the live cursors
     loop index in 0..<materialized.len() { materialized[index].replay_cursor = 0 }
-    ^durable: workflow_replay(tree)!
+    ^durable: workflow_replay(service_tree)!
     loop index in 0..<durable.len() { durable[index].replay_cursor = 0 }
     if materialized.len() != 0 && materialized != durable {
         return Err(state_error("in-memory workflow history does not match the durable workflow log"))
     }
-    tree.workflows = durable
+    service_tree.workflows = durable
 }
 
 // Publish one worker's route and, when it runs, bind its durable delivery.
-priv start_activate: fn(tree: ServiceTree, index: Int, published: Bool, running: Bool) ServiceError! {
-    endpoint: tree.workers[index].endpoint
+priv start_activate: fn(service_tree: ServiceTree, index: Int, published: Bool, running: Bool) ServiceError! {
+    endpoint: service_tree.workers[index].endpoint
     if authority_update(endpoint, published) == {
         .Err(.Partitioned(_)) -> authority_register(endpoint, published)!
         .Err(.Unavailable(_)) -> authority_register(endpoint, published)!
         .Err(error) -> return Err(error)
         .Ok(_) -> {}
     }
-    if running { bind_delivery_endpoint(tree, endpoint)! }
+    if running { bind_delivery_endpoint(service_tree, endpoint)! }
 }
 
 // Start publishes each worker route, then hands each typed worker the
 // durable receipts its endpoint still owes it.
-priv start: fn(tree: ^ServiceTree) ServiceError! {
-    if tree.started { return Err(ServiceError.Policy("service tree is already started")) }
-    lock: rollout_operation_lock(tree)!
-    restore_rollout_state(^tree)!
-    if tree.name.trim() == "" || !valid_service_text(tree.name, 256) {
+priv start: fn(service_tree: ^ServiceTree) ServiceError! {
+    if service_tree.started { return Err(ServiceError.Policy("service tree is already started")) }
+    lock: rollout_operation_lock(service_tree)!
+    restore_rollout_state(^service_tree)!
+    if service_tree.name.trim() == "" || !valid_service_text(service_tree.name, 256) {
         return Err(ServiceError.Policy("service tree metadata is invalid or exceeds its limit"))
     }
-    if tree.workers.len() == 0 { return Err(ServiceError.Policy("service tree has no workers")) }
-    start_load_state(^tree)!
+    if service_tree.workers.len() == 0 { return Err(ServiceError.Policy("service tree has no workers")) }
+    start_load_state(^service_tree)!
     ^activated: [Int]{}
-    loop index in 0..<tree.workers.len() {
-        draining: worker_contains(tree.draining, tree.workers[index].name)
-        partitioned: worker_contains(tree.partitioned, tree.workers[index].name)
-        running: !partitioned && (!draining || worker_depth(tree.workers[index]) > 0)
-        tree.workers[index].running = running
-        if start_activate(tree, index, !partitioned && (running || draining), running) == {
+    loop index in 0..<service_tree.workers.len() {
+        draining: worker_contains(service_tree.draining, service_tree.workers[index].name)
+        partitioned: worker_contains(service_tree.partitioned, service_tree.workers[index].name)
+        running: !partitioned && (!draining || worker_depth(service_tree.workers[index]) > 0)
+        service_tree.workers[index].running = running
+        if start_activate(service_tree, index, !partitioned && (running || draining), running) == {
             .Err(error) -> {
-                authority_update(tree.workers[index].endpoint, false).drop("the activation failure is the reported error")
+                authority_update(service_tree.workers[index].endpoint, false).drop("the activation failure is the reported error")
                 ^rollback: ServiceError?{None}
                 loop done in activated {
-                    if authority_update(tree.workers[done].endpoint, false) == {
+                    if authority_update(service_tree.workers[done].endpoint, false) == {
                         .Err(failure) -> {
                             rollback = Val(failure)
                             break
@@ -6650,52 +6650,52 @@ priv start: fn(tree: ^ServiceTree) ServiceError! {
                         .Ok(_) -> {}
                     }
                 }
-                loop worker in 0..<tree.workers.len() { tree.workers[worker].running = false }
+                loop worker in 0..<service_tree.workers.len() { service_tree.workers[worker].running = false }
                 return Err(recovery_error(error, rollback, "service authority activation rollback"))
             }
             .Ok(_) -> {}
         }
         activated.push(index)
     }
-    tree.started = true
-    if rollout_store_write(tree) == {
+    service_tree.started = true
+    if rollout_store_write(service_tree) == {
         .Err(error) -> {
-            tree.started = false
-            loop index in 0..<tree.workers.len() {
-                tree.workers[index].running = false
-                authority_update(tree.workers[index].endpoint, false).drop("the journal failure is the reported error")
-                authority_update_draining(tree.workers[index].endpoint, false).drop("the journal failure is the reported error")
+            service_tree.started = false
+            loop index in 0..<service_tree.workers.len() {
+                service_tree.workers[index].running = false
+                authority_update(service_tree.workers[index].endpoint, false).drop("the journal failure is the reported error")
+                authority_update_draining(service_tree.workers[index].endpoint, false).drop("the journal failure is the reported error")
             }
             return Err(error)
         }
         .Ok(_) -> {}
     }
-    loop worker in tree.workers { feed_wake(worker.endpoint) }
+    loop worker in service_tree.workers { feed_wake(worker.endpoint) }
 }
 
 // Stop retracts every route. An Empty state adapter forgets everything the
 // run accumulated.
-priv stop: fn(tree: ^ServiceTree) ServiceError! {
-    lock: rollout_operation_lock(tree)!
-    reset: tree.state_adapter == TreeStateAdapter.Empty
+priv stop: fn(service_tree: ^ServiceTree) ServiceError! {
+    lock: rollout_operation_lock(service_tree)!
+    reset: service_tree.state_adapter == TreeStateAdapter.Empty
     ^first: ServiceError?{None}
-    loop index in 0..<tree.workers.len() {
-        tree.workers[index].running = false
+    loop index in 0..<service_tree.workers.len() {
+        service_tree.workers[index].running = false
         if reset {
-            if authority_update_partitioned(tree.workers[index].endpoint, false) == {
+            if authority_update_partitioned(service_tree.workers[index].endpoint, false) == {
                 .Err(error) -> {
                     if first == None { first = Val(error) }
                 }
                 .Ok(_) -> {}
             }
         }
-        if authority_update(tree.workers[index].endpoint, false) == {
+        if authority_update(service_tree.workers[index].endpoint, false) == {
             .Err(error) -> {
                 if first == None { first = Val(error) }
             }
             .Ok(_) -> {}
         }
-        if authority_update_draining(tree.workers[index].endpoint, false) == {
+        if authority_update_draining(service_tree.workers[index].endpoint, false) == {
             .Err(error) -> {
                 if first == None { first = Val(error) }
             }
@@ -6703,49 +6703,49 @@ priv stop: fn(tree: ^ServiceTree) ServiceError! {
         }
     }
     if reset {
-        tree.snapshot = None
-        tree.event_log.clear()
-        tree.dead_letters.clear()
-        tree.idempotency.clear()
-        tree.directory.clear()
-        tree.draining.clear()
-        tree.partitioned.clear()
-        tree.workflows.clear()
+        service_tree.snapshot = None
+        service_tree.event_log.clear()
+        service_tree.dead_letters.clear()
+        service_tree.idempotency.clear()
+        service_tree.directory.clear()
+        service_tree.draining.clear()
+        service_tree.partitioned.clear()
+        service_tree.workflows.clear()
     }
-    tree.started = false
+    service_tree.started = false
     failure: first ?? return Ok()
     Err(failure)
 }
 
-priv directory_register: fn(tree: ^ServiceTree, name: String, endpoint: ServiceEndpoint) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    lock: rollout_operation_lock(tree)!
+priv directory_register: fn(service_tree: ^ServiceTree, name: String, endpoint: ServiceEndpoint) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    lock: rollout_operation_lock(service_tree)!
     if name.trim() == "" || !valid_service_text(name, 256) {
         return Err(ServiceError.Policy("directory name must be non-empty and visible"))
     }
-    if endpoint.generation != tree.generation {
-        return Err(ServiceError.Policy("endpoint generation {endpoint.generation} does not match tree generation {tree.generation}"))
+    if endpoint.generation != service_tree.generation {
+        return Err(ServiceError.Policy("endpoint generation {endpoint.generation} does not match tree generation {service_tree.generation}"))
     }
-    validate_tree_endpoint(tree, endpoint)!
-    index: worker_exact(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not a worker in this generation"))
-    if !tree.workers[index].running {
-        return Err(ServiceError.NotStarted("worker `{tree.workers[index].name}` is not running"))
+    validate_tree_endpoint(service_tree, endpoint)!
+    index: worker_exact(service_tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not a worker in this generation"))
+    if !service_tree.workers[index].running {
+        return Err(ServiceError.NotStarted("worker `{service_tree.workers[index].name}` is not running"))
     }
     ^existing: Int?{None}
-    loop entry in 0..<tree.directory.len() {
-        if tree.directory[entry].name == name { existing = Val(entry) }
+    loop entry in 0..<service_tree.directory.len() {
+        if service_tree.directory[entry].name == name { existing = Val(entry) }
     }
-    if tree.directory.len() >= 4096 && existing == None {
+    if service_tree.directory.len() >= 4096 && existing == None {
         return Err(ServiceError.Policy("service directory entry limit exceeded"))
     }
-    proof: directory_sign(tree.authority, tree.name, name, endpoint)!
+    proof: directory_sign(service_tree.authority, service_tree.name, name, endpoint)!
     ^previous: DirectoryRecord?{None}
-    if existing == .Val(at) { previous = tree.directory.remove(at, .Slot) }
-    tree.directory.push(DirectoryRecord{name: name.copy(), endpoint: endpoint.copy(), proof: proof})
-    if rollout_store_write(tree) == {
+    if existing == .Val(at) { previous = service_tree.directory.remove(at, .Slot) }
+    service_tree.directory.push(DirectoryRecord{name: name.copy(), endpoint: endpoint.copy(), proof: proof})
+    if rollout_store_write(service_tree) == {
         .Err(error) -> {
-            _: tree.directory.pop()
-            if previous == .Val(record) { tree.directory.push(record) }
+            _: service_tree.directory.pop()
+            if previous == .Val(record) { service_tree.directory.push(record) }
             return Err(error)
         }
         .Ok(_) -> {}
@@ -6758,32 +6758,32 @@ priv drain_reopen: fn(endpoint: ServiceEndpoint) ServiceError! {
     authority_update_draining(endpoint, false)!
 }
 
-priv drain_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    lock: rollout_operation_lock(tree)!
-    named: find_worker(tree, endpoint)!
-    if worker_contains(tree.draining, tree.workers[named].name) {
+priv drain_worker: fn(service_tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    lock: rollout_operation_lock(service_tree)!
+    named: find_worker(service_tree, endpoint)!
+    if worker_contains(service_tree.draining, service_tree.workers[named].name) {
         return authority_update_draining(endpoint, true)!
     }
     // The route gate closes before the queue is inspected: endpoint sends use
     // the same gate, so none can enqueue after drain observes an empty mailbox.
     authority_update_draining(endpoint, true)!
-    index: find_worker(tree, endpoint)!
-    empty: worker_depth(tree.workers[index]) == 0
-    if empty { tree.workers[index].running = false }
-    tree.draining.push(tree.workers[index].name.copy())
-    if rollout_store_write(tree) == {
+    index: find_worker(service_tree, endpoint)!
+    empty: worker_depth(service_tree.workers[index]) == 0
+    if empty { service_tree.workers[index].running = false }
+    service_tree.draining.push(service_tree.workers[index].name.copy())
+    if rollout_store_write(service_tree) == {
         .Err(error) -> {
-            names_remove(^tree.draining, endpoint.worker)
+            names_remove(^service_tree.draining, endpoint.worker)
             ^recovery: ServiceError?{None}
             if empty {
-                if drain_reopen(tree.workers[index].endpoint) == {
+                if drain_reopen(service_tree.workers[index].endpoint) == {
                     .Err(failure) -> { recovery = Val(failure) }
                     .Ok(_) -> {}
                 }
-                tree.workers[index].running = recovery == None
+                service_tree.workers[index].running = recovery == None
             } else {
-                if authority_update_draining(tree.workers[index].endpoint, false) == {
+                if authority_update_draining(service_tree.workers[index].endpoint, false) == {
                     .Err(failure) -> { recovery = Val(failure) }
                     .Ok(_) -> {}
                 }
@@ -6800,38 +6800,38 @@ priv partition_reopen: fn(endpoint: ServiceEndpoint, was_running: Bool) ServiceE
     if was_running { authority_update(endpoint, true)! }
 }
 
-priv partition_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    lock: rollout_operation_lock(tree)!
-    index: find_worker(tree, endpoint)!
-    was_running: tree.workers[index].running
-    tree.workers[index].running = false
+priv partition_worker: fn(service_tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    lock: rollout_operation_lock(service_tree)!
+    index: find_worker(service_tree, endpoint)!
+    was_running: service_tree.workers[index].running
+    service_tree.workers[index].running = false
     ^added: false
-    if !worker_contains(tree.partitioned, endpoint.worker) {
-        if tree.partitioned.len() >= 4096 {
-            tree.workers[index].running = was_running
+    if !worker_contains(service_tree.partitioned, endpoint.worker) {
+        if service_tree.partitioned.len() >= 4096 {
+            service_tree.workers[index].running = was_running
             return Err(ServiceError.Policy("service partition limit exceeded"))
         }
-        tree.partitioned.push(tree.workers[index].name.copy())
+        service_tree.partitioned.push(service_tree.workers[index].name.copy())
         added = true
     }
-    if authority_update_partitioned(tree.workers[index].endpoint, true) == {
+    if authority_update_partitioned(service_tree.workers[index].endpoint, true) == {
         .Err(error) -> {
-            if added { names_remove(^tree.partitioned, endpoint.worker) }
-            tree.workers[index].running = was_running
+            if added { names_remove(^service_tree.partitioned, endpoint.worker) }
+            service_tree.workers[index].running = was_running
             return Err(error)
         }
         .Ok(_) -> {}
     }
-    if rollout_store_write(tree) == {
+    if rollout_store_write(service_tree) == {
         .Err(error) -> {
-            names_remove(^tree.partitioned, endpoint.worker)
+            names_remove(^service_tree.partitioned, endpoint.worker)
             ^recovery: ServiceError?{None}
-            if partition_reopen(tree.workers[index].endpoint, was_running) == {
+            if partition_reopen(service_tree.workers[index].endpoint, was_running) == {
                 .Err(failure) -> { recovery = Val(failure) }
                 .Ok(_) -> {}
             }
-            tree.workers[index].running = was_running && recovery == None
+            service_tree.workers[index].running = was_running && recovery == None
             return Err(recovery_error(error, recovery, "partition journal recovery"))
         }
         .Ok(_) -> {}
@@ -6840,9 +6840,9 @@ priv partition_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) Service
 
 // Rejoin a reconciled worker: an old-generation shard is promoted, a current
 // one simply reopens its route.
-priv reconcile_rejoin: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, generation: Int) ServiceError! {
-    if generation != tree.generation {
-        if !promote_worker_generation(^tree, endpoint.worker)! {
+priv reconcile_rejoin: fn(service_tree: ^ServiceTree, endpoint: ServiceEndpoint, generation: Int) ServiceError! {
+    if generation != service_tree.generation {
+        if !promote_worker_generation(^service_tree, endpoint.worker)! {
             return Err(ServiceError.Unavailable("partitioned worker has uncommitted durable delivery"))
         }
         return Ok()
@@ -6851,31 +6851,31 @@ priv reconcile_rejoin: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, generat
     authority_update(endpoint, true)!
 }
 
-priv reconcile_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    lock: rollout_operation_lock(tree)!
-    if validate_tree_endpoint(tree, endpoint) == {
+priv reconcile_worker: fn(service_tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    lock: rollout_operation_lock(service_tree)!
+    if validate_tree_endpoint(service_tree, endpoint) == {
         .Err(.Partitioned(_)) -> {}
         .Err(error) -> return Err(error)
         .Ok(_) -> {}
     }
-    position: worker_index(tree.partitioned, endpoint.worker) ?? return Err(ServiceError.Unknown("worker `{endpoint.worker}` is not partitioned"))
-    index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("reconciled worker disappeared"))
-    generation: tree.workers[index].endpoint.generation
-    tree.workers[index].running = true
-    saved: tree.partitioned.copy()  // copy: restored verbatim when the rejoin fails
-    _: tree.partitioned.remove(position, .Slot)
-    if reconcile_rejoin(^tree, endpoint, generation) == {
+    position: worker_index(service_tree.partitioned, endpoint.worker) ?? return Err(ServiceError.Unknown("worker `{endpoint.worker}` is not partitioned"))
+    index: worker_slot(service_tree, endpoint) ?? return Err(ServiceError.Unknown("reconciled worker disappeared"))
+    generation: service_tree.workers[index].endpoint.generation
+    service_tree.workers[index].running = true
+    saved: service_tree.partitioned.copy()  // copy: restored verbatim when the rejoin fails
+    _: service_tree.partitioned.remove(position, .Slot)
+    if reconcile_rejoin(^service_tree, endpoint, generation) == {
         .Err(error) -> {
             authority_update_partitioned(endpoint, true).drop("the rejoin failure is the reported error")
-            tree.partitioned = saved
-            tree.workers[index].running = false
+            service_tree.partitioned = saved
+            service_tree.workers[index].running = false
             return Err(error)
         }
         .Ok(_) -> {}
     }
-    rollout_store_write(tree)!
-    feed_wake(tree.workers[index].endpoint)
+    rollout_store_write(service_tree)!
+    feed_wake(service_tree.workers[index].endpoint)
 }
 
 // The pre-handoff state copy a reversible migration can roll back to.
@@ -6885,14 +6885,14 @@ priv RollbackPlan: struct {
     migration: String,
 }
 
-priv prepare_rollback: fn(tree: ServiceTree) -> RollbackPlan ServiceError! {
-    authority: tree.state_authority ?? return Ok(RollbackPlan{store: "", available: false, migration: "none"})
+priv prepare_rollback: fn(service_tree: ServiceTree) -> RollbackPlan ServiceError! {
+    authority: service_tree.state_authority ?? return Ok(RollbackPlan{store: "", available: false, migration: "none"})
     if authority.migration == "forward_only" {
         return Ok(RollbackPlan{store: "", available: false, migration: authority.migration.copy()})
     }
-    store: rollback_store_path(authority, tree.generation)!
-    records: state_load(authority, tree.state_adapter)!
-    state_write(state_authority_at(authority, store), tree.state_adapter, records)!
+    store: rollback_store_path(authority, service_tree.generation)!
+    records: state_load(authority, service_tree.state_adapter)!
+    state_write(state_authority_at(authority, store), service_tree.state_adapter, records)!
     Ok(RollbackPlan{store: store, available: true, migration: authority.migration.copy()})
 }
 
@@ -6919,19 +6919,19 @@ priv rollout_failure: fn(primary: ^^ServiceError, authority: ServiceError?, clea
 }
 
 // Re-register a worker's pre-rollout route after a failed rollout.
-priv restore_route: fn(tree: ServiceTree, index: Int, running: Bool) ServiceError! {
-    endpoint: tree.workers[index].endpoint
+priv restore_route: fn(service_tree: ServiceTree, index: Int, running: Bool) ServiceError! {
+    endpoint: service_tree.workers[index].endpoint
     authority_register(endpoint, running)!
-    authority_update_draining(endpoint, worker_contains(tree.draining, endpoint.worker))!
-    if running { bind_delivery_endpoint(tree, endpoint)! }
+    authority_update_draining(endpoint, worker_contains(service_tree.draining, endpoint.worker))!
+    if running { bind_delivery_endpoint(service_tree, endpoint)! }
 }
 
-priv restore_handoff_authority: fn(tree: ServiceTree, next_endpoints: [ServiceEndpoint], running: [Bool], pinned: [String]) -> ServiceError? {
+priv restore_handoff_authority: fn(service_tree: ServiceTree, next_endpoints: [ServiceEndpoint], running: [Bool], pinned: [String]) -> ServiceError? {
     ^first: ServiceError?{None}
-    loop index in 0..<tree.workers.len() {
-        if worker_contains(pinned, tree.workers[index].name) { skip }
+    loop index in 0..<service_tree.workers.len() {
+        if worker_contains(pinned, service_tree.workers[index].name) { skip }
         authority_update(next_endpoints[index], false).drop("the restored old route supersedes the new one")
-        if restore_route(tree, index, running[index]) == {
+        if restore_route(service_tree, index, running[index]) == {
             .Err(error) -> {
                 if first == None { first = Val(error) }
             }
@@ -6941,109 +6941,109 @@ priv restore_handoff_authority: fn(tree: ServiceTree, next_endpoints: [ServiceEn
     first
 }
 
-priv handoff_rotate: fn(tree: ServiceTree, index: Int, next: ServiceEndpoint, running: Bool) ServiceError! {
-    authority_rotate(tree.workers[index].endpoint, next, running, false)!
-    if running { bind_delivery_endpoint(tree, next)! }
+priv handoff_rotate: fn(service_tree: ServiceTree, index: Int, next: ServiceEndpoint, running: Bool) ServiceError! {
+    authority_rotate(service_tree.workers[index].endpoint, next, running, false)!
+    if running { bind_delivery_endpoint(service_tree, next)! }
 }
 
 // Move every unpinned worker to the next generation. Partitioned shards,
 // draining shards with queued mail and shards with live durable receipts stay
 // pinned to the old generation until they drain or reconcile.
-priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    lock: rollout_operation_lock(tree)!
-    rollout_store_assert_current(tree)!
-    candidates: if tree.last_upgrade == {
+priv handoff_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    lock: rollout_operation_lock(service_tree)!
+    rollout_store_assert_current(service_tree)!
+    candidates: if service_tree.last_upgrade == {
         .Val(receipt) -> receipt.pinned_shards.copy()  // copy: promotion edits the list being walked
-        .None -> tree.draining.copy()  // copy: as above
+        .None -> service_tree.draining.copy()  // copy: as above
     }
     loop name in candidates {
-        index: worker_named(tree, name) ?? skip
-        if !worker_contains(tree.partitioned, name) && worker_depth(tree.workers[index]) == 0 && generation_is_pinned(tree, name, tree.workers[index].endpoint.generation) {
-            _: promote_worker_generation(^tree, name)!
+        index: worker_named(service_tree, name) ?? skip
+        if !worker_contains(service_tree.partitioned, name) && worker_depth(service_tree.workers[index]) == 0 && generation_is_pinned(service_tree, name, service_tree.workers[index].endpoint.generation) {
+            _: promote_worker_generation(^service_tree, name)!
         }
     }
     ^blocked: false
-    if tree.last_upgrade == {
+    if service_tree.last_upgrade == {
         .Val(receipt) -> { blocked = receipt.pinned_shards.len() != 0 }
         .None -> {}
     }
     if blocked {
         return Err(ServiceError.Policy("cannot start another handoff while pinned shards are draining"))
     }
-    from: tree.generation
+    from: service_tree.generation
     if from == 9223372036854775807 {
         return Err(ServiceError.Policy("service generation exhausted"))
     }
     to: from + 1
     ^pinned: [String]{}
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         uncommitted: authority_has_uncommitted(worker.endpoint)!
-        if worker_contains(tree.partitioned, worker.name) || (worker_contains(tree.draining, worker.name) && worker_depth(worker) > 0) || uncommitted {
+        if worker_contains(service_tree.partitioned, worker.name) || (worker_contains(service_tree.draining, worker.name) && worker_depth(worker) > 0) || uncommitted {
             pinned.push(worker.name.copy())
         }
     }
-    rollback: prepare_rollback(tree)!
+    rollback: prepare_rollback(service_tree)!
     ^running: [Bool]{}
     ^next_running: [Bool]{}
     ^next_endpoints: [ServiceEndpoint]{}
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         held: worker_contains(pinned, worker.name)
         running.push(worker.running)
-        next_running.push(worker.running || (!held && worker_contains(tree.draining, worker.name)))
+        next_running.push(worker.running || (!held && worker_contains(service_tree.draining, worker.name)))
         next_endpoints.push(endpoint_new(worker.endpoint.tree, worker.endpoint.worker, if held { worker.endpoint.generation } else { to }, worker.endpoint.authority)!)
     }
-    ^next_directory: tree.directory.copy()  // copy: the live directory stays intact until every route rotates
+    ^next_directory: service_tree.directory.copy()  // copy: the live directory stays intact until every route rotates
     loop entry in 0..<next_directory.len() {
         if worker_contains(pinned, next_directory[entry].endpoint.worker) { skip }
         next_directory[entry].endpoint.generation = to
-        next_directory[entry].proof = directory_sign(tree.authority, tree.name, next_directory[entry].name, next_directory[entry].endpoint)!
+        next_directory[entry].proof = directory_sign(service_tree.authority, service_tree.name, next_directory[entry].name, next_directory[entry].endpoint)!
     }
-    ^next_idempotency: tree.idempotency.copy()  // copy: as above, for the idempotency records
+    ^next_idempotency: service_tree.idempotency.copy()  // copy: as above, for the idempotency records
     loop record in 0..<next_idempotency.len() {
         if !worker_contains(pinned, next_idempotency[record].endpoint.worker) {
             next_idempotency[record].endpoint.generation = to
         }
     }
-    loop index in 0..<tree.workers.len() {
-        if worker_contains(pinned, tree.workers[index].name) { skip }
-        if handoff_rotate(tree, index, next_endpoints[index], next_running[index]) == {
-            .Err(error) -> return Err(rollout_failure(error, restore_handoff_authority(tree, next_endpoints, running, pinned), discard_rollback_store(rollback.store)))
+    loop index in 0..<service_tree.workers.len() {
+        if worker_contains(pinned, service_tree.workers[index].name) { skip }
+        if handoff_rotate(service_tree, index, next_endpoints[index], next_running[index]) == {
+            .Err(error) -> return Err(rollout_failure(error, restore_handoff_authority(service_tree, next_endpoints, running, pinned), discard_rollback_store(rollback.store)))
             .Ok(_) -> {}
         }
     }
-    tree.previous_generation = from
-    tree.generation = to
-    loop index in 0..<tree.workers.len() {
-        if worker_contains(pinned, tree.workers[index].name) {
-            if worker_contains(tree.partitioned, tree.workers[index].name) {
-                tree.workers[index].running = false
+    service_tree.previous_generation = from
+    service_tree.generation = to
+    loop index in 0..<service_tree.workers.len() {
+        if worker_contains(pinned, service_tree.workers[index].name) {
+            if worker_contains(service_tree.partitioned, service_tree.workers[index].name) {
+                service_tree.workers[index].running = false
             }
             skip
         }
-        tree.workers[index].running = next_running[index]
-        tree.workers[index].endpoint = next_endpoints[index].copy()  // copy: the list is dropped with this frame
+        service_tree.workers[index].running = next_running[index]
+        service_tree.workers[index].endpoint = next_endpoints[index].copy()  // copy: the list is dropped with this frame
     }
-    tree.directory = next_directory
-    tree.idempotency = next_idempotency
-    ^at: tree.draining.len()
+    service_tree.directory = next_directory
+    service_tree.idempotency = next_idempotency
+    ^at: service_tree.draining.len()
     loop at > 0 {
         at -= 1
-        if !worker_contains(pinned, tree.draining[at]) { _: tree.draining.remove(at, .Slot) }
+        if !worker_contains(pinned, service_tree.draining[at]) { _: service_tree.draining.remove(at, .Slot) }
     }
-    tree.last_upgrade = Val(ServiceUpgradeReceipt{from_generation: from, to_generation: to, migration: rollback.migration, rollback_store: rollback.store, rollback_available: rollback.available, pinned_shards: pinned})
-    rollout_store_write(tree)!
-    loop worker in tree.workers { feed_wake(worker.endpoint) }
-    Ok(tree.generation)
+    service_tree.last_upgrade = Val(ServiceUpgradeReceipt{from_generation: from, to_generation: to, migration: rollback.migration, rollback_store: rollback.store, rollback_available: rollback.available, pinned_shards: pinned})
+    rollout_store_write(service_tree)!
+    loop worker in service_tree.workers { feed_wake(worker.endpoint) }
+    Ok(service_tree.generation)
 }
 
-priv restore_rollback_authority: fn(tree: ServiceTree, rollback_endpoints: [ServiceEndpoint], running: [Bool]) -> ServiceError? {
+priv restore_rollback_authority: fn(service_tree: ServiceTree, rollback_endpoints: [ServiceEndpoint], running: [Bool]) -> ServiceError? {
     loop endpoint in rollback_endpoints {
         authority_update(endpoint, false).drop("the restored current route supersedes the rollback one")
     }
     ^first: ServiceError?{None}
-    loop index in 0..<tree.workers.len() {
-        if restore_route(tree, index, running[index]) == {
+    loop index in 0..<service_tree.workers.len() {
+        if restore_route(service_tree, index, running[index]) == {
             .Err(error) -> {
                 if first == None { first = Val(error) }
             }
@@ -7053,17 +7053,17 @@ priv restore_rollback_authority: fn(tree: ServiceTree, rollback_endpoints: [Serv
     first
 }
 
-priv rollback_rotate: fn(tree: ServiceTree, index: Int, endpoint: ServiceEndpoint, running: Bool) ServiceError! {
-    if tree.workers[index].endpoint.generation != endpoint.generation {
-        authority_rotate(tree.workers[index].endpoint, endpoint, running, worker_contains(tree.draining, endpoint.worker))!
+priv rollback_rotate: fn(service_tree: ServiceTree, index: Int, endpoint: ServiceEndpoint, running: Bool) ServiceError! {
+    if service_tree.workers[index].endpoint.generation != endpoint.generation {
+        authority_rotate(service_tree.workers[index].endpoint, endpoint, running, worker_contains(service_tree.draining, endpoint.worker))!
     }
-    if running { bind_delivery_endpoint(tree, endpoint)! }
+    if running { bind_delivery_endpoint(service_tree, endpoint)! }
 }
 
 // Put the pre-handoff state copy back in the live store and retire it.
-priv restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) ServiceError! {
+priv restore_rollback: fn(service_tree: ^ServiceTree, from: Int, plan: RollbackPlan) ServiceError! {
     if !plan.available { return Ok() }
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("upgrade receipt requires a state authority"))
+    authority: service_tree.state_authority ?? return Err(ServiceError.Policy("upgrade receipt requires a state authority"))
     if plan.store != rollback_store_path(authority, from)! {
         return Err(state_error("rollout receipt names a rollback store outside its state authority"))
     }
@@ -7071,11 +7071,11 @@ priv restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) Ser
     if !service_is_file(plan.store) {
         return Err(state_error("service rollback store is missing or not a regular file"))
     }
-    records: state_load(state_authority_at(authority, plan.store), tree.state_adapter)!
-    state_write(authority, tree.state_adapter, records)!
-    if tree.state_adapter == TreeStateAdapter.Snapshot {
-        tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
-    } else if tree.state_adapter == TreeStateAdapter.EventLog { tree.event_log = records }
+    records: state_load(state_authority_at(authority, plan.store), service_tree.state_adapter)!
+    state_write(authority, service_tree.state_adapter, records)!
+    if service_tree.state_adapter == TreeStateAdapter.Snapshot {
+        service_tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
+    } else if service_tree.state_adapter == TreeStateAdapter.EventLog { service_tree.event_log = records }
     if service_remove(plan.store) == {
         .Err(error) -> return Err(state_error("cannot retire service rollback store: {error:Debug}"))
         .Ok(_) -> {}
@@ -7084,15 +7084,15 @@ priv restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) Ser
 
 // Return every worker to the handoff's source generation and restore the
 // state copy a reversible migration kept.
-priv rollback_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    lock: rollout_operation_lock(tree)!
-    rollout_store_assert_current(tree)!
-    if tree.previous_generation <= 0 {
+priv rollback_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
+    if !service_tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    lock: rollout_operation_lock(service_tree)!
+    rollout_store_assert_current(service_tree)!
+    if service_tree.previous_generation <= 0 {
         return Err(ServiceError.Policy("no previous generation to roll back to"))
     }
-    receipt: tree.last_upgrade ?? return Err(ServiceError.Policy("service tree has no rollback receipt"))
-    if receipt.to_generation != tree.generation || receipt.from_generation != tree.previous_generation {
+    receipt: service_tree.last_upgrade ?? return Err(ServiceError.Policy("service tree has no rollback receipt"))
+    if receipt.to_generation != service_tree.generation || receipt.from_generation != service_tree.previous_generation {
         return Err(ServiceError.Stale("service rollback receipt does not match the active generation"))
     }
     if receipt.migration == "forward_only" {
@@ -7102,32 +7102,32 @@ priv rollback_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
     plan: RollbackPlan{store: receipt.rollback_store.copy(), available: receipt.rollback_available, migration: receipt.migration.copy()}  // copy: the receipt is cleared below
     ^rollback_endpoints: [ServiceEndpoint]{}
     ^running: [Bool]{}
-    loop worker in tree.workers {
+    loop worker in service_tree.workers {
         rollback_endpoints.push(endpoint_new(worker.endpoint.tree, worker.endpoint.worker, from, worker.endpoint.authority)!)
         running.push(worker.running)
     }
-    loop index in 0..<tree.workers.len() {
-        if rollback_rotate(tree, index, rollback_endpoints[index], running[index]) == {
-            .Err(error) -> return Err(rollout_failure(error, restore_rollback_authority(tree, rollback_endpoints, running), None))
+    loop index in 0..<service_tree.workers.len() {
+        if rollback_rotate(service_tree, index, rollback_endpoints[index], running[index]) == {
+            .Err(error) -> return Err(rollout_failure(error, restore_rollback_authority(service_tree, rollback_endpoints, running), None))
             .Ok(_) -> {}
         }
     }
-    if restore_rollback(^tree, from, plan) == {
-        .Err(error) -> return Err(rollout_failure(error, restore_rollback_authority(tree, rollback_endpoints, running), None))
+    if restore_rollback(^service_tree, from, plan) == {
+        .Err(error) -> return Err(rollout_failure(error, restore_rollback_authority(service_tree, rollback_endpoints, running), None))
         .Ok(_) -> {}
     }
-    tree.generation = from
-    tree.previous_generation = 0
-    loop index in 0..<tree.workers.len() { tree.workers[index].endpoint.generation = from }
-    loop entry in 0..<tree.directory.len() {
-        tree.directory[entry].endpoint.generation = from
-        tree.directory[entry].proof = directory_sign(tree.authority, tree.name, tree.directory[entry].name, tree.directory[entry].endpoint)!
+    service_tree.generation = from
+    service_tree.previous_generation = 0
+    loop index in 0..<service_tree.workers.len() { service_tree.workers[index].endpoint.generation = from }
+    loop entry in 0..<service_tree.directory.len() {
+        service_tree.directory[entry].endpoint.generation = from
+        service_tree.directory[entry].proof = directory_sign(service_tree.authority, service_tree.name, service_tree.directory[entry].name, service_tree.directory[entry].endpoint)!
     }
-    loop record in 0..<tree.idempotency.len() { tree.idempotency[record].endpoint.generation = from }
-    tree.last_upgrade = None
-    rollout_store_write(tree)!
-    loop worker in tree.workers { feed_wake(worker.endpoint) }
-    Ok(tree.generation)
+    loop record in 0..<service_tree.idempotency.len() { service_tree.idempotency[record].endpoint.generation = from }
+    service_tree.last_upgrade = None
+    rollout_store_write(service_tree)!
+    loop worker in service_tree.workers { feed_wake(worker.endpoint) }
+    Ok(service_tree.generation)
 }
 
 #Test("service worker restart scope preserves group declaration order and root membership") {

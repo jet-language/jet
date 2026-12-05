@@ -543,8 +543,8 @@ receipt_diff: fn(before: BuildGraph, after: BuildGraph) -> BuildGraphDiff {
 
     file_deltas: diff_files(before, after)
     ^action_names: [String]{}
-    loop action in before.actions { append_unique(^action_names, action.name) }
-    loop action in after.actions { append_unique(^action_names, action.name) }
+    loop graph_action in before.actions { append_unique(^action_names, graph_action.name) }
+    loop graph_action in after.actions { append_unique(^action_names, graph_action.name) }
     action_names.sort()
 
     ^key_deltas: [BuildGraphKeyDelta]{}
@@ -596,11 +596,11 @@ priv diff_files: fn(before: BuildGraph, after: BuildGraph) -> [BuildGraphFileDel
     out
 }
 
-priv affected_files: fn(graph: BuildGraph, changed_actions: [String]) -> [String] {
+priv affected_files: fn(build_graph: BuildGraph, changed_actions: [String]) -> [String] {
     ^pending_actions: [String]{}
-    loop action in graph.actions {
-        if contains_string(changed_actions, action.name) {
-            append_unique(^pending_actions, action.name)
+    loop graph_action in build_graph.actions {
+        if contains_string(changed_actions, graph_action.name) {
+            append_unique(^pending_actions, graph_action.name)
         }
     }
     ^pending_targets: [Int]{}
@@ -612,24 +612,24 @@ priv affected_files: fn(graph: BuildGraph, changed_actions: [String]) -> [String
 
     loop action_index < pending_actions.len() || target_index < pending_targets.len() {
         loop action_index < pending_actions.len() {
-            action_name: pending_actions[action_index]
+            pending_name: pending_actions[action_index]
             action_index += 1
-            if contains_string(seen_actions, action_name) { skip }
-            append_unique(^seen_actions, action_name)
-            action: find_action_name(graph, action_name) ?? skip
-            loop output in action.outputs {
+            if contains_string(seen_actions, pending_name) { skip }
+            append_unique(^seen_actions, pending_name)
+            graph_action: find_action_name(build_graph, pending_name) ?? skip
+            loop output in graph_action.outputs {
                 append_unique(^affected, output)
-                file: find_file(graph.files, output) ?? skip
+                file: find_file(build_graph.files, output) ?? skip
                 loop consumer_id in file.consumers {
-                    consumer: find_action_id(graph, consumer_id)
+                    consumer: find_action_id(build_graph, consumer_id)
                     if consumer != .None {
                         consumer_action: consumer
                         append_unique(^pending_actions, consumer_action.name)
                     }
                 }
             }
-            loop target in graph.targets {
-                if contains_int(target.actions, action.id) {
+            loop target in build_graph.targets {
+                if contains_int(target.actions, graph_action.id) {
                     append_unique_int(^pending_targets, target.id)
                 }
             }
@@ -640,12 +640,12 @@ priv affected_files: fn(graph: BuildGraph, changed_actions: [String]) -> [String
             target_index += 1
             if contains_int(seen_targets, target_id) { skip }
             append_unique_int(^seen_targets, target_id)
-            loop target in graph.targets {
+            loop target in build_graph.targets {
                 if contains_int(target.deps, target_id) {
                     loop action_id in target.actions {
-                        action: find_action_id(graph, action_id)
-                        if action != .None {
-                            named: action
+                        graph_action: find_action_id(build_graph, action_id)
+                        if graph_action != .None {
+                            named: graph_action
                             append_unique(^pending_actions, named.name)
                         }
                     }
@@ -657,22 +657,22 @@ priv affected_files: fn(graph: BuildGraph, changed_actions: [String]) -> [String
     affected
 }
 
-priv file_identity: fn(graph: BuildGraph, file: BuildGraphFile?) -> String {
+priv file_identity: fn(build_graph: BuildGraph, file: BuildGraphFile?) -> String {
     current: file.copy() ?? return "<missing>"
     ^owner: ""
     if current.owner != .None {
         owner_id: current.owner ?? -1
-        owner = action_name(graph, owner_id)
+        owner = action_name(build_graph, owner_id)
     }
     ^consumers: [String]{}
     loop id in current.consumers {
-        name: action_name(graph, id)
+        name: action_name(build_graph, id)
         if name != "" { append_unique(^consumers, name) }
     }
     consumers.sort()
     ^targets: [String]{}
     loop id in current.targets {
-        name: target_name(graph, id)
+        name: target_name(build_graph, id)
         if name != "" { append_unique(^targets, name) }
     }
     targets.sort()
@@ -686,26 +686,26 @@ priv action_changed: fn(before: BuildGraphAction?, after: BuildGraphAction?) -> 
     left.key != right.key || left.inputs != right.inputs
 }
 
-priv action_key: fn(action: BuildGraphAction?) -> String? {
-    value: action.copy() ?? return None
+priv action_key: fn(graph_action: BuildGraphAction?) -> String? {
+    value: graph_action.copy() ?? return None
     Val(value.key)
 }
 
-priv action_cache_hit: fn(action: BuildGraphAction?) -> Bool? {
-    value: action.copy() ?? return None
+priv action_cache_hit: fn(graph_action: BuildGraphAction?) -> Bool? {
+    value: graph_action.copy() ?? return None
     value.cache_hit
 }
 
-priv find_action_name: fn(graph: BuildGraph, name: String) -> BuildGraphAction? {
-    loop action in graph.actions {
-        if action.name == name { return Val(action.copy()) }
+priv find_action_name: fn(build_graph: BuildGraph, name: String) -> BuildGraphAction? {
+    loop graph_action in build_graph.actions {
+        if graph_action.name == name { return Val(graph_action.copy()) }
     }
     None
 }
 
-priv find_action_id: fn(graph: BuildGraph, id: Int) -> BuildGraphAction? {
-    loop action in graph.actions {
-        if action.id == id { return Val(action.copy()) }
+priv find_action_id: fn(build_graph: BuildGraph, id: Int) -> BuildGraphAction? {
+    loop graph_action in build_graph.actions {
+        if graph_action.id == id { return Val(graph_action.copy()) }
     }
     None
 }
@@ -717,26 +717,26 @@ priv find_file: fn(files: [BuildGraphFile], path: String) -> BuildGraphFile? {
     None
 }
 
-priv action_name: fn(graph: BuildGraph, id: Int) -> String {
-    action: find_action_id(graph, id) ?? return ""
-    action.name
+priv action_name: fn(build_graph: BuildGraph, id: Int) -> String {
+    graph_action: find_action_id(build_graph, id) ?? return ""
+    graph_action.name
 }
 
-priv target_name: fn(graph: BuildGraph, id: Int) -> String {
-    loop target in graph.targets {
+priv target_name: fn(build_graph: BuildGraph, id: Int) -> String {
+    loop target in build_graph.targets {
         if target.id == id { return target.name.copy() }
     }
     ""
 }
 
-priv valid_graph: fn(graph: BuildGraph) -> Bool {
-    if graph.targets.len() > BUILD_MAX_TARGETS || graph.actions.len() > BUILD_MAX_ACTIONS || graph.files.len() > BUILD_MAX_FILES || graph.nodes.len() > BUILD_MAX_NODES {
+priv valid_graph: fn(build_graph: BuildGraph) -> Bool {
+    if build_graph.targets.len() > BUILD_MAX_TARGETS || build_graph.actions.len() > BUILD_MAX_ACTIONS || build_graph.files.len() > BUILD_MAX_FILES || build_graph.nodes.len() > BUILD_MAX_NODES {
         return false
     }
 
     ^target_ids: [Int]{}
     ^target_names: [String]{}
-    loop target in graph.targets {
+    loop target in build_graph.targets {
         if target.id < 0 || !valid_graph_text(target.name, 1024) { return false }
         if contains_int(target_ids, target.id) || contains_string(target_names, target.name) {
             return false
@@ -753,36 +753,36 @@ priv valid_graph: fn(graph: BuildGraph) -> Bool {
 
     ^action_ids: [Int]{}
     ^action_names: [String]{}
-    loop action in graph.actions {
-        if action.id < 0 || !valid_graph_text(action.name, 1024) { return false }
-        if contains_int(action_ids, action.id) || contains_string(action_names, action.name) {
+    loop graph_action in build_graph.actions {
+        if graph_action.id < 0 || !valid_graph_text(graph_action.name, 1024) { return false }
+        if contains_int(action_ids, graph_action.id) || contains_string(action_names, graph_action.name) {
             return false
         }
-        action_ids.push(action.id)
-        action_names.push(action.name.copy())
-        if action.inputs.len() > BUILD_MAX_FILES || action.outputs.len() > BUILD_MAX_FILES {
+        action_ids.push(graph_action.id)
+        action_names.push(graph_action.name.copy())
+        if graph_action.inputs.len() > BUILD_MAX_FILES || graph_action.outputs.len() > BUILD_MAX_FILES {
             return false
         }
-        loop path in action.inputs {
+        loop path in graph_action.inputs {
             if !valid_graph_path(path) { return false }
         }
-        loop path in action.outputs {
+        loop path in graph_action.outputs {
             if !valid_graph_path(path) { return false }
         }
-        loop cap in action.caps {
+        loop cap in graph_action.caps {
             if !valid_graph_text(cap, 128) { return false }
         }
-        loop pool in action.pools {
+        loop pool in graph_action.pools {
             if !valid_graph_text(pool, 128) { return false }
         }
-        if action.target != .None {
-            target_id: action.target.copy() ?? -1
+        if graph_action.target != .None {
+            target_id: graph_action.target.copy() ?? -1
             if !contains_int(target_ids, target_id) { return false }
         }
     }
 
     ^file_paths: [String]{}
-    loop file in graph.files {
+    loop file in build_graph.files {
         if !valid_graph_path(file.path) || contains_string(file_paths, file.path) { return false }
         file_paths.push(file.path.copy())
         if file.owner != .None {
@@ -797,7 +797,7 @@ priv valid_graph: fn(graph: BuildGraph) -> Bool {
         }
     }
 
-    loop target in graph.targets {
+    loop target in build_graph.targets {
         loop dep_id in target.deps {
             if !contains_int(target_ids, dep_id) { return false }
         }
@@ -806,14 +806,14 @@ priv valid_graph: fn(graph: BuildGraph) -> Bool {
         }
     }
 
-    loop action_key in graph.action_keys {
-        if !valid_graph_text(action_key.action, 1024) || !valid_graph_text(action_key.key, 1024) {
+    loop key_entry in build_graph.action_keys {
+        if !valid_graph_text(key_entry.action, 1024) || !valid_graph_text(key_entry.key, 1024) {
             return false
         }
-        if !contains_string(action_names, action_key.action) { return false }
+        if !contains_string(action_names, key_entry.action) { return false }
     }
 
-    loop cached in graph.cache_hits {
+    loop cached in build_graph.cache_hits {
         if cached.id < 0 || !valid_graph_text(cached.name, 1024) { return false }
         if !contains_int(action_ids, cached.id) || !contains_string(action_names, cached.name) {
             return false
@@ -821,14 +821,14 @@ priv valid_graph: fn(graph: BuildGraph) -> Bool {
     }
 
     ^affected_paths: [String]{}
-    loop file in graph.affected_files {
+    loop file in build_graph.affected_files {
         if !valid_graph_path(file.path) || contains_string(affected_paths, file.path) {
             return false
         }
         affected_paths.push(file.path.copy())
     }
 
-    loop node in graph.nodes {
+    loop node in build_graph.nodes {
         if !valid_graph_text(node.kind, 128) || !valid_graph_text(node.key, 1024) || !valid_graph_text(node.subject, 4096) {
             return false
         }

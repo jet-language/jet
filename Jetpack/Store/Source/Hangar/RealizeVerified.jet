@@ -62,7 +62,7 @@ VerifiedRealization: struct {
     priv source_state_value: SourceState,
     priv lease: CacheLease,
 
-    metadata: fn(self) -> StoreEntry { self.entry }
+    metadata: fn(self) -> StoreEntry { self.entry.copy() }
 
     source_state: fn(self) -> SourceState { self.source_state_value }
 
@@ -117,7 +117,7 @@ IntegrityFailure: struct {
         "The cached artifact failed {self.reason}. {self.disposition}"
     }
 
-    fix: fn(self) -> String { self.fix_text }
+    fix: fn(self) -> String { self.fix_text.copy() }
 }
 
 store_report_integrity: fn(theme: Theme, failure: IntegrityFailure) -[IO, Time.Wait, State]> {
@@ -144,7 +144,7 @@ store_reuse_verified_environment: fn(verification: StoreVerification, roots: Han
         if files.stat(path, links: .Follow) == {
             .Ok(_) -> {}
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() { return Ok(None) }
+                if StoreError.IO(error.copy()).is_not_found() { return Ok(None) }
                 return Err(StoreError.IO(error))
             }
         }
@@ -153,7 +153,7 @@ store_reuse_verified_environment: fn(verification: StoreVerification, roots: Han
     ^realizations: [VerifiedRealization]{}
     ^index_at: 0
     loop lease in leases.move() {
-        realizations.push(VerifiedRealization{entry: selected[index_at], source_state_value: SourceState.Cached, lease: lease.move()})
+        realizations.push(VerifiedRealization{entry: selected[index_at].copy(), source_state_value: SourceState.Cached, lease: lease.move()})
         index_at += 1
     }
     Ok(Val(realizations))
@@ -184,14 +184,14 @@ store_record_verified_mode: fn(verification: StoreVerification, roots: HangarRoo
     provider_refresh_provider_facts(^producer, reference) !! return Err(StoreError.Other("{err:Debug}"))
     entry: StoreEntry{
         id: id,
-        name: name,
-        version: version,
-        reference: reference,
+        name: name.copy(),
+        version: version.copy(),
+        reference: reference.copy(),
         out: paths.out,
         bin: paths.bin,
         rlib: paths.rlib,
-        envelope: envelope,
-        cache_identity: cache_identity,
+        envelope: envelope.copy(),
+        cache_identity: cache_identity.copy(),
         references: [String]{},
         named_outputs: [String:String]{},
         platform_artifact_kind: "",
@@ -205,7 +205,7 @@ store_record_verified_mode: fn(verification: StoreVerification, roots: HangarRoo
     ^transaction: AdmissionTransaction.new(verification, roots)!
     ^batch: [StoreEntry]{entry}
     _: transaction.commit(^batch, [AdmissionReceipt]{}, None, RegistrationMode.Native, None)!
-    Ok(batch[0])
+    Ok(batch[0].copy())
 }
 
 store_record_realized_mode: fn(verification: StoreVerification, roots: HangarRoots, realized: Realized) -> StoreEntry StoreError! {
@@ -247,7 +247,7 @@ store_record_realized_mode_unlocked: fn(verification: StoreVerification, roots: 
     registration_mode: if realized.producer.provider == "nix" { RegistrationMode.AdmittedNix } else { RegistrationMode.Native }
     ^batch: [StoreEntry]{entry}
     _: transaction.commit(^batch, [AdmissionReceipt]{}, None, registration_mode, fresh_action_key)!
-    Ok(batch[0])
+    Ok(batch[0].copy())
 }
 
 // The staging half of realized recording: project or stage the outputs and
@@ -255,7 +255,7 @@ store_record_realized_mode_unlocked: fn(verification: StoreVerification, roots: 
 store_record_realized_in_transaction: fn(roots: HangarRoots, realized: Realized, graph: ClosureGraph, captured_outputs: [String:String], transaction: ^AdmissionTransaction) -> StoreEntry StoreError! {
     paths: if realized.producer.provider == "nix" { store_project_nix_outputs_unlocked(roots, realized, graph, ^transaction)! } else { store_stage_local_output_unlocked(roots, realized.out, realized.bin, realized.rlib, realized.envelope.output_hash, ^transaction)! }
     ^named_outputs: captured_outputs.copy()
-    named_outputs["out"] = realized.envelope.output_hash
+    named_outputs["out"] = realized.envelope.output_hash.copy()
     content_addressed: realized.producer.provider == "nix" || realized.producer.provider == "jetpackage"
     id: if content_addressed { store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) } else { store_entry_id(realized.name, realized.version, realized.reference, paths.out) }
     dir: files.join(roots.hangar_dir(), id)
@@ -264,7 +264,7 @@ store_record_realized_in_transaction: fn(roots: HangarRoots, realized: Realized,
         .Val(meta) -> meta.realized_at ?? now
         .None -> now
     }
-    ^producer: realized.producer
+    ^producer: realized.producer.copy()
     if producer.provider == "nix" {
         // The provider's canonical path remains a durable
         // fact, but the bytes and closure are now Hangar-owned. This is the
@@ -274,14 +274,14 @@ store_record_realized_in_transaction: fn(roots: HangarRoots, realized: Realized,
         producer.facts["nix.projection.authority"] = "hangar-cas"
         producer.facts["nix.projection.mode"] = "canonical-hangar"
     }
-    ^cache_identity: realized.cache_identity
+    ^cache_identity: realized.cache_identity.copy()
     if producer.provider == "nix" {
         // The Nix cache key is the entry's policy identity; the producer's
         // policy facts name the same key so cache reuse and publication see
         // one policy.
         cache_key: producer.facts.get("nix.cache.key")
         if cache_key == .Val(key) {
-            cache_identity.policy_fingerprint = key
+            cache_identity.policy_fingerprint = key.copy()
             producer.policy_facts = "policy={key}\nplatform={cache_identity.platform}"
         }
     }
@@ -289,15 +289,15 @@ store_record_realized_in_transaction: fn(roots: HangarRoots, realized: Realized,
     provider_refresh_provider_facts(^producer, realized.reference) !! return Err(StoreError.Other("{err:Debug}"))
     entry: StoreEntry{
         id: id,
-        name: realized.name,
-        version: realized.version,
-        reference: realized.reference,
+        name: realized.name.copy(),
+        version: realized.version.copy(),
+        reference: realized.reference.copy(),
         out: paths.out,
         bin: paths.bin,
         rlib: paths.rlib,
-        envelope: realized.envelope,
+        envelope: realized.envelope.copy(),
         cache_identity: cache_identity,
-        references: realized.references,
+        references: realized.references.copy(),
         named_outputs: named_outputs,
         platform_artifact_kind: "",
         producer_record: producer.encode(),
@@ -454,9 +454,9 @@ store_realize_verified: fn(verification: StoreVerification, roots: HangarRoots, 
 }
 
 store_register_prepared: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, prepared: PreparedRealization) -> VerifiedRealization RealizeError! {
-    ^realized: prepared.realized
+    ^realized: prepared.realized.copy()
     if prepared.attestation == {
-        .Val(attestation) -> { realized.producer.facts["cache.reproducibility"] = attestation }
+        .Val(attestation) -> { realized.producer.facts["cache.reproducibility"] = attestation.copy() }
         .None -> {}
     }
     // The provider snapshots its Nix lock facts before producing bytes.
@@ -498,9 +498,9 @@ store_realize_request_facts: fn(verification: StoreVerification, request: Realiz
     if request == {
         .Package(spec, table) -> {
             provider_validate_cache_authority(spec, table, ctx) !! return Err(RealizeError.Provider(err))
-            Ok({reference: spec.raw, expectation: provider_cache_expectation(verification, spec, table, ctx), locked_nix: store_project_has_locked_nix(ctx.project_dir, spec.raw), indexed_nix_repair: provider_can_repair_indexed_nix(spec, table, ctx)})
+            Ok({reference: spec.raw.copy(), expectation: provider_cache_expectation(verification, spec, table, ctx), locked_nix: store_project_has_locked_nix(ctx.project_dir, spec.raw), indexed_nix_repair: provider_can_repair_indexed_nix(spec, table, ctx)})
         }
-        .Adapter(plan, _, adapter_expectation) -> Ok({reference: "adapt:{plan.name}:{plan.source}", expectation: Val(adapter_expectation), locked_nix: false, indexed_nix_repair: false})
+        .Adapter(plan, _, adapter_expectation) -> Ok({reference: "adapt:{plan.name}:{plan.source}", expectation: Val(adapter_expectation.copy()), locked_nix: false, indexed_nix_repair: false})
     }
 }
 
@@ -512,7 +512,7 @@ store_progress_phase: fn(ctx: ProviderCtx, phase: String) -[IO, Env, Time.Wait, 
 }
 
 store_project_has_locked_nix: fn(project_dir: String?, raw: String) -> Bool {
-    project: project_dir ?? return false
+    project: project_dir.copy() ?? return false
     if !files.is_dir(project) { return false }
     pkg_lock_locked_nix_package(project, raw) != None
 }
@@ -565,8 +565,8 @@ store_certify_prepared: fn(verification: StoreVerification, roots: HangarRoots, 
         .None -> {}
     }
     attestation: prepared.attestation ?? return Err(RealizeError.Store(StoreError.InvalidData("independent certification has no agreeing attestation")))
-    ^realized: prepared.realized
-    realized.producer.facts["cache.reproducibility"] = attestation
+    ^realized: prepared.realized.copy()
+    realized.producer.facts["cache.reproducibility"] = attestation.copy()
     provider_validate_nix_lock_before_store(ctx, realized) !! return Err(RealizeError.Provider(err))
     store_require_catalog_permission(realized.producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) !! return Err(RealizeError.LockedNix(err))
     ^entry: store_record_realized_mode_with_fresh_agreement(verification, roots, action_key, realized) !! return Err(RealizeError.Store(err))
@@ -577,7 +577,7 @@ store_certify_prepared: fn(verification: StoreVerification, roots: HangarRoots, 
         store_publish_realized_to_bound_caches(verification, roots, entry)
     }
     store_clear_reproducibility_report(roots, action_key) !! return Err(RealizeError.Store(err))
-    Ok(IndependentRootCertification{entry: entry, action_key: action_key, attestation: attestation})
+    Ok(IndependentRootCertification{entry: entry, action_key: action_key.copy(), attestation: attestation.copy()})
 }
 
 // Catalog approval belongs to this invocation, not to a persisted admission
@@ -685,7 +685,7 @@ store_validate_project_lock_path: fn(path: String) -> Bool StoreError! {
             }
         }
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() { return Ok(false) }
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -697,7 +697,7 @@ store_validate_project_lock_path: fn(path: String) -> Bool StoreError! {
             Ok(true)
         }
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() { return Ok(false) }
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(false) }
             Err(StoreError.IO(error))
         }
     }
@@ -800,7 +800,7 @@ store_restore_substituted_candidate: fn(verification: StoreVerification, roots: 
             return Err(error)
         }
     }
-    if transaction.stage_object(AdmissionObject{source: stage, digest: entry.envelope.output_hash, bytes: size, allow_semantic_xattrs: false, repair_corrupt: false}) == {
+    if transaction.stage_object(AdmissionObject{source: stage.copy(), digest: entry.envelope.output_hash, bytes: size, allow_semantic_xattrs: false, repair_corrupt: false}) == {
         .Ok(_) -> {}
         .Err(error) -> {
             transaction.rollback()
@@ -849,7 +849,7 @@ store_realize_adapter_tools: fn(verification: StoreVerification, roots: HangarRo
         // provider. It is not a named SourceTable entry.
         default_source: dependency.source == "" || dependency.source == DEFAULT_SOURCE
         spec: if {
-            default_source -> RefSpec{source: RefSource.Jetpack, package: dependency.name, raw: pkg_with_default_source(dependency.name)}
+            default_source -> RefSpec{source: RefSource.Jetpack, package: dependency.name.copy(), raw: pkg_with_default_source(dependency.name)}
             else -> RefSpec.classify_in(raw, table) !! return Err(RealizeError.Provider(ProviderError.Adapter("build dependency `{raw}` is not a resolvable package ref: {err:Debug}")))
         }
         // Native Nix admission remains in the caller's Hangar even while an
@@ -857,8 +857,8 @@ store_realize_adapter_tools: fn(verification: StoreVerification, roots: HangarRo
         // lease owns the closure snapshot until the recipe finishes; other
         // tools keep their independent-root isolation.
         uses_nix: provider_uses_nix_provider_for_project(spec, table, ctx.offline, ctx.store_dir, ctx.project_dir)
-        dependency_roots: if uses_nix { ctx.nix_roots ?? roots } else { roots }
-        realized: store_realize_verified(verification, dependency_roots, ctx, RealizeRequest.Package{spec: spec, table: table})!
+        dependency_roots: if uses_nix { ctx.nix_roots.copy() ?? roots.copy() } else { roots.copy() }
+        realized: store_realize_verified(verification, dependency_roots, ctx, RealizeRequest.Package{spec: spec, table: table.copy()})!
         parts: realized.into_parts()
         bin_dir: parts.entry.bin
         ^lease: parts.lease.move()
@@ -892,18 +892,18 @@ store_realize_adapter_tools: fn(verification: StoreVerification, roots: HangarRo
 store_integrity_failure: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expectation: CacheExpectation, proof: CacheVerification) -> IntegrityFailure {
     identity: expectation.identity
     facts: if {
-        !proof.output_exists -> {reason: "output existence", expected: entry.envelope.output_hash, actual: "missing output"}
-        !proof.output_digest -> {reason: "content digest verification", expected: entry.envelope.output_hash, actual: store_try_entry_output_hash(verification, roots, entry) !! "unreadable output: {err.message()}"}
-        !proof.source -> {reason: "source identity verification", expected: identity.source_fingerprint, actual: entry.cache_identity.source_fingerprint}
-        !proof.recipe -> {reason: "recipe identity verification", expected: identity.recipe_fingerprint, actual: entry.cache_identity.recipe_fingerprint}
-        !proof.platform -> {reason: "platform verification", expected: identity.platform, actual: entry.cache_identity.platform}
-        !proof.policy -> {reason: "policy identity verification", expected: identity.policy_fingerprint, actual: entry.cache_identity.policy_fingerprint}
+        !proof.output_exists -> {reason: "output existence", expected: entry.envelope.output_hash.copy(), actual: "missing output"}
+        !proof.output_digest -> {reason: "content digest verification", expected: entry.envelope.output_hash.copy(), actual: store_try_entry_output_hash(verification, roots, entry) !! "unreadable output: {err.message()}"}
+        !proof.source -> {reason: "source identity verification", expected: identity.source_fingerprint.copy(), actual: entry.cache_identity.source_fingerprint.copy()}
+        !proof.recipe -> {reason: "recipe identity verification", expected: identity.recipe_fingerprint.copy(), actual: entry.cache_identity.recipe_fingerprint.copy()}
+        !proof.platform -> {reason: "platform verification", expected: identity.platform.copy(), actual: entry.cache_identity.platform.copy()}
+        !proof.policy -> {reason: "policy identity verification", expected: identity.policy_fingerprint.copy(), actual: entry.cache_identity.policy_fingerprint.copy()}
         !proof.signature_verified && !proof.unsigned_local_allowed -> {reason: "signature verification", expected: "a trusted cache signature or an exact Hangar-owned local output", actual: if entry.envelope.signature == "" { "unsigned non-local artifact" } else { "untrusted signature" }}
         else -> {reason: "closure containment verification", expected: "canonical closure members strictly below the output root", actual: "closure member escaped or disappeared"}
     }
     IntegrityFailure{
-        package: entry.name,
-        version: entry.version,
+        package: entry.name.copy(),
+        version: entry.version.copy(),
         expected: facts.expected,
         actual: facts.actual,
         reason: facts.reason,
@@ -929,7 +929,7 @@ store_closure_is_reachable: fn(roots: HangarRoots, entry: StoreEntry) -> Bool {
         resolved: files.canonicalize(files.join(objects, output.value)) !! skip
         member_roots.push(resolved)
     }
-    members: [String]{entry.bin, entry.rlib}
+    members: [String]{entry.bin.copy(), entry.rlib.copy()}
     loop member in members {
         if member == "" { skip }
         canonical_member: files.canonicalize(member) !! return false

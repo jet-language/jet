@@ -125,7 +125,7 @@ run: fn() {
         Setting{name: "TERM", value: "dumb"},
     }) { state.env.push(setting) }
 
-    closeout: run_child(^state, "closeout-gate", [String]{binary, "{repo}/Tools/Agent/CloseoutGate.jet", "check"})
+    closeout: run_child(^state, "closeout-gate", [String]{binary.copy(), "{repo}/Tools/Agent/CloseoutGate.jet", "check"})
     record(^state, closeout.row)
     if closeout.row.status != "PASS" { process.exit(1) }
     if !pin_source(^state) { process.exit(1) }
@@ -138,18 +138,18 @@ run: fn() {
     files.write("{evidence}/test-targets.txt", "{suites.join("\n")}\n") !! return abort("verify-full: test-targets.txt cannot be written: {err:Debug}")
     loop gate in
         ([[String]]{
-        [String]{"unsafe-ratchet", binary, "UnsafeRatchet.jet"},
-        [String]{"agent-doc-flags", binary, "AgentDocFlags.jet"},
-        [String]{"rust-era-ratchet", binary, "RustEraRatchet.jet"},
-        [String]{"decision-index", binary, "DecisionIndex.jet", "--check"},
-        [String]{"core-coverage", binary, "CoreCoverage.jet", "--check"},
-        [String]{"core-module-check", binary, "CoreModuleCheck.jet", "--check"},
-        [String]{"runtime-effect-rows", binary, "RuntimeEffectRows.jet", "--check"},
-        [String]{"spec-blocks", binary, "SpecBlocks.jet", "--check"},
-        [String]{"skill-rules", binary, "SkillRules.jet"},
+        [String]{"unsafe-ratchet", binary.copy(), "UnsafeRatchet.jet"},
+        [String]{"agent-doc-flags", binary.copy(), "AgentDocFlags.jet"},
+        [String]{"rust-era-ratchet", binary.copy(), "RustEraRatchet.jet"},
+        [String]{"decision-index", binary.copy(), "DecisionIndex.jet", "--check"},
+        [String]{"core-coverage", binary.copy(), "CoreCoverage.jet", "--check"},
+        [String]{"core-module-check", binary.copy(), "CoreModuleCheck.jet", "--check"},
+        [String]{"runtime-effect-rows", binary.copy(), "RuntimeEffectRows.jet", "--check"},
+        [String]{"spec-blocks", binary.copy(), "SpecBlocks.jet", "--check"},
+        [String]{"skill-rules", binary.copy(), "SkillRules.jet"},
     }) {
-        ^argv: [String]{gate[1], "{root}/Tools/Agent/{gate[2]}"}
-        loop index in 3..<gate.len() { argv.push(gate[index]) }
+        ^argv: [String]{gate[1].copy(), "{root}/Tools/Agent/{gate[2]}"}
+        loop index in 3..<gate.len() { argv.push(gate[index].copy()) }
         ran: run_child(^state, gate[0], argv)
         record(^state, ran.row)
     }
@@ -157,7 +157,7 @@ run: fn() {
     // JET_SAFETY_ARTIFACTS names admitted native artifacts, else its source leg
     // with this compiler as the exact-head checker.
     artifacts: process.env_nonempty("JET_SAFETY_ARTIFACTS") ?? ""
-    safety: if artifacts != "" { [String]{binary, "{root}/Tools/Agent/SafetyGate.jet", "{scratch}/safety", artifacts} } else { [String]{binary, "{root}/Tools/Agent/SafetyGate.jet", "--source", "{scratch}/safety", binary} }
+    safety: if artifacts != "" { [String]{binary.copy(), "{root}/Tools/Agent/SafetyGate.jet", "{scratch}/safety", artifacts} } else { [String]{binary.copy(), "{root}/Tools/Agent/SafetyGate.jet", "--source", "{scratch}/safety", binary.copy()} }
     safety_ran: run_child(^state, "safety-gate", safety)
     record(^state, safety_ran.row)
     head: state.pin ?? ""
@@ -249,7 +249,7 @@ record: fn(state: ^Verify, row: Row) -[FS, Exec, IO]> () {
 spawn: fn(spec: ProcessSpec) -[Env, Exec, FS, IO, Time, Time.Wait]> ProcessReceipt IOError! {
     results: process.run_all([ProcessSpec]{spec}, 1) !! return Err(err)
     receipt: results[0] !! return Err(err)
-    Ok(receipt)
+    Ok(receipt.copy())
 }
 
 // Run one child in the pinned source with the verification environment. Once a
@@ -300,7 +300,7 @@ pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool {
     }
     commit: head.output.trim()
     state.pin = Val(commit.copy())
-    export: run_child(^state, "source-export", [String]{state.binary, "{state.repo}/Tools/Agent/ProofSource.jet", commit, state.repo})
+    export: run_child(^state, "source-export", [String]{state.binary.copy(), "{state.repo}/Tools/Agent/ProofSource.jet", commit, state.repo.copy()})
     passed: export.row.status == "PASS"
     record(^state, export.row)
     if passed { state.repo = export.output.trim().copy() }
@@ -311,7 +311,7 @@ pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool {
 // native suites: `registries` runs Tools/Agent/CompilerRegistries.jet, and any
 // other suite is a Compiler test profile of that name.
 shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] {
-    ^spec: process.cmd([String]{state.binary, "{state.repo}/Tools/CI/TestShards.jet", state.shard_index, state.shard_count}).cwd(state.repo)
+    ^spec: process.cmd([String]{state.binary.copy(), "{state.repo}/Tools/CI/TestShards.jet", state.shard_index.copy(), state.shard_count.copy()}).cwd(state.repo)
     loop setting in state.env { spec = spec.env(setting.name, setting.value) }
     receipt: spawn(spec) !! return abort("verify-full: native suite inventory failed: {err:Debug}")
     if receipt.code != 0 || receipt.signal != None || receipt.timed_out {
@@ -331,7 +331,7 @@ shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] 
 
 check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool {
     log: "{state.evidence}/{scope}.log"
-    pin: state.pin ?? ""
+    pin: state.pin.copy() ?? ""
     problem: pinned_source_problem(state.repo, pin)
     ^row: Row{scope: scope.copy(), status: "PASS", ran: true, code: Val(0), signal: None, reason: None, log: log.copy(), total: None, passed: None}
     ^text: "{pin}\t{state.repo}\n"
@@ -430,7 +430,7 @@ registry_verdict: fn(row: ^Row, manifest_path: String, receipt_path: String?, he
         ids.push(id.copy())
     }
     count: ids.len()
-    path: receipt_path ?? {
+    path: receipt_path.copy() ?? {
         row.total = Val(count)
         return
     }
@@ -600,10 +600,10 @@ fixture_checkout: fn() -[FS, Env]> String {
         }
         manifest: Dyn.Object([String:Dyn]{"schema": Dyn.Text(SOURCE_SCHEMA), "commit": Dyn.Text(FIXTURE_COMMIT), "files": Dyn.Array(listed.copy())})
         files.write("{container}/pinned/source.manifest.json", json.dumps(manifest) !! panic("manifest")) !! panic("fixture manifest: {err:Debug}")
-        tree: if mode == "pinned" { pinned } else { work }
+        tree: if mode == "pinned" { pinned.copy() } else { work.copy() }
         evidence: "{external}/{mode}"
         // The timeout only catches a hang; a loaded machine needs headroom.
-        ran: process.cmd([String]{jet, "run", "-A", "{tree}/Tools/Agent/VerifyFull.jet"}).cwd(tree)
+        ran: process.cmd([String]{jet.copy(), "run", "-A", "{tree}/Tools/Agent/VerifyFull.jet"}).cwd(tree)
             .env("PATH", "{tree}/bin:{process.env_nonempty("PATH") ?? "/usr/bin:/bin"}").env("JET", "{tree}/bin/jet").env("FIXTURE_MODE", mode)
             .env("JET_VERIFY_TMPDIR", external).env("JET_CI_EVIDENCE_DIR", evidence).env("JET_TEST_SHARD", "0").env("JET_TEST_SHARD_COUNT", "1")
             .env("JET_TOOLCHAIN_ROOT", checkout).timeout(300s).run() !! panic("{mode}: the runner could not start: {err:Debug}")

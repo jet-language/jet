@@ -57,6 +57,7 @@ use jet_foundation.[
     StmtNode,
     ast_add_expr_call,
     ast_add_expr_ident,
+    ast_add_expr_method_call,
     ast_copy_expr,
     ast_over_expr_binary,
     ast_over_expr_call,
@@ -1761,7 +1762,18 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
     }
     if !has_call {
         args: [loop param in func.params { CallArg{convention: AccessConvention.Read, expr: ast_add_expr_ident(^check.tables_own, param.name, call_span, AST_NODE_GENERATED), span: call_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false} }]
-        again: ast_add_expr_call(^check.tables_own, Call{name: written.call.name, name_span: written.call.name_span, type_args: written.call.type_args, args: args}, AST_NODE_GENERATED)
+        // A member call of an imported module (`grid.padded(…)`) is checked
+        // under the name `alias.member`, which no scope binds: it is computed
+        // again as the member call it was written as.
+        written_name: sema_name_text(program, check.context, written.call.name)
+        parts: written_name.split(".").to_list()
+        again: if {
+            parts.len() == 2 -> {
+                receiver: ast_add_expr_ident(^check.tables_own, sema_intern_name(program, ^check.context, parts[0]), written.call.name_span, AST_NODE_GENERATED)
+                ast_add_expr_method_call(^check.tables_own, receiver, sema_intern_name(program, ^check.context, parts[1]), written.call.name_span, [Type]{}, written.call.type_args, args, AST_NODE_GENERATED)
+            }
+            else -> ast_add_expr_call(^check.tables_own, Call{name: written.call.name, name_span: written.call.name_span, type_args: written.call.type_args, args: args}, AST_NODE_GENERATED)
+        }
         ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "#Post", again, result_type, clause.span, call_span)
         sema_scope_leave(^check.scopes, ^check.state)
         return sema_contract_answer(SemaContractVerdict.Staged)

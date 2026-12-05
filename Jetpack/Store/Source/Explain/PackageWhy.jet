@@ -3,7 +3,7 @@
 // `PackageExplain` remains the detailed diagnostic surface, and this selects
 // the facts that answer the common provenance question in one screen.
 use {
-    jetpack_foundation.[COMMENT_PREFIX]
+    jet_foundation.[COMMENT_PREFIX]
     json: core.encoding.json
     files: core.files
     sys: core.sys
@@ -68,12 +68,12 @@ PackageWhy: struct {
             .Val(entry) -> entry.name
             .None -> store_explain_package_name(explanation.query)
         }
-        ^names: [String]{package}
-        ^qualified: [String]{explanation.query}
+        ^names: [String]{package.copy()}
+        ^qualified: [String]{explanation.query.copy()}
         if explanation.entry == {
             .Val(entry) -> {
-                names.push(entry.name)
-                qualified.push(entry.reference)
+                names.push(entry.name.copy())
+                qualified.push(entry.reference.copy())
             }
             .None -> {}
         }
@@ -84,23 +84,23 @@ PackageWhy: struct {
         ^source_digest: ""
         if explanation.provider == {
             .Val(found) -> {
-                provider = found.provider
-                facts = found.producer_facts
-                source = found.immutable_source
-                source_digest = found.source_digest
+                provider = found.provider.copy()
+                facts = found.producer_facts.copy()
+                source = found.immutable_source.copy()
+                source_digest = found.source_digest.copy()
             }
             .None -> {}
         }
         ^receipt: "not recorded"
         if explanation.entry == {
             .Val(entry) -> {
-                if entry.receipt != "" { receipt = entry.receipt }
+                if entry.receipt != "" { receipt = entry.receipt.copy() }
             }
             .None -> {}
         }
         Ok(
             PackageWhy{
-                query: explanation.query,
+                query: explanation.query.copy(),
                 package: package,
                 available: explanation.entry != None,
                 requesting: requesting,
@@ -193,7 +193,7 @@ store_why_nearest_real_file: fn(start: String, name: String) -> String? {
 }
 
 store_why_source_location: fn(path: String?, names: [String], qualified: [String], lock: Bool) -> WhyLocation {
-    found_path: path ?? return WhyLocation.not_found()
+    found_path: path.copy() ?? return WhyLocation.not_found()
     raw: files.read(found_path) !! return WhyLocation{path: found_path, line: None, text: None}
     found: if lock { store_why_lock_line(raw, names, qualified) } else { store_why_source_line(raw, names, qualified) }
     if found == {
@@ -236,7 +236,7 @@ store_why_lock_line: fn(raw: String, names: [String], qualified: [String]) -> Wh
             block = [WhyLine]{}
             in_block = true
         }
-        if in_block { block.push(WhyLine{line: index + 1, text: line}) }
+        if in_block { block.push(WhyLine{line: index + 1, text: line.copy()}) }
     }
     if !in_block { return None }
     store_why_matching_lock_block(block, names, qualified)
@@ -266,7 +266,7 @@ store_why_matching_lock_block: fn(block: [WhyLine], names: [String], qualified: 
 store_why_source_line_matches: fn(line: String, names: [String], qualified: [String]) -> Bool {
     code: if line.split_once(COMMENT_PREFIX) == {
         .Val(parts) -> parts.before
-        .None -> line
+        .None -> line.copy()
     }
     ^values: [String]{}
     loop name in names { values.push(name.copy()) }
@@ -365,8 +365,8 @@ store_why_origin_projection: fn(roots: HangarRoots, provider: String, fact_map: 
         endpoint: endpoint ?? "not recorded",
         cache_endpoint: cache,
         signature_chain: signature_chain ?? "not recorded",
-        source: if source == "" { "not recorded" } else { source },
-        source_digest: if source_digest == "" { "not recorded" } else { source_digest },
+        source: if source == "" { "not recorded" } else { source.copy() },
+        source_digest: if source_digest == "" { "not recorded" } else { source_digest.copy() },
     }
 }
 
@@ -446,7 +446,7 @@ store_why_disk_projection: fn(graph: ExplainGraph) -> WhyDisk {
     loop object in graph.closure {
         if object.external || !object.known || object.path == "" { skip }
         if paths.contains(object.path) { skip }
-        paths.push(object.path)
+        paths.push(object.path.copy())
         objects += 1
         size: store_why_disk_size(object.path) ?? {
             measurable = false
@@ -469,7 +469,7 @@ store_why_disk_size: fn(path: String) -> Int? {
 // Every owner of a direct or transitive referrer, sorted and unique.
 store_why_dependent_projection: fn(graph: ExplainGraph) -> [String] {
     ^owners: [String]{}
-    views: [[ExplainObject]]{graph.referrers, graph.direct_referrers}
+    views: [[ExplainObject]]{graph.referrers.copy(), graph.direct_referrers.copy()}
     loop view in views {
         loop object in view {
             loop owner in object.owners { owners.push(owner) }

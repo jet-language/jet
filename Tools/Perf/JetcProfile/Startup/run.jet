@@ -135,7 +135,7 @@ walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureEr
         path: files.join(root, child)
         info: files.stat(path) !! return Err(measure_error("{err:Debug}"))
         if info.is_dir {
-            walk_inputs(root, child, out)!
+            walk_inputs(root, child, ^out)!
             skip
         }
         if !info.is_file {
@@ -149,7 +149,7 @@ walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureEr
 
 startup_input_hash: fn(root: String) -[FS]> String MeasureError! {
     ^entries: [String]{}
-    walk_inputs(root, "", entries)!
+    walk_inputs(root, "", ^entries)!
     if entries.len() == 0 { return Err(measure_error("startup input snapshot is empty")) }
     Ok(crypto.sha256("[{entries.join(",")}]").hex())
 }
@@ -165,13 +165,13 @@ startup_timing: fn(events: [Dyn], time_text: String, entry: String) -> Timing Me
     ends: boundaries(events, "compile", "compile", "E")
     parse_begins: boundaries(events, "parse", entry, "B")
     parse_ends: boundaries(events, "parse", entry, "E")
-    if ([[Dyn]]{begins, ends, parse_begins, parse_ends}).any(fn(rows) { rows.len() != 1 }) {
+    if ([[Dyn]]{begins.copy(), ends.copy(), parse_begins.copy(), parse_ends.copy()}).any(fn(rows) { rows.len() != 1 }) {
         return Err(measure_error("missing or ambiguous compile/selected-entry parse boundaries"))
     }
     begin: begins[0]
     // begin, end, parse and parse_end, as safe integers.
-    ts: ([Dyn]{begin, ends[0], parse_begins[0], parse_ends[0]}).filter_map(fn(event) { safe_integer(event.get("ts")) }).to_list()
-    if ([Dyn]{ends[0], parse_begins[0], parse_ends[0]}).any(fn(event) { !same(event.get("pid"), begin.get("pid")) || !same(event.get("tid"), begin.get("tid")) }) || ts.len() != 4 || !(ts[0] < ts[2] && ts[2] <= ts[3] && ts[3] <= ts[1]) {
+    ts: ([Dyn]{begin.copy(), ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).filter_map(fn(event) { safe_integer(event.get("ts")) }).to_list()
+    if ([Dyn]{ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).any(fn(event) { !same(event.get("pid"), begin.get("pid")) || !same(event.get("tid"), begin.get("tid")) }) || ts.len() != 4 || !(ts[0] < ts[2] && ts[2] <= ts[3] && ts[3] <= ts[1]) {
         return Err(measure_error("invalid compile/selected-entry parse boundaries"))
     }
     clock: ELAPSED.match(time_text) ?? return Err(measure_error("missing process wall time"))

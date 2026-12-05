@@ -58,7 +58,7 @@ CranProvider: struct {
     plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -> DownloadPlan ProviderError! {
         ^plan: DownloadPlan.empty()
         loop spec in specs {
-            plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+            plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
         }
         Ok(plan)
     }
@@ -89,7 +89,7 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     fetch_authority: authority.provenance()
     wanted: provider_cran_parse_ref(spec.package)!
     scratch: provider_registry_scratch(ctx.store_dir, "cran", "could not create CRAN scratch")!
-    guard: RegistryScratch{path: scratch}
+    guard: RegistryScratch{path: scratch.copy()}
     #Defer { close(guard) }
     metadata_path: files.join(scratch, "PACKAGES")
     authority.to_path("{repository}/src/contrib/PACKAGES", metadata_path, scratch)!
@@ -154,15 +154,15 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     }
     edges: provider_registry_dependency_objects(root.name, objects)
     ^facts: edges.facts
-    facts["repository"] = repository
-    facts["fetch.authority"] = fetch_authority
+    facts["repository"] = repository.copy()
+    facts["fetch.authority"] = fetch_authority.copy()
     producer: provider_registry_producer("cran", "cran-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, CRAN_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
             name: root.name,
             version: root.version,
-            reference: spec.raw,
-            out: out_dir,
+            reference: spec.raw.copy(),
+            out: out_dir.copy(),
             bin: files.join(out_dir, "bin"),
             rlib: "",
             envelope: envelope,
@@ -181,7 +181,7 @@ provider_cran_parse_ref: fn(raw: String) -> {name: String, version: String} Regi
     halves: raw.split_once("#")
     name: if halves == {
         .Val(pair) -> pair.before
-        .None -> raw
+        .None -> raw.copy()
     }
     selector: if halves == {
         .Val(pair) -> pair.after
@@ -276,14 +276,14 @@ provider_cran_valid_component: fn(value: String) -> Bool {
 // `name`, `name (op version)`, or `R (...)` (dropped).
 provider_cran_parse_dependency: fn(raw_item: String) -> CranDependency? {
     raw: raw_item.trim()
-    name: provider_registry_split_any(raw, " (")[0].trim()
+    name: provider_registry_split_any(raw.copy(), " (")[0].trim()
     if name == "" || name == "R" { return None }
-    requirement: if raw.split_once("(") == {
+    requirement: if raw.copy().split_once("(") == {
         .Val(pair) -> {
             ^rest: pair.after
             loop rest.ends_with(")") { rest = rest.removesuffix(")") }
             words: provider_registry_words(rest)
-            if words.len() == 2 { Val({operator: words[0], wanted: words[1]}) } else { None }
+            if words.len() == 2 { Val({operator: words[0].copy(), wanted: words[1].copy()}) } else { None }
         }
         .None -> None
     }
@@ -301,7 +301,7 @@ provider_cran_is_base_package: fn(name: String) -> Bool {
 // Dependencies before dependents, each once, checking every requirement
 // against the selected metadata version and refusing cycles.
 provider_cran_dependency_order: fn(root: String, records: [String:CranRecord]) -> [String] RegistryError! {
-    ^walk: CranOrderWalk{records: records, active: [String]{}, done: [String]{}, out: [String]{}}
+    ^walk: CranOrderWalk{records: records.copy(), active: [String]{}, done: [String]{}, out: [String]{}}
     walk.visit(root)!
     Ok(walk.out)
 }
@@ -358,8 +358,8 @@ provider_cran_compare_versions: fn(left: String, right: String) -> Ordering {
     right_parts: provider_registry_split_any(right, ".-")
     count: if left_parts.len() > right_parts.len() { left_parts.len() } else { right_parts.len() }
     loop index in 0..<count {
-        a: if index < left_parts.len() { left_parts[index] } else { "0" }
-        b: if index < right_parts.len() { right_parts[index] } else { "0" }
+        a: if index < left_parts.len() { left_parts[index].copy() } else { "0" }
+        b: if index < right_parts.len() { right_parts[index].copy() } else { "0" }
         order: if provider_registry_parse_u64(a) == {
             .Val(x) -> if provider_registry_parse_u64(b) == {
                 .Val(y) -> x <=> y
@@ -376,9 +376,9 @@ provider_cran_compare_versions: fn(left: String, right: String) -> Ordering {
 provider_cran_closure_hash: fn(artifacts: [CranSourceArtifact]) -> String {
     ^values: [String]{}
     loop artifact in artifacts {
-        values.push(artifact.record.name)
-        values.push(artifact.record.version)
-        values.push(artifact.hash)
+        values.push(artifact.record.name.copy())
+        values.push(artifact.record.version.copy())
+        values.push(artifact.hash.copy())
     }
     provider_registry_identity_hash("jet-cran-source-v1", values)
 }

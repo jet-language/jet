@@ -220,11 +220,11 @@ ir_pool_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
         bits: if parts.limit == .Val(limit) { slots_index_bits(limit) } else { 64 }
         bounded: parts.limit != None
         cause: ir_pool_shown_in(p.interner, id)
-        if ir_pool_open(p, generics, elem_id) {
-            if facts.open == .Val(open) && open.bits >= bits { skip }
-            facts.open = Val(IRPoolFact{element: elem_id, store: id, bits: bits, cause: cause, bounded: bounded, lineage: ""})
-            skip
-        }
+        // A store of a type parameter widens the element types only where a
+        // body makes one (ir_pool_open_widen, below): the interner also holds
+        // the type patterns of the builtin `Slots` rows (`Slots<T>`,
+        // `Slots<T, N>`), which no body makes.
+        if ir_pool_open(p, generics, elem_id) { skip }
         key: ir_trait_identity_in(p, elem_id)
         if name_column_get(facts.keys, facts.rows, key) == .Val(row) {
             if facts.facts[row].bits < bits || (facts.facts[row].bits == bits && facts.facts[row].bounded && !bounded) {
@@ -273,6 +273,7 @@ ir_pool_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
                     if type_is_none(elem_id) { skip }
                     if ir_pool_open(p, generics, elem_id) {
                         made_open = true
+                        ir_pool_open_widen(p, ^facts, store, elem_id)
                         skip
                     }
                     row: name_column_get(facts.keys, facts.rows, ir_trait_identity_in(p, elem_id)) ?? skip
@@ -314,6 +315,17 @@ ir_pool_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
         facts.facts[row].pin = pin.cause
     }
     facts
+}
+
+// Raises `facts.open` to the store type `store` of type parameter element
+// `element` a body makes, when it needs more index bits than the widest
+// such store so far (IRPoolFacts.open).
+ir_pool_open_widen: fn(p: IRProgram, facts: ^IRPoolFacts, store: TypeID, element: TypeID) {
+    plain: ir_interner_untag(p.interner, store)
+    parts: slots_parts(type_syntax(p.interner, plain)) ?? return
+    bits: if parts.limit == .Val(limit) { slots_index_bits(limit) } else { 64 }
+    if facts.open == .Val(open) && open.bits >= bits { return }
+    facts.open = Val(IRPoolFact{element: element, store: plain, bits: bits, cause: ir_pool_shown_in(p.interner, plain), bounded: parts.limit != None, lineage: ""})
 }
 
 // Pushes onto `held` each element type whose store or ID a value of `ty`

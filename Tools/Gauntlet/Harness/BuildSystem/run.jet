@@ -182,7 +182,7 @@ summary: fn(values: [Int]) -> Summary? {
     sorted.sort()
     mid: sorted.len() /% 2
     median: if sorted.len() % 2 == 1 { sorted[mid] } else { Int{math.round(Float.from_int(sorted[mid - 1] + sorted[mid]) / 2.0)} }
-    Val(Summary{samples_ns: values, median_ns: median, min_ns: sorted[0], max_ns: sorted[sorted.len() - 1]})
+    Val(Summary{samples_ns: values.copy(), median_ns: median, min_ns: sorted[0], max_ns: sorted[sorted.len() - 1]})
 }
 
 // Removes `path` and everything under it, when it exists.
@@ -236,8 +236,8 @@ Workspace: struct {
         locked: "nodes/nixpkgs/locked"
         pinned: "github:{text_or_empty(lock, "{locked}/owner")}/{text_or_empty(lock, "{locked}/repo")}/{text_or_empty(lock, "{locked}/rev")}"
         nixpkgs: must("resolve the pinned nixpkgs", ["nix", "eval", "--raw", "--expr", "(builtins.getFlake \"{pinned}\").outPath"])!.output.trim()
-        must("seed the private Nix store", ["nix", "copy", "--to", self.nix_store, nixpkgs])!
-        self.must_jet("first jet build", [self.jet, "build"])!
+        must("seed the private Nix store", ["nix", "copy", "--to", self.nix_store.copy(), nixpkgs])!
+        self.must_jet("first jet build", [self.jet.copy(), "build"])!
         self.validate_jet()!
         self.validate_nix(must("first nix build", self.expand(["nix", "build", "--no-link", "--print-out-paths", "--option", "substitute", "false", "{{flake}}"]))!, "")!
     }
@@ -284,9 +284,9 @@ Workspace: struct {
             "scratch jet" -> remove_if_exists(jet_cache)!
             "cold_cache nix" -> {
                 // The substituter holds the current build; the private store does not.
-                must("populate the binary cache", ["nix", "copy", "--to", self.nix_cache, self.nix_out])!
+                must("populate the binary cache", ["nix", "copy", "--to", self.nix_cache.copy(), self.nix_out.copy()])!
                 // An output the private store never held has nothing to delete.
-                deleted: run_step(process.cmd(["nix", "store", "delete", "--store", self.nix_store, self.nix_out]))
+                deleted: run_step(process.cmd(["nix", "store", "delete", "--store", self.nix_store.copy(), self.nix_out.copy()]))
                 if files.exists("{self.nix_store_root}{self.nix_out}") {
                     return Err("could not delete {self.nix_out} from the private store: {deleted.errors.trim()}")
                 }
@@ -346,7 +346,7 @@ open_workspace: fn(work_dir: String, jet: String, repo: String, cells: [Dyn]) ->
             work_dir: root,
             project: project,
             nix_dir: nix_dir,
-            repo: repo,
+            repo: repo.copy(),
             nix_out: "",
             edits: 0,
             rows: cells.map(fn(cell) { Row{id: text_or_empty(cell, "id"), target: dyn_at(cell, "target"), jet: [], nix: []} }),
@@ -364,7 +364,7 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
     warmups: options.warmups ?? (int_at(axis, "warmups") ?? 0)
     started_at: time.now().format_rfc3339()
     found: machine()
-    version: run_step(process.cmd([options.jet, "--version"])).output.trim()
+    version: run_step(process.cmd([options.jet.copy(), "--version"])).output.trim()
     cells: items_at(axis, "cells")
     ^space: open_workspace(work_dir, options.jet, repo, cells)!
     ^failures: [String]{}

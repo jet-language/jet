@@ -83,7 +83,7 @@ cli_package_dependency_source_error: fn(path: String, raw: String, report: Diagn
 // value flag owns the next token verbatim, even a flag.
 cli_package_dependency_words: fn(raw: [String], color: Bool, json_value: Bool) -[FS, Env]> [String] PackageDependencyError! {
     command: raw[0]
-    ^words: [String]{command}
+    ^words: [String]{command.copy()}
     ^index: 1
     loop index < raw.len() {
         word: raw[index]
@@ -154,7 +154,7 @@ cli_package_dependency_flag: fn(raw: [String], flag: String) -> String? {
 // with `--tag`, `--branch` or `--rev` name it explicitly. A relative path
 // resolves against the project `root`.
 cli_package_dependency_add_spec: fn(root: String, raw: [String], name: String?, color: Bool, json_value: Bool) -[FS, Env]> {name: String, spec: DepSpec} PackageDependencyError! {
-    dependency: name ?? return Err(cli_package_dependency_cli_error("E2104", "`jet add` needs a dependency", Val("try `jet add ../mylib`, `jet add git+<url>#<rev>`, or `jet add mylib --path ../mylib`"), color, json_value))
+    dependency: name.copy() ?? return Err(cli_package_dependency_cli_error("E2104", "`jet add` needs a dependency", Val("try `jet add ../mylib`, `jet add git+<url>#<rev>`, or `jet add mylib --path ../mylib`"), color, json_value))
     if cli_package_dependency_path_source(dependency) || dependency.starts_with("git+") {
         loop flag in PACKAGE_DEPENDENCY_VALUE_FLAGS {
             if raw.contains(flag) {
@@ -204,7 +204,7 @@ cli_package_dependency_path_source: fn(word: String) -> Bool {
 
 // A path dependency's name: the `name` its own `package.jet` declares.
 cli_package_dependency_path_name: fn(root: String, path: String, color: Bool, json_value: Bool) -[FS, Env]> String PackageDependencyError! {
-    directory: if path.starts_with("/") { path } else { files.join(root, path) }
+    directory: if path.starts_with("/") { path.copy() } else { files.join(root, path) }
     loaded: pkg_manifest_load(directory) !! return Err(cli_package_dependency_source_error(files.join(directory, PACKAGE_FILE), "", err.diagnostic))
     manifest: loaded ?? return Err(cli_package_dependency_cli_error("E2104", "`{path}` has no {PACKAGE_FILE} to name the dependency", Val("point `jet add` at a package directory, or write `jet add <name> --path {path}`"), color, json_value))
     if !pkg_validate_dependency_name(manifest.package.name) {
@@ -263,7 +263,7 @@ cli_package_dependency_input: fn(root: String, entry: String, color: Bool, json_
     facts: found ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't resolve package facts for {entry}", None, color, json_value))
     if inline == .Val(block) {
         manifest: pkg_to_manifest(facts, block.body(source.raw)) !! return Err(cli_package_dependency_source_error(entry, block.body(source.raw), err.diagnostic))
-        return Ok(PackageDependencyInput{path: entry, raw: source.raw, inline: inline, manifest: manifest, authority: source.authority.move()})
+        return Ok(PackageDependencyInput{path: entry.copy(), raw: source.raw, inline: inline, manifest: manifest, authority: source.authority.move()})
     }
     cli_package_dependency_root_input(root, facts, color, json_value)!
 }
@@ -283,7 +283,7 @@ cli_package_dependency_root_input: fn(root: String, facts: PackageFacts, color: 
 }
 
 cli_package_dependency_edit: fn(input: PackageDependencyInput, name: String, spec: DepSpec?) -> String {
-    body: if input.inline == .Val(block) { block.body(input.raw) } else { input.raw }
+    body: if input.inline == .Val(block) { block.body(input.raw) } else { input.raw.copy() }
     updated: if spec == .Val(value) { pkg_add_dependency(body, name, value) } else { pkg_remove_dependency(body, name) }
     if input.inline == .Val(block) {
         return "{pkg_binder_slice(input.raw, 0, block.body_span.start)}{updated}{pkg_binder_slice(input.raw, block.body_span.end, input.raw.bytes().len())}"
@@ -353,7 +353,7 @@ cli_package_dependency_edit_success: fn(command: String, name: String, path: Str
 // is E1253 and writes no lock. A relative `script` names a file under `root`,
 // jet's working directory.
 cli_package_dependency_script_lock: fn(root: String, script: String, offline: Bool, quiet: Bool, color: Bool, json_value: Bool) -[FS, Env, Exec, Net, Time, Time.Wait, State]> PackageDependencyOutput {
-    path: if script.starts_with("/") { script } else { files.join(root, script) }
+    path: if script.starts_with("/") { script.copy() } else { files.join(root, script) }
     source: cli_package_dependency_read(path, color, json_value) !! return err.output
     parsed: parse_source(source.raw.bytes())
     loop diagnostic in parsed.diagnostics {
@@ -400,10 +400,10 @@ cli_package_dependency_inline_fetch: fn(script: String, script_dir: String, dep:
     loop part in parts { words.push("{part}") }
     requirement: if words.len() == 3 { "={words.join(".")}" } else { "{words.join(".")}.*" }
     roots: pkg_resolve_roots()
-    context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: false, project_dir: Val(root), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
-    ^resolver: PackageFetchResolver{root: root, previous: None, options: PackageFetchOptions{}, policy: PackagePolicy.default(), nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: pkg_fetch_update_scope(None, PackageFetchOptions{}), foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
+    context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: false, project_dir: Val(root.copy()), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
+    ^resolver: PackageFetchResolver{root: root.copy(), previous: None, options: PackageFetchOptions{}, policy: PackagePolicy.default(), nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: pkg_fetch_update_scope(None, PackageFetchOptions{}), foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
     verification: StoreVerification.new()
-    pkg_fetch_resolve(verification, roots, context, ^resolver, dep.name, DepSpec.Registry(requirement), root, [String]{"{script} (script)", dep.name})!
+    pkg_fetch_resolve(verification, roots, context, ^resolver, dep.name, DepSpec.Registry(requirement), root, [String]{"{script} (script)", dep.name.copy()})!
     node: resolver.nodes[dep.name]
     cli_package_dependency_inline_copy(root, dep.name, node.package.version, node.directory) !! return Err(pkg_fetch_error("E1224", "couldn't copy `{dep.name}` into .jet/inline-deps", "{err:Debug}", "make the script directory writable, then run the script again"))
 }
@@ -458,7 +458,7 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
     options: PackageFetchOptions{locked: command == "fetch" && (raw.contains("--locked") || raw.contains("--offline")), update: command == "update", update_dep: if command == "update" { words.get(1) } else { None }}
     input: cli_package_dependency_input(root, entry, color, json_value) !! {
         failed: err.output
-        return PackageDependencyOutput{stdout: "{prefix}{failed.stdout}", stderr: failed.stderr, exit_code: failed.exit_code}
+        return PackageDependencyOutput{stdout: "{prefix}{failed.stdout}", stderr: failed.stderr.copy(), exit_code: failed.exit_code}
     }
     verification: StoreVerification.new()
     fetched: pkg_fetch(verification, root, input.manifest, pkg_lock_load(root), options) !! {

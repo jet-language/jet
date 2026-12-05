@@ -200,29 +200,29 @@ run: fn() -> Never Err! {
     rust: files.join(out, "allocator-rust.a")
     // Every step runs, a failed one too, so build.json records them all.
     built: [Bool]{
-        step(steps, out, tree, "o0-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o0, remaining])!,
-        step(steps, out, tree, "o1-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o1, remaining])!,
-        step(steps, out, tree, "driver", ["cc", "-std=c11", "-O2", "-fno-lto", "-c", files.join(source, "Allocator.c"), "-o", driver])!,
-        step(steps, out, tree, "rust", [JET_ENV, "rustc", "--edition=2024", "-C", "opt-level=3", "--crate-type=staticlib", files.join(source, "Allocator.rs"), "-o", rust])!,
+        step(^steps, out, tree, "o0-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o0.copy(), remaining.copy()])!,
+        step(^steps, out, tree, "o1-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o1.copy(), remaining.copy()])!,
+        step(^steps, out, tree, "driver", ["cc", "-std=c11", "-O2", "-fno-lto", "-c", files.join(source, "Allocator.c"), "-o", driver.copy()])!,
+        step(^steps, out, tree, "rust", [JET_ENV, "rustc", "--edition=2024", "-C", "opt-level=3", "--crate-type=staticlib", files.join(source, "Allocator.rs"), "-o", rust.copy()])!,
     }
     ^linked: [Bool]{}
     if built.all(fn(ok) { ok }) {
         loop link in
-            [{arm: "O0", libraries: [o0, remaining]}, {arm: "O1", libraries: [o1, remaining]}, {arm: "Rust", libraries: [rust]}] {
-            linked.push(step(steps, out, tree, "link-{link.arm}", ["cc", "-fno-lto", driver.copy()].concat(link.libraries).concat(["-lpthread", "-ldl", "-lm", "-o", files.join(out, link.arm)]))!)
+            [{arm: "O0", libraries: [o0, remaining.copy()]}, {arm: "O1", libraries: [o1, remaining]}, {arm: "Rust", libraries: [rust]}] {
+            linked.push(step(^steps, out, tree, "link-{link.arm}", ["cc", "-fno-lto", driver.copy()].concat(link.libraries).concat(["-lpthread", "-ldl", "-lm", "-o", files.join(out, link.arm)]))!)
         }
     }
     files.write(files.join(out, "build.json"), "{json.stringify(Build{pins: pins.copy(), steps: steps}, 2)}\n")!  // copy: result.json repeats the pins
     if !built.concat(linked).all(fn(ok) { ok }) { process.exit(1) }
     within: out.copy()  // copy: the arms' lambda takes its own
-    ^arms: ARMS.map(fn(name) { Arm{name: name, binary: files.join(within, name), sha256: hash(files.join(within, name))!, verdict: "PASS", samples: [Float]{}} })!
+    ^arms: ARMS.map(fn(name) { Arm{name: name.copy(), binary: files.join(within, name), sha256: hash(files.join(within, name))!, verdict: "PASS", samples: [Float]{}} })!
     samples: files.join(out, "samples.jsonl")
     loop round in 0..<ROUNDS {
         // Rotate the arm order so no one arm owns the startup and cache position.
         loop j in 0..<ARMS.len() {
             k: (round + j) %% ARMS.len()
             started: time.instant()
-            ended: spawn(process.cmd(["taskset", "-c", cpu.copy(), arms[k].binary]).output_limit(RUN_OUTPUT).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)), "taskset")
+            ended: spawn(process.cmd(["taskset", "-c", cpu.copy(), arms[k].binary.copy()]).output_limit(RUN_OUTPUT).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)), "taskset")
             elapsed: started.elapsed().ns
             ok: ended.rc == Val(0) && ended.output == EXPECTED && ended.errors == ""
             files.append_all(samples, "{json.stringify(Sample{arm: arms[k].name.copy(), round: round + 1, cpu: cpu.copy(), wall_ns: "{elapsed}", rc: ended.rc.encode(), signal: ended.signal.encode(), stdout: ended.output.copy(), stderr: ended.errors.copy(), error: ended.error.copy(), verdict: if ok { "PASS" } else { "WRONG" }}, 0)}\n")!  // copy: the arm and the run keep their text
@@ -237,7 +237,7 @@ run: fn() -> Never Err! {
         sorted.sort()
         // The median, least and most, when every round printed the expected checksum.
         bounds: if arm.verdict == "PASS" && sorted.len() == ROUNDS { [Float?]{Val(sorted[3]), Val(sorted[0]), Val(sorted[6])} } else { [Float?]{None, None, None} }
-        measured.push(Measured{binary: arm.binary, sha256: arm.sha256, verdict: arm.verdict, samples: sorted, median_ms: bounds[0], min_ms: bounds[1], max_ms: bounds[2]})
+        measured.push(Measured{binary: arm.binary, sha256: arm.sha256, verdict: arm.verdict, samples: sorted, median_ms: bounds[0].copy(), min_ms: bounds[1].copy(), max_ms: bounds[2].copy()})
     }
     correct: measured.all(fn(arm) { arm.median_ms != None })
     result: Result{
@@ -261,7 +261,7 @@ hash: fn(path: String) -[FS]> String Err! { crypto.sha256(files.read_bytes(path)
 step: fn(steps: ^[Step], out: String, tree: String, name: String, argv: [String]) -[Exec, FS, IO, Time.Wait]> Bool Err! {
     ended: spawn(process.cmd(argv).cwd(tree).output_limit(STEP_OUTPUT), argv[0])
     files.write(files.join(out, "{name}.log"), "{ended.output}{ended.errors}")!
-    steps.push(Step{name: name, rc: ended.rc.encode(), signal: ended.signal.encode(), error: ended.error})
+    steps.push(Step{name: name.copy(), rc: ended.rc.encode(), signal: ended.signal.encode(), error: ended.error})
     Ok(ended.rc == Val(0))
 }
 

@@ -33,7 +33,7 @@ CoreProvider: struct {
         ^plan: DownloadPlan.empty()
         loop spec in specs {
             if self.requires_acquisition(spec, table) {
-                plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+                plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
             }
         }
         Ok(plan)
@@ -121,10 +121,10 @@ CoreProvider: struct {
         producer: provider_producer_record("core", "cas:{fingerprint}", fingerprint, plan_facts, provider_toolchain_facts(toolchain), identity, producer_facts)!
         Ok(
             Realized{
-                name: spec.package,
+                name: spec.package.copy(),
                 version: version,
-                reference: spec.raw,
-                out: out_dir,
+                reference: spec.raw.copy(),
+                out: out_dir.copy(),
                 bin: artifact.bin,
                 rlib: artifact.rlib,
                 envelope: envelope,
@@ -157,7 +157,7 @@ provider_core_artifact: fn(kind: PackageKind, out_dir: String, toolchain: CargoT
     if !files.is_file(files.join(out_dir, "Cargo.toml")) {
         return Ok(CoreArtifact{bin: "", rlib: "", recipe_id: "core-source", sandbox_class: "non-executing", sandbox_policy: "no child launched"})
     }
-    tool: toolchain ?? return Err(ProviderError.CoreBuild("core library carries Cargo.toml but no permitted Jet toolchain is available"))
+    tool: toolchain.copy() ?? return Err(ProviderError.CoreBuild("core library carries Cargo.toml but no permitted Jet toolchain is available"))
     if ctx.offline && !tool.pinned {
         return Err(ProviderError.CoreBuild("offline Core package delivery requires a realized pinned Jet toolchain; refusing the host toolchain"))
     }
@@ -335,8 +335,8 @@ CargoBuildError: enum {
 impl ProviderError.From(CargoBuildError) {
     from: fn(error: CargoBuildError) -> ProviderError {
         if error == {
-            .SandboxUnavailable(reason) -> ProviderError.SandboxUnavailable(reason)
-            .Failed(reason) -> ProviderError.CoreBuild(reason)
+            .SandboxUnavailable(reason) -> ProviderError.SandboxUnavailable(reason.copy())
+            .Failed(reason) -> ProviderError.CoreBuild(reason.copy())
         }
     }
 }
@@ -411,7 +411,7 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
     receipt: sandboxed.receipt
     if !receipt.success {
         stderr: receipt.errors.trim()
-        detail: if stderr == "" { receipt.output.trim() } else { stderr }
+        detail: if stderr == "" { receipt.output.trim() } else { stderr.copy() }
         separator: if stderr == "" { "" } else { ": " }
         return Err(CargoBuildError.Failed("pinned cargo failed with exit status: {receipt.code}{separator}{detail}"))
     }

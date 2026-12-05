@@ -150,7 +150,7 @@ store_realize_uncached: fn(verification: StoreVerification, roots: HangarRoots, 
 // complete Nix closure into the caller's Hangar.
 store_repro_workspace_ctx: fn(ctx: ProviderCtx, store_dir: String) -> ProviderCtx {
     ^workspace_ctx: ctx
-    workspace_ctx.store_dir = store_dir
+    workspace_ctx.store_dir = store_dir.copy()
     workspace_ctx
 }
 
@@ -240,7 +240,7 @@ store_repro_compare_independent: fn(verification: StoreVerification, left_worksp
     right_entry: store_repro_entry_from_realized(verification, right_workspace.roots, right)!
     left_action: store_entry_action_key(left_entry)
     right_action: store_entry_action_key(right_entry)
-    difference: if left_action != right_action { Val(FirstDifference{path: ".", kind: .ActionIdentity, left: left_action, right: right_action}) } else { store_repro_compare_entries(verification, left_workspace.roots, left_entry, right_workspace.roots, right_entry)! }
+    difference: if left_action != right_action { Val(FirstDifference{path: ".", kind: .ActionIdentity, left: left_action.copy(), right: right_action.copy()}) } else { store_repro_compare_entries(verification, left_workspace.roots, left_entry, right_workspace.roots, right_entry)! }
     Ok(IndependentComparison{left_entry: left_entry, right_entry: right_entry, left_action: left_action, right_action: right_action, difference: difference})
 }
 
@@ -292,7 +292,7 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
     if !store_path_starts_with(canonical_out, canonical_hangar) {
         return Err(store_repro_invalid("independent root result points outside its private Hangar"))
     }
-    projections: [{label: String, path: String}]{{label: "out", path: realized.out}, {label: "bin", path: realized.bin}, {label: "rlib", path: realized.rlib}}
+    projections: [{label: String, path: String}]{{label: "out", path: realized.out.copy()}, {label: "bin", path: realized.bin.copy()}, {label: "rlib", path: realized.rlib.copy()}}
     loop projection in projections {
         if projection.path == "" { skip }
         canonical: files.canonicalize(projection.path) !! return Err(store_repro_invalid("independent root `{projection.label}` output is unavailable: {err:Debug}"))
@@ -304,21 +304,21 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
     if realized.envelope.output_hash == "" || realized.reference.trim() == "" || realized.envelope.provenance.trim() == "" || identity.source_fingerprint == "" || identity.recipe_fingerprint == "" || identity.policy_fingerprint == "" || identity.platform == "" || realized.envelope.platform != identity.platform {
         return Err(store_repro_invalid("independent root result has incomplete or mismatched build identity"))
     }
-    ^producer: realized.producer
+    ^producer: realized.producer.copy()
     producer.bind_cache_provenance(realized.reference, realized.envelope.output_hash, identity, realized.references)
     provider_refresh_provider_facts(^producer, realized.reference) !! return Err(StoreError.Other("{err:Debug}"))
     producer = ProducerRecord.decode(producer.encode())!
     probe: StoreEntry{
         id: "",
-        name: realized.name,
-        version: realized.version,
-        reference: realized.reference,
-        out: realized.out,
-        bin: realized.bin,
-        rlib: realized.rlib,
-        envelope: realized.envelope,
-        cache_identity: identity,
-        references: realized.references,
+        name: realized.name.copy(),
+        version: realized.version.copy(),
+        reference: realized.reference.copy(),
+        out: realized.out.copy(),
+        bin: realized.bin.copy(),
+        rlib: realized.rlib.copy(),
+        envelope: realized.envelope.copy(),
+        cache_identity: identity.copy(),
+        references: realized.references.copy(),
         named_outputs: [String:String]{},
         platform_artifact_kind: "",
         producer_record: producer.encode(),
@@ -342,21 +342,21 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
         if name == "out" && canonical != canonical_out {
             return Err(store_repro_invalid("independent named output `out` disagrees with the primary output"))
         }
-        named_outputs[name] = if name == "out" { realized.envelope.output_hash } else { pkg_try_output_hash_of_in_hangar(path, canonical_hangar, false)! }
+        named_outputs[name] = if name == "out" { realized.envelope.output_hash.copy() } else { pkg_try_output_hash_of_in_hangar(path, canonical_hangar, false)! }
     }
     id: if producer.provider == "nix" { store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) } else { store_entry_id(realized.name, realized.version, realized.reference, realized.out) }
     Ok(
         StoreEntry{
             id: id,
-            name: realized.name,
-            version: realized.version,
-            reference: realized.reference,
-            out: realized.out,
-            bin: realized.bin,
-            rlib: realized.rlib,
-            envelope: realized.envelope,
-            cache_identity: identity,
-            references: realized.references,
+            name: realized.name.copy(),
+            version: realized.version.copy(),
+            reference: realized.reference.copy(),
+            out: realized.out.copy(),
+            bin: realized.bin.copy(),
+            rlib: realized.rlib.copy(),
+            envelope: realized.envelope.copy(),
+            cache_identity: identity.copy(),
+            references: realized.references.copy(),
             named_outputs: named_outputs,
             platform_artifact_kind: "",
             producer_record: producer.encode(),
@@ -401,10 +401,10 @@ store_repro_certify_registration: fn(verification: StoreVerification, roots: Han
         candidate_producer: store_repro_decode_producer(candidate)!
         store_repro_verify_existing_output(verification, roots, candidate)!
         entry_first: store_repro_sorts_first(entry, candidate)
-        left: if entry_first { entry } else { candidate }
-        right: if entry_first { candidate } else { entry }
-        left_producer: if entry_first { producer } else { candidate_producer }
-        right_producer: if entry_first { candidate_producer } else { producer }
+        left: if entry_first { entry.copy() } else { candidate.copy() }
+        right: if entry_first { candidate.copy() } else { entry.copy() }
+        left_producer: if entry_first { producer.copy() } else { candidate_producer.copy() }
+        right_producer: if entry_first { candidate_producer } else { producer.copy() }
         if store_repro_compare_registration_entries(verification, roots, left, right, left_producer, right_producer)! == {
             .Val(difference) -> {
                 report: store_repro_report_json(action_key, action_key, action_key, left, right, left_producer, right_producer, difference)
@@ -428,10 +428,10 @@ store_repro_compare_registration_entries: fn(verification: StoreVerification, le
         return Ok(Val(FirstDifference{path: "references", kind: .References, left: store_repro_debug_list(left.references), right: store_repro_debug_list(right.references)}))
     }
     checks: [{kind: DifferenceKind, left: String, right: String}]{
-        {kind: .RecipeFingerprint, left: left.cache_identity.recipe_fingerprint, right: right.cache_identity.recipe_fingerprint},
-        {kind: .PolicyFingerprint, left: left.cache_identity.policy_fingerprint, right: right.cache_identity.policy_fingerprint},
-        {kind: .Platform, left: left.cache_identity.platform, right: right.cache_identity.platform},
-        {kind: .PlatformArtifactKind, left: left.platform_artifact_kind, right: right.platform_artifact_kind},
+        {kind: .RecipeFingerprint, left: left.cache_identity.recipe_fingerprint.copy(), right: right.cache_identity.recipe_fingerprint.copy()},
+        {kind: .PolicyFingerprint, left: left.cache_identity.policy_fingerprint.copy(), right: right.cache_identity.policy_fingerprint.copy()},
+        {kind: .Platform, left: left.cache_identity.platform.copy(), right: right.cache_identity.platform.copy()},
+        {kind: .PlatformArtifactKind, left: left.platform_artifact_kind.copy(), right: right.platform_artifact_kind.copy()},
     }
     loop check in checks {
         if check.left != check.right {
@@ -485,10 +485,10 @@ store_repro_nix_action_outputs: fn(entry: StoreEntry, producer: ProducerRecord) 
             .Val(digest) -> digest
             .None -> {
                 if name != "out" { skip }
-                entry.envelope.output_hash
+                entry.envelope.output_hash.copy()
             }
         }
-        outputs[name] = NixActionOutput{digest: digest, path: fact.value}
+        outputs[name] = NixActionOutput{digest: digest, path: fact.value.copy()}
     }
     outputs
 }

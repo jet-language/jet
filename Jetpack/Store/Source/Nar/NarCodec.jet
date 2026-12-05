@@ -85,7 +85,7 @@ store_nar_zstd_read: fn(decoder: ^ZstdReader<FileReader>, limit: Int) -[FS.Read]
     }
 }
 
-store_nar_invalid: fn(message: String) -> StoreError { StoreError.InvalidData(message) }
+store_nar_invalid: fn(message: String) -> StoreError { StoreError.InvalidData(message.copy()) }
 
 // Serialize a store tree into canonical NAR bytes.
 store_write_nar: fn(root: String) -> {bytes: [U8], stats: NarStats} StoreError! {
@@ -134,7 +134,7 @@ store_decode_nar_with_mode: fn(bytes: [U8], allow_nix_store_symlinks: Bool) -> {
     if bytes.len() > STORE_MAX_NAR_BYTES {
         return Err(store_nar_invalid("NAR exceeds the 1 GiB limit"))
     }
-    ^reader: NarReader{bytes: bytes, at: 0, allow_nix_store_symlinks: allow_nix_store_symlinks, nodes: 0, content_bytes: 0}
+    ^reader: NarReader{bytes: bytes.copy(), at: 0, allow_nix_store_symlinks: allow_nix_store_symlinks, nodes: 0, content_bytes: 0}
     if reader.string()! != STORE_NAR_MAGIC {
         return Err(store_nar_invalid("NAR has an unknown magic"))
     }
@@ -242,7 +242,7 @@ NarReader: struct {
         if length < 0 || self.at + length > self.bytes.len() {
             return Err(store_nar_invalid("NAR is truncated"))
         }
-        value: self.bytes[self.at..<(self.at + length)]
+        value: self.bytes[self.at..<(self.at + length)].copy()
         self.at += length
         Ok(value)
     }
@@ -788,7 +788,7 @@ store_nar_remove_tree: fn(path: String) StoreError! {
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() {
+            if StoreError.IO(error.copy()).is_not_found() {
                 return
             }
             return Err(StoreError.IO(error))
@@ -869,7 +869,7 @@ store_nar_write_atomic: fn(path: String, bytes: [U8]) StoreError! {
         .Ok(_) -> { files.remove(partial).drop("the published partial is disposable") }
         .Err(error) -> {
             files.remove(partial).drop("the failed partial is disposable")
-            if !StoreError.IO(error).is_already_exists() { return Err(StoreError.IO(error)) }
+            if !StoreError.IO(error.copy()).is_already_exists() { return Err(StoreError.IO(error)) }
             same: (store_nar_read_bounded(path, bytes.len()) !! [U8]{}) == bytes
             if !same {
                 return Err(store_nar_invalid("binary-cache destination was concurrently published with different bytes"))

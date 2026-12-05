@@ -156,7 +156,7 @@ span: fn(name: String) -[Log]> LogSpan {
 
 /// End `span` before its block does; it takes the span, so a span closes
 /// once.
-close: fn(span: ^^LogSpan) -[Log]> {}
+close: fn(log_span: ^^LogSpan) -[Log]> {}
 
 /// Select the record sink. `stderr` (JSON lines on stderr) and the `json`,
 /// `jsonl` and `text` file sinks are supported. An unsupported kind, or a
@@ -266,13 +266,13 @@ span_retention: fn(capacity: Int) -> SpanRetention {
 /// Retain `span` in `buffer` if capacity permits; otherwise increment both
 /// `buffer.dropped` and the process's runtime `retention_dropped` counter
 /// without panicking or blocking.
-retain_span: fn(buffer: ^SpanRetention, span: ^^TraceSpan) -[Log]> Bool {
+retain_span: fn(buffer: ^SpanRetention, log_span: ^^TraceSpan) -[Log]> Bool {
     if buffer.capacity <= 0 || buffer.spans.len() >= buffer.capacity {
         buffer.dropped += 1
         rt.retention_drop_record(1)
         return false
     }
-    buffer.spans.push(span)
+    buffer.spans.push(log_span)
     true
 }
 
@@ -1153,11 +1153,11 @@ record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: St
 }
 
 /// Return a copy of `event` with `site` attached (or cleared when `None`).
-with_source_site: fn(event: LogRecord, site: SourceSite?) -> LogRecord {
+with_source_site: fn(log_record: LogRecord, site: SourceSite?) -> LogRecord {
     LogRecord{
-        level: event.level,
-        message: event.message.copy(),
-        fields: normalize_fields(event.fields),
+        level: log_record.level,
+        message: log_record.message.copy(),
+        fields: normalize_fields(log_record.fields),
         source_site: site.copy(),
     }
 }
@@ -1165,16 +1165,16 @@ with_source_site: fn(event: LogRecord, site: SourceSite?) -> LogRecord {
 /// Return the canonical normalized attributes of `event`, including optional
 /// `source_site.*` metadata and separate `emitter` when attached, for parity
 /// across text, JSON, and OTLP telemetry views.
-record_attributes: fn(event: LogRecord) -> [LogField] {
+record_attributes: fn(log_record: LogRecord) -> [LogField] {
     ^out: [LogField]{}
-    has_emitter: if event.source_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
-    loop raw in event.fields {
+    has_emitter: if log_record.source_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
+    loop raw in log_record.fields {
         item: normalize_field(raw)
         if item.key == "source_site" || item.key.starts_with("source_site.") { skip }
         if has_emitter && item.key == "emitter" { skip }
         out.push(item)
     }
-    if event.source_site == .Val(site) {
+    if log_record.source_site == .Val(site) {
         loop item in source_site_fields(site) { out.push(item) }
     }
     out
@@ -1195,39 +1195,39 @@ handler_format: fn(target: Handler, mode: String) -> Handler {
 /// to `handle`.
 #ContextKey logger: Handler{minimum: .Info, mode: "json"}
 
-format: fn(target: Formatter, event: LogRecord) -> String {
+format: fn(target: Formatter, log_record: LogRecord) -> String {
     mode: canon_mode(target.mode)
-    if mode == "text" { return render_text(event) }
-    render_json(event)
+    if mode == "text" { return render_text(log_record) }
+    render_json(log_record)
 }
 
-handle: fn(target: Handler, event: LogRecord, at: SourceLocation{#caller}) -[Log]> {
-    if level_rank(event.level) < level_rank(target.minimum) {
+handle: fn(target: Handler, log_record: LogRecord, at: SourceLocation{#caller}) -[Log]> {
+    if level_rank(log_record.level) < level_rank(target.minimum) {
         return
     }
-    formatter: Formatter{mode: canon_mode(target.mode)}
-    if formatter.mode == "text" {
-        emit(event.level, format(formatter, event), [LogField]{}, at, None, attach_ambient: false)
-    } else { emit(event.level, event.message, event.fields, at, event.source_site) }
+    fmt: Formatter{mode: canon_mode(target.mode)}
+    if fmt.mode == "text" {
+        emit(log_record.level, format(fmt, log_record), [LogField]{}, at, None, attach_ambient: false)
+    } else { emit(log_record.level, log_record.message, log_record.fields, at, log_record.source_site) }
 }
 
-priv render_text: fn(event: LogRecord) -> String {
-    ^line: if event.message == {
-        .None -> level_name(event.level)
-        .Val(text) -> "{level_name(event.level)}: {text}"
+priv render_text: fn(log_record: LogRecord) -> String {
+    ^line: if log_record.message == {
+        .None -> level_name(log_record.level)
+        .Val(text) -> "{level_name(log_record.level)}: {text}"
     }
-    loop item in record_attributes(event) {
+    loop item in record_attributes(log_record) {
         line = "{line} {item.key}={item.value}"
     }
     line
 }
 
-priv render_json: fn(event: LogRecord) -> String {
-    ^line: if event.message == {
-        .None -> "{{\"level\":\"{level_name(event.level)}\""
-        .Val(text) -> "{{\"level\":\"{level_name(event.level)}\",\"body\":\"{escape(text)}\""
+priv render_json: fn(log_record: LogRecord) -> String {
+    ^line: if log_record.message == {
+        .None -> "{{\"level\":\"{level_name(log_record.level)}\""
+        .Val(text) -> "{{\"level\":\"{level_name(log_record.level)}\",\"body\":\"{escape(text)}\""
     }
-    loop item in record_attributes(event) {
+    loop item in record_attributes(log_record) {
         if item.redacted {
             line = "{line},\"{escape(item.key)}\":\"[redacted]\""
         } else if item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter" {
@@ -1297,27 +1297,27 @@ priv parse_int: fn(text: String) -> Int? {
     Val(n)
 }
 
-add: fn(event: LogRecord, field: LogField) -> LogRecord {
-    ^fields: normalize_fields(event.fields)
-    fields.push(normalize_field(field))
-    LogRecord{level: event.level, message: event.message.copy(), fields: fields, source_site: event.source_site.copy()}
+add: fn(log_record: LogRecord, log_field: LogField) -> LogRecord {
+    ^fields: normalize_fields(log_record.fields)
+    fields.push(normalize_field(log_field))
+    LogRecord{level: log_record.level, message: log_record.message.copy(), fields: fields, source_site: log_record.source_site.copy()}
 }
 
-group: fn(event: LogRecord, prefix: String) -> LogRecord {
+group: fn(log_record: LogRecord, prefix: String) -> LogRecord {
     ^fields: [LogField]{}
-    loop raw in event.fields {
+    loop raw in log_record.fields {
         item: normalize_field(raw)
         fields.push(LogField{key: "{prefix}.{item.key}", value: item.value, kind: item.kind, redacted: item.redacted})
     }
-    LogRecord{level: event.level, message: event.message.copy(), fields: fields, source_site: event.source_site.copy()}
+    LogRecord{level: log_record.level, message: log_record.message.copy(), fields: fields, source_site: log_record.source_site.copy()}
 }
 
-time: fn(event: LogRecord, timestamp: Int) -> LogRecord {
-    add(event, int("time", timestamp))
+time: fn(log_record: LogRecord, timestamp: Int) -> LogRecord {
+    add(log_record, int("time", timestamp))
 }
 
-clear: fn(event: LogRecord) -> LogRecord {
-    LogRecord{level: event.level, message: event.message.copy(), fields: [LogField]{}, source_site: event.source_site.copy()}
+clear: fn(log_record: LogRecord) -> LogRecord {
+    LogRecord{level: log_record.level, message: log_record.message.copy(), fields: [LogField]{}, source_site: log_record.source_site.copy()}
 }
 
 /// The role of a traced span, as OTLP numbers it.

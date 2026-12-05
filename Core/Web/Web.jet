@@ -110,7 +110,7 @@ priv __AppCall: struct {
 
     __path: fn(self) -> String { self.request.path() }
 
-    __page: fn(self, page: WebPage) -> __AppReply { __AppReply.Page(page.copy()) }
+    __page: fn(self, web_page: WebPage) -> __AppReply { __AppReply.Page(web_page.copy()) }
 
     __json: fn<Value: Encode>(self, value: Value) -> __AppReply {
         text: live_json.to_string(value.encode()) !! return __AppReply.Failed(WebRecordedError{public_text: err.display(), detail_text: err.debug()})
@@ -375,8 +375,8 @@ App: struct {
     // name and its typed input binding; the page answers GET `path`.
     __route: fn(self, path: String, handler: ^^fn(__AppCall) -[Net, FS.Read]> __AppReply Err!, identity: String, binding: String, at: SourceLocation{#caller}) -> App {
         target: self.copy()
-        page: path.copy()
-        http_server.route_add(app_table(self), "GET", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_page_response(target, page, request)) }), "", at)
+        page_path: path.copy()
+        http_server.route_add(app_table(self), "GET", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_page_response(target, page_path, request)) }), "", at)
         ^guard: self.__state.guard_edit()
         if guard.value.image_handler == None {
             guard.value.image_handler = Val(app_image_handler(self))
@@ -527,7 +527,7 @@ App: struct {
     // in its order, joined by commas. `key` runs the service's
     // `#App.SigningKey` method on them, and `answer` runs the webhook on them
     // and the delivery's body (`app_webhook_response`).
-    __webhook: fn(self, path: String, signature: Signature, params: String, key: ^^fn(RemoteArgs) -[Net, FS.Read]> String? [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, at: SourceLocation{#caller}) -> App {
+    __webhook: fn(self, path: String, signature: Signature, params: String, key: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, at: SourceLocation{#caller}) -> App {
         ^names: [String]{}
         if params != "" { names = params.split(",").to_list() }
         hook: AppWebhook{signature: signature, params: names, key: key, answer: answer}
@@ -929,15 +929,15 @@ priv app_path_under: fn(path: String, root: String) -[]> Bool {
 // the app's table, before the app's own layers, unless the app did this
 // before. Serving the app does this, so an app that is only built runs no
 // layer and reaches no effect of one.
-priv app_request_route: fn(app: App) -[Net, FS.Read, State]> {
-    if app_request_layer_claimed(app) {
-        http_server.layer_add_outermost(app_table(app), fn(next: HTTPHandler) { app_request_layer(next) })
+priv app_request_route: fn(web_app: App) -[Net, FS.Read, State]> {
+    if app_request_layer_claimed(web_app) {
+        http_server.layer_add_outermost(app_table(web_app), fn(next: HTTPHandler) { app_request_layer(next) })
     }
 }
 
 // Marks the app's `web.requests` layer as placed: true the first time.
-priv app_request_layer_claimed: fn(app: App) -> Bool {
-    ^guard: app.__state.guard_edit()
+priv app_request_layer_claimed: fn(web_app: App) -> Bool {
+    ^guard: web_app.__state.guard_edit()
     if guard.value.requests_layered { return false }
     guard.value.requests_layered = true
     true
@@ -966,8 +966,8 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
 // (app_settings, app_build_failure); a stop names `at`, the serving call.
 serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
     settings: app_settings<Settings>(prefix, at)
-    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
-    app_serve(app, __app_port(port, at), at)
+    built_app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
+    app_serve(built_app, __app_port(port, at), at)
 }
 
 // `web.bind<Settings>(address, prefix:, build:)`: `serve`'s settings step,
@@ -975,15 +975,15 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, 
 // export `serve` starts (`app_trace_start`).
 bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
-    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
-    app_request_route(app)
-    app_image_route(app)
-    app_push_route(app)
-    app_session_routes(app)
-    app_uploads_clean(app_service_routes(app))
-    app_screen_routes(app)
-    _: app_trace_start(app)
-    http_server.server_bind(address, app_table(app), tls, deadline)!
+    built_app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
+    app_request_route(built_app)
+    app_image_route(built_app)
+    app_push_route(built_app)
+    app_session_routes(built_app)
+    app_uploads_clean(app_service_routes(built_app))
+    app_screen_routes(built_app)
+    _: app_trace_start(built_app)
+    http_server.server_bind(address, app_table(built_app), tls, deadline)!
 }
 
 // The stop report of a `build` that fails on the decoded settings: the app
@@ -1020,40 +1020,40 @@ priv app_settings_failures: fn(errors: [FieldError]) -> String {
     report
 }
 
-priv app_mode: fn(app: App, mode: String) -> App {
-    ^guard: app.__state.guard_edit()
+priv app_mode: fn(web_app: App, mode: String) -> App {
+    ^guard: web_app.__state.guard_edit()
     guard.value.mode = mode.copy()
     guard.value.explicit_mode = true
-    app.copy()
+    web_app.copy()
 }
 
-priv app_state: fn(app: App) -> AppState {
-    guard: app.__state.guard_read()
+priv app_state: fn(web_app: App) -> AppState {
+    guard: web_app.__state.guard_read()
     guard.value.copy()
 }
 
-priv app_table: fn(app: App) -> HTTPMux {
-    guard: app.__state.guard_read()
+priv app_table: fn(web_app: App) -> HTTPMux {
+    guard: web_app.__state.guard_read()
     guard.value.table.copy()
 }
 
 // Holds `service` until the app serves, which adds its rows
 // (`app_service_routes`).
-priv app_service_add: fn(app: App, service: ^^AppService) {
-    held: app_services(app)
+priv app_service_add: fn(web_app: App, service: ^^AppService) {
+    held: app_services(web_app)
     ^guard: held.guard_edit()
     guard.value.push(service)
 }
 
-priv app_services: fn(app: App) -> Shared<[AppService]> {
-    guard: app.__state.guard_read()
+priv app_services: fn(web_app: App) -> Shared<[AppService]> {
+    guard: web_app.__state.guard_read()
     guard.value.services.copy()
 }
 
 // Takes the endpoints, webhooks and mounts registered since the app last
 // served, last first, and leaves none, so each adds its rows once.
-priv app_services_taken: fn(app: App) -> [AppService] {
-    held: app_services(app)
+priv app_services_taken: fn(web_app: App) -> [AppService] {
+    held: app_services(web_app)
     ^guard: held.guard_edit()
     ^taken: [AppService]{}
     loop {
@@ -1070,9 +1070,9 @@ priv app_services_taken: fn(app: App) -> [AppService] {
 // does, so code that only builds the app needs neither. Gives the upload
 // endpoints among them, whose staging the serving call then cleans
 // (`app_uploads_clean`).
-priv app_service_routes: fn(app: App) -> [Shared<AppUploadEndpoint>] {
-    table: app_table(app)
-    ^services: app_services_taken(app)
+priv app_service_routes: fn(web_app: App) -> [Shared<AppUploadEndpoint>] {
+    table: app_table(web_app)
+    ^services: app_services_taken(web_app)
     ^uploads: [Shared<AppUploadEndpoint>]{}
     loop {
         service: services.pop() ?? return uploads
@@ -1145,27 +1145,27 @@ priv C_APP_DEFAULT_PORT: 8080
 // program's own answers it. Stderr names the port and what chose it
 // (__app_port) before the ready line. The spans still queued for export when
 // serving stops are sent before it returns.
-priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
+priv app_serve: fn(web_app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
     dev: __app_dev()
     if dev {
-        ^guard: app.__state.guard_edit()
+        ^guard: web_app.__state.guard_edit()
         guard.value.dev = true
     }
-    table: app_table(app)
+    table: app_table(web_app)
     if dev { app_dev_reload(table) }
-    app_request_route(app)
-    app_image_route(app)
-    app_push_route(app)
-    app_session_routes(app)
-    app_crawl_routes(app)
-    app_install_routes(app)
-    app_uploads_clean(app_service_routes(app))
-    app_screen_routes(app)
+    app_request_route(web_app)
+    app_image_route(web_app)
+    app_push_route(web_app)
+    app_session_routes(web_app)
+    app_crawl_routes(web_app)
+    app_install_routes(web_app)
+    app_uploads_clean(app_service_routes(web_app))
+    app_screen_routes(web_app)
     if !app_has_root_catch_all(table) {
-        fallback: app.copy()
+        fallback: web_app.copy()
         http_server.route_add(table, "GET", "/*jet_app_unmatched", http_server.__handler(fn(request: HTTPRequest) { Ok(app_not_found_response(fallback, request)) }), "", #here)
     }
-    trace: app_trace_start(app)
+    trace: app_trace_start(web_app)
     core.term.eprint("web app port {chosen.port}: {chosen.source}")
     server: __app_listen(table, chosen.port, dev, at)
     _: server.serve() !! panic("web app server failed: {err:Debug}")
@@ -1260,8 +1260,8 @@ priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read, S
     Ok(answered)
 }
 
-priv app_route: fn(app: App, path: String) -> AppRoute? {
-    guard: app.__state.guard_read()
+priv app_route: fn(web_app: App, path: String) -> AppRoute? {
+    guard: web_app.__state.guard_read()
     loop route in guard.value.routes {
         if route.path == path { return Val(route.copy()) }
     }
@@ -1270,19 +1270,19 @@ priv app_route: fn(app: App, path: String) -> AppRoute? {
 
 // A route request: run the route's loader, then its handler with the
 // loader's data; a failure renders the route's error boundary.
-priv app_page_response: fn(app: App, path: String, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
-    route: app_route(app, path) ?? return app_html(500, WebPage{title: "Route error", body: "route `{path}` is not registered on the app graph"}, "")
+priv app_page_response: fn(web_app: App, path: String, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+    route: app_route(web_app, path) ?? return app_html(500, WebPage{title: "Route error", body: "route `{path}` is not registered on the app graph"}, "")
     loaded: if route.loader == .Val(loader) { Val(loader.run(__AppCall{request: request.copy(), data: ""})) } else { __AppReply?{None} }
-    app_page_answer(app, route, request, loaded)
+    app_page_answer(web_app, route, request, loaded)
 }
 
 // A page row's answer once its loader replied `loaded` (None: the row has
 // no loader): its handler with the loader's data, or its error boundary
 // when either fails.
-priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded: __AppReply?) -[Net, FS.Read, State]> HTTPResponse {
+priv app_page_answer: fn(web_app: App, route: AppRoute, request: HTTPRequest, loaded: __AppReply?) -[Net, FS.Read, State]> HTTPResponse {
     path: route.path
     ^call: __AppCall{request: request.copy(), data: ""}
-    table: app_table(app)
+    table: app_table(web_app)
     if loaded == .Val(reply) {
         if reply == {
             .JSON(text) -> call.data = text.copy()
@@ -1297,11 +1297,11 @@ priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded
     }
     if route.handler.run(call) == {
         .Page(rendered) -> {
-            placed: app_images(app, rendered.body)
+            placed: app_images(web_app, rendered.body)
             if placed.failure != "" {
                 return app_boundary(table, 500, route.error, "Route error", placed.failure, call)
             }
-            linked: app_asset_links(app, placed.body)
+            linked: app_asset_links(web_app, placed.body)
             app_html(200, WebPage{title: "{rendered.title}", body: linked}, app_route_data(path, request.path, call.data))
         }
         .Rejected(message) -> app_boundary(table, 400, route.error, "Route error", message, call)
@@ -1319,8 +1319,8 @@ priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded
 // (http_server.static_hashed), which answers with a year's immutable
 // caching; changing the file changes the name the page links. A path with
 // a query, fragment or escape, or that names no file, stays as written.
-priv app_asset_links: fn(app: App, body: String) -[FS.Read]> String {
-    guard: app.__state.guard_read()
+priv app_asset_links: fn(web_app: App, body: String) -[FS.Read]> String {
+    guard: web_app.__state.guard_read()
     if guard.value.assets.len() == 0 { return body.copy() }
     root: guard.value.assets[0].copy()
     pieces: body.split("\"/assets/").to_list()
@@ -1341,13 +1341,13 @@ priv app_asset_links: fn(app: App, body: String) -[FS.Read]> String {
     out.join("\"/assets/")
 }
 
-priv app_not_found_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
-    state: app_state(app)
-    app_boundary(app_table(app), 404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request.copy(), data: ""})
+priv app_not_found_response: fn(web_app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+    state: app_state(web_app)
+    app_boundary(app_table(web_app), 404, state.not_found, "Not found", "no web route matches `{request.path}`", __AppCall{request: request.copy(), data: ""})
 }
 
-priv app_navigation: fn(app: App) -> AppNavigation {
-    guard: app.__state.guard_read()
+priv app_navigation: fn(web_app: App) -> AppNavigation {
+    guard: web_app.__state.guard_read()
     guard.value.navigation.copy()
 }
 
@@ -1357,14 +1357,14 @@ priv app_response_text: fn(answered: HTTPResponse) -[Net, State]> String {
 }
 
 // The page answer a settling navigation gets (`App.settle`).
-priv app_navigation_answer: fn(app: App, moving: AppNavigation, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
-    if moving.screen == .Val(screen) { return app_screen_response(app, screen, request) }
-    row: moving.route ?? return app_not_found_response(app, request)
+priv app_navigation_answer: fn(web_app: App, moving: AppNavigation, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+    if moving.screen == .Val(screen) { return app_screen_response(web_app, screen, request) }
+    row: moving.route ?? return app_not_found_response(web_app, request)
     ^loaded: moving.loaded.copy()
     if loaded == None && row.loader == .Val(loader) {
         loaded = Val(loader.run(__AppCall{request: request.copy(), data: ""}))
     }
-    app_page_answer(app, row, request, loaded)
+    app_page_answer(web_app, row, request, loaded)
 }
 
 // The app graph's screen at the route pattern `path`.
@@ -1378,14 +1378,14 @@ priv app_screen_at: fn(path: String) -> calls.AppScreen? {
 // Registers GET `/a/*jet_image`, which answers the app's image addresses,
 // unless the app has no page, routes something under `/a/` itself or did
 // this before.
-priv app_image_route: fn(app: App) {
-    table: app_table(app)
+priv app_image_route: fn(web_app: App) {
+    table: app_table(web_app)
     loop route in http_server.mux_routes(table) {
         if route.pattern.starts_with(C_IMAGE_PREFIX) {
             return
         }
     }
-    guard: app.__state.guard_read()
+    guard: web_app.__state.guard_read()
     if guard.value.image_handler == .Val(handler) {
         http_server.route_add(table, "GET", "{C_IMAGE_PREFIX}*jet_image", handler.copy(), "", #here)
     }
@@ -1399,8 +1399,8 @@ priv C_APP_PUSH_DEVICES: "/__jet/push/devices"
 // app did this before. Push services that can't start stop the program
 // before it listens (E2416, exit 78), naming the variable and the `.push`
 // call.
-priv app_push_route: fn(app: App) -[State]> {
-    table: app_table(app)
+priv app_push_route: fn(web_app: App) -[State]> {
+    table: app_table(web_app)
     loop route in http_server.mux_routes(table) {
         if route.method == "POST" && route.pattern == C_APP_PUSH_DEVICES {
             return
@@ -1414,11 +1414,11 @@ priv app_push_route: fn(app: App) -[State]> {
 // Registers POST `{SESSION_PATH}/sign-in` (app_session_sign_in) and
 // POST `{SESSION_PATH}/refresh` (app_session_refresh) when the app graph
 // gives `.sessions`, unless the app did this before.
-priv app_session_routes: fn(app: App) {
+priv app_session_routes: fn(web_app: App) {
     if calls.sessions.access_ms() == None {
         return
     }
-    table: app_table(app)
+    table: app_table(web_app)
     sign_in: "{calls.sessions.path()}/sign-in"
     loop route in http_server.mux_routes(table) {
         if route.method == "POST" && route.pattern == sign_in {
@@ -1482,12 +1482,12 @@ priv app_session_tokens: fn(tokens: auth.Tokens, now: Int) -> HTTPResponse {
 // gave a sitemap, and GET `/robots.txt` (app_robots_response) when it gave
 // one or has a screen only a signed-in caller opens, each unless the app
 // routes that path itself or did this before.
-priv app_crawl_routes: fn(app: App) {
+priv app_crawl_routes: fn(web_app: App) {
     sitemap: calls.sitemap.given()
     if !sitemap && calls.sitemap.signed_in_paths().len() == 0 {
         return
     }
-    table: app_table(app)
+    table: app_table(web_app)
     ^taken: [String]{}
     loop route in http_server.mux_routes(table) {
         if route.method == "GET" { taken.push(route.pattern.copy()) }
@@ -1504,8 +1504,8 @@ priv app_crawl_routes: fn(app: App) {
 // (`calls.App.__screens`), in the order the graph adds them, unless the app
 // routes that path itself or did this before; `app_screen_response`
 // answers it.
-priv app_screen_routes: fn(app: App) {
-    table: app_table(app)
+priv app_screen_routes: fn(web_app: App) {
+    table: app_table(web_app)
     ^taken: [String]{}
     loop route in http_server.mux_routes(table) {
         if route.method == "GET" { taken.push(route.pattern.copy()) }
@@ -1513,7 +1513,7 @@ priv app_screen_routes: fn(app: App) {
     loop screen in calls.App.__graph().__screens() {
         if taken.contains(screen.path) { skip }
         taken.push(screen.path.copy())
-        served: app.copy()
+        served: web_app.copy()
         opened: screen.copy()
         http_server.route_add(table, "GET", screen.path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_screen_response(served, opened, request)) }), "", #here)
     }
@@ -1529,7 +1529,7 @@ priv app_screen_routes: fn(app: App) {
 // whose texts make no state of the screen is the app's not-found page. The
 // page's `<head>` holds the metadata the graph's head of the state gives
 // there (`app_screen_head`).
-priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+priv app_screen_response: fn(web_app: App, screen: calls.AppScreen, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     ^fields: [String:String]{}
     loop segment in screen.path.split("/") {
         if !segment.starts_with(":") { skip }
@@ -1538,7 +1538,7 @@ priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPReq
     }
     cut: request.path.partition("?")
     if cut.sep != "" && screen.query.len() > 0 {
-        query: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(app, request)
+        query: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(web_app, request)
         loop name in screen.query {
             if web_http.query_get(query, name) == .Val(value) { fields[name] = value }
         }
@@ -1548,9 +1548,9 @@ priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPReq
         refused: app_document(401, app_head_tags("Sign in", None, "", None, false), "<p>This page needs a signed-in caller.</p>")
         return refused.__with_header("cache-control", "private, no-store")
     }
-    page: if account == .Val(signed) { app_screen_page_as(signed, screen, fields) } else { app_screen_page(screen, fields) }
-    body: page ?? return app_not_found_response(app, request)
-    answered: app_document(200, app_screen_head(app, screen, fields, request), body)
+    rendered: if account == .Val(signed) { app_screen_page_as(signed, screen, fields) } else { app_screen_page(screen, fields) }
+    body: rendered ?? return app_not_found_response(web_app, request)
+    answered: app_document(200, app_screen_head(web_app, screen, fields, request), body)
     if account == None { return answered }
     answered.__with_header("cache-control", "private, no-store")
 }
@@ -1561,7 +1561,7 @@ priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPReq
 // own fields, so unrelated query parameters drop) and its share image as
 // absolute URLs at the origin the request reached; noindex unless the
 // screen is public and its head lets search engines index it.
-priv app_screen_head: fn(app: App, screen: calls.AppScreen, fields: [String:String], request: HTTPRequest) -[FS.Read, State.Read]> String {
+priv app_screen_head: fn(web_app: App, screen: calls.AppScreen, fields: [String:String], request: HTTPRequest) -[FS.Read, State.Read]> String {
     graph: calls.App.__graph()
     head: calls.heads.of(graph, screen.state, fields)
     origin: app_crawl_origin(request)
@@ -1573,8 +1573,8 @@ priv app_screen_head: fn(app: App, screen: calls.AppScreen, fields: [String:Stri
     }
     url: "{origin}{calls.App.__url_of<String>(screen.state, names, values)}"
     picture: if head == .Val(given) { given.image.copy() } else { String?{None} }  // copy: the head keeps its image for its tags
-    image: if picture == .Val(path) { Val(app_head_image(app, origin, path)) } else { String?{None} }
-    app_head_tags(graph.title, head, url, image, calls.heads.indexed(screen.state, head))
+    image_url: if picture == .Val(path) { Val(app_head_image(web_app, origin, path)) } else { String?{None} }
+    app_head_tags(graph.title, head, url, image_url, calls.heads.indexed(screen.state, head))
 }
 
 // The page `screen` shows at the address whose field texts are `fields`,
@@ -1582,7 +1582,7 @@ priv app_screen_head: fn(app: App, screen: calls.AppScreen, fields: [String:Stri
 priv app_screen_page: fn(screen: calls.AppScreen, fields: [String:String]) -[Net, FS.Read, State]> String? {
     opened: Shared{false}
     marked: opened.copy()
-    page: calls.resume.render(fn() {
+    rendered: calls.resume.render(fn() {
         shown: calls.App.__graph().__open(screen, fields) ?? return ""
         ^held: marked.guard_edit()
         held.value = true
@@ -1590,7 +1590,7 @@ priv app_screen_page: fn(screen: calls.AppScreen, fields: [String:String]) -[Net
     })
     held: opened.guard_read()
     if !held.value { return None }
-    Val(page)
+    Val(rendered)
 }
 
 // `app_screen_page`, acting for `account`.
@@ -1673,13 +1673,13 @@ priv InstallIcon: struct {
 // (app_worker_response) when the app graph is installable, each unless the
 // app routes that path itself or did this before. An icon file that can't
 // be read, or is no PNG or JPEG, stops the app before it serves.
-priv app_install_routes: fn(app: App) -[Net, FS.Read, State]> {
+priv app_install_routes: fn(web_app: App) -[Net, FS.Read, State]> {
     install: calls.App.__graph().__install() ?? return
     data: core.files.read_bytes(install.icon) !! panic("the app's icon `{install.icon}` can't be read: {err:Debug}")
     if codec.inspect(data, C_IMAGE_LIMITS) == .Err(problem) {
         panic("the app's icon `{install.icon}` is no icon `.installable` can use: {install_icon_problem(problem)}")
     }
-    table: app_table(app)
+    table: app_table(web_app)
     ^taken: [String]{}
     loop route in http_server.mux_routes(table) {
         if route.method == "GET" { taken.push(route.pattern.copy()) }
@@ -1689,11 +1689,11 @@ priv app_install_routes: fn(app: App) -[Net, FS.Read, State]> {
     }
     icons: "{C_APP_ICONS}:icon"
     if !taken.contains(icons) {
-        served: app.copy()
+        served: web_app.copy()
         http_server.route_add(table, "GET", icons, http_server.__handler(fn(request: HTTPRequest) { Ok(app_icon_response(served, request)) }), "", #here)
     }
     if !taken.contains(C_APP_WORKER) {
-        worked: app.copy()
+        worked: web_app.copy()
         http_server.route_add(table, "GET", C_APP_WORKER, http_server.__handler(fn(request: HTTPRequest) { Ok(app_worker_response(worked)) }), "", #here)
     }
 }
@@ -1801,10 +1801,10 @@ priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read, State.Read]> HTT
     http_server.response_body(200, core.http.body_text(document), fields)
 }
 
-priv app_worker_response: fn(app: App) -[FS.Read, State.Read]> HTTPResponse {
+priv app_worker_response: fn(web_app: App) -[FS.Read, State.Read]> HTTPResponse {
     typed: core.http.headers_set(core.http.headers(), "content-type", "text/javascript; charset=utf-8")
     fields: core.http.headers_set(typed, "cache-control", "no-cache")
-    http_server.response_body(200, core.http.body_text(app_worker_script(app)), fields)
+    http_server.response_body(200, core.http.body_text(app_worker_script(web_app)), fields)
 }
 
 // The service worker of an installable app graph. It keeps the shell (the
@@ -1820,7 +1820,7 @@ priv app_worker_response: fn(app: App) -[FS.Read, State.Read]> HTTPResponse {
 // writes again, oldest first and each under its `idempotency-key`, before
 // the next write, on each navigation, and on GET `/__jet/queue`, which
 // answers the number still waiting.
-priv app_worker_script: fn(app: App) -[FS.Read, State.Read]> String {
+priv app_worker_script: fn(web_app: App) -[FS.Read, State.Read]> String {
     ^shell: [String]{"/", C_APP_MANIFEST}
     if calls.App.__graph().__install() == .Val(install) {
         if core.files.read_bytes(install.icon) == .Ok(data) {
@@ -1828,7 +1828,7 @@ priv app_worker_script: fn(app: App) -[FS.Read, State.Read]> String {
         }
     }
     ^assets: [String]{}
-    guard: app.__state.guard_read()
+    guard: web_app.__state.guard_read()
     if guard.value.assets.len() > 0 {
         root: guard.value.assets[0].copy()
         loop relative in app_asset_files(root, "") {
@@ -1847,12 +1847,12 @@ priv app_worker_script: fn(app: App) -[FS.Read, State.Read]> String {
 
 // The files under the folder `under` of `root` ("" for `root` itself) and
 // under the folders in it, by their paths from `root`, sorted.
-priv app_asset_files: fn(root: String, under: String) -[FS.Read]> [String] {
+priv app_asset_files: fn(root: String, subdir: String) -[FS.Read]> [String] {
     ^found: [String]{}
-    at: if under == "" { root.copy() } else { "{root}/{under}" }
+    at: if subdir == "" { root.copy() } else { "{root}/{subdir}" }
     entries: core.files.list_dir(at) !! return found
     loop entry in entries {
-        relative: if under == "" { entry.name.copy() } else { "{under}/{entry.name}" }
+        relative: if subdir == "" { entry.name.copy() } else { "{subdir}/{entry.name}" }
         if entry.is_dir {
             loop inner in app_asset_files(root, relative) { found.push(inner) }
         } else { found.push(relative) }
@@ -1942,20 +1942,20 @@ self.addEventListener("fetch", (event) => {{
 
 // The icon at `request`'s address, made from the icon file as it is now
 // and kept once made; else the app's not-found page.
-priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+priv app_icon_response: fn(web_app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     path: "{C_APP_ICONS}{request.param("icon") ?? ""}"
-    if app_image_cached(app, path) == .Val(answer) { return answer }
-    install: calls.App.__graph().__install() ?? return app_not_found_response(app, request)
-    data: core.files.read_bytes(install.icon) !! return app_not_found_response(app, request)
+    if app_image_cached(web_app, path) == .Val(answer) { return answer }
+    install: calls.App.__graph().__install() ?? return app_not_found_response(web_app, request)
+    data: core.files.read_bytes(install.icon) !! return app_not_found_response(web_app, request)
     loop icon in install_icons(install, data) {
         if icon.path != path { skip }
-        bytes: install_icon_bytes(data, icon) !! return app_not_found_response(app, request)
+        bytes: install_icon_bytes(data, icon) !! return app_not_found_response(web_app, request)
         answer: image_response(bytes, .PNG)
-        ^guard: app.__state.guard_edit()
+        ^guard: web_app.__state.guard_edit()
         guard.value.image_bytes[path] = bytes
         return answer
     }
-    app_not_found_response(app, request)
+    app_not_found_response(web_app, request)
 }
 
 #Test("an installable graph's pages link its manifest, and its icons fit the image in their square, a maskable one inside the safe zone on the app's color") {
@@ -2096,7 +2096,7 @@ priv screen_test_inbox_open: fn(graph: calls.App, fields: [String:String]) -> UI
     auth.register_user("web-screen-ben", "ben's hash") !! panic("ben registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
     session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) !! panic("ben signs in: {err:Debug}")
-    ^fields: web_http.headers_set(web_http.headers(), "authorization", "Bearer {auth.session_id(session)}")
+    fields: web_http.headers_set(web_http.headers(), "authorization", "Bearer {auth.session_id(session)}")
     ^request: web_http.server_request("GET", "/mail/mine", web_http.body_text(""), fields)
     request.__received = now
     opened: http_server.__dispatch(table, request)
@@ -2173,12 +2173,12 @@ priv app_push_register: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
         return app_json(400, app_error_json("a device's token is 1 to {C_APP_PUSH_TOKEN_MAX} bytes"))
     }
     key: body.key ?? ""
-    auth: body.auth ?? ""
+    auth_key: body.auth ?? ""
     endpoint: body.token.starts_with("https://") || body.token.starts_with("http://")
-    if body.service == "web" && (!endpoint || key == "" || auth == "") {
+    if body.service == "web" && (!endpoint || key == "" || auth_key == "") {
         return app_json(400, app_error_json("a Web Push device's token is its endpoint URL, with its key and auth"))
     }
-    device: calls.PushDevice{account: account.raw(), service: body.service.copy(), token: body.token.copy(), key: key, auth: auth}
+    device: calls.PushDevice{account: account.raw(), service: body.service.copy(), token: body.token.copy(), key: key, auth: auth_key}
     if !calls.push.register(device) {
         return app_json(503, app_error_json("no store took the device"))
     }
@@ -2187,15 +2187,15 @@ priv app_push_register: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
 
 // The handler app_image_route adds. Only a page places an image, so
 // `__route` makes it with the app's first page.
-priv app_image_handler: fn(app: App) -> HTTPHandler {
-    target: app.copy()
+priv app_image_handler: fn(web_app: App) -> HTTPHandler {
+    target: web_app.copy()
     http_server.__handler(fn(request: HTTPRequest) { Ok(app_image_response(target, request)) })
 }
 
 // The image at `request`'s address, else the app's not-found page.
-priv app_image_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
-    if app_image_answer(app, request.path) == .Val(answer) { return answer }
-    app_not_found_response(app, request)
+priv app_image_response: fn(web_app: App, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+    if app_image_answer(web_app, request.path) == .Val(answer) { return answer }
+    app_not_found_response(web_app, request)
 }
 
 // ── Images ──────────────────────────────────────────────────────────────
@@ -2215,7 +2215,7 @@ priv app_image_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read, Stat
 
 // The encoder version in every variant key: a changed encoder renames every
 // variant.
-priv C_IMAGE_ENCODER: "core.image/1"
+priv C_IMAGE_ENCODER: "core.image/2"
 
 // The JPEG quality variants use unless the images settings name one.
 priv C_IMAGE_QUALITY: 75
@@ -2404,7 +2404,7 @@ priv image_unescape: fn(value: String) -> String {
 }
 
 // `body` with each `web.image` placeholder replaced by its markup.
-priv app_images: fn(app: App, body: String) -[FS.Read, State.Replace]> ImagePage {
+priv app_images: fn(web_app: App, body: String) -[FS.Read, State.Replace]> ImagePage {
     pieces: body.split(C_IMAGE_MARK).to_list()
     ^out: [String]{}
     loop (index, piece) in pieces {
@@ -2417,7 +2417,7 @@ priv app_images: fn(app: App, body: String) -[FS.Read, State.Replace]> ImagePage
         if parts.len() < 4 || parts[1] != " alt=" || !parts[3].starts_with(">") {
             return ImagePage{body: "", failure: "an `<img data-jet-image>` the page wrote is not one web.image made"}
         }
-        placed: app_image(app, image_unescape(parts[0]), image_unescape(parts[2]))
+        placed: app_image(web_app, image_unescape(parts[0]), image_unescape(parts[2]))
         if placed.failure != "" { return placed }
         out.push(placed.body)
         ^rest: [String]{}
@@ -2434,9 +2434,9 @@ priv app_images: fn(app: App, body: String) -[FS.Read, State.Replace]> ImagePage
 // The markup of the image at `source`. A served app plans each source once;
 // under `jet dev` it reads the source on every page, so an edited image gets
 // new URLs.
-priv app_image: fn(app: App, source: String, alt: String) -[FS.Read, State.Replace]> ImagePage {
-    if !app_served_dev(app) {
-        guard: app.__state.guard_read()
+priv app_image: fn(web_app: App, source: String, alt: String) -[FS.Read, State.Replace]> ImagePage {
+    if !app_served_dev(web_app) {
+        guard: web_app.__state.guard_read()
         loop node in guard.value.images {
             if node.source == source {
                 return ImagePage{body: image_picture(node, alt), failure: ""}
@@ -2447,7 +2447,7 @@ priv app_image: fn(app: App, source: String, alt: String) -[FS.Read, State.Repla
         return ImagePage{body: "", failure: "web.image can't use `{source}`: name a file with an extension under the working directory, through no hidden part and no `..`"}
     }
     data: core.files.read_bytes(source) !! return ImagePage{body: "", failure: "web.image can't read `{source}`: {err:Debug}"}
-    ^guard: app.__state.guard_edit()
+    ^guard: web_app.__state.guard_edit()
     node: image_node(source, data, guard.value.image_settings) !! return ImagePage{body: "", failure: "web.image can't use `{source}`: {image_problem(err)}"}
     markup: image_picture(node, alt)
     ^known: false
@@ -2459,8 +2459,8 @@ priv app_image: fn(app: App, source: String, alt: String) -[FS.Read, State.Repla
 }
 
 // Whether app_serve found the app under `jet dev`.
-priv app_served_dev: fn(app: App) -> Bool {
-    guard: app.__state.guard_read()
+priv app_served_dev: fn(web_app: App) -> Bool {
+    guard: web_app.__state.guard_read()
     guard.value.dev
 }
 
@@ -2468,8 +2468,8 @@ priv app_served_dev: fn(app: App) -> Bool {
 // variant of the source its name comes from, planned afresh so an address
 // is valid exactly while its source and settings still make it. None when
 // no source makes it.
-priv app_image_answer: fn(app: App, path: String) -[FS.Read, State.Replace]> HTTPResponse? {
-    if app_image_cached(app, path) == .Val(answer) { return Val(answer) }
+priv app_image_answer: fn(web_app: App, path: String) -[FS.Read, State.Replace]> HTTPResponse? {
+    if app_image_cached(web_app, path) == .Val(answer) { return Val(answer) }
     name: path.slice(C_IMAGE_PREFIX.len(), path.len())
     if image_url_stem(name) == None { return None }
     pieces: name.split(".").to_list()
@@ -2481,7 +2481,7 @@ priv app_image_answer: fn(app: App, path: String) -[FS.Read, State.Replace]> HTT
             if at + dropped < pieces.len() { stem.push("{piece}") }
         }
         loop extension in ([String]{"png", "jpg", "jpeg", "PNG", "JPG", "JPEG"}) {
-            if app_image_from(app, "{stem.join(".")}.{extension}", path) == .Val(answer) {
+            if app_image_from(web_app, "{stem.join(".")}.{extension}", path) == .Val(answer) {
                 return Val(answer)
             }
         }
@@ -2490,9 +2490,9 @@ priv app_image_answer: fn(app: App, path: String) -[FS.Read, State.Replace]> HTT
 }
 
 // The answer to GET `path` when the source at `source` makes it.
-priv app_image_from: fn(app: App, source: String, path: String) -[FS.Read, State.Replace]> HTTPResponse? {
+priv app_image_from: fn(web_app: App, source: String, path: String) -[FS.Read, State.Replace]> HTTPResponse? {
     data: core.files.read_bytes(source) !! return None
-    ^guard: app.__state.guard_edit()
+    ^guard: web_app.__state.guard_edit()
     node: image_node(source, data, guard.value.image_settings) !! return None
     if node.path == path { return Val(image_response(data, node.format)) }
     loop variant in node.variants {
@@ -2506,8 +2506,8 @@ priv app_image_from: fn(app: App, source: String, path: String) -[FS.Read, State
 }
 
 // The answer to a variant encoded before.
-priv app_image_cached: fn(app: App, path: String) -> HTTPResponse? {
-    guard: app.__state.guard_read()
+priv app_image_cached: fn(web_app: App, path: String) -> HTTPResponse? {
+    guard: web_app.__state.guard_read()
     format: if path.ends_with(".png") { ImageFormat.PNG } else { ImageFormat.JPEG }
     if guard.value.image_bytes.get(path) == .Val(bytes) { return Val(image_response(bytes, format)) }
     None
@@ -2555,7 +2555,7 @@ priv app_document: fn(status: Int, head: String, body: String) -> HTTPResponse {
 // from the head its description, `url` as its canonical address, and the
 // Open Graph and Twitter card tags a shared link shows. `image` is the
 // head's share image as an absolute URL (app_head_image).
-priv app_head_tags: fn(title: String, head: calls.Head?, url: String, image: String?, indexed: Bool) -> String {
+priv app_head_tags: fn(title: String, head: calls.Head?, url: String, image_url: String?, indexed: Bool) -> String {
     ^tags: [String]{"<meta charset=\"utf-8\">"}
     shown: if head == .Val(given) { given.title.copy() } else { title.copy() }
     tags.push("<title>{app_html_attr(shown)}</title>")
@@ -2567,12 +2567,12 @@ priv app_head_tags: fn(title: String, head: calls.Head?, url: String, image: Str
     tags.push(app_meta("property", "og:title", given.title))
     if given.description == .Val(text) { tags.push(app_meta("property", "og:description", text)) }
     if given.canonical { tags.push(app_meta("property", "og:url", url)) }
-    if image == .Val(link) { tags.push(app_meta("property", "og:image", link)) }
-    card: if image == None { "summary" } else { "summary_large_image" }
+    if image_url == .Val(link) { tags.push(app_meta("property", "og:image", link)) }
+    card: if image_url == None { "summary" } else { "summary_large_image" }
     tags.push(app_meta("name", "twitter:card", card))
     tags.push(app_meta("name", "twitter:title", given.title))
     if given.description == .Val(text) { tags.push(app_meta("name", "twitter:description", text)) }
-    if image == .Val(link) { tags.push(app_meta("name", "twitter:image", link)) }
+    if image_url == .Val(link) { tags.push(app_meta("name", "twitter:image", link)) }
     tags.join("")
 }
 
@@ -2586,12 +2586,12 @@ priv app_meta: fn(key: String, name: String, content: String) -> String {
 // `origin`: a URL as written; a path from the site's root at `origin`; any
 // other path an asset under `/assets/`, by its hashed name when the app's
 // first assets root holds it (app_asset_links).
-priv app_head_image: fn(app: App, origin: String, image: String) -[FS.Read]> String {
-    if image.starts_with("https://") || image.starts_with("http://") { return image.copy() }
-    if image.starts_with("/") { return "{origin}{image}" }
-    guard: app.__state.guard_read()
-    if guard.value.assets.len() == 0 { return "{origin}/assets/{image}" }
-    hashed: http_server.static_hashed(guard.value.assets[0], image) ?? return "{origin}/assets/{image}"
+priv app_head_image: fn(web_app: App, origin: String, image_ref: String) -[FS.Read]> String {
+    if image_ref.starts_with("https://") || image_ref.starts_with("http://") { return image_ref.copy() }
+    if image_ref.starts_with("/") { return "{origin}{image_ref}" }
+    guard: web_app.__state.guard_read()
+    if guard.value.assets.len() == 0 { return "{origin}/assets/{image_ref}" }
+    hashed: http_server.static_hashed(guard.value.assets[0], image_ref) ?? return "{origin}/assets/{image_ref}"
     "{origin}/assets/{hashed}"
 }
 
@@ -2727,8 +2727,8 @@ priv AppRemoteWindow: struct {
 // have ended are dropped first.
 priv APP_REMOTE_LIMIT_ADDRESSES: 65536
 
-priv app_remote_limit: fn(calls: Int, window_ns: Int) -> AppRemoteLimit {
-    AppRemoteLimit{calls: calls, window_ns: window_ns, windows: Shared{[String:AppRemoteWindow]{}}}
+priv app_remote_limit: fn(max_calls: Int, window_ns: Int) -> AppRemoteLimit {
+    AppRemoteLimit{calls: max_calls, window_ns: window_ns, windows: Shared{[String:AppRemoteWindow]{}}}
 }
 
 // Who a call counts against in its endpoint's limit: the account it acts
@@ -3416,8 +3416,8 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
 priv AppWebhook: struct {
     signature: Signature,
     params: [String],
-    key: fn(RemoteArgs) -[Net, FS.Read]> String? [FieldError]!,
-    answer: fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!,
+    key: fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!,
+    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
 }
 
 // A delivery of a webhook. Its path parameters, as a JSON array of strings,
@@ -3494,8 +3494,8 @@ priv AppTraced: struct {
     method: String,
 }
 
-priv app_traced: fn(app: App, pattern: String, method: String) {
-    ^guard: app.__state.guard_edit()
+priv app_traced: fn(web_app: App, pattern: String, method: String) {
+    ^guard: web_app.__state.guard_edit()
     guard.value.traced.push(AppTraced{pattern: pattern.copy(), method: method.copy()})
 }
 
@@ -3661,9 +3661,9 @@ priv AppTraceQueue: struct {
 
 // Reads the export variables and, when they name a collector, puts the
 // tracing layer on the app's table and starts the export task.
-priv app_trace_start: fn(app: App) -[Env, Net, FS.Read, Time, Rand, State]> AppTraceExport? {
+priv app_trace_start: fn(web_app: App) -[Env, Net, FS.Read, Time, Rand, State]> AppTraceExport? {
     settings: app_trace_settings(__app_trace_env()) ?? return None
-    export: app_trace_install(app, settings, core.time.unix_ns() - rt.clock_mono_ns())
+    export: app_trace_install(web_app, settings, core.time.unix_ns() - rt.clock_mono_ns())
     held: export.copy()
     exporter: task { app_trace_export_loop(held) }
     exporter.detach()
@@ -3671,9 +3671,9 @@ priv app_trace_start: fn(app: App) -[Env, Net, FS.Read, Time, Rand, State]> AppT
 }
 
 // The layer that spans the app's traced rows, over an empty queue.
-priv app_trace_install: fn(app: App, settings: AppTraceSettings, epoch_ns: Int) -> AppTraceExport {
-    table: app_table(app)
-    guard: app.__state.guard_read()
+priv app_trace_install: fn(web_app: App, settings: AppTraceSettings, epoch_ns: Int) -> AppTraceExport {
+    table: app_table(web_app)
+    guard: web_app.__state.guard_read()
     ^rows: [AppTraceRow]{}
     loop route in http_server.mux_routes(table) {
         if route.method != "POST" { skip }
@@ -3977,17 +3977,17 @@ priv app_route_identity: fn(path: String, handler: String) -> String {
 // One route field of the binding sema serialized: `p:<name>=<Type>` is a
 // path parameter, `s=<codec>:<name>=<Type>[?],…` the search fields, `d` the
 // loader data.
-priv app_field_json: fn(name: String, ty: String, codec: String, required: Bool) -> String {
-    "{{\"name\":{app_json_string(name)},\"ty\":{app_json_string(ty)},\"codec\":{app_json_string(codec)},\"required\":{required},\"default\":null}}"
+priv app_field_json: fn(name: String, ty: String, codec_name: String, required: Bool) -> String {
+    "{{\"name\":{app_json_string(name)},\"ty\":{app_json_string(ty)},\"codec\":{app_json_string(codec_name)},\"required\":{required},\"default\":null}}"
 }
 
-priv app_search_field_json: fn(item: String, codec: String) -> String {
+priv app_search_field_json: fn(item: String, codec_name: String) -> String {
     parts: item.split("=").to_list()
     if parts.len() != 2 { panic("invalid app search field binding `{item}`") }
     raw: parts[1].bytes()
     optional: raw.len() > 0 && raw[raw.len() - 1] == (U8{63})
     ty: if optional { String.from_bytes(raw.slice(0, raw.len() - 1)) !! panic("core.web.web.app_search_field_json: Core-built text is not UTF-8: {err:Debug}") } else { parts[1].copy() }
-    app_field_json(parts[0], ty, codec, !optional)
+    app_field_json(parts[0], ty, codec_name, !optional)
 }
 
 priv app_route_facts_json: fn(route: AppRoute) -> String {
@@ -4018,8 +4018,8 @@ priv app_route_facts_json: fn(route: AppRoute) -> String {
     "{{\"route_identity\":{app_json_string(identity)},\"path_params\":[{path_params.join(",")}],\"search_params\":[{search_params.join(",")}],\"search_codec\":{app_json_string(search_codec)},\"loader_contract\":{loader_contract},\"pending_boundary\":{app_json_or_null(route.pending_identity)},\"not_found_boundary\":null,\"error_boundary\":{app_json_or_null(route.error_identity)},\"mode\":{app_json_string(route.mode)},\"reason\":{reason},\"effects\":[],\"interactive\":false,\"loader\":{app_json_or_null(route.loader_identity)},\"form\":{app_json_or_null(route.form)},\"cache\":\"unspecified\",\"override_mode\":{override_mode},\"pending_boundary_id\":null,\"island\":null}}"
 }
 
-priv app_facts_json: fn(app: App) -> String {
-    state: app_state(app)
+priv app_facts_json: fn(web_app: App) -> String {
+    state: app_state(web_app)
     ^routes: [String]{}
     loop route in state.routes {
         routes.push("    {{\"path\": {app_json_string(route.path)}, \"handler\": {app_json_string(route.identity)}, \"provenance\": \"runtime\", \"render_facts\": {app_route_facts_json(route)}}}")
@@ -4893,14 +4893,14 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     assert(ann_7 != ann_8 && ann_7 != ben_9 && ann_8 != ben_9)
     apns_seen: apns_server.join() !! panic("the APNs fake failed")
     assert_eq(apns_seen.map(fn(seen) { app_push_test_between(seen, ":path: /3/device/", "\n") }), [String]{"a-ann", "a-ann", "a-ben", "a-ann", "a-ben", "a-ann"})
-    assert_eq(apns_seen.map(fn(seen) { app_push_test_between(seen, "apns-collapse-id: ", "\n") }), [String]{ann_7, ann_8, ben_9, ann_8, ben_9, ann_7})
+    assert_eq(apns_seen.map(fn(seen) { app_push_test_between(seen, "apns-collapse-id: ", "\n") }), [String]{ann_7.copy(), ann_8.copy(), ben_9.copy(), ann_8.copy(), ben_9, ann_7.copy()})
     fcm_seen: fcm_server.join() !! panic("the FCM fake failed")
     sent: fcm_seen.slice(1, fcm_seen.len())
-    assert_eq(sent.map(fn(seen) { app_push_test_between(seen, "\"tag\":\"", "\"") }), [String]{ann_7, ann_8, ann_8, ann_7})
+    assert_eq(sent.map(fn(seen) { app_push_test_between(seen, "\"tag\":\"", "\"") }), [String]{ann_7.copy(), ann_8.copy(), ann_8.copy(), ann_7.copy()})
     // FCM's messages are non-collapsible: the key is only the tag.
     loop seen in sent { assert(!seen.contains("collapse_key")) }
     web_seen: web_server.join() !! panic("the Web Push fake failed")
-    assert_eq(web_seen.map(fn(seen) { app_push_test_between(seen, "topic: ", "\r\n") }), [String]{ann_7, ann_8, ann_8, ann_7})
+    assert_eq(web_seen.map(fn(seen) { app_push_test_between(seen, "topic: ", "\r\n") }), [String]{ann_7.copy(), ann_8.copy(), ann_8, ann_7})
     calls.push.configure(push_wire.PushSettings{apns: None, fcm: None, web: None}) !! panic("unconfigure: {err:Debug}")
 }
 

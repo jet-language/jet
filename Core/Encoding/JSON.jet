@@ -464,7 +464,7 @@ JSONWriter: struct<W: Writer> {
 /// written: core.files.read("{dir}/out.json") !! ""
 /// written == "{{\"a\":1,\"b\":2}}" // => true
 /// ```
-writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, canonical: Bool{false}) -> JSONWriter<W> EncodingError! {
+#Allow(Jet.NameSilentlyWins, "the `canonical:` label is public API that callers pass by name, and `canonical` is a public function") writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, canonical: Bool{false}) -> JSONWriter<W> EncodingError! {
     output: stream.json_writer<W>(target, limits, canonical) !! return Err(err)
     Ok(JSONWriter<W>{output: output.move()})
 }
@@ -1145,16 +1145,16 @@ priv pointer_index: fn(segment: String) -> Int? {
 priv pointer_select: fn(node: Dyn, segments: [String], depth: Int) -> Dyn EncodingError! {
     if depth == segments.len() { return Ok(node) }
     segment: segments[depth]
-    at: pointer_text(segments, depth + 1)
+    location: pointer_text(segments, depth + 1)
     if node == {
         .Object(entries) -> {
-            child: object_member(entries, segment) ?? return Err(value_error(EncodingErrorKind.Syntax, at, "no object member named `{segment}`"))
+            child: object_member(entries, segment) ?? return Err(value_error(EncodingErrorKind.Syntax, location, "no object member named `{segment}`"))
             return pointer_select(child, segments, depth + 1)!
         }
         .Array(items) -> {
-            index: pointer_index(segment) ?? return Err(value_error(EncodingErrorKind.Syntax, at, "array index `{segment}` is not a canonical nonnegative integer"))
+            index: pointer_index(segment) ?? return Err(value_error(EncodingErrorKind.Syntax, location, "array index `{segment}` is not a canonical nonnegative integer"))
             if index >= items.len() {
-                return Err(value_error(EncodingErrorKind.Syntax, at, "array index {index} is out of range for length {items.len()}"))
+                return Err(value_error(EncodingErrorKind.Syntax, location, "array index {index} is out of range for length {items.len()}"))
             }
             return pointer_select(items[index], segments, depth + 1)!
         }
@@ -1162,7 +1162,7 @@ priv pointer_select: fn(node: Dyn, segments: [String], depth: Int) -> Dyn Encodi
             ^_: 0
         }
     }
-    Err(value_error(EncodingErrorKind.Syntax, at, "cannot select `{segment}` inside a scalar value"))
+    Err(value_error(EncodingErrorKind.Syntax, location, "cannot select `{segment}` inside a scalar value"))
 }
 
 priv pointer_is_proper_prefix: fn(prefix: [String], path: [String]) -> Bool {
@@ -1316,7 +1316,7 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
         return Ok(value)
     }
     segment: segments[depth]
-    at: pointer_text(segments, depth + 1)
+    location: pointer_text(segments, depth + 1)
     last: depth + 1 == segments.len()
     if node == {
         .Object(entries) -> {
@@ -1337,7 +1337,7 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
             }
             if !found {
                 if !last || kind != PATCH_ADD {
-                    return Err(value_error(EncodingErrorKind.Syntax, at, "no object member named `{segment}`"))
+                    return Err(value_error(EncodingErrorKind.Syntax, location, "no object member named `{segment}`"))
                 }
                 out.push({key: segment.copy(), value: value})
             }
@@ -1347,12 +1347,12 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
             appending: last && kind == PATCH_ADD && segment == "-"
             ^index: items.len()
             if !appending {
-                index = pointer_index(segment) ?? return Err(value_error(EncodingErrorKind.Syntax, at, "array index `{segment}` is not a canonical nonnegative integer"))
+                index = pointer_index(segment) ?? return Err(value_error(EncodingErrorKind.Syntax, location, "array index `{segment}` is not a canonical nonnegative integer"))
             }
             ^bound: items.len()
             if last && kind == PATCH_ADD { bound = items.len() + 1 }
             if index >= bound {
-                return Err(value_error(EncodingErrorKind.Syntax, at, "array index {index} is out of range for length {items.len()}"))
+                return Err(value_error(EncodingErrorKind.Syntax, location, "array index {index} is out of range for length {items.len()}"))
             }
             ^out: [Dyn]{}
             loop i in 0..<items.len() {
@@ -1379,7 +1379,7 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
             ^_: 0
         }
     }
-    Err(value_error(EncodingErrorKind.Syntax, at, "cannot address `{segment}` inside a scalar value"))
+    Err(value_error(EncodingErrorKind.Syntax, location, "cannot address `{segment}` inside a scalar value"))
 }
 
 // RFC 6902 `test` equality: numbers by value, arrays in order, objects by

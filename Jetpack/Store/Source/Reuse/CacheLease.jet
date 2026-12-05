@@ -84,11 +84,11 @@ LeaseBinding: struct {
 LeaseText: struct {
     priv text: String,
 
-    plain: fn(text: String) -> LeaseText { LeaseText{text: text} }
+    plain: fn(text: String) -> LeaseText { LeaseText{text: text.copy()} }
 
     join: fn(parts: [LeaseText], separator: String) -> LeaseText {
         ^texts: [String]{}
-        loop part in parts { texts.push(part.text) }
+        loop part in parts { texts.push(part.text.copy()) }
         LeaseText{text: texts.join(separator)}
     }
 
@@ -99,14 +99,14 @@ LeaseText: struct {
         loop part in parts {
             if seen.has_key(part.text) { skip }
             seen[part.text] = true
-            texts.push(part.text)
+            texts.push(part.text.copy())
         }
         LeaseText{text: texts.join(separator)}
     }
 
     // `relative` below this text; an empty relative is the text itself.
     child: fn(self, relative: String) -> LeaseText {
-        if relative == "" { return LeaseText{text: self.text} }
+        if relative == "" { return LeaseText{text: self.text.copy()} }
         if self.text.ends_with("/") { return LeaseText{text: "{self.text}{relative}"} }
         LeaseText{text: "{self.text}/{relative}"}
     }
@@ -118,7 +118,7 @@ LeaseText: struct {
     // The child-visible text, or `Unbound` when it names a leased directory
     // that `binding` did not pass.
     render: fn(self, binding: LeaseBinding) -> String LeaseHandoffError! {
-        ^out: self.text
+        ^out: self.text.copy()
         loop fd in binding.fds {
             out = out.replace(store_lease_fd_token(fd), store_lease_child_fd_path(fd))
         }
@@ -130,7 +130,7 @@ LeaseText: struct {
     // The text for a parent shell, each token replaced by the durable root
     // `roots` names for its descriptor; None when one has no durable root.
     render_durable: fn(self, roots: [Int:String]) -> String? {
-        ^out: self.text
+        ^out: self.text.copy()
         loop fd in roots.keys().to_list() { out = out.replace(store_lease_fd_token(fd), roots[fd]) }
         if out.contains(store_lease_token_mark()) { return None }
         Val(out)
@@ -176,7 +176,7 @@ LeasedDirectory: struct {
                 binding.fds.push(self.child_fd)
                 Ok(passed)
             }
-            .None -> Err(LeaseHandoffError.HandleLost(self.path))
+            .None -> Err(LeaseHandoffError.HandleLost(self.path.copy()))
         }
     }
 
@@ -419,7 +419,7 @@ CacheLease: struct {
         }
     }
 
-    status: fn(self) -> ConsumptionStatus { self.consumption_status_value }
+    status: fn(self) -> ConsumptionStatus { self.consumption_status_value.copy() }
 
     // The leased bin directory a child puts on PATH: the protected wrapper
     // directory on Linux, else the bin directory below its leased root.
@@ -481,20 +481,20 @@ CacheLease: struct {
         }
         loop index in 0..<self.nix_projection_bindings.len() {
             if self.nix_projection_bindings[index].child_fd() == .Val(fd) {
-                roots[fd] = self.nix_projection_bindings[index].source
+                roots[fd] = self.nix_projection_bindings[index].source.copy()
             }
         }
         Val(roots)
     }
 
-    nix_store_projection: fn(self) -> [NixProjectionPath] { self.nix_store_projection_paths }
+    nix_store_projection: fn(self) -> [NixProjectionPath] { self.nix_store_projection_paths.copy() }
 
     // Each projected `/nix/store/<name>` paired with its verified Hangar
     // object path, for building rootless bind-mount tables.
     nix_store_projection_sources: fn(self) -> [NixProjectionSource] {
         ^out: [NixProjectionSource]{}
         loop binding in self.nix_projection_bindings {
-            out.push(NixProjectionSource{logical: binding.logical, source: binding.source})
+            out.push(NixProjectionSource{logical: binding.logical.copy(), source: binding.source.copy()})
         }
         out
     }
@@ -506,26 +506,26 @@ CacheLease: struct {
             .Err(_) -> return None
             .Ok(_) -> {}
         }
-        resolved: if files.is_abs(requested) { requested } else { files.join(caller_dir, requested) }
+        resolved: if files.is_abs(requested) { requested.copy() } else { files.join(caller_dir, requested) }
         index: self.executable_index_at(requested, resolved) ?? return None
         bin: self.bin_relative ?? return None
-        root: self.projected_bin_root ?? self.snapshot_root
-        Val({root: root, bin: bin, member: self.executables[index].relative})
+        root: self.projected_bin_root.copy() ?? self.snapshot_root.copy()
+        Val({root: root, bin: bin.copy(), member: self.executables[index].relative.copy()})
     }
 
-    original_output: fn(self) -> String { self.out }
+    original_output: fn(self) -> String { self.out.copy() }
 
-    original_reference: fn(self) -> String { self.reference }
+    original_reference: fn(self) -> String { self.reference.copy() }
 
     profile_install_receipt: fn(self) -> ProfileInstallReceipt IOError! {
         self.validate()!
         ^members: [String]{}
-        loop executable in self.executables { members.push(executable.relative) }
+        loop executable in self.executables { members.push(executable.relative.copy()) }
         members.sort()
         if members.len() == 0 {
             return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("verified tool lease has no executables")}))
         }
-        Ok(ProfileInstallReceipt{store_root: self.store_root, package: self.package, version: self.version, reference: self.reference, output_hash: self.output_hash, executable_members: members})
+        Ok(ProfileInstallReceipt{store_root: self.store_root.copy(), package: self.package.copy(), version: self.version.copy(), reference: self.reference.copy(), output_hash: self.output_hash.copy(), executable_members: members})
     }
 
     // The copy streams the file handle the lease holds (or, on a direct CAS
@@ -559,7 +559,7 @@ CacheLease: struct {
     require_consumable: fn(self) IOError! {
         if self.consumption_status_value == {
             .Consumable -> {}
-            .NonConsumable(reason) -> return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val(reason)}))
+            .NonConsumable(reason) -> return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val(reason.copy())}))
         }
     }
 
@@ -584,21 +584,21 @@ CacheLease: struct {
 
     executable_for_command_at: fn(self, requested: String, caller_dir: String) -> LeaseText? IOError! {
         self.require_consumable()!
-        resolved: if files.is_abs(requested) { requested } else { files.join(caller_dir, requested) }
+        resolved: if files.is_abs(requested) { requested.copy() } else { files.join(caller_dir, requested) }
         if self.executable_index_at(requested, resolved) == {
             .Val(index) -> return Ok(self.executable_child_text(index))
             .None -> {}
         }
         resolved_paths: store_reuse_path_variants(resolved)
-        ^roots: [String]{self.out, self.lease_root}
-        optional_roots: [String?]{self.bin_output_root, self.projected_bin_root}
+        ^roots: [String]{self.out.copy(), self.lease_root.copy()}
+        optional_roots: [String?]{self.bin_output_root.copy(), self.projected_bin_root.copy()}
         loop root in optional_roots {
             if root == {
                 .Val(path) -> { roots.push(path) }
                 .None -> {}
             }
         }
-        loop leased in self.leased_output_roots { roots.push(leased.output_root) }
+        loop leased in self.leased_output_roots { roots.push(leased.output_root.copy()) }
         loop root in roots {
             loop root_variant in store_reuse_path_variants(root) {
                 loop resolved_variant in resolved_paths {
@@ -619,7 +619,7 @@ CacheLease: struct {
         if self.executable_for_command(requested)! == None { return Ok(None) }
         self.validate()!
         caller_dir: sys.current_dir() !! "."
-        resolved: if files.is_abs(requested) { requested } else { files.join(caller_dir, requested) }
+        resolved: if files.is_abs(requested) { requested.copy() } else { files.join(caller_dir, requested) }
         index: self.executable_index_at(requested, resolved) ?? return Ok(None)
         expected_id: self.executables[index].id
         resolved_path: self.executables[index].resolved_path
@@ -836,9 +836,9 @@ CacheLease: struct {
 
     consumption_failure: fn(self, error: IOError) -> IntegrityFailure {
         IntegrityFailure{
-            package: self.package,
-            version: self.version,
-            expected: self.expected_digest,
+            package: self.package.copy(),
+            version: self.version.copy(),
+            expected: self.expected_digest.copy(),
             actual: "{error}",
             reason: "race-safe pre-consumer revalidation",
             disposition: "Jetpack rejected it before handing any path to the consumer.",
@@ -938,7 +938,7 @@ LeasedOutputMatch: struct {
 store_lease_output_for: fn(roots: [LeasedOutputRoot], path: String) -> LeasedOutputMatch? {
     loop leased in roots {
         if store_path_strip_prefix(path, leased.output_root) == {
-            .Val(relative) -> return Val(LeasedOutputMatch{output_root: leased.output_root, child_root: leased.child_root, relative: relative})
+            .Val(relative) -> return Val(LeasedOutputMatch{output_root: leased.output_root.copy(), child_root: leased.child_root.copy(), relative: relative})
             .None -> {}
         }
     }
@@ -975,7 +975,7 @@ store_reuse_file_name: fn(path: String) -> String? {
     if components.len() == 0 { return None }
     last: components[components.len() - 1]
     if last == ".." { return None }
-    Val(last)
+    Val(last.copy())
 }
 
 // Path spellings that can identify the same caller target. The lexical form
@@ -983,7 +983,7 @@ store_reuse_file_name: fn(path: String) -> String? {
 // caller-created symlink aliases into a protected lease.
 store_reuse_path_variants: fn(path: String) -> [String] {
     lexical: store_reuse_lexical_normalize(path)
-    ^variants: [String]{lexical}
+    ^variants: [String]{lexical.copy()}
     if files.canonicalize(path) == {
         .Ok(canonical) -> {
             // A detached `/proc/self/fd/<n>` directory can resolve to `/`

@@ -79,7 +79,7 @@ provider_try_sparse_member_fetch: fn(remote: RemoteSource, want_package: String,
     cache_parent: HeldCacheParent.open_or_create(cache) !! return SparseOutcome.SparseFailed
     if cache_parent.is_real_directory() == {
         .Ok(present) -> {
-            if present { return SparseOutcome.Materialized(cache) }
+            if present { return SparseOutcome.Materialized(cache.copy()) }
         }
         .Err(_) -> return SparseOutcome.SparseFailed
     }
@@ -94,8 +94,8 @@ provider_try_sparse_member_fetch: fn(remote: RemoteSource, want_package: String,
 provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, cache: String, cache_parent: HeldCacheParent, staging: HeldDirectoryEntry) -[FS, Env, Exec, Net, Time.Wait, Rand]> SparseOutcome {
     tmp: staging.directory.path
     if !provider_remote_revision_is_safe(remote.rev) { return SparseOutcome.SparseFailed }
-    rev: remote.rev ?? "HEAD"
-    if !(provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url})) {
+    rev: remote.rev.copy() ?? "HEAD"
+    if !(provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url.copy()})) {
         return SparseOutcome.SparseFailed
     }
     if !provider_git_in(tmp, [String]{"fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", rev}) {
@@ -111,7 +111,7 @@ provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, 
     }
     // Not a subtree member (single-package repo or another layout).
     if target == "" { return SparseOutcome.NotMonorepo }
-    ^wanted: [String]{target}
+    ^wanted: [String]{target.copy()}
     all_dirs: provider_all_tree_dirs(listing)
     ^marker: String?{None}
     marker_names: [String]{PACKAGE_FILE}
@@ -155,7 +155,7 @@ provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, 
     // The opened checkout authority is kept through validation and
     // publication.
     if provider_publish_remote_checkout_held(staging, cache_parent) == {
-        .Ok(_) -> SparseOutcome.Materialized(cache)
+        .Ok(_) -> SparseOutcome.Materialized(cache.copy())
         .Err(_) -> SparseOutcome.SparseFailed
     }
 }
@@ -217,7 +217,7 @@ provider_fetch_remote_repo: fn(remote: RemoteSource, ctx: ProviderCtx) -[FS, Env
 provider_clone_into_staging: fn(remote: RemoteSource, cache: String, cache_parent: HeldCacheParent, staging: HeldDirectoryEntry) -[FS, Env, Exec, Net, Time.Wait, Rand]> String ProviderError! {
     tmp: files.join(staging.directory.path, "checkout")
 
-    cloned: foundation_hardened_git_command().args_extend([String]{"clone", "--quiet", "--", remote.url}).arg(tmp).run() !! return Err(ProviderError.CoreBuild("could not run `git clone`: {err:Debug}"))
+    cloned: foundation_hardened_git_command().args_extend([String]{"clone", "--quiet", "--", remote.url.copy()}).arg(tmp).run() !! return Err(ProviderError.CoreBuild("could not run `git clone`: {err:Debug}"))
     if !cloned.success {
         return Err(ProviderError.CoreBuild("failed to fetch `{remote.label}`: {provider_last_line(cloned.errors, "git clone failed")}"))
     }
@@ -226,7 +226,7 @@ provider_clone_into_staging: fn(remote: RemoteSource, cache: String, cache_paren
             if !provider_remote_revision_is_safe(Val(rev)) {
                 return Err(ProviderError.CoreBuild("remote revision is not allowed"))
             }
-            checked: foundation_hardened_git_command().args_extend([String]{"-C", tmp, "checkout", "--quiet", rev}).run() !! return Err(ProviderError.CoreBuild("could not run `git checkout`: {err:Debug}"))
+            checked: foundation_hardened_git_command().args_extend([String]{"-C", tmp, "checkout", "--quiet", rev.copy()}).run() !! return Err(ProviderError.CoreBuild("could not run `git checkout`: {err:Debug}"))
             if !checked.success {
                 return Err(ProviderError.CoreBuild("failed to check out `{rev}` from `{remote.label}`: {provider_last_line(checked.errors, "git checkout failed")}"))
             }
@@ -242,7 +242,7 @@ provider_clone_into_staging: fn(remote: RemoteSource, cache: String, cache_paren
 provider_last_line: fn(text: String, fallback: String) -> String {
     lines: text.trim().split("\n").to_list()
     if lines.len() == 0 || lines[lines.len() - 1] == "" { return fallback.copy() }
-    lines[lines.len() - 1]
+    lines[lines.len() - 1].copy()
 }
 
 // Whether the source cache holds a real checkout directory. A linked cache
@@ -312,7 +312,7 @@ HeldCacheParent: struct {
                 if store_io_is_not_found(error) { return Ok(false) }
                 info: self.directory.entry_stat(self.name) !! return Err(error)
                 if info.is_symlink {
-                    return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(self.name), os_code: None, cause: Val("source cache path must not be a symlink")}))
+                    return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(self.name.copy()), os_code: None, cause: Val("source cache path must not be a symlink")}))
                 }
                 if !info.is_dir { return Ok(false) }
                 Err(error)
@@ -370,7 +370,7 @@ HeldDirectoryEntry: struct {
     from_child: fn(parent: Directory, name: String) -[FS]> HeldDirectoryEntry IOError! {
         owned: provider_reopen_held_directory(parent)!
         directory: owned.open_directory(name)!
-        Ok(HeldDirectoryEntry{parent: owned, name: name, directory: directory})
+        Ok(HeldDirectoryEntry{parent: owned, name: name.copy(), directory: directory})
     }
 
     // A CSPRNG-named private directory under `parent`, never reusing or
@@ -529,7 +529,7 @@ provider_copy_held_file: fn(source: Directory, source_name: String, destination:
     if destination.entry_stat(destination_name) == {
         .Ok(existing) -> {
             if existing.is_symlink || !existing.is_file {
-                return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(destination_name), os_code: None, cause: Val("copy destination must be a regular file")}))
+                return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(destination_name.copy()), os_code: None, cause: Val("copy destination must be a regular file")}))
             }
             provider_reject_multiply_linked(existing)!
         }

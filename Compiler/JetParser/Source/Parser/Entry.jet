@@ -40,6 +40,7 @@ use {
         ast_expr_typed_lit,
         ast_program,
         ast_tables,
+        ast_tables_transfer,
         compiler_threads_admit,
         compiler_threads_joined,
         compiler_threads_taken,
@@ -141,12 +142,19 @@ use {
     ]
 }
 
-// The parsed expression and diagnostics of one Jet hole inside a DSL literal.
+// One Jet hole inside a DSL literal, parsed: its expression and the names
+// and tables the expression lives in.
+ParsedDSLHoleExpr: struct {
+    expr: ExprNode,
+    names: NameTable,
+    tables: ASTTables,
+}
+
+// The parse of one Jet hole inside a DSL literal: the expression, or the
+// diagnostics that refused it.
 ParsedDSLHole: struct {
-    expr: ExprNode?,
+    parsed: ParsedDSLHoleExpr?,
     diagnostics: [Diagnostic],
-    names: NameTable{name_table_compilation()},
-    tables: ASTTables{ast_tables()},
 }
 
 parse_source: fn(source: [U8]) -> ParseResult {
@@ -167,7 +175,7 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
     ^lex_diags: [Diagnostic]{}
     tokens: lex_expression(source, start, end, false, false, 1, span, ^tables, ^lex_diags)
     if lex_diags.len() > 0 {
-        return ParsedDSLHole{expr: None, diagnostics: lex_diags}
+        return ParsedDSLHole{parsed: None, diagnostics: lex_diags}
     }
     ^state: JetParserState{
         tokens: tokens,
@@ -188,11 +196,12 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
         parser_add_error(^state, trailing.span, "unexpected token inside DSL hole", "each DSL hole holds one Jet expression", "remove the extra token or wrap the expression in parentheses")
     }
     if state.diagnostics.len() > 0 {
-        return ParsedDSLHole{expr: None, diagnostics: state.diagnostics}
+        return ParsedDSLHole{parsed: None, diagnostics: state.diagnostics}
     }
     final_tables: state.tables.pop() ?? token_tables()
-    final_ast: state.ast.pop() ?? ast_tables()
-    ParsedDSLHole{expr: Val(parsed.expr), diagnostics: [Diagnostic]{}, names: final_tables.names.move(), tables: final_ast}
+    ^final_ast: ast_tables()
+    ast_tables_transfer(^final_ast, ^state.ast[0])
+    ParsedDSLHole{parsed: Val(ParsedDSLHoleExpr{expr: parsed.expr, names: final_tables.names.move(), tables: final_ast}), diagnostics: [Diagnostic]{}}
 }
 
 // Re-parses a non-DSL `Type{ ... }` body that fell back to `TypedLitBody.DSL`
@@ -1299,8 +1308,9 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         total_elses += output.else_arms.len()
         total_debug += output.debug_sites.len()
         if outputs.len() == 0 {
-            first_tables = Val(output.program.tables.move())
-            output.program.tables = ast_tables()
+            ^first: ast_tables()
+            ast_tables_transfer(^first, ^output.program.tables)
+            first_tables = Val(first)
         }
         outputs.push(^^output)
     }
@@ -2027,7 +2037,7 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
             parser_bump(^state)
         }
     }
-    program.tables = state.ast.pop() ?? ast_tables()
+    ast_tables_transfer(^program.tables, ^state.ast[0])
     program
 }
 

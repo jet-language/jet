@@ -42,7 +42,7 @@ AttachError: enum {
 }
 
 members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> {
-    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account} })
+    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account.copy()} })
 }
 
 account_of: fn(who: db.Who) -> auth.AccountID? {
@@ -54,7 +54,7 @@ account_of: fn(who: db.Who) -> auth.AccountID? {
 }
 
 // Members of an attachment's project read and add it; no one else does.
-attachment_policy: fn(row: Attachment, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+attachment_policy: fn(row: Attachment, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     if members_in(store).get(MemberKey{project: row.project, account: account}) == {
         .Val(_) -> Ok(true)
@@ -93,7 +93,7 @@ Crew: struct {
     #[App.SignedIn, App.UploadCheck(method: "may_attach")]
     attach: fn(self, project: Int, file: app.Upload) -[DB.Read, DB.Add, FS.Add, FS.Replace, State]> String AttachError! {
         blob: self.shelf.keep(file, allow: [app.Media]{app.Media.Text}) !! return Err(AttachError.Unkept)
-        _: attachments().add(Attachment{id: 1, project: project, blob: blob.id, name: file.name}) !! return Err(AttachError.NotAllowed)
+        _: attachments().add(Attachment{id: 1, project: project, blob: blob.id, name: file.name.copy()}) !! return Err(AttachError.NotAllowed)
         Ok(app.blob_url(blob.id))
     }
 

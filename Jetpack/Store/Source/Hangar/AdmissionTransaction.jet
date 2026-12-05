@@ -103,7 +103,7 @@ AdmissionTransaction: struct {
             sequence: process_sequence_take(STORE_TRANSACTION_SEQUENCE)
             candidate: files.join(stage_parent, "admission-{process.current_pid()}-{sequence}")
             if files.create_dir_all(candidate) == {
-                .Ok(_) -> return Ok(AdmissionTransaction{verification: verification.copy(), roots: roots, stage: candidate, objects: [AdmissionObject]{}, published: [PublishedObject]{}, receipts: [String]{}, committed: false})
+                .Ok(_) -> return Ok(AdmissionTransaction{verification: verification.copy(), roots: roots.copy(), stage: candidate, objects: [AdmissionObject]{}, published: [PublishedObject]{}, receipts: [String]{}, committed: false})
                 .Err(error) -> {
                     if !StoreError.IO(error.copy()).is_already_exists() {
                         return Err(StoreError.IO(error))
@@ -124,7 +124,7 @@ AdmissionTransaction: struct {
         metadata: if files.stat(objects) == {
             .Ok(metadata) -> metadata
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() { return Ok(swept) }
+                if StoreError.IO(error.copy()).is_not_found() { return Ok(swept) }
                 return Err(StoreError.IO(error))
             }
         }
@@ -148,7 +148,7 @@ AdmissionTransaction: struct {
     // path. No bytes become visible until `commit`.
     stage_object: fn(^self, object: AdmissionObject) -> String StoreError! {
         store_transaction_validate_digest(object.digest)!
-        files.stat(object.source) !! return Err(StoreError.IO(err).with_message("cannot inspect staged Hangar object `{object.source}`: {StoreError.IO(err).message()}"))
+        files.stat(object.source) !! return Err(StoreError.IO(err.copy()).with_message("cannot inspect staged Hangar object `{object.source}`: {StoreError.IO(err).message()}"))
         destination: files.join(files.join(self.roots.hangar_dir(), STORE_OBJECTS_DIR), object.digest)
         self.objects.push(object.copy())
         Ok(destination)
@@ -184,7 +184,7 @@ AdmissionTransaction: struct {
             }
         }
         loop index in 0..<entries.len() {
-            ^entry: entries[index]
+            ^entry: entries[index].copy()
             wrote: store_prepare_entry_receipt_with_status(self.roots, ^entry)!
             entries[index] = entry.copy()
             if wrote { self.receipts.push(files.join(receipts_dir, entry.receipt)) }
@@ -266,7 +266,7 @@ AdmissionTransaction: struct {
                 Ok(actual == object.digest)
             }
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() { return Ok(false) }
+                if StoreError.IO(error.copy()).is_not_found() { return Ok(false) }
                 Err(StoreError.IO(error))
             }
         }
@@ -299,7 +299,7 @@ AdmissionTransaction: struct {
         existing: if files.stat(destination) == {
             .Ok(_) -> true
             .Err(error) -> {
-                if !StoreError.IO(error).is_not_found() { return Err(StoreError.IO(error)) }
+                if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
                 false
             }
         }
@@ -310,7 +310,7 @@ AdmissionTransaction: struct {
                 store_make_tree_writable_for_removal(object.source)!
                 files.rename(object.source, held)!
                 store_sync_store_directory(files.dirname(object.source))!
-                self.published.push(PublishedObject{destination: destination, original_source: Val(object.source), held_source: Val(held), backup: None, pending: None, created: false})
+                self.published.push(PublishedObject{destination: destination, original_source: Val(object.source.copy()), held_source: Val(held), backup: None, pending: None, created: false})
             }
             return
         }
@@ -319,9 +319,9 @@ AdmissionTransaction: struct {
         }
 
         backup: if existing { Val(self.move_aside(destination, index)!) } else { None }
-        original_source: if internal { Val(object.source) } else { None }
+        original_source: if internal { Val(object.source.copy()) } else { None }
         record_index_value: self.published.len()
-        self.published.push(PublishedObject{destination: destination, original_source: original_source, held_source: None, backup: backup, pending: None, created: false})
+        self.published.push(PublishedObject{destination: destination.copy(), original_source: original_source, held_source: None, backup: backup.copy(), pending: None, created: false})
         if backup != None { store_sync_store_directory(objects_dir)! }
 
         partial: files.join(objects_dir, "{object.digest}{STORE_PARTIAL_SUFFIX}")
@@ -386,7 +386,7 @@ AdmissionTransaction: struct {
                 return Ok(false)
             }
             .Err(error) -> {
-                if !StoreError.IO(error).is_not_found() { return Err(StoreError.IO(error)) }
+                if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
             }
         }
         sequence: process_sequence_take(STORE_TRANSACTION_SEQUENCE)
@@ -531,7 +531,7 @@ store_transaction_remove_node: fn(path: String) StoreError! {
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() {
+            if StoreError.IO(error.copy()).is_not_found() {
                 return
             }
             return Err(StoreError.IO(error))
@@ -551,7 +551,7 @@ store_sweep_abandoned_directory: fn(path: String, label: String) -> Int StoreErr
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() { return Ok(0) }
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(0) }
             return Err(StoreError.IO(error))
         }
     }

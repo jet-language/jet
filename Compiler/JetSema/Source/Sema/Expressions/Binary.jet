@@ -225,8 +225,33 @@ sema_expr_pow_width_mismatch: fn(span: Span) -> Diagnostic {
 }
 
 // A binary operator whose left operand `left` is checked (`checked_left`):
-// its right operand and the operator.
+// its right operand and the operator. An operator hook checks its argument
+// operand again, as the hook call's argument (sema_expr_check_operator). A
+// right operand that may do more than read names is checked here under an
+// ownership mark, so the hook's check of it starts from the state before
+// this one and its moves count once.
 sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, checked_left: ^^TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, checked_right: TExpr?{None}) -> TExpr? {
+    ^operand_fork: SemaOwnershipFork?{None}
+    if checked_right == None && sema_expr_operand_rechecks_effects(tables, check.tables_own, right) {
+        operand_fork = Val(sema_ownership_mark(^check.state))
+    }
+    value: sema_expr_check_binary_operands_marked(^type_delta, tables, op, left, right, span, expected, checked_left, program, environment, ^check, ^operand_fork, checked_right: checked_right)
+    if operand_fork != None { sema_ownership_fork_commit(^check.state) }
+    value
+}
+
+// Whether checking `expr` again does more than read names: any operand but
+// a name or a scalar literal, in parentheses or not.
+sema_expr_operand_rechecks_effects: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren { return sema_expr_operand_rechecks_effects(tables, own, ast_over_expr_paren(tables, own, expr).value) }
+    !(kind == .Ident || kind == .Int || kind == .Float || kind == .Bool || kind == .Char || kind == .Unit)
+}
+
+// sema_expr_check_binary_operands under its operand mark: `operand_fork`
+// stays open until the operator hook rolls the right operand's check back,
+// or anything else is checked after it.
+sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, checked_left: ^^TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, operand_fork: ^SemaOwnershipFork?, checked_right: TExpr?{None}) -> TExpr? {
     ^checked_lhs: checked_left.move()
     ^checked_rhs_opt: checked_right
     if checked_rhs_opt == None {
@@ -282,7 +307,12 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
     checked_rhs: checked_rhs_opt ?? return None
     if !sema_expr_number_name_operand(tables, right, program, environment, check) {
         left_number: sema_expr_number_operand_read(^type_delta, tables, left, checked_rhs.ty, true, program, environment, ^check)
-        if left_number.handled { checked_lhs = left_number.value ?? return None }
+        if left_number.handled {
+            // The left operand is read again after the mark: its reads stay.
+            if operand_fork != None { sema_ownership_fork_commit(^check.state) }
+            operand_fork = None
+            checked_lhs = left_number.value ?? return None
+        }
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
     rhs_precise: sema_expr_precise_name(program.registration_graph.interner, type_delta, checked_rhs.ty)
@@ -532,7 +562,7 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
     hooks: !(equality && sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, lhs.ty))
     if source_operator && sema_expr_operator_trait(op) != None && hooks {
         before: check.diagnostics.len()
-        value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line)
+        value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line, ^operand_fork)
         if value != None || check.diagnostics.len() != before { return value }
         // An exact number with no source hook keeps its built-in exact
         // operations (the precise route below).
@@ -591,7 +621,7 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
     }
     if hooks && (sema_expr_has_numeric_overload(program.registration_graph.interner, type_delta, lhs.ty) || sema_expr_has_numeric_overload(program.registration_graph.interner, type_delta, rhs.ty)) {
         before: check.diagnostics.len()
-        operator_value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line)
+        operator_value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line, ^operand_fork)
         // A hook that recurses through its own operator (E0361) has no
         // missing hook to report as well.
         if operator_value != None || check.diagnostics.len() != before { return operator_value }

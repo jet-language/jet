@@ -22,7 +22,7 @@ Note: struct {
 
 // The notes, as written before any policy judges them.
 plain_notes: fn(store: db.Store) -> db.Table<String, Note> {
-    store.table("notes", key: fn(note: Note) { note.name })
+    store.table("notes", key: fn(note: Note) { note.name.copy() })
 }
 
 // No caller may read or write a note.
@@ -34,7 +34,7 @@ closed: fn(_note: Note, _op: db.Op, _who: db.Who, _store: db.Store) -[DB.Read]> 
 notes: fn(store: db.Store) -> db.Table<String, Note> { plain_notes(store).guard(closed) }
 
 // The welcome note's text, as the task's caller may read it.
-read_welcome: fn(store: db.Store) -[DB.Read]> String {
+read_welcome: fn(store: db.Store) -[DB.Read, State]> String {
     if notes(store).get("welcome") == {
         .Val(note) -> note.text
         .None -> "nothing"
@@ -69,7 +69,7 @@ Board: struct {
     #App.SigningKey webhook_secret: fn(self, project: String) -> String? { Val(self.secret.copy()) }
 
     // Records what `who` read of the note.
-    saw: fn(self, who: String) -[DB.Read]> {
+    saw: fn(self, who: String) -[DB.Read, State]> {
         text: read_welcome(self.store)
         self.seen.guard_edit().value.push("{who} read: {text}")
     }
@@ -84,10 +84,10 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     print("no one read: {read_welcome(store)}")
     secret: "It's a Secret to Everybody"
     seen: Shared{[String]{}}
-    served: web.app().mount(Board{store: store.copy(), secret: secret, seen: seen})
+    served: web.app().mount(Board{store: store.copy(), secret: secret.copy(), seen: seen.copy()})
     listener: net.tcp_listen("127.0.0.1:0")!
     addr: listener.local_addr()!
-    serving: task { served.serve_once(listener) }
+    serving: task { served.serve_once(listener)! }
     // The schedule's start-up run reads first, alone on the store.
     loop {
         if seen_count(seen) > 0 { break }
@@ -99,6 +99,6 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     answer: http.send_request(http.request_with(.Post, "http://{addr}/hooks/jet", signed, http.body_text(body)))!
     serving.join()!
     print("webhook answered {answer.status}")
-    lines: seen.guard_read().value
+    lines: seen.guard_read().value.copy()
     loop line in lines { print(line) }
 }

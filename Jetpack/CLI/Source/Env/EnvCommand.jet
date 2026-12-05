@@ -50,7 +50,7 @@ cli_cmd_env: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
     }
     // `jet env <name>` selects one `env.<name>` module.
     ^routed: parsed
-    routed.flags.environment = Val(first)
+    routed.flags.environment = Val(first.copy())
     routed.positional = [String]{}
     cli_cmd_env_project(verification, ^cache, theme, routed)
 }
@@ -112,7 +112,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     // hit has no work beyond reading the stamp and projecting the closure.
     timing: sys.get(ENV_JETPACK_TIMING) != None
     cli_env_timing_mark(timing, ready_started, "roots")
-    ^flags: parsed.flags
+    ^flags: parsed.flags.copy()
     // U16: `-p` needs no manifest at all; the "nothing to do" refusal
     // applies only when neither an env file nor ad-hoc packages exist.
     has_env_file: files.is_file(EnvFile.path_in(project_dir))
@@ -167,9 +167,8 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     // An exact environment receipt reuses its checked leases directly.
     // Otherwise the same authenticated Store boundary as every package
     // consumer replays the locked Nix admissions and forwards their leases.
-    ^locked_nix_replayed: false
-    if !warm_reused {
-        locked_nix_replayed = cli_replay_locked_nix(verification, theme, roots, project_dir, plan.refs, plan.table, flags.offline, flags.local_nix_catalog != None, ^warm) !! {
+    locked_nix_replayed: if {
+        !warm_reused -> cli_replay_locked_nix(verification, theme, roots, project_dir, plan.refs, plan.table, flags.offline, flags.local_nix_catalog != None, ^warm) !! {
             theme.error_coded(
                 "E1350",
                 "locked Nix closure could not be replayed",
@@ -178,6 +177,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
             )
             return EXIT_USER_ERROR
         }
+        else -> false
     }
     // Package catalog policy is needed only to realize a miss; consulting it
     // before a verified warm hit would make the hit depend on an unrelated
@@ -197,7 +197,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
         fingerprints = cli_environment_entry_definition_fingerprint(project_dir, parsed.flags.preset, parsed.flags.environment, plan, secret_identity)
     }
     hook: fingerprints.hook
-    if hook == .Val(hook_hash) { env.vars[ENV_HOOK_ACTIVE_HASH_VAR] = hook_hash }
+    if hook == .Val(hook_hash) { env.vars[ENV_HOOK_ACTIVE_HASH_VAR] = hook_hash.copy() }
     cli_env_timing_mark(timing, ready_started, "env-composed")
     if flags.prep {
         cli_release_env_leases(^env)
@@ -213,7 +213,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     cli_env_timing_mark(timing, ready_started, "lifecycle-hooks")
     cli_announce_env_ready(theme, project_dir, roots, warm_reused, time.elapsed(ready_started), fingerprints.definition, secret_identity ?? "", stats) !! theme.detail("couldn't record env entry: {err.message()}")
     cli_env_timing_mark(timing, ready_started, "announced")
-    command: parsed.command ?? [String]{}
+    command: parsed.command.copy() ?? [String]{}
     code: if {
         command.len() > 0 && warm_reused -> env.exec_command(command)
         command.len() > 0 -> env.run_command(command)
@@ -240,8 +240,8 @@ cli_env_timing_mark: fn(timing: Bool, started: time.Stopwatch, label: String) -[
 // validation identity, so declared-secret validation can reuse the verified
 // store.
 cli_receipt_secret_matches: fn(receipt: EnvEntryReceipt?, identity: String?) -> Bool {
-    found: receipt ?? return false
-    current: identity ?? return false
+    found: receipt.copy() ?? return false
+    current: identity.copy() ?? return false
     found.secret_identity != "" && found.secret_identity == current
 }
 
@@ -283,14 +283,14 @@ cli_replay_locked_nix: fn(verification: StoreVerification, theme: Theme, roots: 
         fixtures: None,
         store_dir: roots.hangar_dir(),
         offline: offline,
-        project_dir: Val(project_dir),
+        project_dir: Val(project_dir.copy()),
         nix_index: None,
-        nix_roots: Val(roots),
+        nix_roots: Val(roots.copy()),
         allow_local_nix_catalog: local_nix_catalog,
     }
     ^checked: [VerifiedRealization]{}
     loop spec in locked {
-        realized: store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec.copy(), table: table}) !! {
+        realized: store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! {
             return Err(CLIError.Other("could not verify locked Nix admission for `{spec.raw}`: {err.message()}"))
         }
         checked.push(realized)
@@ -347,7 +347,7 @@ cli_plan_has_complete_locked_catalog: fn(plan: RunPlan) -[FS]> Bool {
 
 // `<root>/config/local-catalogs/<sha256(canonical project path)>`.
 cli_project_catalog_binding: fn(roots: HangarRoots, project_dir: String) -[FS, Env]> String {
-    project: files.canonicalize(project_dir) !! project_dir
+    project: files.canonicalize(project_dir) !! project_dir.copy()
     files.join(files.join(roots.root, "config/local-catalogs"), crypto.sha256(project.bytes()).hex())
 }
 
@@ -355,8 +355,8 @@ cli_project_catalog_binding: fn(roots: HangarRoots, project_dir: String) -[FS, E
 cli_remembered_project_catalog: fn(roots: HangarRoots, project_dir: String) -[FS, Env]> String? {
     recorded: files.read(cli_project_catalog_binding(roots, project_dir)) !! return None
     catalog: recorded.trim()
-    if !files.is_dir(catalog) { return None }
-    Val(catalog)
+    if !files.is_dir(catalog.copy()) { return None }
+    Val(catalog.copy())
 }
 
 // A catalog the project builds itself under `target-nixfeed/feed`.
@@ -598,7 +598,7 @@ cli_enter_foreign_flake: fn(verification: StoreVerification, theme: Theme, proje
         return code
     }
     parent: files.dirname(flake_path)
-    flake_dir: if parent == "" { project_dir } else { parent }
+    flake_dir: if parent == "" { project_dir.copy() } else { parent }
     facts: provider_read_devshell_facts(flake_dir, None) !! {
         err.report(theme)
         return EXIT_USER_ERROR
@@ -618,7 +618,7 @@ cli_enter_foreign_flake: fn(verification: StoreVerification, theme: Theme, proje
     theme.status("entering native projection of foreign shell: {theme.bold(flake_path)}")
     ^env: cli_compose_env(verification, theme, pkg_resolve_roots(), parsed.flags, plan) !! return cli_exit_for(theme, err)
     #Defer { cli_release_env_leases(^env) }
-    command: parsed.command ?? [String]{}
+    command: parsed.command.copy() ?? [String]{}
     code: if {
         command.len() > 0 && parsed.flags.pure -> env.run_clean_command(command)
         command.len() > 0 -> env.run_command(command)

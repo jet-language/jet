@@ -894,7 +894,10 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     }
     entry_identity: graph.entry_module_identity
     ^site: ast_program()
-    loop written in graph.build_facts.package_markers {
+    // The row of each bound marker in `package_marker_tables`, whose tables
+    // its argument nodes index.
+    ^marker_rows: [Int]{}
+    loop (written_index, written) in graph.build_facts.package_markers {
         ^marker: written.copy()
         if sema_marker_rules_catalog_rule_index(catalog.applied_rules, sema_graph_name_text(graph, written.name)) == None {
             if sema_marker_module_case_error(sema_graph_name_text(graph, written.name), written.name_span) == .Val(error) {
@@ -924,6 +927,7 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         // copy: the application is checked here; the bound marker is the package record's.
         site.rule_facts.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: 0, end: 0}), site: Val(RuleSite.Package)})
         markers.push(marker)
+        marker_rows.push(written_index)
     }
     sema_marker_module_check_unbuilt_rules(graph.interner.names, catalog, site, ^diagnostics)
     if sema_registration_module_index(graph, entry_identity) == .Val(entry) {
@@ -938,7 +942,14 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
                 declaration.name = marker.name
                 ^_: sema_scope_members_registry_add_identity(graph.interner, ^type_delta, graph.interner.names, ^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span)
             }
-            sema_marker_rules_validate_user_sites(graph.interner, ^type_delta, graph.interner.names, registry, site, ^diagnostics)
+            // Each header marker's arguments are nodes of its own tables.
+            loop (at, marker) in markers {
+                ^one: ast_program()
+                // copy: the graph keeps the package record's tables; the check reads one marker's.
+                one.tables = graph.build_facts.package_marker_tables[marker_rows[at]].copy()
+                one.rule_facts.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: 0, end: 0}), site: Val(RuleSite.Package)})
+                sema_marker_rules_validate_user_sites(graph.interner, ^type_delta, graph.interner.names, registry, one, ^diagnostics)
+            }
             sema_marker_rules_validate_repeatability(graph.interner.names, registry, site, ^diagnostics)
         }
     }

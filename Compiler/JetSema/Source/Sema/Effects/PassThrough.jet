@@ -637,7 +637,10 @@ sema_effect_pass_record_trait_call: fn(type_table: Interner, type_delta: [Intern
 // Records forwarded candidate parameters at `Call` / `MethodCall` / `StaticCall`
 // sites so Pass 2 propagates pass-through obligations across helper chains
 // (including recursive/mutually recursive HOFs and re-wrapped lambdas).
-sema_effect_pass_record_forwards: fn(nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, node_index: Int, tree: BodyTree, callee_key: String, receiver: Int?, args: [BodyCallArg], call_span: Span) {
+// A method's checked parameters leave out its `self` receiver
+// (sema_function_explicit_receiver), so argument `i` fills parameter `i`
+// whether or not the call has a receiver, and the receiver fills none.
+sema_effect_pass_record_forwards: fn(nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, node_index: Int, tree: BodyTree, callee_key: String, args: [BodyCallArg], call_span: Span) {
     if callee_key == "" || sema_effect_node_index(facts.node_by_key, callee_key) == None { return }
     ^pass_params: [SemaEffectPassParam]{}
     if nodes[node_index].rare == .Val(rare_ro) {
@@ -648,18 +651,10 @@ sema_effect_pass_record_forwards: fn(nodes: ^[SemaEffectNode], facts: SemaEffect
     }
     regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
     prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
-    ^param_offset: 0
-    if receiver == .Val(recv_expr) {
-        param_offset = 1
-        if sema_effect_pass_resolve_expr(tree, recv_expr, pass_params, facts.symbols) == .Val(resolved) {
-            fwd: SemaEffectPassForward{caller_param: resolved.param_index, caller_field_path: resolved.field_path.move(), caller_owner_key: resolved.owner_key.move(), caller_owner_sym_id: resolved.field_owner_id, callee_key: "{callee_key}", callee_param: 0, span: call_span, region_caps: sema_effect_pass_clone_regions(regions), prohibited: sema_effect_pass_clone_strings(prohibited)}
-            if nodes[node_index].rare.in_place() == .Val(rare) { rare.pass_forwards.push(^^fwd) }
-        }
-    }
     loop arg_i in 0..<args.len() {
         if args[arg_i].mut_borrow { skip }
         if sema_effect_pass_resolve_expr(tree, args[arg_i].value, pass_params, facts.symbols) == .Val(resolved) {
-            fwd: SemaEffectPassForward{caller_param: resolved.param_index, caller_field_path: resolved.field_path.move(), caller_owner_key: resolved.owner_key.move(), caller_owner_sym_id: resolved.field_owner_id, callee_key: "{callee_key}", callee_param: arg_i + param_offset, span: call_span, region_caps: sema_effect_pass_clone_regions(regions), prohibited: sema_effect_pass_clone_strings(prohibited)}
+            fwd: SemaEffectPassForward{caller_param: resolved.param_index, caller_field_path: resolved.field_path.move(), caller_owner_key: resolved.owner_key.move(), caller_owner_sym_id: resolved.field_owner_id, callee_key: "{callee_key}", callee_param: arg_i, span: call_span, region_caps: sema_effect_pass_clone_regions(regions), prohibited: sema_effect_pass_clone_strings(prohibited)}
             if nodes[node_index].rare.in_place() == .Val(rare) { rare.pass_forwards.push(^^fwd) }
         }
     }
@@ -779,20 +774,20 @@ priv sema_effect_pass_charge_body: fn(type_table: Interner, type_delta: ^[Intern
             tree.nodes[id].kind == .Call(callee, _, args) -> {
                 target: sema_effect_decl_node(calls, callee)
                 if target >= 0 && has_pass[target] {
-                    sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, None, args, tree.nodes[id].span)
+                    sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, args, tree.nodes[id].span)
                 }
             }
-            tree.nodes[id].kind == .MethodCall(receiver, method, _, args) -> {
+            tree.nodes[id].kind == .MethodCall(_, method, _, args) -> {
                 if !symbol_is_none(method.symbol) {
                     if sema_effect_node_index(calls.node_by_key, symbol_key(calls.symbols, tree.symbols, method.symbol)) == .Val(target) && has_pass[target] {
-                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, Val(receiver), args, tree.nodes[id].span)
+                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, args, tree.nodes[id].span)
                     }
                 }
             }
             tree.nodes[id].kind == .StaticCall(_, _, method, _, args) -> {
                 if !symbol_is_none(method.symbol) {
                     if sema_effect_node_index(calls.node_by_key, symbol_key(calls.symbols, tree.symbols, method.symbol)) == .Val(target) && has_pass[target] {
-                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, None, args, tree.nodes[id].span)
+                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, calls, caller_node, caller_slot, target, tree, args, tree.nodes[id].span)
                     }
                 }
             }
@@ -800,14 +795,17 @@ priv sema_effect_pass_charge_body: fn(type_table: Interner, type_delta: ^[Intern
     }
 }
 
-priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, caller_slot: SemaEffectCaller, target: Int, tree: BodyTree, receiver: Int?, args: [BodyCallArg], call_span: Span) {
+// Charges one call of `target` for each of its pass-through obligations, at
+// the argument that fills the obligation's parameter (argument `i` fills
+// parameter `i`; a method's receiver is no parameter, see
+// sema_effect_pass_record_forwards).
+priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, caller_slot: SemaEffectCaller, target: Int, tree: BodyTree, args: [BodyCallArg], call_span: Span) {
     pt_count: if nodes[target].rare == .Val(tr) { tr.pass_through.len() } else { 0 }
     if pt_count == 0 { return }
     ^caller_params: [SemaEffectPassParam]{}
     if nodes[caller_node].rare == .Val(cr) {
         loop pi in 0..<cr.pass_params.len() { caller_params.push(cr.pass_params[pi]) }
     }
-    param_offset: if receiver != None { 1 } else { 0 }
     helper_name: "{nodes[target].name}"
     loop pt_i in 0..<pt_count {
         pt_param: if nodes[target].rare == .Val(tr) { tr.pass_through[pt_i].param_index } else { -1 }
@@ -821,19 +819,9 @@ priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[Intern
         pt_regions: if nodes[target].rare == .Val(tr) { sema_effect_pass_clone_regions(tr.pass_through[pt_i].region_caps) } else { [[String]]{} }
         pt_prohibited: if nodes[target].rare == .Val(tr) { sema_effect_pass_clone_strings(tr.pass_through[pt_i].prohibited) } else { [String]{} }
 
-        ^arg_expr_opt: Int?{None}
-        ^has_arg_box: false
-        if pt_param == 0 && receiver == .Val(recv_expr) {
-            arg_expr_opt = Val(recv_expr)
-        } else {
-            idx: pt_param - param_offset
-            if idx < 0 || idx >= args.len() { skip }
-            arg_expr_opt = Val(args[idx].value)
-            if !type_is_none(args[idx].box_as_trait) {
-                has_arg_box = true
-            }
-        }
-        arg_expr: arg_expr_opt ?? skip
+        if pt_param < 0 || pt_param >= args.len() { skip }
+        arg_expr: args[pt_param].value
+        has_arg_box: !type_is_none(args[pt_param].box_as_trait)
         arg_idx: sema_effect_pass_node_index(tree, arg_expr)
         if arg_idx < 0 { skip }
 

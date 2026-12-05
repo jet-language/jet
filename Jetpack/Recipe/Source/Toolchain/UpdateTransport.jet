@@ -147,7 +147,7 @@ recipe_update_parse_http_url: fn(raw: String) -> ToolchainHTTPOrigin RecipeError
         return Err(RecipeError.Update("toolchain URL has an invalid authority or path"))
     }
     parsed: recipe_update_parse_http_authority(authority, default_port)!
-    Ok(ToolchainHTTPOrigin{scheme: scheme, host: parsed.host, port: parsed.port})
+    Ok(ToolchainHTTPOrigin{scheme: scheme.copy(), host: parsed.host, port: parsed.port})
 }
 
 ToolchainHostPort: struct {
@@ -223,7 +223,7 @@ recipe_update_resolve_redirect: fn(allowed: ToolchainHTTPOrigin, current: String
         return Err(RecipeError.Update("toolchain redirect changed scheme or origin"))
     }
     next: if {
-        location.starts_with("https://") || location.starts_with("http://") -> location
+        location.starts_with("https://") || location.starts_with("http://") -> location.copy()
         location.starts_with("//") -> "{current_origin.scheme}:{location}"
         location.starts_with("/") -> "{current_origin.scheme}://{current_origin.authority()}{location}"
         else -> {
@@ -237,7 +237,7 @@ recipe_update_resolve_redirect: fn(allowed: ToolchainHTTPOrigin, current: String
 }
 
 // Read at most `limit` bytes of `relative` from the endpoint.
-recipe_update_fetch_bytes: fn(endpoint: ToolchainEndpoint, relative: String, limit: Int, label: String) -[FS, Env, Net, Time.Wait, State]> [U8] RecipeError! {
+recipe_update_fetch_bytes: fn(endpoint: ToolchainEndpoint, relative: String, limit: Int, label: String) -[FS, Env, Net, Time, Rand, State]> [U8] RecipeError! {
     recipe_update_validate_relative_path(relative)!
     if endpoint == {
         .File(root) -> recipe_update_read_local_path(root, relative, limit, label)
@@ -255,7 +255,7 @@ recipe_update_fetch_bytes: fn(endpoint: ToolchainEndpoint, relative: String, lim
 
 // GET with each redirect hop checked by the toolchain redirect rule, a
 // success status, and a bounded body that must agree with Content-Length.
-recipe_update_fetch_http: fn(http_value: ToolchainHTTPEndpoint, url: String, limit: Int) -[Net, Time.Wait, State]> [U8] RecipeError! {
+recipe_update_fetch_http: fn(http_value: ToolchainHTTPEndpoint, url: String, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> [U8] RecipeError! {
     ^current: url
     ^hops: 0
     loop {
@@ -436,7 +436,7 @@ recipe_update_sync_parent: fn(parent: String) -[FS]> RecipeError! {
 recipe_update_validate_no_symlink_ancestors: fn(path: String, label: String) -[FS, Env]> RecipeError! {
     if path == "" { return Err(RecipeError.Update("{label} path is empty")) }
     if recipe_has_parent_component(path) { return Err(RecipeError.Update("{label} path is unsafe")) }
-    ^probe: if files.is_abs(path) { path } else { files.join(files.cwd() !! return Err(RecipeError.Update("inspect {label}: {err:Debug}")), path) }
+    ^probe: if files.is_abs(path) { path.copy() } else { files.join(files.cwd() !! return Err(RecipeError.Update("inspect {label}: {err:Debug}")), path) }
     ^descendant_requires_directory: false
     loop {
         if files.stat(probe) == {

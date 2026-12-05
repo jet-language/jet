@@ -55,7 +55,7 @@ run: fn() {
     repo: repo_root()
     if repo == "" { process.fail(1, "TestToolchainUpdate: no checkout holds {TOOL}") }
     work: "{scratch_root()}/toolchain-update-{sys.getpid()}"
-    proof: Proof{jet: jet, stager: "{repo}{STAGER}", work: work, stage: "{work}/site", root: "{work}/root"}
+    proof: Proof{jet: jet, stager: "{repo}{STAGER}", work: work.copy(), stage: "{work}/site", root: "{work}/root"}
     if prove(proof) == {
         .Ok(_) -> {
             clean(work)
@@ -73,7 +73,7 @@ clean: fn(work: String) -[FS]> {
 }
 
 failed: fn(message: String) -> ProofError {
-    ProofError{message: message}
+    ProofError{message: message.copy()}
 }
 
 // The checkout holding this script, or else the one around the working directory.
@@ -108,7 +108,7 @@ prove: fn(proof: Proof) -[Env, Exec, FS, Rand, Time, Time.Wait]> ProofError! {
     files.set_mode(secondary_input, 0o755) !! return Err(failed("cannot mark {secondary_input} executable: {err:Debug}"))
     staged: stage_toolchain(proof, [
         "--version", "1.2.3", "--sequence", "1", "--published-at", "{time.now().to_timestamp()}",
-        "--channel", "stable", "--output", proof.stage,
+        "--channel", "stable", "--output", proof.stage.copy(),
         "--artifact", "{TARGET}={artifact_input}", "--artifact", "{SECONDARY_TARGET}={secondary_input}",
     ]) !! return Err(err)
     if staged.code != 0 { return Err(failed("StageToolchain failed (exit {staged.code}): {staged.errors.trim()}")) }
@@ -116,18 +116,18 @@ prove: fn(proof: Proof) -[Env, Exec, FS, Rand, Time, Time.Wait]> ProofError! {
     manifest: "{proof.stage}/v1/stable/manifest.json"
     artifact: "{proof.stage}/v1/stable/1.2.3/jet-1.2.3-{TARGET}"
     secondary: "{proof.stage}/v1/stable/1.2.3/jet-1.2.3-{SECONDARY_TARGET}"
-    loop path in [manifest, artifact, secondary] {
+    loop path in [manifest.copy(), artifact.copy(), secondary.copy()] {
         sign_request(key, "{path}.sig.request", "{path}.sig.json") !! return Err(err)
     }
 
-    verified: update(proof, TARGET, ["--trust-key", trust, "--dry-run"]) !! return Err(err)
+    verified: update(proof, TARGET, ["--trust-key", trust.copy(), "--dry-run"]) !! return Err(err)
     expect_success(verified, "verified jet 1.2.3 for {TARGET} from file://{proof.stage}", "unexpected self-update proof") !! return Err(err)
-    cross: update(proof, SECONDARY_TARGET, ["--trust-key", trust, "--dry-run"]) !! return Err(err)
+    cross: update(proof, SECONDARY_TARGET, ["--trust-key", trust.copy(), "--dry-run"]) !! return Err(err)
     expect_success(cross, "verified jet 1.2.3 for {SECONDARY_TARGET}", "cross-platform dry-run was not accepted") !! return Err(err)
-    cross_apply: update(proof, SECONDARY_TARGET, ["--trust-key", trust, "--apply"]) !! return Err(err)
+    cross_apply: update(proof, SECONDARY_TARGET, ["--trust-key", trust.copy(), "--apply"]) !! return Err(err)
     expect_refusal(cross_apply, ["exact host platform"], "cross-platform apply was accepted") !! return Err(err)
 
-    loop path in [manifest, artifact, secondary] {
+    loop path in [manifest, artifact.copy(), secondary] {
         files.remove("{path}.sig.json") !! return Err(failed("cannot remove {path}.sig.json: {err:Debug}"))
     }
     unsigned: update(proof, TARGET, ["--trust-key", trust, "--dry-run"]) !! return Err(err)

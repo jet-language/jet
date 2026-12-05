@@ -53,22 +53,22 @@ seeded_next: fn(state: ^U64) -> U64 {
     mix64(U64{state})
 }
 
-// One keyed-split transition from `seed` and `key` (`Int | String`): type-tagged
+// One keyed-split transition from `seed_state` and `key` (`Int | String`): type-tagged
 // (1 for String, 2 for Int so `"42"` and `42` stay domain-separated),
 // length-prefixed for strings so `"a", "bc"` and `"ab", "c"` never collide,
 // and folded through full-avalanche SplitMix64 mixing. Folding keys one at a
 // time makes nested splits associative:
 // `r.split("chunk", x, y)` equals `r.split("chunk").split(x).split(y)`.
-priv split_key_step: fn(seed: U64, key: Int | String) -> U64 {
+priv split_key_step: fn(seed_state: U64, key: Int | String) -> U64 {
     if key == {
         .Int(value) -> {
             word: U64{Int{I64{value}} & 18446744073709551615}
-            acc: mix64(wrapping(seed + U64{11400714819323198485}) ~ U64{2})
+            acc: mix64(wrapping(seed_state + U64{11400714819323198485}) ~ U64{2})
             return mix64(wrapping(acc + U64{11400714819323198485}) ~ word)
         }
         .String(text) -> {
             raw: text.bytes()
-            ^acc: mix64(wrapping(seed + U64{11400714819323198485}) ~ U64{1})
+            ^acc: mix64(wrapping(seed_state + U64{11400714819323198485}) ~ U64{1})
             acc = mix64(wrapping(acc + U64{11400714819323198485}) ~ U64{raw.len()})
             ^lane: U64{0}
             ^shift: 0
@@ -193,14 +193,14 @@ RNG: struct {
     normal: fn(^self, mean: Float, stddev: Float) -> Float {
         first: self.float_open()
         second: self.float()
-        sample: math.sqrt((Float{-2.0}) * math.ln(first)) * math.cos(math.TAU * second)
-        mean + sample * math.max_float(stddev, 0.0)
+        draw: math.sqrt((Float{-2.0}) * math.ln(first)) * math.cos(math.TAU * second)
+        mean + draw * math.max_float(stddev, 0.0)
     }
 
     exponential: fn(^self, lambda: Float) -> Float {
         if lambda <= 0.0 || math.is_nan(lambda) { return 0.0 }
-        sample: self.float_open()
-        return -math.ln(sample) / lambda
+        draw: self.float_open()
+        return -math.ln(draw) / lambda
     }
 
     bytes: fn(^self, count: Int) -> [U8] {
@@ -462,8 +462,8 @@ bytes: fn(n: Int) -[Rand]> [U8] {
 ///
 /// ```jet
 /// seed(4)
-/// colour: pick([String]{"red", "green", "blue"}) ?? "none"
-/// colour == "red" || colour == "green" || colour == "blue" // => true
+/// color: pick([String]{"red", "green", "blue"}) ?? "none"
+/// color == "red" || color == "green" || color == "blue" // => true
 /// pick([Int]{}) // => null
 /// pick([Int]{9}) // => 9
 /// ```

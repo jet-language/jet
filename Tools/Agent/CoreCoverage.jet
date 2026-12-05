@@ -1052,12 +1052,12 @@ bind: fn(map: ^[String:String], undo: ^[Undo], binding: Binding, key: String, va
 // Undo every binding made since `mark`.
 restore: fn(aliases: ^[String:String], receivers: ^[String:String], undo: ^[Undo], mark: Int) {
     loop undo.len() > mark {
-        entry: undo.pop() ?? break
-        if entry.binding == .Receiver {
-            receivers[entry.key.copy()] = entry.previous.copy()
+        undone_entry: undo.pop() ?? break
+        if undone_entry.binding == .Receiver {
+            receivers[undone_entry.key.copy()] = undone_entry.previous.copy()
             skip
         }
-        aliases[entry.key.copy()] = entry.previous.copy()
+        aliases[undone_entry.key.copy()] = undone_entry.previous.copy()
     }
 }
 
@@ -1166,7 +1166,7 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
         // its type, or a named argument (`tls: server.tls(…)`), which binds
         // nothing.
         follow: token(tokens, i + 1)
-        listed: token(tokens, i - 1) == "(" || token(tokens, i - 1) == ","
+        listed_param: token(tokens, i - 1) == "(" || token(tokens, i - 1) == ","
         if is_identifier(value) && follow == ":" {
             ^at: i + 2
             loop token(tokens, at) == "^" || token(tokens, at) == "~" || token(tokens, at) == "comptime" {
@@ -1185,16 +1185,16 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                 // result; it shadows a Core name it shares.
                 declared: if rhs.parts.len() == 1 && results.has_key(rhs.parts[0]) { expand(results[rhs.parts[0]], aliases) } else { "" }
                 if {
-                    !listed && declared != "" -> {
+                    !listed_param && declared != "" -> {
                         if called && table.types.has_key(declared) {
                             typed = chained_type(tokens, table, declared, open)
                         }
                     }
                     table.types.has_key(target) -> typed = target.copy()
-                    !listed && table.by_id.get(target) == .Val(row) && called -> {
+                    !listed_param && table.by_id.get(target) == .Val(row) && called -> {
                         typed = chained_type(tokens, table, bound_type(table, row), open)
                     }
-                    !listed && table.by_id.get(target) == .Val(row) -> {
+                    !listed_param && table.by_id.get(target) == .Val(row) -> {
                         typed = bound_type(table, row)
                     }
                 }
@@ -1206,16 +1206,16 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             i += 1
             skip
         }
-        candidate: chain(tokens, i)
-        if !candidate.found {
+        found_chain: chain(tokens, i)
+        if !found_chain.found {
             i += 1
             skip
         }
         // A typed literal (`Type{…}`) is a value of that type: a method called
         // on it is that type's.
-        kind: expand(candidate.parts, aliases)
-        if token(tokens, candidate.end) == "{{" && table.types.has_key(kind) {
-            ^close: candidate.end + 1
+        kind: expand(found_chain.parts, aliases)
+        if token(tokens, found_chain.end) == "{{" && table.types.has_key(kind) {
+            ^close: found_chain.end + 1
             ^depth: 1
             loop close < tokens.len() && depth > 0 {
                 if tokens[close].value == "{{" { depth += 1 }
@@ -1225,15 +1225,15 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             return_at[close - 1] = return_closes.len()
             return_closes.push(close - 1)
             return_types.push(kind.copy())
-            i = candidate.end
+            i = found_chain.end
             skip
         }
-        at: after_generics(tokens, candidate.end)
+        at: after_generics(tokens, found_chain.end)
         if token(tokens, at) != "(" {
             i += 1
             skip
         }
-        parts: candidate.parts
+        parts: found_chain.parts
         receiver: receivers.get(parts[0]) ?? ""
         target: if receiver != "" && parts.len() > 1 { with_head(receiver, parts) } else { expand(parts, aliases) }
         row: table.by_id.get(target) ?? -1
@@ -1253,14 +1253,14 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             slot: return_at.get(close - 1) ?? -1
             if slot >= 0 {
                 return_types[slot] = returned.copy()
-                i = candidate.end
+                i = found_chain.end
                 skip
             }
             return_at[close - 1] = return_closes.len()
             return_closes.push(close - 1)
             return_types.push(returned.copy())
         }
-        i = candidate.end
+        i = found_chain.end
     }
     loop slot in 0..<return_closes.len() {
         ^close: return_closes[slot]
@@ -1367,11 +1367,11 @@ doctest_programs: fn(source: String) -> [String] {
 
 // The end of the quoted literal opening at `start` (one past its closing
 // quote), or -1. An escape takes any byte but a line break.
-quoted_end: fn(raw: [U8], start: Int, quote: Int) -> Int {
+quoted_end: fn(raw: [U8], start: Int, quote_byte: Int) -> Int {
     ^at: start + 1
     loop at < raw.len() {
         b: Int{raw[at]}
-        if b == quote { return at + 1 }
+        if b == quote_byte { return at + 1 }
         if b == BACKSLASH {
             escaped: byte_at(raw, at + 1, raw.len())
             if escaped < 0 || escaped == NEWLINE || escaped == CARRIAGE_RETURN { return -1 }
@@ -1448,13 +1448,13 @@ candidate: fn(program: String, programs: ^[String]) {
 // Files under `path`, each directory's names in collation order; dot names,
 // `expected`, `node_modules`, `target` and symbolic links are skipped.
 files_under: fn(root: String, path: String, found: ^[String]) -[FS]> CoverageError! {
-    listed: files.list_dir("{root}/{path}") !! return Err(fail("`{path}` cannot be listed: {err:Debug}"))
+    listed_entries: files.list_dir("{root}/{path}") !! return Err(fail("`{path}` cannot be listed: {err:Debug}"))
     ^names: [String]{}
     ^directories: [String:Bool]{}
-    loop entry in listed {
-        if entry.name.starts_with(".") || SKIPPED_NAMES.contains(entry.name) { skip }
-        names.push(entry.name.copy())
-        directories[entry.name.copy()] = entry.is_dir
+    loop entry_row in listed_entries {
+        if entry_row.name.starts_with(".") || SKIPPED_NAMES.contains(entry_row.name) { skip }
+        names.push(entry_row.name.copy())
+        directories[entry_row.name.copy()] = entry_row.is_dir
     }
     names.sort_by(fn(left: String, right: String) { text.collate(left, right) })
     loop name in names {
@@ -1546,13 +1546,13 @@ bare_spellings: fn(root: String) -[FS]> [Alias] {
     source: files.read("{root}/{BARE_SPELLINGS}") !! return found
     loop line in source.split("\n") {
         if !line.starts_with("bare_names ") { skip }
-        module_name: line.removeprefix("bare_names ").partition(" ").head
+        module_text: line.removeprefix("bare_names ").partition(" ").head
         body: line.partition("{{").tail.partition("}}").head
-        loop entry in body.split(",") {
-            pair: entry.trim().partition(":")
+        loop entry_text in body.split(",") {
+            pair: entry_text.trim().partition(":")
             if pair.head == "" { skip }
             declared: if pair.sep != "" { pair.tail } else { pair.head }
-            found.push(Alias{name: pair.head.copy(), target: "{module_name}.{declared}"})
+            found.push(Alias{name: pair.head.copy(), target: "{module_text}.{declared}"})
         }
     }
     found
@@ -1583,15 +1583,15 @@ with_bare: fn(aliases: [String:String], bare: [Alias]) -> [String:String] {
 
 census: fn(root: String) -[FS]> Report CoverageError! {
     parts: part_paths(root) !! return Err(err)
-    ^listed: [String]{}
-    files_under(root, "Core", ^listed) !! return Err(err)
+    ^listed_paths: [String]{}
+    files_under(root, "Core", ^listed_paths) !! return Err(err)
     named: source_modules(root)
     ^paths: [String]{}
     ^path_units: [String]{}
     ^sources: [String]{}
     ^functions: [Function]{}
     ^excluded: [Function]{}
-    loop path in listed {
+    loop path in listed_paths {
         if !path.ends_with(".jet") { skip }
         source: read_source(root, path) !! return Err(err)
         part: parts.has_key(path)
@@ -1767,13 +1767,13 @@ ratchet_entries: fn(tree: Dyn) -> [Entry] CoverageError! {
     }
     if version != 2 { return Err(invalid) }
     ^entries: [Entry]{}
-    listed: if field(tree, "modules") == {
+    listed_modules: if field(tree, "modules") == {
         .Object(object) -> object.copy()
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
             return Err(invalid)
         }
     }
-    loop module_entry in listed {
+    loop module_entry in listed_modules {
         items: if module_entry.value == {
             .Array(values) -> values.copy()
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
@@ -1821,12 +1821,12 @@ ratchet_decision: fn(rows: [Untested], previous: Previous) -> Decision {
     ^keys: [String]{}
     ^alive: [Bool]{}
     ^position: [String:Int]{}
-    loop entry in previous.entries {
-        own: "{entry.unit}\t{entry_key(entry.name, entry.signature)}"
+    loop entry_row in previous.entries {
+        own: "{entry_row.unit}\t{entry_key(entry_row.name, entry_row.signature)}"
         if position.has_key(own) { skip }
         position[own.copy()] = owns.len()
         owns.push(own.copy())
-        keys.push(entry_key(entry.name, entry.signature))
+        keys.push(entry_key(entry_row.name, entry_row.signature))
         alive.push(true)
     }
     ^removable: owns.len()
@@ -1864,9 +1864,9 @@ ratchet_decision: fn(rows: [Untested], previous: Previous) -> Decision {
             else -> unlisted.push(row.copy())
         }
     }
-    listed: if previous.present { kept.copy() } else { rows.copy() }
+    listed_rows: if previous.present { kept.copy() } else { rows.copy() }
     ^keyed: [Keyed]{}
-    loop row in listed {
+    loop row in listed_rows {
         keyed.push(
             Keyed{
                 entry: Entry{unit: row.unit.copy(), name: row.name.copy(), signature: row.signature.copy()},
@@ -2436,21 +2436,21 @@ entry: fn(unit: String, name: String, signature: String) -> Entry {
     none: Previous{present: false, entries: [Entry]{}}
     f: untested_row("core.a", "f", "()")
     g: untested_row("core.a", "g", "(x: Int)")
-    first: ratchet_decision([Untested]{f, g}, none)
+    first: ratchet_decision([Untested]{f.copy(), g.copy()}, none)
     assert(!first.passes)
     assert_eq(ratchet_text(first.next), ratchet_text([Entry]{entry("core.a", "f", "()"), entry("core.a", "g", "(x: Int)")}))
-    again: ratchet_decision([Untested]{f, g}, listed(first.next))
+    again: ratchet_decision([Untested]{f.copy(), g}, listed(first.next))
     assert(again.passes)
     assert_eq(again.unlisted.len(), 0)
     assert_eq(again.removable, 0)
     assert_eq(ratchet_text(again.next), ratchet_text(first.next))
     // g gained a test: --write drops it; a listed name is never re-added.
-    tested: ratchet_decision([Untested]{f}, listed(first.next))
+    tested: ratchet_decision([Untested]{f.copy()}, listed(first.next))
     assert(tested.passes)
     assert_eq(tested.removable, 1)
     assert_eq(ratchet_text(tested.next), ratchet_text([Entry]{entry("core.a", "f", "()")}))
     // A new untested function, or a changed signature, is unlisted.
-    added: ratchet_decision([Untested]{f, untested_row("core.a", "h", "()")}, listed(tested.next))
+    added: ratchet_decision([Untested]{f.copy(), untested_row("core.a", "h", "()")}, listed(tested.next))
     assert(!added.passes)
     assert_eq(added.unlisted.map(fn(row) { row.name.copy() }), [String]{"h"})
     assert(!ratchet_decision([Untested]{untested_row("core.a", "f", "(x: Int)")}, listed(tested.next)).passes)

@@ -34,14 +34,14 @@ Stopwatch: struct {
     elapsed_millis: fn(self) -[Time]> Int { duration_as_ms(elapsed(self)) }
 }
 
-/// The offset of `zone` from UTC in seconds at the Unix epoch. Numeric and UTC
+/// The offset of `time_zone` from UTC in seconds at the Unix epoch. Numeric and UTC
 /// zones have exactly one offset.
 ///
 /// ```jet
 /// utcoffset(utc()) // => 0
 /// utcoffset(zone("+05:30") !! panic("{err}")) // => 19800
 /// ```
-utcoffset: fn(zone: Zone) -> Int { zoned(from_unix_seconds(0), zone).offset_seconds() }
+utcoffset: fn(time_zone: Zone) -> Int { zoned(from_unix_seconds(0), time_zone).offset_seconds() }
 
 /// The UTC civil time `seconds` after the Unix epoch (C `gmtime`).
 ///
@@ -333,8 +333,8 @@ ExpiringValue: struct<T> {
     /// cached: ExpiringValue.new("fresh", duration_ms(5), Clock.new(100))
     /// cached.expires_at_ms() // => 105
     /// ```
-    new: fn<T>(value: T, ttl: Duration, clock: Clock) -> ExpiringValue<T> {
-        ExpiringValue<T>{value: value.copy(), deadline_ms: __expiry_deadline(clock.now(), ttl)}
+    new: fn<V>(value: V, ttl: Duration, clock: Clock) -> ExpiringValue<V> {
+        ExpiringValue<V>{value: value.copy(), deadline_ms: __expiry_deadline(clock.now(), ttl)}
     }
 
     /// The payload while `clock` reads at or before the deadline, else `Expired`.
@@ -857,7 +857,7 @@ date_before: fn(a: LocalDate, b: LocalDate) -> Bool { a < b }
 /// ```
 date_after: fn(a: LocalDate, b: LocalDate) -> Bool { a > b }
 
-/// Whether `dt` lies from `start` through `end`, both ends included.
+/// Whether `dt` lies from `range_start` through `end`, both ends included.
 ///
 /// ```jet
 /// start: datetime(2024, 3, 15, 9, 0, 0)
@@ -865,8 +865,8 @@ date_after: fn(a: LocalDate, b: LocalDate) -> Bool { a > b }
 /// between(datetime(2024, 3, 15, 17, 0, 0), start, end) // => true
 /// between(datetime(2024, 3, 15, 17, 0, 1), start, end) // => false
 /// ```
-between: fn(dt: DateTime, start: DateTime, end: DateTime) -> Bool {
-    dt >= start && dt <= end
+between: fn(dt: DateTime, range_start: DateTime, end: DateTime) -> Bool {
+    dt >= range_start && dt <= end
 }
 
 /// The empty span.
@@ -2198,6 +2198,59 @@ DateTime: struct {
         }
     }
 
+
+    // A checked `DateTime{…}` literal is one complete RFC 3339 instant, checked
+    // before the program runs by the RFC 3339 grammar and calendar rules.
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: String,
+
+        /// The literal hook: `raw` must be one complete RFC 3339 instant with no
+        /// interpolation; anything else is a compile-time error.
+        ///
+        /// ```jet
+        /// DateTime.parse("2024-02-29T13:04:05Z").errors.len() // => 0
+        /// DateTime.parse("2023-02-29T13:04:05Z").errors.len() // => 1
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            tokens: datetime_dsl_tokens(raw)
+            if split.hole_spans.len() > 0 {
+                h: split.hole_spans[0]
+                return DSLParseResult{
+                    shape: String?{None},
+                    holes: [DSLHoleSpec<DSLSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: h.start - 1, end: h.end + 1}, message: "a `DateTime` literal cannot contain interpolation", why: "RFC 3339 instants are validated as complete compile-time literals", fix: "use `DateTime.parse(...)` for runtime timestamp text"}},
+                }
+            }
+            trimmed: raw.trim()
+            _: datetime_from_rfc3339_parts(trimmed.copy()) !! {
+                return DSLParseResult{
+                    shape: String?{None},
+                    holes: [DSLHoleSpec<DSLSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: err.reason.copy(), why: err.reason.copy(), fix: "write an RFC 3339 timestamp such as `DateTime{{2026-04-01T12:00:00Z}}`"}},
+                }
+            }
+            DSLParseResult{shape: Val(trimmed.copy()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
+        }
+
+        /// The literal hook that builds the instant `parse` checked.
+        ///
+        /// ```jet
+        /// ^built: from_timestamp(0)
+        /// #Unsafe("a doc example calls the literal hook directly") {
+        ///     built = DateTime.build("2024-02-29T13:04:05+01:00", [String]{})
+        /// }
+        /// built // => 2024-02-29 12:04:05 UTC
+        /// DateTime{2024-02-29T13:04:05Z} // => 2024-02-29 13:04:05 UTC
+        /// ```
+        build: fn(shape: String, _holes: [String]) -[]> DateTime {
+            datetime_from_rfc3339_parts(shape) !! panic("a checked DateTime literal became invalid")
+        }
+    }
 }
 
 priv datetime_from_rfc3339_parts: fn(text: String) -> DateTime TimeError! {
@@ -2222,59 +2275,6 @@ priv datetime_from_rfc3339_parts: fn(text: String) -> DateTime TimeError! {
         return Err(TimeError{reason: "time out of range: {p.time_text}"})
     }
     Ok(civil_timestamp(seconds, t.nanos, leap))
-}
-
-// A checked `DateTime{…}` literal is one complete RFC 3339 instant, checked
-// before the program runs by the RFC 3339 grammar and calendar rules.
-impl DateTime.DSL {
-    Hole: String,
-    Slot: DSLSlot,
-    Shape: String,
-
-    /// The literal hook: `raw` must be one complete RFC 3339 instant with no
-    /// interpolation; anything else is a compile-time error.
-    ///
-    /// ```jet
-    /// DateTime.parse("2024-02-29T13:04:05Z").errors.len() // => 0
-    /// DateTime.parse("2023-02-29T13:04:05Z").errors.len() // => 1
-    /// ```
-    parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
-        split: DSLSpan.split_holes(raw, false, false, false, false)
-        tokens: datetime_dsl_tokens(raw)
-        if split.hole_spans.len() > 0 {
-            h: split.hole_spans[0]
-            return DSLParseResult{
-                shape: String?{None},
-                holes: [DSLHoleSpec<DSLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: h.start - 1, end: h.end + 1}, message: "a `DateTime` literal cannot contain interpolation", why: "RFC 3339 instants are validated as complete compile-time literals", fix: "use `DateTime.parse(...)` for runtime timestamp text"}},
-            }
-        }
-        trimmed: raw.trim()
-        _: datetime_from_rfc3339_parts(trimmed.copy()) !! {
-            return DSLParseResult{
-                shape: String?{None},
-                holes: [DSLHoleSpec<DSLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: err.reason.copy(), why: err.reason.copy(), fix: "write an RFC 3339 timestamp such as `DateTime{{2026-04-01T12:00:00Z}}`"}},
-            }
-        }
-        DSLParseResult{shape: Val(trimmed.copy()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
-    }
-
-    /// The literal hook that builds the instant `parse` checked.
-    ///
-    /// ```jet
-    /// ^built: from_timestamp(0)
-    /// #Unsafe("a doc example calls the literal hook directly") {
-    ///     built = DateTime.build("2024-02-29T13:04:05+01:00", [String]{})
-    /// }
-    /// built // => 2024-02-29 12:04:05 UTC
-    /// DateTime{2024-02-29T13:04:05Z} // => 2024-02-29 13:04:05 UTC
-    /// ```
-    build: fn(shape: String, _holes: [String]) -[]> DateTime {
-        datetime_from_rfc3339_parts(shape) !! panic("a checked DateTime literal became invalid")
-    }
 }
 
 priv datetime_dsl_tokens: fn(raw: String) -[]> [DSLToken] {
@@ -2740,13 +2740,13 @@ ZonedDateTime: struct {
         zoned_local(self.date(), t, self.zone_value, disambiguation)!
     }
 
-    /// The same instant read in `zone`.
+    /// The same instant read in `time_zone`.
     ///
     /// ```jet
     /// ams: zone("Europe/Amsterdam") !! panic("{err}")
     /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).with_zone(utc()) // => 2024-03-15 13:45:30 UTC (+00:00)
     /// ```
-    with_zone: fn(self, zone: Zone) -> ZonedDateTime { zoned(self.instant, zone) }
+    with_zone: fn(self, time_zone: Zone) -> ZonedDateTime { zoned(self.instant, time_zone) }
 
     /// The elapsed time from this instant to `other`, rounded to
     /// `increment` `smallest_unit`s by `rounding_mode`.
@@ -3416,9 +3416,9 @@ priv civil_checked_epoch: fn(value: Int, unit: String) -> Int RangeError! {
 
 priv civil_integer: fn(value: String, label: String) -> Int TimeError! {
     raw: value.bytes()
-    start: if raw.len() > 0 && (raw[0] == (U8{43}) || raw[0] == (U8{45})) { 1 } else { 0 }
-    if start >= raw.len() { return Err(TimeError{reason: "bad {label}: {value}"}) }
-    loop i in start..<raw.len() {
+    begin: if raw.len() > 0 && (raw[0] == (U8{43}) || raw[0] == (U8{45})) { 1 } else { 0 }
+    if begin >= raw.len() { return Err(TimeError{reason: "bad {label}: {value}"}) }
+    loop i in begin..<raw.len() {
         if raw[i] < (U8{48}) || raw[i] > (U8{57}) {
             return Err(TimeError{reason: "bad {label}: {value}"})
         }
@@ -3444,16 +3444,16 @@ priv civil_ascii: fn(value: String) -> Bool {
     true
 }
 
-priv civil_find_byte: fn(raw: [U8], byte: U8, start: Int) -> Int {
-    loop i in start..<raw.len() {
+priv civil_find_byte: fn(raw: [U8], byte: U8, begin: Int) -> Int {
+    loop i in begin..<raw.len() {
         if raw[i] == byte { return i }
     }
     -1
 }
 
-priv civil_slice: fn(raw: [U8], start: Int, end: Int) -> String {
+priv civil_slice: fn(raw: [U8], begin: Int, end: Int) -> String {
     ^out: [U8]{}
-    loop i in start..<end { out.push(raw[i]) }
+    loop i in begin..<end { out.push(raw[i]) }
     String.from_bytes(out) !! panic("civil-time string slice is not UTF-8")
 }
 
@@ -3474,8 +3474,8 @@ parse: fn(value: String) -> LocalDate TimeError! { civil_parse_date(value, true,
 
 priv civil_parse_date: fn(value: String, signed_year: Bool, require_fields: Bool) -> LocalDate TimeError! {
     raw: value.bytes()
-    start: if signed_year && raw.len() > 0 && raw[0] == (U8{45}) { 1 } else { 0 }
-    first: civil_find_byte(raw, U8{45}, start)
+    begin: if signed_year && raw.len() > 0 && raw[0] == (U8{45}) { 1 } else { 0 }
+    first: civil_find_byte(raw, U8{45}, begin)
     second: if first >= 0 { civil_find_byte(raw, U8{45}, first + 1) } else { -1 }
     if first < 0 || second < 0 { return Err(TimeError{reason: "invalid date: {value}"}) }
     year_text: civil_slice(raw, 0, first)
@@ -3493,15 +3493,15 @@ priv civil_parse_date: fn(value: String, signed_year: Bool, require_fields: Bool
     Ok(new(year, month, day))
 }
 
-priv civil_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate? {
-    if week < 1 || week > 53 || weekday < 1 || weekday > 7 { return None }
+priv civil_iso_week: fn(year: Int, week: Int, iso_weekday: Int) -> LocalDate? {
+    if week < 1 || week > 53 || iso_weekday < 1 || iso_weekday > 7 { return None }
     january: new(year, 1, 4)
-    date: january.add_days(1 - january.iso_weekday()).add_days((week - 1) * 7 + weekday - 1)
+    date: january.add_days(1 - january.iso_weekday()).add_days((week - 1) * 7 + iso_weekday - 1)
     if date.iso_week_year() == year && date.iso_week() == week { return Val(date) }
     None
 }
 
-/// The date of ISO 8601 week `week` (1 through 53) and weekday `weekday`
+/// The date of ISO 8601 week `week` (1 through 53) and weekday `iso_weekday`
 /// (Monday 1) of ISO week-numbering year `year`.
 ///
 /// ```jet
@@ -3509,8 +3509,8 @@ priv civil_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate? {
 /// from_iso_week(2020, 53, 5) !! panic("{err}") // => 2021-01-01
 /// from_iso_week(2021, 53, 1) == .Err(_) // => true
 /// ```
-from_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate TimeError! {
-    date: civil_iso_week(year, week, weekday) ?? return Err(TimeError{reason: "ISO week date out of range: {year}-W{civil_signed_pad(week, 2)}-{weekday}"})
+from_iso_week: fn(year: Int, week: Int, iso_weekday: Int) -> LocalDate TimeError! {
+    date: civil_iso_week(year, week, iso_weekday) ?? return Err(TimeError{reason: "ISO week date out of range: {year}-W{civil_signed_pad(week, 2)}-{iso_weekday}"})
     Ok(date)
 }
 
@@ -3528,8 +3528,8 @@ parse_iso_week_date: fn(value: String) -> LocalDate TimeError! {
     }
     year: civil_integer(parts.head, "ISO week year")!
     week: civil_integer(rest.head, "ISO week")!
-    weekday: civil_integer(rest.tail, "ISO weekday")!
-    date: civil_iso_week(year, week, weekday) ?? return Err(TimeError{reason: "ISO week date out of range: {value}"})
+    iso_weekday: civil_integer(rest.tail, "ISO weekday")!
+    date: civil_iso_week(year, week, iso_weekday) ?? return Err(TimeError{reason: "ISO week date out of range: {value}"})
     Ok(date)
 }
 
@@ -3812,11 +3812,11 @@ priv civil_zone_file: fn(name: String, path: String) -[FS.Read]> Zone {
     civil_tzif(name, bytes) !! utc()
 }
 
-priv civil_be: fn(bytes: [U8], start: Int, width: Int, signed: Bool) -> Int TimeError! {
-    if start < 0 || start + width > bytes.len() { return Err(TimeError{reason: "truncated tzif"}) }
+priv civil_be: fn(bytes: [U8], offset: Int, width: Int, signed: Bool) -> Int TimeError! {
+    if offset < 0 || offset + width > bytes.len() { return Err(TimeError{reason: "truncated tzif"}) }
     ^value: 0
-    loop i in start..<(start + width) { value = value * 256 + Int{bytes[i]} }
-    if signed && bytes[start] >= (U8{128}) {
+    loop i in offset..<(offset + width) { value = value * 256 + Int{bytes[i]} }
+    if signed && bytes[offset] >= (U8{128}) {
         ^modulus: 1
         loop _ in 0..<width { modulus *= 256 }
         value -= modulus
@@ -3925,11 +3925,11 @@ priv civil_tz_rule: fn(raw: [U8]) -> ZoneRule TimeError! {
         return Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: start, end: end})})
     }
     if raw[at] != (U8{44}) { return Err(civil_tz_error(raw)) }
-    start: civil_tz_edge(raw, at + 1)!
-    if start.end >= raw.len() || raw[start.end] != (U8{44}) { return Err(civil_tz_error(raw)) }
-    end: civil_tz_edge(raw, start.end + 1)!
+    begin: civil_tz_edge(raw, at + 1)!
+    if begin.end >= raw.len() || raw[begin.end] != (U8{44}) { return Err(civil_tz_error(raw)) }
+    end: civil_tz_edge(raw, begin.end + 1)!
     if end.end != raw.len() { return Err(civil_tz_error(raw)) }
-    Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: start.edge, end: end.edge})})
+    Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: begin.edge, end: end.edge})})
 }
 
 // The end of a zone abbreviation: three or more letters, or `<...>` quoting
@@ -3971,12 +3971,12 @@ priv civil_tz_number: fn(raw: [U8], at: Int) -> {value: Int, end: Int} TimeError
 // `[+|-]hh[:mm[:ss]]` in seconds, hours at most 167 (RFC 8536's extension).
 priv civil_tz_time: fn(raw: [U8], at: Int) -> {seconds: Int, end: Int} TimeError! {
     ^sign: 1
-    ^start: at
-    if start < raw.len() && (raw[start] == (U8{43}) || raw[start] == (U8{45})) {
-        if raw[start] == (U8{45}) { sign = -1 }
-        start += 1
+    ^begin: at
+    if begin < raw.len() && (raw[begin] == (U8{43}) || raw[begin] == (U8{45})) {
+        if raw[begin] == (U8{45}) { sign = -1 }
+        begin += 1
     }
-    hours: civil_tz_number(raw, start)!
+    hours: civil_tz_number(raw, begin)!
     if hours.value > 167 { return Err(civil_tz_error(raw)) }
     ^seconds: hours.value * 3600
     ^end: hours.end
@@ -4062,18 +4062,18 @@ priv civil_rule_year: fn(seconds: Int, offset: Int) -> Int {
 // The rule's two shifts in `year`: daylight time starting, then ending.
 priv civil_rule_shifts: fn(rule: ZoneRule, year: Int) -> [ZoneShift] {
     saving: rule.saving ?? return [ZoneShift]{}
-    start: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
+    begin: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
     end: civil_rule_edge_utc(saving.end, year, saving.info.offset)
-    [ZoneShift]{ZoneShift{at: start, before: rule.standard.offset, after: saving.info.offset}, ZoneShift{at: end, before: saving.info.offset, after: rule.standard.offset}}
+    [ZoneShift]{ZoneShift{at: begin, before: rule.standard.offset, after: saving.info.offset}, ZoneShift{at: end, before: saving.info.offset, after: rule.standard.offset}}
 }
 
 priv civil_rule_info: fn(rule: ZoneRule, seconds: Int) -> ZoneInfo {
     saving: rule.saving ?? return rule.standard
     year: civil_rule_year(seconds, rule.standard.offset)
-    start: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
+    begin: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
     end: civil_rule_edge_utc(saving.end, year, saving.info.offset)
     // A southern zone's daylight time runs across the new year.
-    inside: if start < end { seconds >= start && seconds < end } else { seconds < end || seconds >= start }
+    inside: if begin < end { seconds >= begin && seconds < end } else { seconds < end || seconds >= begin }
     if inside { return saving.info }
     rule.standard
 }
@@ -4182,17 +4182,17 @@ priv civil_local_compatible: fn(value: Zone, date: LocalDate, t: LocalTime) -> I
     civil_local_utc(value, date, t, "compatible") !! saturating_sub_ns(civil_utc(date, t), civil_zone_info(value, civil_utc(date, t)).offset)
 }
 
-/// The UTC instant `value` read in `zone`.
+/// The UTC instant `value` read in `time_zone`.
 ///
 /// ```jet
 /// ams: zone("Europe/Amsterdam") !! panic("{err}")
 /// zoned(datetime(2024, 7, 1, 10, 0, 0), ams) // => 2024-07-01 12:00:00 Europe/Amsterdam (+02:00)
 /// ```
-zoned: fn(value: DateTime, zone: Zone) -> ZonedDateTime {
-    ZonedDateTime{instant: value, zone_value: zone.copy()}
+zoned: fn(value: DateTime, time_zone: Zone) -> ZonedDateTime {
+    ZonedDateTime{instant: value, zone_value: time_zone.copy()}
 }
 
-/// The instant a wall-clock `date` and `t` name in `zone`. For a time a
+/// The instant a wall-clock `date` and `t` name in `time_zone`. For a time a
 /// daylight saving change skips or repeats, `disambiguation` picks:
 /// `"compatible"` (later for a gap, earlier for an overlap), `"earlier"`,
 /// `"later"`, or `"reject"`, which fails.
@@ -4204,9 +4204,9 @@ zoned: fn(value: DateTime, zone: Zone) -> ZonedDateTime {
 /// zoned_local(new(2024, 10, 27), local_time(2, 30, 0), ams, "later") !! panic("{err}") // => 2024-10-27 02:30:00 Europe/Amsterdam (+01:00)
 /// zoned_local(new(2024, 3, 31), local_time(2, 30, 0), ams, "reject") == .Err(_) // => true
 /// ```
-zoned_local: fn(date: LocalDate, t: LocalTime, zone: Zone, disambiguation: String{"compatible"}) -> ZonedDateTime TimeError! {
-    seconds: civil_local_utc(zone, date, t, disambiguation)!
-    Ok(zoned(civil_timestamp(seconds, t.nanos, false), zone))
+zoned_local: fn(date: LocalDate, t: LocalTime, time_zone: Zone, disambiguation: String{"compatible"}) -> ZonedDateTime TimeError! {
+    seconds: civil_local_utc(time_zone, date, t, disambiguation)!
+    Ok(zoned(civil_timestamp(seconds, t.nanos, false), time_zone))
 }
 
 priv civil_zoned_parts: fn(value: ZonedDateTime) -> {date: LocalDate, time: LocalTime, offset: Int} {
@@ -4238,7 +4238,7 @@ parse_zoned: fn(value: String) -[Env, FS.Read]> ZonedDateTime TimeError! {
         return Err(TimeError{reason: "RFC9557 datetime needs a [zone]: {value}"})
     }
     dt: civil_slice(raw, 0, split)
-    zone: zone(civil_slice(raw, split + 1, raw.len() - 1))!
+    parsed_zone: zone(civil_slice(raw, split + 1, raw.len() - 1))!
     parts: civil_split(dt, "T") ?? return Err(TimeError{reason: "invalid RFC9557 datetime: {value}"})
     if !civil_ascii(parts.tail) {
         return Err(TimeError{reason: "invalid RFC9557 datetime: {value}"})
@@ -4250,10 +4250,10 @@ parse_zoned: fn(value: String) -[Env, FS.Read]> ZonedDateTime TimeError! {
     ^t: parsed.time()
     if !parsed.leap_second { t = parse_time(suffix.head)! }
     seconds: saturating_sub_ns(civil_utc(date, t), offset)
-    if !civil_local_matches(zone, date, t, offset, seconds) {
-        return Err(TimeError{reason: "RFC9557 offset does not match zone {zone.name()}"})
+    if !civil_local_matches(parsed_zone, date, t, offset, seconds) {
+        return Err(TimeError{reason: "RFC9557 offset does not match zone {parsed_zone.name()}"})
     }
-    Ok(zoned(civil_timestamp(seconds, parsed.nanos, parsed.leap_second), zone))
+    Ok(zoned(civil_timestamp(seconds, parsed.nanos, parsed.leap_second), parsed_zone))
 }
 
 priv civil_offset: fn(value: Int) -> String {
@@ -4443,10 +4443,10 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
             i += 2
             skip
         }
-        start: i
+        begin: i
         loop i < raw.len() && raw[i] != (U8{37}) && (!allow_quotes || raw[i] != (U8{39})) { i += 1 }
         ^chunk: [U8]{}
-        loop j in start..<i { chunk.push(raw[j]) }
+        loop j in begin..<i { chunk.push(raw[j]) }
         tokens.push(TimeFormatToken.RawBytes(chunk))
     }
     Ok(tokens)
@@ -4548,12 +4548,12 @@ priv civil_format_checked_canonical: fn(pattern: String, date_opt: LocalDate?, t
     civil_format_engine(pattern, date_opt, time_opt, zone_opt, true)!
 }
 
-priv civil_format: fn(pattern: String, date: LocalDate, t: LocalTime, zone: {name: String, offset: Int}?) -> String {
-    civil_format_canonical(pattern, Val(date), Val(t), zone)
+priv civil_format: fn(pattern: String, date: LocalDate, t: LocalTime, time_zone: {name: String, offset: Int}?) -> String {
+    civil_format_canonical(pattern, Val(date), Val(t), time_zone)
 }
 
-priv civil_format_checked: fn(pattern: String, date: LocalDate, t: LocalTime, zone: {name: String, offset: Int}?) -> String TextError! {
-    civil_format_checked_canonical(pattern, Val(date), Val(t), zone)!
+priv civil_format_checked: fn(pattern: String, date: LocalDate, t: LocalTime, time_zone: {name: String, offset: Int}?) -> String TextError! {
+    civil_format_checked_canonical(pattern, Val(date), Val(t), time_zone)!
 }
 
 // ---- Pattern parsing driven by the same TIME_FORMAT_SPECS table ----
@@ -4574,7 +4574,7 @@ priv TimeParsedFields: struct {
 }
 
 priv civil_parse_digits: fn(raw: [U8], pos: ^Int, min_w: Int, max_w: Int) -> Int TimeError! {
-    start: pos
+    begin: pos
     ^value: 0
     ^count: 0
     loop pos < raw.len() && count < max_w {
@@ -4585,7 +4585,7 @@ priv civil_parse_digits: fn(raw: [U8], pos: ^Int, min_w: Int, max_w: Int) -> Int
         count += 1
     }
     if count < min_w {
-        return Err(TimeError{reason: "expected at least {min_w} digits at byte {start}"})
+        return Err(TimeError{reason: "expected at least {min_w} digits at byte {begin}"})
     }
     Ok(value)
 }
@@ -5044,9 +5044,9 @@ priv civil_codec_datetime: fn(value: String) -> DateTime TimeError! {
 }
 
 // The decimal value of the ASCII digits raw[start..<end], None past a non-digit.
-priv civil_dyn_number: fn(raw: [U8], start: Int, end: Int) -> Int? {
+priv civil_dyn_number: fn(raw: [U8], begin: Int, end: Int) -> Int? {
     ^value: 0
-    loop i in start..<end {
+    loop i in begin..<end {
         if raw[i] < (U8{48}) || raw[i] > (U8{57}) { return None }
         value = value * 10 + Int{raw[i]} - 48
     }

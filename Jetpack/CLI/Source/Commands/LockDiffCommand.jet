@@ -20,7 +20,7 @@ cli_sizes_from_plan: fn(plan: DownloadPlan) -> DiffSizes {
 }
 
 cli_sizes_from_bytes: fn(download: Int?, disk: Int?) -> DiffSizes {
-    DiffSizes{download: download, disk: disk}
+    DiffSizes{download: download.copy(), disk: disk.copy()}
 }
 
 // Print one diff when a command mutates the unified lock. Closing the guard
@@ -35,14 +35,14 @@ CLILockDiffGuard: struct {
     active: Bool,
 
     new: fn(theme: Theme, root: String) -[FS, State]> CLILockDiffGuard {
-        CLILockDiffGuard{theme: theme, root: root, before: pkg_lock_load(root), sizes: DiffSizes.empty(), active: true}
+        CLILockDiffGuard{theme: theme.copy(), root: root.copy(), before: pkg_lock_load(root), sizes: DiffSizes.empty(), active: true}
     }
 
     inactive: fn(theme: Theme) -> CLILockDiffGuard {
-        CLILockDiffGuard{theme: theme, root: "", before: None, sizes: DiffSizes.empty(), active: false}
+        CLILockDiffGuard{theme: theme.copy(), root: "", before: None, sizes: DiffSizes.empty(), active: false}
     }
 
-    set_sizes: fn(^self, sizes: DiffSizes) { self.sizes = sizes }
+    set_sizes: fn(^self, sizes: DiffSizes) { self.sizes = sizes.copy() }
 
     impl Close {
         close: fn(^^self) {
@@ -68,7 +68,7 @@ cli_cmd_lock: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time
         theme.error("could not read the current lock", err.message(), "restore a valid `.jet/lock` and run the diff again")
         return EXIT_USAGE
     }
-    requested: parsed.flags.lock_against ?? ""
+    requested: parsed.flags.lock_against.copy() ?? ""
     revision: if requested == "" { "HEAD" } else { requested }
     against: cli_read_lock_at_revision(root, revision) !! {
         theme.error("could not read the lock at the requested revision", err.message(), "use a commit, tag, or revision that contains `.jet/lock`")
@@ -91,7 +91,7 @@ cli_render_lock_diff_lines: fn(diff: LockDiff, sizes: DiffSizes) -[FS]> [String]
     measured: cli_measured_disk_delta(diff)
     disk: if measured == {
         .Val(bytes) -> Val(bytes)
-        .None -> sizes.disk
+        .None -> sizes.disk.copy()
     }
     ^lines: [String]{}
     loop change in diff.packages { lines.push(cli_render_package_change(change)) }
@@ -104,12 +104,12 @@ cli_render_lock_diff_lines: fn(diff: LockDiff, sizes: DiffSizes) -[FS]> [String]
                 shown_after: change.after ?? skip
                 mark = "+"
                 before = "—"
-                after = shown_after
+                after = shown_after.copy()
             }
             .Val(old) -> {
                 mark = if change.after == None { "-" } else { "~" }
-                before = old
-                after = change.after ?? "—"
+                before = old.copy()
+                after = change.after.copy() ?? "—"
             }
         }
         lines.push("{mark} channel {change.name} {before} → {after}")
@@ -150,7 +150,7 @@ cli_measured_disk_delta: fn(diff: LockDiff) -[FS]> Int? {
             .Added -> {
                 bytes: cli_output_size(change.after_output) ?? return None
                 measured = true
-                path: change.after_output ?? ""
+                path: change.after_output.copy() ?? ""
                 if !counted.contains(path) {
                     counted.push(path)
                     delta += bytes
@@ -159,7 +159,7 @@ cli_measured_disk_delta: fn(diff: LockDiff) -[FS]> Int? {
             .Removed -> {
                 bytes: cli_output_size(change.before_output) ?? return None
                 measured = true
-                path: change.before_output ?? ""
+                path: change.before_output.copy() ?? ""
                 if !counted.contains(path) {
                     counted.push(path)
                     delta -= bytes
@@ -179,7 +179,7 @@ cli_measured_disk_delta: fn(diff: LockDiff) -[FS]> Int? {
 }
 
 cli_output_size: fn(path: String?) -[FS]> Int? {
-    output: path ?? return None
+    output: path.copy() ?? return None
     if output == "" || !files.exists(output) { return None }
     Val(store_dir_size(output))
 }

@@ -244,7 +244,7 @@ jet_cli_perf_test_snapshot: fn(task_id: Int) -> JetLiveSnapshot {
 
 #Test("perf capture keeps observed spans, locks and allocations causal, and no I/O from a wait") {
     live: jet_cli_perf_live_from(jet_cli_perf_test_snapshot(17))
-    observations: [JetCLIPerfObservation]{JetCLIPerfObservation{at_ns: U64{10}, live: live}, JetCLIPerfObservation{at_ns: U64{20}, live: live}}
+    observations: [JetCLIPerfObservation]{JetCLIPerfObservation{at_ns: U64{10}, live: live.copy()}, JetCLIPerfObservation{at_ns: U64{20}, live: live}}
     capture: jet_cli_perf_capture_source("app.jet", "run: fn() -> Int {{ 1 }}", observations, None, "x86_64-unknown-linux-gnu", Val(U64{30})) !! panic(err.message)
     // A task blocked on `tcp receive` is a wait, not a transfer: the I/O rows
     // are the runtime's records of the bytes a read or write moved, and these
@@ -390,7 +390,7 @@ jet_cli_perf_test_snapshot: fn(task_id: Int) -> JetLiveSnapshot {
 
 #Test("perf observations refuse mixed process revisions") {
     live: jet_cli_perf_live_from(jet_cli_perf_test_snapshot(1))
-    ^other: live
+    ^other: live.copy()
     other.revision = "different"
     observations: [JetCLIPerfObservation]{JetCLIPerfObservation{at_ns: U64{10}, live: live}, JetCLIPerfObservation{at_ns: U64{20}, live: other}}
     if jet_cli_perf_capture_source("app.jet", "run: fn() -> Int {{ 1 }}", observations, None, "test", None) == {
@@ -1115,7 +1115,7 @@ jet_cli_perf_test_cites: fn(samples: [JetCLIPerfTestSample], counted: [Int]{[Int
 #Test("a sample that cites the sample before decodes to the samples written whole") {
     a: [Int]{8200, 16400}
     b: [Int]{8200, 4160}
-    sample: fn(pc: Int, sites: [Int], at: Int) -> JetCLIPerfTestSample { JetCLIPerfTestSample{pc: pc, sites: sites, at_ns: at, task: at % 3 + 1} }
+    sample: fn(pc: Int, sites: [Int], at: Int) -> JetCLIPerfTestSample { JetCLIPerfTestSample{pc: pc, sites: sites.copy(), at_ns: at, task: at % 3 + 1} }
     // Repeated: one stack, each sample its own program counter, time and
     // task, cites the one before.
     repeated: [JetCLIPerfTestSample]{sample(4112, a, 100), sample(4116, a, 200), sample(4120, a, 300)}
@@ -1716,7 +1716,7 @@ jet_cli_perf_test_corrupt: fn(shared: Int, back: Int, chained: Int) -> [U8] {
         start: jet_cli_perf_outside_hex(bounds[0]) ?? skip
         end: jet_cli_perf_outside_hex(bounds[1]) ?? skip
         offset: jet_cli_perf_outside_hex(words[2]) ?? skip
-        fold.mappings.push(X64SampleMapping{pid: ended, start: start, end: end, offset: offset, path: exe, time: 20})
+        fold.mappings.push(X64SampleMapping{pid: ended, start: start, end: end, offset: offset, path: exe.copy(), time: 20})
     }
     assert(fold.mappings.len() > 0, "this test's executable maps its code")
     named: jet_cli_perf_outside_recorded(^fold, ended)
@@ -1867,8 +1867,8 @@ jet_cli_perf_test_corrupt: fn(shared: Int, back: Int, chained: Int) -> [U8] {
 // The profile row of line `at + 1` of a.jet in function `name`, hotter for
 // a lower `at`.
 jet_cli_perf_test_line_row: fn(digest: String, at: Int, name: String) -> TraceProfileRow {
-    source: TraceProfileSource{path: "a.jet", sha256: digest, start_line: U64{at + 1}, start_column: U64{1}, end_line: U64{at + 1}, end_column: U64{9}}
-    TraceProfileRow{clock: "cpu", allocation_count: Val(U64{1}), dtlb_miss_count: None, execution_count: None, inclusive_count: Val(U64{6000}), l1d_miss_count: None, llc_miss_count: None, page_fault_count: None, sample_count: U64{5000 - at}, sample_weight: U64{5000 - at}, source: source, symbol: JetSymbolRef{path: "a.jet", name: name}}
+    source: TraceProfileSource{path: "a.jet", sha256: digest.copy(), start_line: U64{at + 1}, start_column: U64{1}, end_line: U64{at + 1}, end_column: U64{9}}
+    TraceProfileRow{clock: "cpu", allocation_count: Val(U64{1}), dtlb_miss_count: None, execution_count: None, inclusive_count: Val(U64{6000}), l1d_miss_count: None, llc_miss_count: None, page_fault_count: None, sample_count: U64{5000 - at}, sample_weight: U64{5000 - at}, source: source, symbol: JetSymbolRef{path: "a.jet", name: name.copy()}}
 }
 
 // One profile row per line, hottest first: past the row limit the coldest
@@ -2433,10 +2433,10 @@ perf_counts_test_lines: fn(counted: X64Counted, paranoid: Int?) -> [String] {
     perf_test_files.write_bytes(elf_path, [U8]{U8{127}, U8{69}, U8{76}, U8{70}, U8{2}, U8{1}, U8{1}, U8{0}}) !! panic("write elf: {err:Debug}")
     txt_path: "{perf_test_sys.temp_dir()}/jet-perf-txt-detect-{perf_test_process.current_pid()}.txt"
     perf_test_files.write(txt_path, "plain text") !! panic("write txt: {err:Debug}")
-    parsed_bin: jet_cli_perf_session_args([String]{"--out", "out.jettrace", elf_path, "check", "main.jet"}) !! panic(err.message)
-    assert_eq(jet_cli_perf_run_binary_command("run", parsed_bin), Val([String]{elf_path, "check", "main.jet"}))
+    parsed_bin: jet_cli_perf_session_args([String]{"--out", "out.jettrace", elf_path.copy(), "check", "main.jet"}) !! panic(err.message)
+    assert_eq(jet_cli_perf_run_binary_command("run", parsed_bin), Val([String]{elf_path.copy(), "check", "main.jet"}))
     assert(jet_cli_perf_run_binary_command("test", parsed_bin) == None)
-    parsed_txt: jet_cli_perf_session_args([String]{txt_path}) !! panic(err.message)
+    parsed_txt: jet_cli_perf_session_args([String]{txt_path.copy()}) !! panic(err.message)
     assert(jet_cli_perf_run_binary_command("run", parsed_txt) == None)
     parsed_src: jet_cli_perf_session_args([String]{"main.jet"}) !! panic(err.message)
     assert(jet_cli_perf_run_binary_command("run", parsed_src) == None)

@@ -618,9 +618,15 @@ sema_marker_rules_builtin_index: fn(ast_names: NameTable, registry: SemaScopeMem
     sema_marker_rules_catalog_rule_index(registry.applied_rules, ast_name_text(ast_names, marker.name))
 }
 
+// The argument menu a parameter type names, when it is a closed word menu.
+// A menu with no variants (`Path`: the value is the path text) names a value
+// type instead, so its argument is checked as an expression like any other.
 sema_marker_rules_menu_index: fn(menus: [TAppliedRuleArgumentMenu], name: String) -> Int? {
     loop (index, menu) in menus {
-        if menu.name == name { return Val(index) }
+        if menu.name == name {
+            if menu.variants.len() == 0 { return None }
+            return Val(index)
+        }
     }
     None
 }
@@ -1226,19 +1232,17 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
         if menu_index_opt == .Val(menu_index) {
             // A `[Menu]` parameter checks each written element against the menu.
             menu: registry.argument_menus[menu_index]
-            if menu.variants.len() > 0 {
-                if list_menu {
-                    if ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit {
-                        list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, argument)
-                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                        items: ast_view_owned(list_lit_view.elements)
-                        loop element in items {
-                            if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, element, ^check) { return false }
-                        }
+            if list_menu {
+                if ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit {
+                    list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, argument)
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    items: ast_view_owned(list_lit_view.elements)
+                    loop element in items {
+                        if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, element, ^check) { return false }
                     }
-                } else if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, argument, ^check) {
-                    return false
                 }
+            } else if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, argument, ^check) {
+                return false
             }
         }
         ^observation_ty: Type?{None}
@@ -1384,7 +1388,7 @@ sema_marker_rules_check_rule_signatures: fn(type_delta: ^[InternerDelta], tables
 sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop marker in func.markers {
-        bound: if sema_name_text(program, check.context, marker.name) == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, tables, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
+        bound: if sema_name_text(program, check.context, marker.name) == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, tables, check.tables_own, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
         if !bound { valid = false }
     }
     valid
@@ -1392,8 +1396,8 @@ sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], table
 
 // A function's `#On` names a moment of COMPILER_EVENTS, or a stage of
 // TOOL_STAGES and the marker whose blocks it reads (E0930).
-sema_marker_rules_check_stage_hook: fn(ast_names: NameTable, tables: ASTTables, func: Func, marker: Marker, diagnostics: ^[Diagnostic]) -> Bool {
-    hook: stage_hook(ast_names, tables, marker) ?? {
+sema_marker_rules_check_stage_hook: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, func: Func, marker: Marker, diagnostics: ^[Diagnostic]) -> Bool {
+    hook: stage_hook(ast_names, tables, own, marker) ?? {
         diagnostics.push(sema_error("E0930", marker.span, "`#On` on a function names a moment, or a tool stage and a marker", "a function hooks a compiler or build moment with `#On(moment)` and joins a tool stage with `#On(stage, Marker)`", "write a moment, such as `#On(compiler.settled)`, or a tool stage and the marker whose blocks the function reads, such as `#On(fmt.block, SQL)`"))
         return false
     }
@@ -3093,7 +3097,15 @@ sema_marker_rules_charge_note: fn(graph: SemaRegistrationGraph, scope_identity: 
 }
 
 // The sites a wrap marker may list: code with a body its `wrap` runs around.
-WRAP_MARKER_SITES: [String]{"Function", "Method", "Block", "Expression"}
+WRAP_MARKER_SITES: [RuleSite]{RuleSite.Function, RuleSite.Method, RuleSite.Block, RuleSite.Expression}
+
+// Whether the site named `name` is one a wrap marker may list.
+sema_marker_rules_wrap_site: fn(name: String) -> Bool {
+    loop site in WRAP_MARKER_SITES {
+        if sema_marker_rules_site_name(site) == name { return true }
+    }
+    false
+}
 
 // A marker with a `wrap` member runs it around the one body it is written
 // on, so it lists only sites with a body, applies only where written (no
@@ -3107,7 +3119,7 @@ sema_marker_rules_wrap_declaration_check: fn(ast_names: NameTable, tables: ASTTa
         if setting == "$sites" {
             sites: sema_marker_rules_metadata_names(ast_names, tables, declaration, "$sites", true) ?? skip
             loop site in sites {
-                if WRAP_MARKER_SITES.contains(site) { skip }
+                if sema_marker_rules_wrap_site(site) { skip }
                 diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "list `.{site}` in `sites`"))
             }
             skip

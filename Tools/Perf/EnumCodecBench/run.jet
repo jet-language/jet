@@ -189,15 +189,15 @@ run: fn(args: Args) Err! {
     if args.run && (args.command ?? "x").trim() == "" {
         usage_error("--command must not be empty when --run is used")
     }
-    command: args.command ?? ""
+    command: args.command.copy() ?? ""
     measuring: args.run && command != ""
     // Static mode is the default even when the environment names a command;
     // only --run starts a process.
-    requested_root: files.expanduser(args.scratch_root ?? files.join(roots.value("JET_STATE_ROOT"), "enum-codec-bench"))
-    scratch_root: if measuring { safe_scratch_root(root, requested_root) ?? usage_error(err.message) } else { path_text(requested_root) }
-    bench: Bench{root: root, command: command, scratch: "", samples: args.samples, rounds: args.rounds, timeout_seconds: timeout, memory_limit_mib: args.memory_limit_mib, max_output_bytes: args.max_output_bytes, profile: args.profile}
+    requested_root: files.expanduser(args.scratch_root ?? files.join(roots.value("JET_STATE_ROOT"), "enum-codec-bench"))!
+    scratch_root: if measuring { safe_scratch_root(root, requested_root) !! usage_error(err.message) } else { path_text(requested_root) }
+    bench: Bench{root: root, command: command.copy(), scratch: "", samples: args.samples, rounds: args.rounds, timeout_seconds: timeout, memory_limit_mib: args.memory_limit_mib, max_output_bytes: args.max_output_bytes, profile: args.profile.copy()}
     unmeasured: if command == "" { "runtime requested without an existing canonical codec command; no command was executed" } else { "static/dry mode selected; provide --run and an existing canonical codec command to measure this cell" }
-    cells: if measuring { measured_cells(bench, scratch_root) ?? usage_error(err.message) } else { static_cells(unmeasured) }
+    cells: if measuring { measured_cells(bench, scratch_root) !! usage_error(err.message) } else { static_cells(unmeasured) }
     report: Dyn{
         [String:Dyn]{
             "benchmark": "enum-codec-wave-a-v1",
@@ -205,7 +205,7 @@ run: fn(args: Args) Err! {
             "mode": if args.run { "run" } else { "dry-run" },
             "protocol_version": PROTOCOL_VERSION,
             "harness": HARNESS,
-            "static_validation": static_validation() ?? usage_error("workload validation failed: {err.message}"),
+            "static_validation": static_validation() !! usage_error("workload validation failed: {err.message}"),
             "workload": workload_description(),
             "metadata": metadata(args, command),
             "limits": Dyn{
@@ -226,7 +226,7 @@ run: fn(args: Args) Err! {
     }
     // json.canonical writes every object's keys sorted, and parsing keeps
     // their order: the report as json.dumps(sort_keys=True, indent=2) writes it.
-    print(json.to_string_pretty(json.parse(json.canonical(report))))
+    print(json.to_string_pretty(json.parse(json.canonical(report)!)!)!)
 }
 
 usage_error: fn(message: String) -> Never {
@@ -250,7 +250,7 @@ path_text: fn(path: String) -> String {
 // filesystem root, /tmp or below it, or the repository's target/ or below
 // it; then created.
 safe_scratch_root: fn(root: String, raw: String) -> String Err! {
-    resolved: resolve(files.resolve(raw))
+    resolved: resolve(files.resolve(raw)!)
     if resolved == "/" { return Err("scratch root must not be the filesystem root") }
     if within(resolved, resolve("/tmp")) {
         return Err("scratch root must not be /tmp or a child of /tmp")
@@ -258,13 +258,13 @@ safe_scratch_root: fn(root: String, raw: String) -> String Err! {
     if within(resolved, resolve(files.join(root, "target"))) {
         return Err("scratch root must not be the repository target directory")
     }
-    files.create_dir_all(resolved) ?? return Err("scratch root is not writable: {resolved}")
+    files.create_dir_all(resolved) !! return Err("scratch root is not writable: {resolved}")
     Ok(resolved)
 }
 
 // `path` with every symbolic link of its existing part resolved.
 resolve: fn(path: String) -> String {
-    if files.exists(path) { return files.realpath(path) ?? path.copy() }
+    if files.exists(path) { return files.realpath(path) !! path.copy() }
     parent: files.dirname(path)
     if parent == path { return path.copy() }
     files.join(resolve(parent), files.basename(path))
@@ -384,13 +384,13 @@ base_cell: fn(form: String, case: String, operation: String) -> Matrix {
     witness: WORKLOAD_CASES[case]
     Matrix{
         id: "{form}/{case}/{operation}",
-        form: form,
-        case: case,
-        operation: operation,
-        source_expression: witness.source_expression,
-        wire_payload: wire,
+        form: form.copy(),
+        case: case.copy(),
+        operation: operation.copy(),
+        source_expression: witness.source_expression.copy(),
+        wire_payload: wire.copy(),
         wire_payload_bytes: wire.bytes().len(),
-        decode_expectation: witness.decode_expectation,
+        decode_expectation: witness.decode_expectation.copy(),
         status: "unavailable",
         reason: UNAVAILABLE,
         sample_results: [Dyn]{},
@@ -428,8 +428,8 @@ fixed_reason: fn(form: String, case: String, operation: String) -> {status: Stri
 
 with_reason: fn(base: Matrix, fixed: {status: String, reason: String}) -> Matrix {
     ^cell: base
-    cell.status = fixed.status
-    cell.reason = fixed.reason
+    cell.status = fixed.status.copy()
+    cell.reason = fixed.reason.copy()
     cell
 }
 
@@ -463,12 +463,12 @@ static_cells: fn(reason: String) -> [Matrix] {
 measured_cells: fn(bench: Bench, scratch_root: String) -> [Matrix] Err! {
     ^scoped: bench.copy()
     scoped.scratch = files.join(scratch_root, ".enum-codec-bench-{process.current_pid()}-{time.unix_ns()}")
-    files.create_dir_all(scoped.scratch)
-    cells: measure_all(scoped) ?? {
-        files.remove_all(scoped.scratch)
+    files.create_dir_all(scoped.scratch)!
+    cells: measure_all(scoped) !! {
+        files.remove_all(scoped.scratch)!
         return Err(err)
     }
-    files.remove_all(scoped.scratch)
+    files.remove_all(scoped.scratch)!
     Ok(cells)
 }
 
@@ -476,8 +476,8 @@ measure_all: fn(bench: Bench) -> [Matrix] Err! {
     loop form in FORMS {
         loop case in CASES {
             stem: files.join(bench.scratch, "{form}-{case}")
-            files.write("{stem}.source", "{WORKLOAD_CASES[case].source_expression}\n")
-            files.write("{stem}.wire", WIRE_PAYLOADS[form][case])
+            files.write("{stem}.source", "{WORKLOAD_CASES[case].source_expression}\n")!
+            files.write("{stem}.wire", WIRE_PAYLOADS[form][case])!
         }
     }
     ^cells: [Matrix]{}
@@ -485,7 +485,7 @@ measure_all: fn(bench: Bench) -> [Matrix] Err! {
         loop case in CASES {
             loop operation in OPERATIONS {
                 base: base_cell(form, case, operation)
-                cell: if fixed_reason(form, case, operation) == .Val(fixed) { with_reason(base, fixed) } else { measure_cell(bench, base) }
+                cell: if fixed_reason(form, case, operation) == .Val(fixed) { with_reason(base, fixed) } else { measure_cell(bench, base)! }
                 cells.push(cell)
             }
         }
@@ -501,7 +501,7 @@ measure_cell: fn(bench: Bench, base: Matrix) -> Matrix Err! {
     wire: "{stem}.wire"
     ^samples: [Sample]{}
     loop index in 0..<bench.samples {
-        samples.push(sample(bench, cell, if cell.operation == "encode" { source } else { wire }, if cell.operation == "encode" { wire } else { source }, index))
+        samples.push(sample(bench, cell, if cell.operation == "encode" { source } else { wire }, if cell.operation == "encode" { wire } else { source }, index)!)
     }
     cell.sample_results = samples.map(fn(one) { one.tree.copy() })
     statuses: samples.map(fn(one) { one.status.copy() })
@@ -564,20 +564,20 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
     stem: files.join(bench.scratch, "{cell.form}-{cell.case}-{cell.operation}-{index}")
     output: "{stem}.output"
     metrics_path: "{stem}.metrics.json"
-    loop stale in [output, metrics_path] {
-        if files.exists(stale) { files.remove(stale) }
+    loop stale in [output.copy(), metrics_path.copy()] {
+        if files.exists(stale) { files.remove(stale)! }
     }
     values: [
-        "operation": cell.operation,
-        "form": cell.form,
-        "case": cell.case,
+        "operation": cell.operation.copy(),
+        "form": cell.form.copy(),
+        "case": cell.case.copy(),
         "input": input,
         "expected": expected,
         "output": output,
         "metrics": metrics_path,
         "rounds": "{bench.rounds}",
     ]
-    argv: command_argv(bench.command, values)
+    argv: command_argv(bench.command, values)!
     expected_bytes: cell.wire_payload.bytes().len()
     spec: process.cmd(argv).cwd(bench.root).env("JET_ENUM_CODEC_BENCH_PROTOCOL", "{PROTOCOL_VERSION}").env("JET_ENUM_CODEC_BENCH_PROFILE", bench.profile)
         .timeout(time.duration_ns(checked(Int{math.trunc(bench.timeout_seconds * 1000000000.0)}) ?? 0))
@@ -585,7 +585,7 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
         .memory_limit(bench.memory_limit_mib * 1048576).output_limit(bench.max_output_bytes)
     watch: time.start()
     ^tree: Dyn{[String:Dyn]{"codec_ns": Dyn.Null, "allocation_count": Dyn.Null, "encoded_bytes": expected_bytes, "stderr": ""}}
-    receipt: spec.run() ?? {
+    receipt: spec.run() !! {
         tree["wall_ns"] = time.elapsed(watch).ns
         tree["returncode"] = Dyn.Null
         return Ok(errored(tree, "could not start canonical codec command: {err}"))
@@ -598,7 +598,7 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
         stream: if receipt.output.bytes().len() > bench.max_output_bytes { "stdout" } else { "stderr" }
         return Ok(errored(tree, "adapter output exceeded {bench.max_output_bytes} bytes: {files.basename(stem)}.{stream}"))
     }
-    read: load_metrics(metrics_path, bench.max_output_bytes) ?? return Ok(errored(tree, err.message))
+    read: load_metrics(metrics_path, bench.max_output_bytes) !! return Ok(errored(tree, err.message))
     tree["stderr"] = Dyn.Text(receipt.errors.chars().take(4096).to_list().join(""))
     if receipt.timed_out {
         tree["status"] = "timeout"
@@ -608,7 +608,7 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
     tree["codec_ns"] = optional(read.codec_ns)
     tree["allocation_count"] = optional(read.allocation_count)
     if cell.operation == "encode" {
-        actual: read_bounded(output, bench.max_output_bytes) ?? return Ok(errored(tree, err.message))
+        actual: read_bounded(output, bench.max_output_bytes) !! return Ok(errored(tree, err.message))
         tree["encoded_bytes"] = actual.len()
         verdict: if {
             returncode != 0 -> {status: "error", reason: "encode command exited {returncode}"}
@@ -639,7 +639,7 @@ judged: fn(tree: Dyn, verdict: {status: String, reason: String}, wall_ns: Int, r
     ^row: tree
     row["status"] = verdict.status
     row["reason"] = verdict.reason
-    Sample{tree: row, status: verdict.status, wall_ns: wall_ns, codec_ns: read.codec_ns, allocation_count: read.allocation_count}
+    Sample{tree: row, status: verdict.status.copy(), wall_ns: wall_ns, codec_ns: read.codec_ns.copy(), allocation_count: read.allocation_count.copy()}
 }
 
 optional: fn(value: Int?) -> Dyn {
@@ -651,7 +651,7 @@ optional: fn(value: Int?) -> Dyn {
 errored: fn(tree: Dyn, reason: String) -> Sample {
     ^row: tree
     row["status"] = "error"
-    row["reason"] = reason
+    row["reason"] = reason.copy()
     row["codec_ns"] = Dyn.Null
     row["allocation_count"] = Dyn.Null
     Sample{tree: row, status: "error", wall_ns: 0, codec_ns: None, allocation_count: None}
@@ -660,7 +660,7 @@ errored: fn(tree: Dyn, reason: String) -> Sample {
 // A file's bytes, empty when it is missing; longer than `limit` is refused.
 read_bounded: fn(path: String, limit: Int) -> [U8] Err! {
     if !files.exists(path) { return Ok([U8]{}) }
-    bytes: files.read_bytes(path) ?? return Ok([U8]{})
+    bytes: files.read_bytes(path) !! return Ok([U8]{})
     if bytes.len() > limit {
         return Err("adapter output exceeded {limit} bytes: {files.basename(path)}")
     }
@@ -670,13 +670,13 @@ read_bounded: fn(path: String, limit: Int) -> [U8] Err! {
 // The adapter's metrics object: none when the file is missing or empty;
 // `codec_ns` and `allocation_count` must be non-negative integers.
 load_metrics: fn(path: String, limit: Int) -> Metrics Err! {
-    raw: read_bounded(path, limit)
+    raw: read_bounded(path, limit)!
     if raw.len() == 0 { return Ok(Metrics{codec_ns: None, allocation_count: None}) }
-    text: String.from_bytes(raw) ?? return Err("metrics file is not JSON: {files.basename(path)}")
-    value: json.parse(text) ?? return Err("metrics file is not JSON: {files.basename(path)}")
+    text: String.from_bytes(raw) !! return Err("metrics file is not JSON: {files.basename(path)}")
+    value: json.parse(text) !! return Err("metrics file is not JSON: {files.basename(path)}")
     if !(value == .Object(_)) { return Err("metrics JSON must be an object") }
-    codec_ns: count(value, "codec_ns")
-    allocation_count: count(value, "allocation_count")
+    codec_ns: count(value, "codec_ns")!
+    allocation_count: count(value, "allocation_count")!
     Ok(Metrics{codec_ns: codec_ns, allocation_count: allocation_count})
 }
 
@@ -685,7 +685,7 @@ count: fn(metrics: Dyn, field: String) -> Int? Err! {
     if value == .Int(number) && number >= 0 { return Ok(Val(number)) }
     // A JSON integer parses as its digits.
     if value == .Number(digits) && DIGITS.full_match(digits) {
-        return Ok(Val(Int.parse(digits) ?? 0))
+        return Ok(Val(Int.parse(digits) !! 0))
     }
     Err("metrics field {field} must be a non-negative integer")
 }
@@ -747,7 +747,8 @@ format_word: fn(word: String, values: [String:String]) -> String? {
 // A shlex word without its quoting: in double quotes a backslash escapes
 // only a double quote or a backslash.
 unquote: fn(word: String) -> String {
-    PIECE.replace_all_with(word, fn(found) { "{found.groups[0]}{found.groups[1]}{found.groups[2]}{regex.replace(Regex{\\([\"\\])}, found.groups[3], "$1")}" })
+    escaped: Regex{\\([\"\\])}
+    PIECE.replace_all_with(word, fn(found) { "{found.groups[0]}{found.groups[1]}{found.groups[2]}{regex.replace(escaped, found.groups[3], "$1")}" })
 }
 
 // repr of printable text: in single quotes, or in double quotes when it has
@@ -755,9 +756,11 @@ unquote: fn(word: String) -> String {
 // characters escaped.
 python_repr: fn(text: String) -> String {
     if text.contains("'") && !text.contains("\"") {
-        return "\"{Regex{[\\\x{0}-\x{1F}\x{7F}]}.replace_all_with(text, fn(found) { repr_escape(found.text) })}\""
+        double_body: Regex{[\\\x{0}-\x{1F}\x{7F}]}.replace_all_with(text, fn(found) { repr_escape(found.text) })
+        return "\"{double_body}\""
     }
-    "'{Regex{[\\\x{0}-\x{1F}\x{7F}']}.replace_all_with(text, fn(found) { repr_escape(found.text) })}'"
+    single_body: Regex{[\\\x{0}-\x{1F}\x{7F}']}.replace_all_with(text, fn(found) { repr_escape(found.text) })
+    "'{single_body}'"
 }
 
 repr_escape: fn(character: String) -> String {

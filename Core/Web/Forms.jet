@@ -123,8 +123,8 @@ WebFormTyped: struct<Model> {
     input: WebFormInput,
 
     // Sets `field` to `value`, as the browser would.
-    set: fn<T>(^self, field: KeyPath<Model, T>, value: String) WebFormError! {
-        typed_set(^self, field.name(), value)!
+    set: fn<T>(^self, key_path: KeyPath<Model, T>, value: String) WebFormError! {
+        typed_set(^self, key_path.name(), value)!
     }
 
     // Runs `validator` on field `name`'s value and marks the field's result;
@@ -140,15 +140,15 @@ WebFormTyped: struct<Model> {
 
     // Runs `with` on `field`'s value and marks the field's result; `on`
     // names when a browser would run it.
-    validate: fn<T, E>(self, field: KeyPath<Model, T>, on: WebFormValidationTiming, with: fn(String) E!) -> WebFormValidationChain<Model> (E | WebFormError)! {
-        typed_validate_field(self, field.name(), on, with)!
+    validate: fn<T, E>(self, key_path: KeyPath<Model, T>, on: WebFormValidationTiming, with: fn(String) E!) -> WebFormValidationChain<Model> (E | WebFormError)! {
+        typed_validate_field(self, key_path.name(), on, with)!
     }
 
     // Leaves `field`, which validates it.
-    blur: fn<T>(^self, field: KeyPath<Model, T>) WebFormError! { typed_blur(^self, field.name())! }
+    blur: fn<T>(^self, key_path: KeyPath<Model, T>) WebFormError! { typed_blur(^self, key_path.name())! }
 
     // Moves the focus to `field`.
-    focus: fn<T>(^self, field: KeyPath<Model, T>) WebFormError! { typed_focus(^self, field.name())! }
+    focus: fn<T>(^self, key_path: KeyPath<Model, T>) WebFormError! { typed_focus(^self, key_path.name())! }
 
     // Decodes a script-free POST body against the model and encodes it back.
     post: fn(self, body: String) -> String WebFormError! { typed_post(self, body)! }
@@ -270,8 +270,8 @@ set: fn(form: ^WebForm, name: String, value: String) WebFormError! {
 blur: fn(form: ^WebForm, name: String) WebFormError! {
     ^found: false
     ^valid: false
-    loop field in form.fields {
-        if field.name == name {
+    loop entry in form.fields {
+        if entry.name == name {
             found = true
             valid = validate_field_form(^form, name)
             break
@@ -313,27 +313,27 @@ input: fn(name: String, fields: [WebFormFieldSpec]) -> WebFormInput WebFormError
     }
     ^names: [String]{}
     ^wires: [String]{}
-    loop field in fields {
-        if !valid_name(field.name) || !valid_name(field.wire_name) {
+    loop entry in fields {
+        if !valid_name(entry.name) || !valid_name(entry.wire_name) {
             return Err(WebFormError.Invalid)
         }
-        if field.default == .Val(default) {
+        if entry.default == .Val(default) {
             if default.len() > C_MAX_FORM_TEXT || has_control_text(default) {
                 return Err(WebFormError.Invalid)
             }
         }
-        if contains_name(names, field.name) || contains_name(wires, field.wire_name) {
+        if contains_name(names, entry.name) || contains_name(wires, entry.wire_name) {
             return Err(WebFormError.Invalid)
         }
-        names.push(field.name.copy())
-        wires.push(field.wire_name.copy())
+        names.push(entry.name.copy())
+        wires.push(entry.wire_name.copy())
     }
     Ok(WebFormInput{type_name: name.copy(), fields: copy_fields(fields)})
 }
 
-input_rename: fn(input: WebFormInput, old_name: String, new_name: String) -> WebFormInput WebFormError! {
+input_rename: fn(form_input: WebFormInput, old_name: String, new_name: String) -> WebFormInput WebFormError! {
     if !valid_name(new_name) { return Err(WebFormError.Invalid) }
-    ^out: input.copy()
+    ^out: form_input.copy()
     ^renamed: false
     loop i in 0..<out.fields.len() {
         if out.fields[i].name == old_name {
@@ -347,33 +347,33 @@ input_rename: fn(input: WebFormInput, old_name: String, new_name: String) -> Web
     Ok(out)
 }
 
-input_exclude: fn(input: WebFormInput, name: String) -> WebFormInput WebFormError! {
+input_exclude: fn(form_input: WebFormInput, name: String) -> WebFormInput WebFormError! {
     if name.len() == 0 { return Err(WebFormError.Invalid) }
     ^fields: [WebFormFieldSpec]{}
     ^found: false
-    loop item in input.fields {
+    loop item in form_input.fields {
         if item.name == name { found = true } else { fields.push(item.copy()) }
     }
     if !found { return Err(WebFormError.Missing) }
     if !fields_valid(fields) { return Err(WebFormError.Invalid) }
-    Ok(WebFormInput{type_name: input.type_name.copy(), fields: fields})
+    Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields})
 }
 
-input_group: fn(input: WebFormInput, prefix: String, suffix: String) -> WebFormInput WebFormError! {
+input_group: fn(form_input: WebFormInput, prefix: String, suffix: String) -> WebFormInput WebFormError! {
     if prefix.len() == 0 && suffix.len() == 0 { return Err(WebFormError.Invalid) }
     ^fields: [WebFormFieldSpec]{}
-    loop item in input.fields {
+    loop item in form_input.fields {
         fields.push(WebFormFieldSpec{name: "{prefix}{item.name}{suffix}", value_type: item.value_type, required: item.required, default: item.default.copy(), label: item.label.copy(), control: item.control, group: item.group.copy(), wire_name: "{prefix}{item.wire_name}{suffix}"})
     }
     if !fields_valid(fields) { return Err(WebFormError.Invalid) }
-    Ok(WebFormInput{type_name: input.type_name.copy(), fields: fields})
+    Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields})
 }
 
-input_replace: fn(input: WebFormInput, name: String, replacement: WebFormFieldSpec) -> WebFormInput WebFormError! {
+input_replace: fn(form_input: WebFormInput, name: String, replacement: WebFormFieldSpec) -> WebFormInput WebFormError! {
     if !valid_name(name) || !valid_name(replacement.name) || !valid_name(replacement.wire_name) {
         return Err(WebFormError.Invalid)
     }
-    ^out: input.copy()
+    ^out: form_input.copy()
     ^found: false
     loop i in 0..<out.fields.len() {
         if out.fields[i].name == name {
@@ -388,12 +388,12 @@ input_replace: fn(input: WebFormInput, name: String, replacement: WebFormFieldSp
 
 // A form for `Model`'s fields, which `input` describes. `web.form(Model,
 // action: …)` derives the input and calls this.
-typed: fn<Model>(input: WebFormInput, action: String) -> WebFormTyped<Model> WebFormError! {
-    if action.len() == 0 || action.len() > C_MAX_FORM_TEXT || !fields_valid(input.fields) {
+typed: fn<Model>(form_input: WebFormInput, action: String) -> WebFormTyped<Model> WebFormError! {
+    if action.len() == 0 || action.len() > C_MAX_FORM_TEXT || !fields_valid(form_input.fields) {
         return Err(WebFormError.Invalid)
     }
-    states: states_from_specs(input.fields)
-    Ok(WebFormTyped<Model>{form: WebForm{action: action.copy(), method: "POST", fields: states, status: WebFormStatus.Idle, form_error: "", focused: ""}, action: action.copy(), input: input.copy()})
+    states: states_from_specs(form_input.fields)
+    Ok(WebFormTyped<Model>{form: WebForm{action: action.copy(), method: "POST", fields: states, status: WebFormStatus.Idle, form_error: "", focused: ""}, action: action.copy(), input: form_input.copy()})
 }
 
 typed_set: fn<Model>(form: ^WebFormTyped<Model>, name: String, value: String) WebFormError! {
@@ -430,17 +430,17 @@ action_error: fn() -> WebFormActionError {
     WebFormActionError{field_errors: [String:[String]]{}, form_errors: [String]{}}
 }
 
-action_field_error: fn(error: WebFormActionError, field: String, message: String) -> WebFormActionError {
-    if field.len() == 0 || field.len() > 128 || message.len() == 0 || message.len() > C_MAX_FORM_TEXT {
+action_field_error: fn(error: WebFormActionError, field_name: String, message: String) -> WebFormActionError {
+    if field_name.len() == 0 || field_name.len() > 128 || message.len() == 0 || message.len() > C_MAX_FORM_TEXT {
         return error.copy()
     }
     ^out: error.copy()
-    existing: out.field_errors.get(field)
-    if existing == None { _: out.field_errors.add(field.copy(), [String]{message.copy()}) } else {
+    existing: out.field_errors.get(field_name)
+    if existing == None { _: out.field_errors.add(field_name.copy(), [String]{message.copy()}) } else {
         ^errors: existing.copy()
         if errors.len() >= C_MAX_FORM_FIELDS { return out }
         errors.push(message.copy())
-        _: out.field_errors.add(field.copy(), errors)
+        _: out.field_errors.add(field_name.copy(), errors)
     }
     out
 }
@@ -550,8 +550,8 @@ typed_lifecycle: fn<Model>(form: WebFormTyped<Model>) -> WebFormLifecycle {
 
 typed_errors: fn<Model>(form: WebFormTyped<Model>) -> WebFormErrorState {
     ^names: [String:[String]]{}
-    loop field in form.form.fields {
-        if field.errors.len() > 0 { _: names.add(field.name.copy(), field.errors.copy()) }
+    loop entry in form.form.fields {
+        if entry.errors.len() > 0 { _: names.add(entry.name.copy(), entry.errors.copy()) }
     }
     ^form_errors: [String]{}
     if form.form.form_error.len() > 0 { form_errors.push(form.form.form_error.copy()) }
@@ -575,8 +575,8 @@ typed_cancel: fn<Model>(form: ^WebFormTyped<Model>) {
 }
 
 typed_select_field: fn<Model>(form: WebFormTyped<Model>, name: String) -> WebFormFieldState WebFormError! {
-    loop field in form.form.fields {
-        if field.name == name { return Ok(field.copy()) }
+    loop entry in form.form.fields {
+        if entry.name == name { return Ok(entry.copy()) }
     }
     return Err(WebFormError.Missing)
 }
@@ -608,10 +608,10 @@ priv render_typed_html: fn<Model>(form: WebFormTyped<Model>) -> String {
     loop spec in form.input.fields {
         ^value: ""
         ^errors: [String]{}
-        loop field in form.form.fields {
-            if field.name == spec.name {
-                value = field.value.copy()
-                errors = field.errors.copy()
+        loop entry in form.form.fields {
+            if entry.name == spec.name {
+                value = entry.value.copy()
+                errors = entry.errors.copy()
                 break
             }
         }
@@ -642,21 +642,21 @@ priv render_typed_html: fn<Model>(form: WebFormTyped<Model>) -> String {
 
 priv render_html: fn(form: WebForm) -> String {
     ^out: "<form action=\"{esc(form.action)}\" method=\"{esc(form.method)}\">"
-    loop field in form.fields {
+    loop entry in form.fields {
         ^typ: "text"
-        if field.value_type == WebFormValueType.Int || field.value_type == WebFormValueType.Float {
+        if entry.value_type == WebFormValueType.Int || entry.value_type == WebFormValueType.Float {
             typ = "number"
         }
-        if field.value_type == WebFormValueType.Bool { typ = "checkbox" }
+        if entry.value_type == WebFormValueType.Bool { typ = "checkbox" }
         ^req: ""
-        if field.required { req = " required" }
+        if entry.required { req = " required" }
         ^checked: ""
-        if field.value_type == WebFormValueType.Bool && (field.value == "true" || field.value == "1") {
+        if entry.value_type == WebFormValueType.Bool && (entry.value == "true" || entry.value == "1") {
             checked = " checked"
         }
-        out = "{out}<label>{esc(field.name)}<input name=\"{esc(field.name)}\" type=\"{typ}\" value=\"{esc(field.value)}\"{req}{checked}></label>"
-        if field.errors.len() > 0 {
-            out = "{out}<span class=\"error\">{esc(field.errors[0])}</span>"
+        out = "{out}<label>{esc(entry.name)}<input name=\"{esc(entry.name)}\" type=\"{typ}\" value=\"{esc(entry.value)}\"{req}{checked}></label>"
+        if entry.errors.len() > 0 {
+            out = "{out}<span class=\"error\">{esc(entry.errors[0])}</span>"
         }
     }
     if form.form_error.len() > 0 { out = "{out}<p class=\"error\">{esc(form.form_error)}</p>" }
@@ -674,12 +674,12 @@ priv parse_kind: fn(kind: String) -> WebFormValueType {
     WebFormValueType.String
 }
 
-priv validation_error: fn(field: WebFormFieldState) -> String {
-    if field.required && field.value.len() == 0 { return "required" }
-    if field.value.len() == 0 { return "" }
-    if field.value_type == WebFormValueType.Int && !is_int(field.value) { return "int" }
-    if field.value_type == WebFormValueType.Float && !is_float(field.value) { return "float" }
-    if field.value_type == WebFormValueType.Bool && !is_bool(field.value) { return "bool" }
+priv validation_error: fn(state: WebFormFieldState) -> String {
+    if state.required && state.value.len() == 0 { return "required" }
+    if state.value.len() == 0 { return "" }
+    if state.value_type == WebFormValueType.Int && !is_int(state.value) { return "int" }
+    if state.value_type == WebFormValueType.Float && !is_float(state.value) { return "float" }
+    if state.value_type == WebFormValueType.Bool && !is_bool(state.value) { return "bool" }
     ""
 }
 
@@ -737,16 +737,16 @@ priv status_name: fn(status: WebFormStatus) -> String {
 
 priv copy_fields: fn(fields: [WebFormFieldSpec]) -> [WebFormFieldSpec] {
     ^out: [WebFormFieldSpec]{}
-    loop field in fields { out.push(field.copy()) }
+    loop entry in fields { out.push(entry.copy()) }
     out
 }
 
 priv states_from_specs: fn(fields: [WebFormFieldSpec]) -> [WebFormFieldState] {
     ^out: [WebFormFieldState]{}
-    loop field in fields {
+    loop entry in fields {
         ^value: ""
-        if field.default != None { value = field.default.copy() ?? "" }
-        out.push(WebFormFieldState{name: field.name.copy(), value_type: field.value_type, required: field.required, value: value, touched: false, validating: false, errors: [String]{}})
+        if entry.default != None { value = entry.default.copy() ?? "" }
+        out.push(WebFormFieldState{name: entry.name.copy(), value_type: entry.value_type, required: entry.required, value: value, touched: false, validating: false, errors: [String]{}})
     }
     out
 }
@@ -756,9 +756,9 @@ priv decoded_from_input: fn<Model>(form: WebFormTyped<Model>) -> WebFormDecodedI
     ^wire_values: [String:String]{}
     loop spec in form.input.fields {
         ^value: ""
-        loop field in form.form.fields {
-            if field.name == spec.name {
-                value = field.value.copy()
+        loop entry in form.form.fields {
+            if entry.name == spec.name {
+                value = entry.value.copy()
                 break
             }
         }
@@ -768,19 +768,19 @@ priv decoded_from_input: fn<Model>(form: WebFormTyped<Model>) -> WebFormDecodedI
     WebFormDecodedInput{type_name: form.input.type_name.copy(), values: values, wire_values: wire_values}
 }
 
-priv encode_typed_input: fn(input: WebFormInput, decoded: WebFormDecodedInput) -> String {
+priv encode_typed_input: fn(form_input: WebFormInput, decoded: WebFormDecodedInput) -> String {
     ^out: ""
-    loop i in 0..<input.fields.len() {
+    loop i in 0..<form_input.fields.len() {
         if i > 0 { out = "{out}&" }
-        spec: input.fields[i]
+        spec: form_input.fields[i]
         value: decoded.wire_values.get(spec.wire_name) ?? ""
         out = "{out}{url_encode(spec.wire_name)}={url_encode(value)}"
     }
     out
 }
 
-priv decode_typed_input: fn(input: WebFormInput, body: String) -> WebFormDecodedInput? {
-    ^states: states_from_specs(input.fields)
+priv decode_typed_input: fn(form_input: WebFormInput, body: String) -> WebFormDecodedInput? {
+    ^states: states_from_specs(form_input.fields)
     ^seen: [String]{}
     if body.len() > 0 {
         pairs: split_amp(body)
@@ -795,25 +795,25 @@ priv decode_typed_input: fn(input: WebFormInput, body: String) -> WebFormDecoded
                 return None
             }
             if contains_name(seen, key) { return None }
-            index: wire_index(input.fields, key)
+            index: wire_index(form_input.fields, key)
             if index < 0 { return None }
             states[index].value = value.copy()
             seen.push(key.copy())
         }
     }
-    loop i in 0..<input.fields.len() {
-        spec: input.fields[i]
+    loop i in 0..<form_input.fields.len() {
+        spec: form_input.fields[i]
         if spec.required && !contains_name(seen, spec.wire_name) { return None }
     }
     ^values: [String:String]{}
     ^wire_values: [String:String]{}
-    loop i in 0..<input.fields.len() {
-        spec: input.fields[i]
+    loop i in 0..<form_input.fields.len() {
+        spec: form_input.fields[i]
         value: states[i].value
         _: values.add(spec.name.copy(), value.copy())
         _: wire_values.add(spec.wire_name.copy(), value.copy())
     }
-    Val(WebFormDecodedInput{type_name: input.type_name.copy(), values: values, wire_values: wire_values})
+    Val(WebFormDecodedInput{type_name: form_input.type_name.copy(), values: values, wire_values: wire_values})
 }
 
 priv wire_index: fn(fields: [WebFormFieldSpec], wire_name: String) -> Int {
@@ -901,15 +901,15 @@ priv fields_valid: fn(fields: [WebFormFieldSpec]) -> Bool {
     if fields.len() == 0 || fields.len() > C_MAX_FORM_FIELDS { return false }
     ^names: [String]{}
     ^wires: [String]{}
-    loop field in fields {
-        if !valid_name(field.name) || !valid_name(field.wire_name) { return false }
-        if field.label.len() > C_MAX_FORM_TEXT { return false }
-        if field.default == .Val(default) {
+    loop entry in fields {
+        if !valid_name(entry.name) || !valid_name(entry.wire_name) { return false }
+        if entry.label.len() > C_MAX_FORM_TEXT { return false }
+        if entry.default == .Val(default) {
             if default.len() > C_MAX_FORM_TEXT || has_control_text(default) { return false }
         }
-        if contains_name(names, field.name) || contains_name(wires, field.wire_name) { return false }
-        names.push(field.name.copy())
-        wires.push(field.wire_name.copy())
+        if contains_name(names, entry.name) || contains_name(wires, entry.wire_name) { return false }
+        names.push(entry.name.copy())
+        wires.push(entry.wire_name.copy())
     }
     true
 }

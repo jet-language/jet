@@ -88,7 +88,7 @@ store_snapshot_lease_unlocked: fn(verification: StoreVerification, roots: Hangar
         return Err(StoreError.IO(err))
     }
     lease_snapshot_root: files.join(lease_root, "snapshot")
-    snapshot_root: if direct_cas { entry.out } else { lease_snapshot_root }
+    snapshot_root: if direct_cas { entry.out.copy() } else { lease_snapshot_root.copy() }
     if store_reuse_build_lease(verification, roots, entry, projection_index, direct_cas, lease_root, lease_lock_path, live_lock, snapshot_root, lease_snapshot_root) == {
         .Ok(lease) -> Ok(lease)
         .Err(error) -> {
@@ -121,7 +121,7 @@ store_reuse_discard_tree: fn(path: String) {
 store_reuse_hold_directory: fn(path: String) -> LeasedDirectory StoreError! {
     directory: files.open_directory(path)!
     info: directory.stat()!
-    Ok(LeasedDirectory{path: path, directory: Val(directory), id: info.id, child_fd: store_lease_reserve_child_fd()})
+    Ok(LeasedDirectory{path: path.copy(), directory: Val(directory), id: info.id, child_fd: store_lease_reserve_child_fd()})
 }
 
 store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, projection_index: NixProjectionIndex?, direct_cas: Bool, lease_root: String, lease_lock_path: String, live_lock: ^^FileLock, snapshot_root: String, lease_snapshot_root: String) -> CacheLease StoreError! {
@@ -131,9 +131,9 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
             CacheLease{
                 verification: verification.copy(),
                 executables: [SnapshotFile]{},
-                out: entry.out,
-                lease_root: lease_root,
-                lease_lock_path: lease_lock_path,
+                out: entry.out.copy(),
+                lease_root: lease_root.copy(),
+                lease_lock_path: lease_lock_path.copy(),
                 live_lock: Val(LeaseLiveLock{owner: live_lock}),
                 live_lock_child_fd: store_lease_reserve_child_fd(),
                 handed_off: false,
@@ -141,16 +141,16 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
                 protocol_generation: 0,
                 protocol_owner_scope: "",
                 protocol_owner_lock: None,
-                snapshot_root: snapshot_root,
+                snapshot_root: snapshot_root.copy(),
                 snapshot_dir: None,
                 bin_relative: None,
                 expected_digest: "",
-                output_hash: entry.envelope.output_hash,
+                output_hash: entry.envelope.output_hash.copy(),
                 direct_cas: false,
-                package: entry.name,
-                version: entry.version,
-                reference: entry.reference,
-                store_root: roots.root,
+                package: entry.name.copy(),
+                version: entry.version.copy(),
+                reference: entry.reference.copy(),
+                store_root: roots.root.copy(),
                 consumption_status_value: ConsumptionStatus.NonConsumable("realization has no canonical consumable output"),
                 nix_store_projection_paths: [NixProjectionPath]{},
                 leased_output_roots: [LeasedOutputRoot]{},
@@ -162,7 +162,7 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
             },
         )
     }
-    ^sealed_digest: entry.envelope.output_hash
+    ^sealed_digest: entry.envelope.output_hash.copy()
     if !direct_cas {
         ^hardlinks: [String:String]{}
         store_copy_snapshot_node(entry.out, snapshot_root, ^hardlinks)!
@@ -181,8 +181,8 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
         .None -> store_nix_store_projection_for_entry(verification, roots, entry, snapshot_root)!
     }
     if direct_cas { store_reuse_validate_direct_projection_seals(verification, roots, projections)! }
-    ^output_sources: [LeaseOutputSource]{LeaseOutputSource{output_root: entry.out, source: snapshot_root}}
-    ^seen_digests: [String]{entry.envelope.output_hash}
+    ^output_sources: [LeaseOutputSource]{LeaseOutputSource{output_root: entry.out.copy(), source: snapshot_root.copy()}}
+    ^seen_digests: [String]{entry.envelope.output_hash.copy()}
     output_names: store_sorted_keys(entry.named_outputs)
     loop name in output_names {
         digest: entry.named_outputs[name]
@@ -234,10 +234,10 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
             if bin_output_root != None { break }
             if store_path_strip_prefix(entry.bin, output_sources[index].output_root) == {
                 .Val(relative) -> {
-                    bin_output_root = Val(output_sources[index].output_root)
+                    bin_output_root = Val(output_sources[index].output_root.copy())
                     bin_output_index = Val(index)
                     bin_relative = Val(relative)
-                    projected_bin_root = Val(output_sources[index].source)
+                    projected_bin_root = Val(output_sources[index].source.copy())
                 }
                 .None -> {}
             }
@@ -245,7 +245,7 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
     }
     ^executables: store_reuse_open_snapshot_executables(projected_bin_root ?? snapshot_root, bin_relative, projections, keep_open: !direct_cas)!
     bin_root_fd: if bin_output_index == {
-        .Val(index) -> leased_output_roots[index].child_fd
+        .Val(index) -> leased_output_roots[index].child_fd.copy()
         .None -> None
     }
     wrappers: if direct_cas { ExecWrappers?{None} } else { store_reuse_create_exec_wrappers(lease_snapshot_root, executables, bin_root_fd, bin_relative ?? "")! }
@@ -273,9 +273,9 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
         CacheLease{
             verification: verification.copy(),
             executables: executables,
-            out: entry.out,
-            lease_root: lease_root,
-            lease_lock_path: lease_lock_path,
+            out: entry.out.copy(),
+            lease_root: lease_root.copy(),
+            lease_lock_path: lease_lock_path.copy(),
             live_lock: Val(LeaseLiveLock{owner: live_lock}),
             live_lock_child_fd: store_lease_reserve_child_fd(),
             handed_off: false,
@@ -283,16 +283,16 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
             protocol_generation: protocol_generation,
             protocol_owner_scope: protocol_owner_scope,
             protocol_owner_lock: protocol_owner_lock,
-            snapshot_root: snapshot_root,
+            snapshot_root: snapshot_root.copy(),
             snapshot_dir: Val(snapshot_dir),
             bin_relative: bin_relative,
             expected_digest: sealed_digest,
-            output_hash: entry.envelope.output_hash,
+            output_hash: entry.envelope.output_hash.copy(),
             direct_cas: direct_cas,
-            package: entry.name,
-            version: entry.version,
-            reference: entry.reference,
-            store_root: roots.root,
+            package: entry.name.copy(),
+            version: entry.version.copy(),
+            reference: entry.reference.copy(),
+            store_root: roots.root.copy(),
             consumption_status_value: ConsumptionStatus.Consumable,
             nix_store_projection_paths: opened.stable,
             leased_output_roots: leased_output_roots,
@@ -318,7 +318,7 @@ store_reuse_project_nix_target: fn(target: String, projections: [NixStoreProject
     loop projection in projections {
         if store_path_strip_prefix(target, projection.logical) == {
             .Val(relative) -> {
-                if relative == "" { return Val(projection.source) }
+                if relative == "" { return Val(projection.source.copy()) }
                 return Val(files.join(projection.source, relative))
             }
             .None -> {}
@@ -367,7 +367,7 @@ store_reuse_resolve_projected_path: fn(entry_path: String, projections: [NixStor
 // sealed CAS leases), each file is opened no-follow to verify its type and
 // identity and then closed so idle executables hold no file descriptors.
 store_reuse_open_snapshot_executables: fn(snapshot_root: String, bin: String?, projections: [NixStoreProjection], *, keep_open: Bool) -> [SnapshotFile] StoreError! {
-    relative: bin ?? return Ok([SnapshotFile]{})
+    relative: bin.copy() ?? return Ok([SnapshotFile]{})
     path: files.join(snapshot_root, relative)
     ^out: [SnapshotFile]{}
     bin_dir: if store_reuse_resolve_projected_path(path, projections, allow_missing_root: true) == {
@@ -416,7 +416,7 @@ store_reuse_executable_lease_members: fn(executables: ^[SnapshotFile]) -> [Lease
                 if chunk.len() == 0 { break }
                 hasher.update(chunk)
             }
-            members.push(LeaseMember{name: relative, digest: "sha256-{hasher.finalize_hex()}"})
+            members.push(LeaseMember{name: relative.copy(), digest: "sha256-{hasher.finalize_hex()}"})
         }
     }
     Ok(members)
@@ -450,7 +450,7 @@ store_reuse_create_exec_wrappers: fn(snapshot_root: String, executables: [Snapsh
     unshare: store_reuse_find_system_tool("unshare")!
     mount: store_reuse_find_system_tool("mount")!
     shell: store_reuse_find_system_tool("sh")!
-    argv: [String]{unshare, "--user", "--map-root-user", "--mount", "--propagation", "private", shell, "-c", STORE_LEASE_KEEPER_SCRIPT, "jetpack-lease-keeper", mount, mountpoint}
+    argv: [String]{unshare, "--user", "--map-root-user", "--mount", "--propagation", "private", shell, "-c", STORE_LEASE_KEEPER_SCRIPT, "jetpack-lease-keeper", mount, mountpoint.copy()}
     child: process.cmd(argv).stdin(.Stream).stdout(.Stream).stderr(.Stream).spawn()!
     ready: store_reuse_keeper_line(child)
     if ready.trim() != "ready" {
@@ -510,7 +510,7 @@ store_copy_snapshot_node: fn(source: String, destination: String, hardlinks: ^[S
                     .Val(first) -> { files.hard_link(first, destination)! }
                     .None -> {
                         files.copy2(source, destination)!
-                        hardlinks[key] = destination
+                        hardlinks[key] = destination.copy()
                     }
                 }
             }

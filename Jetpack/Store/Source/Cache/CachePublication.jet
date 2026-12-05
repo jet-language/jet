@@ -164,7 +164,7 @@ store_publish_cache_entry: fn(verification: StoreVerification, roots: HangarRoot
                 mirror: mirror,
                 entry: entry.id,
                 output_hash: entry.envelope.output_hash,
-                nar_hash: stats.digest,
+                nar_hash: stats.digest.copy(),
                 signed_fingerprint: proof.signed_fingerprint,
                 builder: store_cache_builder_for_report(entry),
                 provenance: store_cache_provenance_for_report(entry),
@@ -211,7 +211,7 @@ store_stage_cache_from_hangar: fn(verification: StoreVerification, roots: Hangar
         store_cache_verify_writer_authority(roots, entry, role, key)!
         info: store_cache_nar_info_for(entry, written.stats)!
         store_cache_verify_decoded_output_hash(roots, entry, written.bytes)!
-        receipt: store_cache_receipt_for_publication(CacheEndpoint.Local(target), role, entry, key)!
+        receipt: store_cache_receipt_for_publication(CacheEndpoint.Local(target.copy()), role, entry, key)!
         store_cache_publish_local_resumable(target, info, written.bytes, key, receipt)!
         builder: store_cache_builder_for_entry(entry)!
         trust_allow_cache_builder(roots.root, role, builder) !! return Err(StoreError.Other(err.message()))
@@ -374,10 +374,10 @@ store_cache_restore_artifact: fn(roots: HangarRoots, role: String, expected: Sto
 // The report of a hit served by the local Hangar endpoint.
 store_cache_hangar_report: fn(binding: CacheBinding, mirror: String, expected: StoreEntry, key: TrustKey, bytes: [U8]) -> CacheTransferReport {
     CacheTransferReport{
-        role: binding.role,
-        mirror: mirror,
-        entry: expected.id,
-        output_hash: expected.envelope.output_hash,
+        role: binding.role.copy(),
+        mirror: mirror.copy(),
+        entry: expected.id.copy(),
+        output_hash: expected.envelope.output_hash.copy(),
         nar_hash: store_nar_digest(bytes),
         signed_fingerprint: store_cache_fingerprint_for_key(key),
         builder: store_cache_builder_for_report(expected),
@@ -385,7 +385,7 @@ store_cache_hangar_report: fn(binding: CacheBinding, mirror: String, expected: S
         witness: None,
         receipt_version: None,
         receipt_expires_unix: None,
-        credential_provider: binding.credential_provider,
+        credential_provider: binding.credential_provider.copy(),
         bytes: bytes.len(),
     }
 }
@@ -417,7 +417,7 @@ store_cache_ensure_reproducible_for_shared_cache: fn(roots: HangarRoots, entry: 
 
 // The last `/` segment of a store path.
 store_cache_store_name: fn(store_path: String) -> String {
-    store_path.cut_last("/")?.after ?? store_path
+    store_path.cut_last("/")?.after ?? store_path.copy()
 }
 
 store_cache_entry_store_name: fn(entry: StoreEntry) -> String {
@@ -438,7 +438,7 @@ store_cache_nar_info_for: fn(entry: StoreEntry, stats: NarStats) -> NarInfo Stor
             compression: "none",
             file_size: stats.bytes,
             nar_size: stats.bytes,
-            nar_hash: stats.digest,
+            nar_hash: stats.digest.copy(),
             references: store_cache_hangar_references(entry),
             deriver: Val(store_cache_deriver(entry)!),
             ca: None,
@@ -459,16 +459,16 @@ store_cache_deriver: fn(entry: StoreEntry) -> String StoreError! {
     canonical.push(U8{0})
     values: [String]{
         store_entry_action_key(entry),
-        entry.envelope.output_hash,
-        entry.envelope.platform,
-        entry.envelope.signature,
-        entry.envelope.provenance,
-        entry.cache_identity.source_fingerprint,
-        entry.cache_identity.recipe_fingerprint,
-        entry.cache_identity.policy_fingerprint,
-        entry.cache_identity.platform,
-        entry.platform_artifact_kind,
-        entry.producer_record,
+        entry.envelope.output_hash.copy(),
+        entry.envelope.platform.copy(),
+        entry.envelope.signature.copy(),
+        entry.envelope.provenance.copy(),
+        entry.cache_identity.source_fingerprint.copy(),
+        entry.cache_identity.recipe_fingerprint.copy(),
+        entry.cache_identity.policy_fingerprint.copy(),
+        entry.cache_identity.platform.copy(),
+        entry.platform_artifact_kind.copy(),
+        entry.producer_record.copy(),
     }
     loop value in values { store_cache_put_field(^canonical, value) }
     store_cache_put_be_u64(^canonical, entry.named_outputs.len())
@@ -502,7 +502,7 @@ store_cache_find_artifact: fn(endpoint: CacheEndpoint, target: String, expected:
         .Hangar -> return Ok(None)
         .HTTP(_) | .SSH(_, _) | .S3(_) -> {}
     }
-    wanted: expected ?? return Ok(None)
+    wanted: expected.copy() ?? return Ok(None)
     store_name: store_cache_entry_store_name(wanted)
     found_info: store_cache_endpoint_get(endpoint, "{store_name}.narinfo", STORE_CACHE_MAX_INFO_BYTES)!
     info_bytes: found_info ?? return Ok(None)
@@ -547,7 +547,7 @@ store_cache_find_local_artifact: fn(mirror: String, expected: StoreEntry?, key: 
         text: String.from_bytes(store_cache_read_regular_bounded(listed.path, STORE_CACHE_MAX_INFO_BYTES)!) !! return Err(StoreError.InvalidData("narinfo is not UTF-8"))
         info: NarInfo.parse(text) !! skip
         store_name: store_cache_store_name(info.store_path)
-        wanted: expected ?? skip
+        wanted: expected.copy() ?? skip
         if identity != Val(store_name) || !store_cache_nar_info_matches_entry(info, wanted) { skip }
         info.verify(key) !! skip
         receipt_bytes: store_cache_read_regular_bounded(files.join(mirror, store_cache_receipt_key(store_name)!), STORE_CACHE_MAX_INFO_BYTES) !! {
@@ -582,7 +582,7 @@ store_cache_find_local_artifact: fn(mirror: String, expected: StoreEntry?, key: 
 store_cache_report_for: fn(binding: CacheBinding, mirror: String, info: NarInfo, bytes: Int, expected: StoreEntry?, receipt: CacheReceipt?) -> CacheTransferReport {
     entry_id: if expected == {
         .Val(entry) -> entry.id
-        .None -> info.store_path
+        .None -> info.store_path.copy()
     }
     output_hash: if expected == {
         .Val(entry) -> entry.envelope.output_hash
@@ -597,18 +597,18 @@ store_cache_report_for: fn(binding: CacheBinding, mirror: String, info: NarInfo,
         .None -> ""
     }
     CacheTransferReport{
-        role: binding.role,
-        mirror: mirror,
+        role: binding.role.copy(),
+        mirror: mirror.copy(),
         entry: entry_id,
         output_hash: output_hash,
-        nar_hash: info.nar_hash,
+        nar_hash: info.nar_hash.copy(),
         signed_fingerprint: store_cache_fingerprint_for_info(info),
         builder: builder,
         provenance: provenance,
-        witness: receipt?.witness,
-        receipt_version: receipt?.version,
-        receipt_expires_unix: receipt?.expires_unix,
-        credential_provider: binding.credential_provider,
+        witness: receipt?.witness.copy(),
+        receipt_version: receipt?.version.copy(),
+        receipt_expires_unix: receipt?.expires_unix.copy(),
+        credential_provider: binding.credential_provider.copy(),
         bytes: bytes,
     }
 }
@@ -718,7 +718,7 @@ store_cache_decode_and_compare: fn(staging: String, expected: StoreEntry, nar: [
 store_cache_nar_info_matches_entry: fn(info: NarInfo, entry: StoreEntry) -> Bool {
     ^expected_references: store_cache_hangar_references(entry)
     expected_references.sort()
-    ^actual_references: info.references
+    ^actual_references: info.references.copy()
     actual_references.sort()
     expected_deriver: if store_cache_deriver(entry) == {
         .Ok(deriver) -> Val(deriver)
@@ -1061,7 +1061,7 @@ store_cache_publish_endpoint: fn(endpoint: CacheEndpoint, info: NarInfo, nar: [U
     store_cache_publish_remote_atomic(
         endpoint,
         [CacheRemoteObject]{
-            {key: info.url, bytes: nar},
+            {key: info.url.copy(), bytes: nar.copy()},
             {key: info_key, bytes: signed_text.bytes()},
             {key: receipt_key, bytes: receipt_text.bytes()},
         },

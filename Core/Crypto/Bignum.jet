@@ -192,8 +192,8 @@ core_cond_assign: fn(x: ^[U64], a: [U64], limbs: Int, assign: #Secret U64) {
 }
 
 /// Swap x and y when `swap` is 1, in constant time.
-core_cond_swap: fn(x: ^[U64], y: ^[U64], limbs: Int, swap: #Secret U64) {
-    mask: ct_mask(swap)
+core_cond_swap: fn(x: ^[U64], y: ^[U64], limbs: Int, do_swap: #Secret U64) {
+    mask: ct_mask(do_swap)
     loop i in 0..<limbs {
         t: x[i]
         x[i] = ct_select(mask, y[i], t)
@@ -689,8 +689,8 @@ core_gcd_modinv_odd: fn(g: ^[U64], i: ^[U64], inverse: Bool, a: [#Secret U64], a
         core_shift_r(^t2, n_limbs, 1)
         copy_limbs(^u, t1, n_limbs)
         copy_limbs(^v, t2, n_limbs)
-        swap: core_lt_ct(v, u, n_limbs)
-        core_cond_swap(^u, ^v, n_limbs, swap)
+        do_swap: core_lt_ct(v, u, n_limbs)
+        core_cond_swap(^u, ^v, n_limbs, do_swap)
         if inverse {
             core_sub_mod(^d, q, r, n, n_limbs)
             copy_limbs(^t1, d, n_limbs)
@@ -701,7 +701,7 @@ core_gcd_modinv_odd: fn(g: ^[U64], i: ^[U64], inverse: Bool, a: [#Secret U64], a
             core_div2_mod_odd(^t2, n, n_limbs)
             copy_limbs(^r, t1, n_limbs)
             copy_limbs(^q, t2, n_limbs)
-            core_cond_swap(^r, ^q, n_limbs, swap)
+            core_cond_swap(^r, ^q, n_limbs, do_swap)
         }
     }
     copy_limbs(^g, v, n_limbs)
@@ -1127,8 +1127,8 @@ safe_cond_assign: fn(x: ^Mpi, y: Mpi, assign: Int) MpiError! {
 }
 
 /// Swap x and y when `swap` is 1, without revealing whether it happened.
-safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
-    cond: ct_bool(U64{swap & 0xff})
+safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, do_swap: Int) MpiError! {
+    cond: ct_bool(U64{do_swap & 0xff})
     grow(^x, y.p.len()) !! return Err(err)
     grow(^y, x.p.len()) !! return Err(err)
     s: x.s
@@ -1526,8 +1526,8 @@ gcd: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     zb: lsb(tb)
     shift_r(^ta, za)
     shift_r(^tb, zb)
-    swap: core_lt_ct(tb.p, ta.p, ta.p.len())
-    core_cond_swap(^ta.p, ^tb.p, ta.p.len(), swap)
+    do_swap: core_lt_ct(tb.p, ta.p, ta.p.len())
+    core_cond_swap(^ta.p, ^tb.p, ta.p.len(), do_swap)
     result: gcd_modinv_odd(ta, tb, false) !! return Err(err)
     ^g: copy_mpi(result.g)
     grow(^g, result.g.p.len()) !! return Err(err)
@@ -1537,10 +1537,10 @@ gcd: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
 
 /// `size` random bytes as a big-endian number in exactly ceil(size / 8)
 /// limbs.
-fill_random: fn<R: RNG>(size: Int, rng: ^R) -> Mpi MpiError! {
-    ^x: zeros((size + LIMB_BYTES - 1) /% LIMB_BYTES) !! return Err(err)
-    if size == 0 { return Ok(x) }
-    core_fill_random(^x.p, x.p.len(), size, ^rng) !! return Err(err)
+fill_random: fn<R: RNG>(byte_count: Int, rng: ^R) -> Mpi MpiError! {
+    ^x: zeros((byte_count + LIMB_BYTES - 1) /% LIMB_BYTES) !! return Err(err)
+    if byte_count == 0 { return Ok(x) }
+    core_fill_random(^x.p, x.p.len(), byte_count, ^rng) !! return Err(err)
     Ok(x)
 }
 

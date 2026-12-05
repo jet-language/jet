@@ -102,9 +102,9 @@ impl Path.DSL {
 /// path_dsl_parse("a\u{0}b").errors.len() // => 1
 /// ```
 path_dsl_parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
-    split: DSLSpan.split_holes(raw, false, false, false, false)
-    tokens: path_dsl_tokens(raw, split.hole_spans)
-    if !path_syntax.path_check_parts_ok(split.parts) {
+    holes_split: DSLSpan.split_holes(raw, false, false, false, false)
+    tokens: path_dsl_tokens(raw, holes_split.hole_spans)
+    if !path_syntax.path_check_parts_ok(holes_split.parts) {
         return DSLParseResult{
             shape: [String]?{None},
             holes: [DSLHoleSpec<DSLSlot>]{},
@@ -112,8 +112,8 @@ path_dsl_parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
             errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "a Path cannot contain a NUL character", why: "operating system paths cannot contain NUL bytes", fix: "remove the NUL byte from `Path{{...}}`"}},
         }
     }
-    holes: [loop hspan in split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
-    DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+    holes: [loop hspan in holes_split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
+    DSLParseResult{shape: Val(holes_split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
 }
 
 // A `Path{…}` literal's text: each hole's display text is one percent-encoded
@@ -645,8 +645,8 @@ MappedFile: struct {
 }
 
 // The error of a window `range` outside the map's bytes.
-priv map_window_error: fn(map: MappedFile, range: String) -> IOError {
-    IOError.Other(IOContext{operation: .Read, resource: Val(map.path), os_code: None, cause: Val("mapped window {range} is outside file length {map.bytes.len()}")})
+priv map_window_error: fn(mapped: MappedFile, range: String) -> IOError {
+    IOError.Other(IOContext{operation: .Read, resource: Val(mapped.path), os_code: None, cause: Val("mapped window {range} is outside file length {mapped.bytes.len()}")})
 }
 
 /// A file mapped for writing (`files.map_write`). A store reaches the file's
@@ -1885,8 +1885,8 @@ open_directory: fn(path: String) -[FS.Read]> Directory IOError! {
     Ok(Directory{stored_path: path.copy(), handle: key})
 }
 
-priv held_name_error: fn(shown: String, write: Bool, why: String) -> IOError {
-    if write {
+priv held_name_error: fn(shown: String, for_write: Bool, why: String) -> IOError {
+    if for_write {
         return IOError.InvalidInput(
             IOContext{
                 operation: .Write,
@@ -1907,14 +1907,14 @@ priv held_name_error: fn(shown: String, write: Bool, why: String) -> IOError {
 }
 
 // A held-directory name is plain parts separated by `/`.
-priv held_name: fn(base: String, name: String, write: Bool) IOError! {
+priv held_name: fn(base: String, name: String, for_write: Bool) IOError! {
     shown: join(base.copy(), name.copy())
     raw: (name.copy()).bytes()
     if raw.len() == 0 {
-        return Err(held_name_error(shown, write, "the name is empty; pass a relative name such as `pkg/data`"))
+        return Err(held_name_error(shown, for_write, "the name is empty; pass a relative name such as `pkg/data`"))
     }
     if is_abs_impl(name.copy()) {
-        return Err(held_name_error(shown, write, "the name is absolute; a held directory takes a relative name"))
+        return Err(held_name_error(shown, for_write, "the name is absolute; a held directory takes a relative name"))
     }
     ^start: 0
     ^i: 0
@@ -1922,10 +1922,10 @@ priv held_name: fn(base: String, name: String, write: Bool) IOError! {
         if i == raw.len() || raw[i] == (U8{47}) || raw[i] == (U8{92}) {
             part: slice_path(name.copy(), start, i)
             if part == "" {
-                return Err(held_name_error(shown, write, "the name has an empty part; remove the doubled or trailing `/`"))
+                return Err(held_name_error(shown, for_write, "the name has an empty part; remove the doubled or trailing `/`"))
             }
             if part == "." || part == ".." {
-                return Err(held_name_error(shown, write, "the part `{part}` is refused; a held directory takes only plain names, so open the parent directory instead"))
+                return Err(held_name_error(shown, for_write, "the part `{part}` is refused; a held directory takes only plain names, so open the parent directory instead"))
             }
             start = i + 1
         }
@@ -1938,17 +1938,17 @@ priv held_name: fn(base: String, name: String, write: Bool) IOError! {
 priv raw_names: module {
     // A raw held-directory name is the exact bytes of one entry, so it holds
     // no `/` and, being a native string, no zero byte.
-    raw_held_name: fn(base: String, name: [U8], write: Bool) IOError! {
+    raw_held_name: fn(base: String, name: [U8], for_write: Bool) IOError! {
         shown: join(base, unicode_basename(name) ?? replacement_name(name))
         if name.len() == 0 {
-            return Err(held_name_error(shown, write, "the name is empty; pass the bytes of one entry name"))
+            return Err(held_name_error(shown, for_write, "the name is empty; pass the bytes of one entry name"))
         }
         if name == ([U8]{46}) || name == ([U8]{46, 46}) {
-            return Err(held_name_error(shown, write, "the name `.` or `..` is refused; a held directory takes only plain names, so open the parent directory instead"))
+            return Err(held_name_error(shown, for_write, "the name `.` or `..` is refused; a held directory takes only plain names, so open the parent directory instead"))
         }
         loop byte in name {
             if byte == (U8{47}) || byte == (U8{0}) {
-                return Err(held_name_error(shown, write, "a raw name is one entry, so it holds no `/` and no zero byte"))
+                return Err(held_name_error(shown, for_write, "a raw name is one entry, so it holds no `/` and no zero byte"))
             }
         }
     }
@@ -2622,9 +2622,9 @@ priv files8_preflight: fn(probe: String, operation: IOOperation, path: String) I
     Ok()
 }
 
-priv anchor_for_parts: fn(drive: String, absolute: Bool) -> String {
+priv anchor_for_parts: fn(drive: String, is_rooted: Bool) -> String {
     if drive.bytes().len() > 0 { return drive.copy() }
-    if absolute { return "/" }
+    if is_rooted { return "/" }
     ""
 }
 
@@ -2717,14 +2717,14 @@ split_slash: fn(path: String) -> [String] { split_slash_impl(path) }
 priv collapse_impl: fn(path: String) -> String {
     raw: path.bytes()
     if raw.len() == 0 { return "." }
-    absolute: is_abs_impl(path)
+    is_rooted: is_abs_impl(path)
     ^drive: ""
     ^start: 0
     if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) {
         drive = slice(raw, 0, 2)
         start = 2
         if start < raw.len() && is_separator(raw[start]) { start += 1 }
-    } else if absolute {
+    } else if is_rooted {
         start = 1
         loop start < raw.len() && is_separator(raw[start]) { start += 1 }
     }
@@ -2740,12 +2740,12 @@ priv collapse_impl: fn(path: String) -> String {
                     skip
                 }
             }
-            if !absolute { out.push("..") }
+            if !is_rooted { out.push("..") }
             skip
         }
         out.push(p)
     }
-    compose(anchor_for_parts(drive, absolute), out)
+    compose(anchor_for_parts(drive, is_rooted), out)
 }
 
 /// `path` with `.` and empty parts dropped and `..` collapsed, as Python's
@@ -2798,7 +2798,7 @@ join: fn(a: String, b: String) -> String { join_impl(a, b) }
 /// ```
 normalize: fn(path: String) -> String {
     if path == "" { return "." }
-    absolute: path.starts_with("/")
+    is_rooted: path.starts_with("/")
     trailing: path.ends_with("/")
     ^parts: [String]{}
     loop part in path.split("/") {
@@ -2806,19 +2806,19 @@ normalize: fn(path: String) -> String {
             part == "" || part == "." -> {}
             part != ".." -> parts.push(part.copy())
             parts.len() > 0 && parts[parts.len() - 1] != ".." -> { ^_: parts.pop() }
-            !absolute -> parts.push("..")
+            !is_rooted -> parts.push("..")
             else -> {}
         }
     }
     body: parts.join("/")
     if body == "" {
         return if {
-            absolute -> "/"
+            is_rooted -> "/"
             trailing -> "./"
             else -> "."
         }
     }
-    "{if absolute { "/" } else { "" }}{body}{if trailing { "/" } else { "" }}"
+    "{if is_rooted { "/" } else { "" }}{body}{if trailing { "/" } else { "" }}"
 }
 
 /// `parts` joined as node's `path.join` joins them: the non-empty parts joined
@@ -2857,8 +2857,8 @@ resolve: fn(path: String) -[FS, Env]> String IOError! {
 absolute: fn(path: Path | String) -[FS, Env]> String IOError! {
     text: path_text(path)
     if rt.host_path_is_absolute(text.copy()) { return Ok(text) }
-    cwd: sys.current_dir()!
-    Ok(rt.host_path_join(cwd, text))
+    cwd_path: sys.current_dir()!
+    Ok(rt.host_path_join(cwd_path, text))
 }
 
 priv temp_prefix: fn(prefix: String) -> String {
@@ -3173,7 +3173,7 @@ rename: fn(from: Path | String, to: Path | String, if_exists: RenameIfExists{.Re
 /// first // => 1
 /// read("{root}/link") !! "" // => 2
 /// ```
-symlink: fn(original: Path | String, link: Path | String, replace: Bool{false}) -[FS.Replace, FS.Add]> IOError! {
+symlink: fn(original: Path | String, link: Path | String, replace replace_existing: Bool{false}) -[FS.Replace, FS.Add]> IOError! {
     source: path_text(original)
     target: path_text(link)
     files8_preflight("FS.Replace", .Write, target)!
@@ -3181,7 +3181,7 @@ symlink: fn(original: Path | String, link: Path | String, replace: Bool{false}) 
     if platform != "unix" && platform != "windows" {
         return Err(files8_other(.Write, Val(target), "symbolic links are unavailable on this platform"))
     }
-    if replace && rt.remove_raw(target) == .Err(failure) {
+    if replace_existing && rt.remove_raw(target) == .Err(failure) {
         gone: failure == .NotFound(_)
         if !gone { return Err(failure) }
     }
@@ -3289,8 +3289,8 @@ BestEffort: struct {
     /// read("{root}/link") !! "" // => x
     /// done.failures.len() // => 1
     /// ```
-    symlink: fn(^self, original: Path | String, link: Path | String, replace: Bool{false}) -[FS.Replace, FS.Add]> {
-        if core.files.symlink(original, link, replace: replace) == .Err(failure) {
+    symlink: fn(^self, original: Path | String, link: Path | String, replace replace_existing: Bool{false}) -[FS.Replace, FS.Add]> {
+        if core.files.symlink(original, link, replace: replace_existing) == .Err(failure) {
             self.failures.push(failure)
         }
     }
@@ -3487,13 +3487,13 @@ priv glob_parts_for: fn(path: String) -> [String] {
     raw: path.bytes()
     ^out: [String]{}
     ^drive: ""
-    absolute: is_abs_impl(path)
+    is_rooted: is_abs_impl(path)
     ^start: 0
     if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) {
         drive = slice(raw, 0, 2)
         start = 2
         if start < raw.len() && is_separator(raw[start]) { start += 1 }
-    } else if absolute {
+    } else if is_rooted {
         out.push("/")
         start = 1
         loop start < raw.len() && is_separator(raw[start]) { start += 1 }
@@ -4605,7 +4605,7 @@ commonpath: fn(paths: [String]) -> String {
 ///
 /// ```jet
 /// fnmatch("main.jet", "*.jet") // => true
-/// fnmatch("main.rs", "*.jet") // => false
+/// fnmatch("main.c", "*.jet") // => false
 /// ```
 fnmatch: fn(name: String, pattern: String) -> Bool { glob_match(pattern, name) }
 
@@ -4873,7 +4873,7 @@ glob_recursive: fn(pattern: String) -[FS]> [String] IOError! { core.files.glob(p
 /// The names that match the glob `pattern`, in their order.
 ///
 /// ```jet
-/// fnmatch_filter([String]{"a.jet", "b.rs", "c.jet"}, "*.jet") == [String]{"a.jet", "c.jet"} // => true
+/// fnmatch_filter([String]{"a.jet", "b.c", "c.jet"}, "*.jet") == [String]{"a.jet", "c.jet"} // => true
 /// ```
 fnmatch_filter: fn(names: [String], pattern: String) -> [String] {
     ^out: [String]{}
@@ -4925,7 +4925,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
 /// ```
 readdir: fn(path: String) -[FS.Read]> [DirEntry] IOError! { core.files.list_dir(path)! }
 
-/// The `walk` of `root`, honouring the `ignore` file name when given.
+/// The `walk` of `root`, honoring the `ignore` file name when given.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-walkdir")
@@ -5096,9 +5096,9 @@ priv ScopeRoot: struct {
 priv scope_reads: module {
     // The scope's read roots, in the authority's sorted right order.
     // `FS.Read("repo")` is the working directory; a root with a `..` part names none.
-    scope_roots: fn(scope: FileScope, platform: host_path.PathPlatform) -> [ScopeRoot] {
+    scope_roots: fn(file_scope: FileScope, platform: host_path.PathPlatform) -> [ScopeRoot] {
         ^roots: [ScopeRoot]{}
-        loop right in rt.authority_to_wire(scope.authority).split("\n") {
+        loop right in rt.authority_to_wire(file_scope.authority).split("\n") {
             if !right.starts_with("FS.Read(\"") || !right.ends_with("\")") { skip }
             root: right.removeprefix("FS.Read(\"").removesuffix("\")")
             if root == "" { skip }
@@ -5108,8 +5108,8 @@ priv scope_reads: module {
             }
             path: host_path.from_text(root, platform)
             if scope_has_parent(path) { skip }
-            absolute: host_path.is_absolute(path)
-            roots.push(ScopeRoot{encoded: path.encoded, absolute: absolute})
+            is_rooted: host_path.is_absolute(path)
+            roots.push(ScopeRoot{encoded: path.encoded, absolute: is_rooted})
         }
         roots
     }
@@ -5164,14 +5164,14 @@ priv scope_reads: module {
         Ok()
     }
 
-    scope_parts: fn(relative: String, platform: host_path.PathPlatform) -> [String] {
-        relative.split(if platform == .Windows { "\\" } else { "/" }).to_list()
+    scope_parts: fn(rel_path: String, platform: host_path.PathPlatform) -> [String] {
+        rel_path.split(if platform == .Windows { "\\" } else { "/" }).to_list()
     }
 
     // The bytes of the regular file `relative` (from scope_target, not "")
     // below `root`, read from that same opened file.
-    scope_bytes_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
-        parts: scope_parts(relative, platform)
+    scope_bytes_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
+        parts: scope_parts(rel_path, platform)
         ^directories: [Directory]{}
         scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
         ^reader: directories[directories.len() - 1].open(parts[parts.len() - 1])!
@@ -5197,8 +5197,8 @@ priv scope_reads: module {
 
     // The entry `relative` (from scope_target, not "") below `root`, its
     // final link described, never followed.
-    scope_stat_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
-        parts: scope_parts(relative, platform)
+    scope_stat_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
+        parts: scope_parts(rel_path, platform)
         ^directories: [Directory]{}
         scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
         directories[directories.len() - 1].entry_stat(parts[parts.len() - 1])!
@@ -5206,13 +5206,13 @@ priv scope_reads: module {
 
     // The entries of the directory `relative` (from scope_target; "" is
     // `root` itself), held without following a link.
-    scope_list_at: fn(root: ScopeRoot, relative: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
+    scope_list_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
         ^directories: [Directory]{}
-        if relative == "" {
+        if rel_path == "" {
             scope_parents(root, [String]{}, 0, platform, requested, ^directories)!
             return Ok(directories[directories.len() - 1].list()!)
         }
-        parts: scope_parts(relative, platform)
+        parts: scope_parts(rel_path, platform)
         scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
         listed: directories[directories.len() - 1].open_directory(parts[parts.len() - 1])!
         listed.list()!
@@ -5229,8 +5229,8 @@ priv scope_reads: module {
 /// scoped_read(held, "a.txt") !! "" // => hi
 /// scoped_read(held, "/etc/hostname") == .Err(_) // => true
 /// ```
-scoped_read: fn(scope: FileScope, path: String) -[FS.Read]> String IOError! {
-    bytes: scoped_read_bytes(scope, path)!
+scoped_read: fn(file_scope: FileScope, path: String) -[FS.Read]> String IOError! {
+    bytes: scoped_read_bytes(file_scope, path)!
     Ok(String.from_bytes(bytes) !! return Err(io_err("read", path, file_utf8_error(bytes))))
 }
 
@@ -5245,15 +5245,15 @@ scoped_read: fn(scope: FileScope, path: String) -[FS.Read]> String IOError! {
 /// held: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}))
 /// (scoped_read_bytes(held, "a.bin") !! [U8]{}) == [U8]{1, 2} // => true
 /// ```
-scoped_read_bytes: fn(scope: FileScope, path: String) -[FS.Read]> [U8] IOError! {
+scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOError! {
     file_fault("FS.Read", .Read, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
-    loop root in scope_roots(scope, platform) {
-        relative: scope_target(root, requested) ?? skip
-        if relative == "" { skip }
-        if scope_bytes_at(root, relative, platform, path) == {
+    loop root in scope_roots(file_scope, platform) {
+        rel_path: scope_target(root, requested) ?? skip
+        if rel_path == "" { skip }
+        if scope_bytes_at(root, rel_path, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(bytes) -> return Ok(bytes)
         }
@@ -5270,15 +5270,15 @@ scoped_read_bytes: fn(scope: FileScope, path: String) -[FS.Read]> [U8] IOError! 
 /// held: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}))
 /// (scoped_stat(held, "a.txt") !! panic("{err}")).size // => 3
 /// ```
-scoped_stat: fn(scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
+scoped_stat: fn(file_scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
     file_fault("FS.Read", .Read, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
-    loop root in scope_roots(scope, platform) {
-        relative: scope_target(root, requested) ?? skip
-        if relative == "" { skip }
-        if scope_stat_at(root, relative, platform, path) == {
+    loop root in scope_roots(file_scope, platform) {
+        rel_path: scope_target(root, requested) ?? skip
+        if rel_path == "" { skip }
+        if scope_stat_at(root, rel_path, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(info) -> return Ok(info)
         }
@@ -5295,14 +5295,14 @@ scoped_stat: fn(scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
 /// held: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}))
 /// (scoped_list(held, "") !! panic("{err}"))[0].name // => a.txt
 /// ```
-scoped_list: fn(scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry] IOError! {
+scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry] IOError! {
     file_fault("FS.Read", .Read, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
-    loop root in scope_roots(scope, platform) {
-        relative: scope_target(root, requested) ?? skip
-        if scope_list_at(root, relative, platform, path) == {
+    loop root in scope_roots(file_scope, platform) {
+        rel_path: scope_target(root, requested) ?? skip
+        if scope_list_at(root, rel_path, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(entries) -> return Ok(entries)
         }

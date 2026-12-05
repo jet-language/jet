@@ -346,7 +346,7 @@ store_archive_stream_write_partial: fn(partial: String, destination: String, roo
     }
     writer.fsync()!
     files.rename(partial, destination)!
-    Ok(HangarArchiveReport{objects: output_count, bytes: total_bytes, signed: signer != None, root: root_id})
+    Ok(HangarArchiveReport{objects: output_count, bytes: total_bytes, signed: signer != None, root: root_id.copy()})
 }
 
 store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String, include_closure: Bool, allow_nix_absolute_symlinks: Bool) -> {root_id: String, objects: [HangarArchiveStreamObject]} StoreError! {
@@ -358,7 +358,7 @@ store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: H
     store_require_real_directory(objects_dir, "Hangar object pool")!
     graph: store_closure_graph_structure_unlocked(verification, roots)!
     root_digest: entry.envelope.output_hash
-    ^digests: if include_closure { graph.closure(root_digest) } else { [String]{root_digest} }
+    ^digests: if include_closure { graph.closure(root_digest) } else { [String]{root_digest.copy()} }
     if digests.len() == 0 { digests.push(root_digest.copy()) }
     loop output in entry.named_outputs {
         digests.push(output.value.copy())
@@ -369,7 +369,7 @@ store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: H
     digests = store_archive_sorted_unique(digests)
 
     ^selected: [String:StoreEntry]{}
-    selected[entry.id] = entry
+    selected[entry.id] = entry.copy()
     loop candidate in store_list_unlocked(roots)! {
         ^owns: digests.contains(candidate.envelope.output_hash)
         loop output in candidate.named_outputs {
@@ -399,7 +399,7 @@ store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: H
         candidate: selected[id]
         primary: candidate.envelope.output_hash
         if !digests.contains(primary) { skip }
-        objects.push(HangarArchiveStreamObject{id: candidate.id, digest: primary, meta: candidate.meta_json(), root_mode: 0, nodes: [HangarArchiveStreamNode]{}})
+        objects.push(HangarArchiveStreamObject{id: candidate.id.copy(), digest: primary.copy(), meta: candidate.meta_json(), root_mode: 0, nodes: [HangarArchiveStreamNode]{}})
     }
     objects.sort_by(fn(object) { object.digest })
     objects.sort_by(fn(object) { object.id })
@@ -471,7 +471,7 @@ store_archive_collect_stream_nodes_at: fn(path: String, relative: String, canoni
                         out.push(HangarArchiveStreamNode{path: node_path, kind: HangarArchiveNodeKind.Hardlink, mode: metadata.mode, size: first_bytes.len(), source_path: "", link_bytes: first_bytes})
                         return
                     }
-                    .None -> hardlinks[identity] = node_path
+                    .None -> hardlinks[identity] = node_path.copy()
                 }
             }
             out.push(HangarArchiveStreamNode{path: node_path, kind: HangarArchiveNodeKind.File, mode: metadata.mode, size: metadata.size, source_path: path.copy(), link_bytes: [U8]{}})
@@ -641,7 +641,7 @@ store_import_archive_file_staged: fn(verification: StoreVerification, roots: Han
         sig_key_id: reader.string(false)!
         sig_alg: reader.string(false)!
         sig_hex: reader.string(false)!
-        key: loaded_key ?? return Err(key_error ?? StoreError.InvalidData("archive signer key is unavailable; pass `--key <file>`"))
+        key: loaded_key.copy() ?? return Err(key_error ?? StoreError.InvalidData("archive signer key is unavailable; pass `--key <file>`"))
         if key.key_id != sig_key_id {
             return Err(StoreError.InvalidData("archive signer `{sig_key_id}` is not the configured key `{key.key_id}`"))
         }
@@ -692,7 +692,7 @@ store_import_archive_file_staged: fn(verification: StoreVerification, roots: Han
 
     ^moved: [HangarArchiveMove]{}
     store_archive_publish_staged_objects(verification, roots, seen_digests, package_records, stage_objects, objects_dir, allow_nix_absolute_symlinks, ^moved) !! {
-        ^failure: err
+        ^failure: err.copy()
         if store_archive_rollback_import_moves(verification, moved, hangar) == {
             .Err(rollback) -> {
                 failure = StoreError.Other("{err.message()}; archive import rollback failed: {rollback.message()}")
@@ -723,7 +723,7 @@ store_archive_publish_staged_objects: fn(verification: StoreVerification, roots:
             .None -> {
                 store_archive_make_tree_writable(staged)!
                 files.rename(staged, destination)!
-                moved.push(HangarArchiveMove{destination: destination, staged: staged})
+                moved.push(HangarArchiveMove{destination: destination.copy(), staged: staged})
                 store_archive_seal_tree(destination)!
                 if !allow_nix_absolute_symlinks {
                     store_share_tree_files(verification, roots, destination, false)!

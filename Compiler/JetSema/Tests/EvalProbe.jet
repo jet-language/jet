@@ -29,7 +29,7 @@ use {
     ]
     jet_parser.[parse_source]
     jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[InternerDelta, Interner, DIAGNOSTIC_ERROR, ExprNode, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, ast_expr_span, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table]
+    jet_foundation.[InternerDelta, Interner, DIAGNOSTIC_ERROR, ExprNode, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, ast_copy_expr, ast_expr_span, ast_tables, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table]
 }
 
 // The expressions asked at `offset`.
@@ -68,23 +68,26 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
         return run
     }
     canonical_id: canonical.module_identity
+    // A probe's expressions live in its one set of tables, so each parse's
+    // expression is copied into them.
     probes: [loop ask in asks {
         ^expressions: [ExprNode]{}
+        ^probe_tables: ast_tables()
         loop text in ask.texts {
             parse: sema_eval_probe_parse(text, ask.offset)
             if {
-                parse.expression == .Val(value) -> expressions.push(value)
+                parse.expression == .Val(asked) -> expressions.push(ast_copy_expr(asked.tables, asked.tables, asked.node, ^probe_tables))
                 else -> {
                     failures.push("`{text}` did not parse as a probe: {parse.diagnostics:Debug}")
                 }
             }
         }
-        SemaEvalProbe{module_identity: main_id, offset: ask.offset, expressions: expressions}
+        SemaEvalProbe{module_identity: main_id, offset: ask.offset, expressions: expressions, tables: probe_tables}
     }]
     eval_probes: sema_eval_probes(probes)
     facts: SemaBuildFacts{package_name: "eval-probe", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "eval-probe", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
+    input: SemaRegistrationModuleInput{package_identity: "eval-probe", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
     threads: compiler_threads_single()
     ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "eval-probe", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads) !! {
         failures.push("registration failed: {err:Debug}")
@@ -131,14 +134,14 @@ eval_probe_first_difference: fn(left: String, right: String) -> String {
 
 eval_probe_answer: fn(run: EvalProbeRun, probe: Int, expression: Int, failures: ^[String]) -> SemaEvalProbeAnswer? {
     loop answer in run.answers {
-        if answer.probe == probe && answer.expression == expression { return Val(answer) }
+        if answer.probe == probe && answer.expression == expression { return Val(answer.copy()) }
     }
     failures.push("probe {probe} expression {expression} has no answer; the answers are {run.answers:Debug}")
     None
 }
 
 eval_probe_codes: fn(answer: SemaEvalProbeAnswer) -> String {
-    codes: [loop refusal in answer.refusals { refusal.code }]
+    codes: [loop refusal in answer.refusals { refusal.code.copy() }]
     codes.join(",")
 }
 
@@ -277,9 +280,9 @@ run: fn() {
     ^failures: [String]{}
     sum: sema_eval_probe_parse("total + 1", 40)
     if {
-        sum.expression == .Val(value) -> {
-            if ast_expr_span(sum.tables, value).start != 40 {
-                failures.push("`total + 1` starts at {ast_expr_span(sum.tables, value).start}, not 40")
+        sum.expression == .Val(asked) -> {
+            if ast_expr_span(asked.tables, asked.node).start != 40 {
+                failures.push("`total + 1` starts at {ast_expr_span(asked.tables, asked.node).start}, not 40")
             }
         }
         else -> failures.push("`total + 1` did not parse: {sum.diagnostics:Debug}")
@@ -375,7 +378,7 @@ run: fn() {
 }
 `
     texts: [String]{"parse(word)", "parse(word) + 1", "loose(word)"}
-    probed: eval_probe_run(source, [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{word}`), texts: texts}}, ^failures)!
+    probed: eval_probe_run(source, [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{word}`), texts: texts.copy()}}, ^failures)!
     loop (expression, text) in texts {
         answer: eval_probe_answer(probed, 0, expression, ^failures) ?? skip
         if !answer.complete || answer.refusals.len() > 0 {
@@ -420,6 +423,39 @@ run: fn() {
         if !function.contains("({text}: ^^String) -> String {{\n    {text}\n}}") {
             failures.push("`{text}` is not a function returning the name it takes:\n{function}")
         }
+    }
+    eval_probe_report(failures)
+}
+
+// A field the stopped frame keeps, read through a read parameter, is a place
+// read in place: the probe answers it `copied`, with no refusal, and the
+// function returns the field's written `.copy()`, which the debugger owns.
+#Test("eval_probe_function_copies_a_place_read_in_place") {
+    ^failures: [String]{}
+    source: `Link: struct {
+    host: String,
+}
+
+size: fn(link: Link) -> Int {
+    link.host.len()
+}
+
+run: fn() {
+    print("{size(Link{host: "example.com"})}")
+}
+`
+    asks: [EvalProbeAsk]{
+        EvalProbeAsk{offset: eval_probe_at(source, "link.host.len()"), texts: [String]{"link.host"}},
+    }
+    probed: eval_probe_run(source, asks, ^failures)!
+    if eval_probe_answer(probed, 0, 0, ^failures) == .Val(answer) {
+        if !answer.complete || answer.refusals.len() > 0 || !answer.copied || answer.lent {
+            failures.push("`link.host` was not copied: {answer:Debug}")
+        }
+    }
+    function: eval_probe_function_checks(source, probed, 0, 0, "link.host", ^failures)!
+    if !function.contains("(link: Link) -> String {{\n    (link.host).copy()\n}}") {
+        failures.push("`link.host` is not a function returning the field's copy:\n{function}")
     }
     eval_probe_report(failures)
 }

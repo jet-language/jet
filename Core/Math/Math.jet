@@ -1911,9 +1911,9 @@ log: fn(n: Float, base: Float) -> Float {
     ql: ((fma(-q, c.hi, a.hi) + a.lo) - q * c.lo) / c.hi
     // the logarithms' errors, relative to each, 1% over, and 2^-100 for the
     // quotient's own rounding
-    err: fabs(q) * (Float{2.9274e-21} * (Float{1.0} / fabs(a.hi) + Float{1.0} / fabs(c.hi)) + Float{7.888609052210118e-31})
-    low: q + (ql - err)
-    if low == q + (ql + err) { return low }
+    error_bound: fabs(q) * (Float{2.9274e-21} * (Float{1.0} / fabs(a.hi) + Float{1.0} / fabs(c.hi)) + Float{7.888609052210118e-31})
+    low: q + (ql - error_bound)
+    if low == q + (ql + error_bound) { return low }
     log_base_exact(n, base)
 }
 
@@ -1938,16 +1938,16 @@ priv log_base_exact: fn(n: Float, base: Float) -> Float {
 // num / den rounded to nearest, both within err units: the Float both ends of
 // the quotient's interval round to, or NaN when they differ (or when either
 // interval holds 0). The quotient keeps at least p + 60 bits.
-priv quotient_rounded: fn(num: Int, den: Int, err: Int, p: Int) -> Float {
+priv quotient_rounded: fn(num: Int, den: Int, error_bound: Int, p: Int) -> Float {
     an: if num < 0 { -num } else { num }
     ad: if den < 0 { -den } else { den }
-    if an <= err || ad <= err { return NAN }
+    if an <= error_bound || ad <= error_bound { return NAN }
     gap: bit_len(ad) - bit_len(an)
     s: (if gap > 0 { gap } else { 0 }) + p + 64
-    lo_n: (an - err) << s
-    hi_n: (an + err) << s
-    lo: lo_n /% (ad + err)
-    hi: (hi_n + (ad - err) - 1) /% (ad - err)
+    lo_n: (an - error_bound) << s
+    hi_n: (an + error_bound) << s
+    lo: lo_n /% (ad + error_bound)
+    hi: (hi_n + (ad - error_bound) - 1) /% (ad - error_bound)
     neg: (num < 0) != (den < 0)
     low: round_signed(if neg { -lo } else { lo }, -s)
     high: round_signed(if neg { -hi } else { hi }, -s)
@@ -2210,16 +2210,16 @@ rsqrt: fn(n: Float) -> Float {
 pow_n: fn(base: Float, exponent: Int) -> Float {
     if exponent == 0 { return Float{1.0} }
     if is_nan(base) { return base + base }
-    sign: if exponent & 1 == 1 && to_bits(base) < 0 { Float{-1.0} } else { Float{1.0} }
+    sign_factor: if exponent & 1 == 1 && to_bits(base) < 0 { Float{-1.0} } else { Float{1.0} }
     a: fabs(base)
     if a == 0.0 || is_inf(a) {
-        if (exponent > 0) == (a == 0.0) { return sign * Float{0.0} }
-        return sign * INFINITY
+        if (exponent > 0) == (a == 0.0) { return sign_factor * Float{0.0} }
+        return sign_factor * INFINITY
     }
     if -0x20_0000_0000_0000 <= exponent && exponent <= 0x20_0000_0000_0000 {
-        return sign * pow_cr(a, Float{exponent})
+        return sign_factor * pow_cr(a, Float{exponent})
     }
-    sign * pow_big(a, exponent)
+    sign_factor * pow_big(a, exponent)
 }
 
 /// base^exponent as e^(exponent ln base), correctly rounded (C23 powr): NaN
@@ -2276,10 +2276,10 @@ pow_r: fn(base: Float, exponent: Float) -> Float {
         return y + y
     }
     if y == 0.0 || (x == Float{1.0}) { return Float{1.0} }
-    odd: is_finite(y) && float_trunc(y) == y && float_trunc(y * Float{0.5}) != y * Float{0.5}
+    y_odd: is_finite(y) && float_trunc(y) == y && float_trunc(y * Float{0.5}) != y * Float{0.5}
     if is_inf(x) {
         // x^y for -inf takes an odd y's sign
-        if (x > Float{0.0}) || !odd {
+        if (x > Float{0.0}) || !y_odd {
             if (y < Float{0.0}) { return 0.0 }
             return INFINITY
         }
@@ -2294,13 +2294,13 @@ pow_r: fn(base: Float, exponent: Float) -> Float {
     }
     if x == 0.0 {
         // +-0 to an odd y keeps the zero's sign
-        sz: if odd { copysign(1.0, x) } else { Float{1.0} }
+        sz: if y_odd { copysign(1.0, x) } else { Float{1.0} }
         if (y < Float{0.0}) { return sz * INFINITY }
         return sz * Float{0.0}
     }
     if (x > Float{0.0}) { return pow_cr(x, y) }
     if float_trunc(y) != y { return NAN }
-    if odd { return -pow_cr(-x, y) }
+    if y_odd { return -pow_cr(-x, y) }
     pow_cr(-x, y)
 }
 
@@ -2319,20 +2319,20 @@ pow_r: fn(base: Float, exponent: Float) -> Float {
 root_n: fn(x: Float, n: Int) -> Float {
     if n == 0 { return NAN }
     if is_nan(x) { return x + x }
-    odd: n & 1 == 1
-    if (x < Float{0.0}) && !odd { return NAN }
-    sign: if odd && to_bits(x) < 0 { Float{-1.0} } else { Float{1.0} }
+    n_odd: n & 1 == 1
+    if (x < Float{0.0}) && !n_odd { return NAN }
+    sign_factor: if n_odd && to_bits(x) < 0 { Float{-1.0} } else { Float{1.0} }
     a: fabs(x)
     if a == 0.0 || is_inf(a) {
-        if (n > 0) == (a == 0.0) { return sign * Float{0.0} }
-        return sign * INFINITY
+        if (n > 0) == (a == 0.0) { return sign_factor * Float{0.0} }
+        return sign_factor * INFINITY
     }
     if n == 1 { return x }
     if n == -1 { return Float{1.0} / x }
     if n == 2 { return sqrt(a) }
     if n == -2 { return rsqrt(a) }
-    if (a == Float{1.0}) { return sign }
-    sign * root_cr(a, n)
+    if (a == Float{1.0}) { return sign_factor }
+    sign_factor * root_cr(a, n)
 }
 
 /// (1 + x)^n for a whole n, correctly rounded (C23 compoundn): 1 for n = 0
@@ -2955,9 +2955,9 @@ acos_pi: fn(n: Float) -> Float {
         return from_bits(0x7FF8_0000_0000_0000)
     }
     p: acos_pi_div_pi(du, dv)
-    err: ACOSPI_ERR[i]
-    left: p.hi + (p.lo - err)
-    if left != p.hi + (p.lo + err) { return acos_pi_accurate(n) }
+    error_bound: ACOSPI_ERR[i]
+    left: p.hi + (p.lo - error_bound)
+    if left != p.hi + (p.lo + error_bound) { return acos_pi_accurate(n) }
     left
 }
 
@@ -3313,8 +3313,8 @@ priv cot_exact: fn(x: Float) -> Float {
         // within 2 units, |r| <= pi/4
         r: (xs - k * half_pi) >> (g - f)
         sc: sin_cos_fixed(r, f)
-        odd: k %% 2 == 1
-        c: quotient_rounded(if odd { -sc.sin } else { sc.cos }, if odd { sc.cos } else { sc.sin }, 8, p)
+        k_odd: k %% 2 == 1
+        c: quotient_rounded(if k_odd { -sc.sin } else { sc.cos }, if k_odd { sc.cos } else { sc.sin }, 8, p)
         if !is_nan(c) { return if x < 0.0 { -c } else { c } }
         p *= 2
     }
@@ -3382,8 +3382,8 @@ priv sin_cos_fixed: fn(r: Int, f: Int) -> {sin: Int, cos: Int} {
 /// ```
 copysign: fn(value: Float, sign_value: Float) -> Float {
     magnitude: __to_bits_i64(value) & 0x7FFF_FFFF_FFFF_FFFF
-    sign: __to_bits_i64(sign_value) & -0x8000_0000_0000_0000
-    __from_bits_i64(magnitude | sign)
+    sign_mask: __to_bits_i64(sign_value) & -0x8000_0000_0000_0000
+    __from_bits_i64(magnitude | sign_mask)
 }
 
 /// a * b + c rounded once (IEEE 754 fusedMultiplyAdd).
@@ -3972,7 +3972,7 @@ significand: fn(n: Float) -> Float {
 }
 
 /// The spacing of the Floats at `n`: the gap from |n| to the next Float up,
-/// or, for the largest Float, which has no finite neighbour above, the gap
+/// or, for the largest Float, which has no finite neighbor above, the gap
 /// down to the one below. +inf for an infinity and NaN for a NaN.
 ///
 /// ```jet
@@ -4118,35 +4118,35 @@ priv __from_bits_f32: fn(bits: Int) -> F32 {
 // F32 NaN.
 #Builtin.Role(.InlineF32Bits) priv __f32_bits_i64: fn(n: F32) -> I64 {
     bits: __to_bits_i64(Float.from_f32(n))
-    sign: if bits < 0 { I64{0x8000_0000} } else { I64{0} }
+    sign_mask: if bits < 0 { I64{0x8000_0000} } else { I64{0} }
     exponent: (bits >> 52) & 0x7FF
-    fraction: bits & 0xF_FFFF_FFFF_FFFF
-    if exponent == 0x7FF { return sign | 0x7F80_0000 | (fraction >> 29) }
-    if exponent == 0 { return sign }
+    fraction_bits: bits & 0xF_FFFF_FFFF_FFFF
+    if exponent == 0x7FF { return sign_mask | 0x7F80_0000 | (fraction_bits >> 29) }
+    if exponent == 0 { return sign_mask }
     power: exponent - 1023
-    if power < -126 { return sign | ((fraction | 0x10_0000_0000_0000) >> (-97 - power)) }
-    sign | ((power + 127) << 23) | (fraction >> 29)
+    if power < -126 { return sign_mask | ((fraction_bits | 0x10_0000_0000_0000) >> (-97 - power)) }
+    sign_mask | ((power + 127) << 23) | (fraction_bits >> 29)
 }
 
 #Builtin.Role(.InlineF32FromBits) priv __f32_from_bits_i64: fn(bits: I64) -> F32 {
     raw: bits & 0xFFFF_FFFF
-    sign: if (raw & 0x8000_0000) != 0 { I64{-0x8000_0000_0000_0000} } else { I64{0} }
+    sign_mask: if (raw & 0x8000_0000) != 0 { I64{-0x8000_0000_0000_0000} } else { I64{0} }
     ^exponent: (raw >> 23) & 0xFF
-    ^fraction: raw & 0x7F_FFFF
+    ^fraction_bits: raw & 0x7F_FFFF
     if exponent == 0xFF {
-        return f32_narrow(__from_bits_i64(sign | 0x7FF0_0000_0000_0000 | (fraction << 29)))
+        return f32_narrow(__from_bits_i64(sign_mask | 0x7FF0_0000_0000_0000 | (fraction_bits << 29)))
     }
     if exponent == 0 {
-        if fraction == 0 { return f32_narrow(__from_bits_i64(sign)) }
+        if fraction_bits == 0 { return f32_narrow(__from_bits_i64(sign_mask)) }
         // A subnormal is a binary64 normal: shift its leading bit into place.
         exponent = 1
-        loop fraction < 0x80_0000 {
-            fraction = fraction << 1
+        loop fraction_bits < 0x80_0000 {
+            fraction_bits = fraction_bits << 1
             exponent -= 1
         }
-        fraction &= 0x7F_FFFF
+        fraction_bits &= 0x7F_FFFF
     }
-    f32_narrow(__from_bits_i64(sign | ((exponent + 896) << 52) | (fraction << 29)))
+    f32_narrow(__from_bits_i64(sign_mask | ((exponent + 896) << 52) | (fraction_bits << 29)))
 }
 
 /// The binary32 bits of `value`, and the F32 whose bits are `word`: one bit
@@ -4191,10 +4191,10 @@ from_bits: fn(bits: Int) -> Float {
 #Builtin.Role(.InlineFloatBits) priv __to_bits_i64: fn(n: Float) -> I64 {
     if is_nan(n) { return 0x7FF8_0000_0000_0000 }
     negative: n < 0.0 || (n == 0.0 && Float{1.0} / n < 0.0)
-    sign: if negative { I64{-0x8000_0000_0000_0000} } else { I64{0} }
+    sign_mask: if negative { I64{-0x8000_0000_0000_0000} } else { I64{0} }
     a: if negative { -n } else { n }
-    if a == INFINITY { return sign | 0x7FF0_0000_0000_0000 }
-    if a == 0.0 { return sign }
+    if a == INFINITY { return sign_mask | 0x7FF0_0000_0000_0000 }
+    if a == 0.0 { return sign_mask }
     // a = f 2^(x - 1075), f whole once it is in [2^52, 2^53), or below 2^52
     // at x = 1 for a subnormal; each halving and doubling is exact.
     ^f: a
@@ -4208,17 +4208,17 @@ from_bits: fn(bits: Int) -> Float {
         x -= 1
     }
     whole: checked(I64{f}) ?? I64{0}
-    if f < 4503599627370496.0 { return sign | whole }
-    sign | (x << 52) | (whole - 0x10_0000_0000_0000)
+    if f < 4503599627370496.0 { return sign_mask | whole }
+    sign_mask | (x << 52) | (whole - 0x10_0000_0000_0000)
 }
 
 #Builtin.Role(.InlineFloatFromBits) priv __from_bits_i64: fn(bits: I64) -> Float {
     exponent: (bits >> 52) & 0x7FF
-    fraction: bits & 0xF_FFFF_FFFF_FFFF
+    fraction_bits: bits & 0xF_FFFF_FFFF_FFFF
     ^magnitude: Float{0.0}
-    if exponent == 0x7FF { magnitude = if fraction == 0 { INFINITY } else { NAN } } else {
+    if exponent == 0x7FF { magnitude = if fraction_bits == 0 { INFINITY } else { NAN } } else {
         // whole 2^k, scaled by exact halvings and doublings.
-        whole: if exponent == 0 { fraction } else { fraction | 0x10_0000_0000_0000 }
+        whole: if exponent == 0 { fraction_bits } else { fraction_bits | 0x10_0000_0000_0000 }
         magnitude = Float{Int{whole}}
         ^k: if exponent == 0 { I64{-1074} } else { exponent - 1075 }
         loop k > 0 {
@@ -4375,8 +4375,8 @@ checked_mul: fn(a: Int, b: Int) -> Int? { Val(a * b) }
 /// ```
 checked_div: fn(a: Int, b: Int) -> Int? {
     if b == 0 { return None }
-    remainder: a %% b
-    Val((a - remainder) /% b)
+    rem: a %% b
+    Val((a - rem) /% b)
 }
 
 /// The remainder `a %% b`, which takes `a`'s sign; None when `b` is 0.
@@ -7540,13 +7540,13 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
     if value == 0.0 { return __fraction_from_int(0) }
     bits: to_bits(value)
     exponent: (bits >> 52) & 2047
-    ^significand: bits & 4503599627370495
+    ^significand_bits: bits & 4503599627370495
     ^power: -1074
     if exponent != 0 {
-        significand |= 4503599627370496
+        significand_bits |= 4503599627370496
         power = exponent - 1023 - 52
     }
-    ^top: significand
+    ^top: significand_bits
     ^bottom: 1
     if power >= 0 { top *= exact_power(2, power) } else { bottom = exact_power(2, -power) }
     if sign_bit(value) { top = -top }
@@ -7575,18 +7575,18 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
 }
 
 // A rounded unit conversion (`Kelvin.from_celsius_rounded(x, mode, digits:)`):
-// the converted value rounded under `mode` to `digits` decimal places, when
+// the converted value rounded under `mode` to `digit_count` decimal places, when
 // some Float holds that decimal exactly; else `failure` (`negative_digits`
-// for negative `digits`).
-#Builtin.Role(.UnitConversionRounded) priv __unit_conversion_rounded: fn<E>(value: Float, scale: String, offset: String, mode: Int, digits: Int, negative_digits: E, failure: E) -> Float E! {
-    if digits < 0 { return Err(negative_digits) }
+// for negative `digit_count`).
+#Builtin.Role(.UnitConversionRounded) priv __unit_conversion_rounded: fn<E>(value: Float, scale: String, offset: String, mode: Int, digit_count: Int, negative_digits: E, failure: E) -> Float E! {
+    if digit_count < 0 { return Err(negative_digits) }
     if !is_finite(value) { return Err(failure) }
     converted: unit_converted(value, scale, offset)
-    if digits > 1074 {
-        if unit_huge_precision_rounded(converted, mode, digits) == .Val(result) { return Ok(result) }
+    if digit_count > 1074 {
+        if unit_huge_precision_rounded(converted, mode, digit_count) == .Val(result) { return Ok(result) }
         return Err(failure)
     }
-    power: exact_power(10, digits)
+    power: exact_power(10, digit_count)
     integer: unit_rounded_integer(converted.num_value * power, converted.den_value, mode)
     if unit_exact_float(__fraction_from_parts(integer, power)) == .Val(result) { return Ok(result) }
     Err(failure)
@@ -7614,7 +7614,7 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
     halfway_above: "1{zeros}5"
     // TowardZero, Floor, Ceiling and NearestEven at 2000 digits, with -9.0
     // standing for the unrepresentable failure.
-    numerators: [String]{just_above, "-{just_above}", halfway_above, "-{halfway_above}"}
+    numerators: [String]{just_above.copy(), "-{just_above}", halfway_above.copy(), "-{halfway_above}"}
     loop numerator in numerators {
         negative: numerator.starts_with("-")
         expected: [Float]{if negative { -1.0 } else { 1.0 }, if negative { -9.0 } else { 1.0 }, if negative { -1.0 } else { -9.0 }, if negative { -1.0 } else { 1.0 }}
@@ -7644,9 +7644,9 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
 #Builtin.Role(.DecimalMul) priv __decimal_mul: fn(left: Decimal, right: Decimal) -> Decimal {
     ^magnitude: left.magnitude * right.magnitude
     ^places: left.scale + right.scale
-    minimum: max(left.scale, right.scale)
-    if magnitude == 0 { places = minimum }
-    loop places > minimum && magnitude %% 10 == 0 {
+    min_scale: max(left.scale, right.scale)
+    if magnitude == 0 { places = min_scale }
+    loop places > min_scale && magnitude %% 10 == 0 {
         magnitude = magnitude /% 10
         places -= 1
     }
@@ -7761,22 +7761,22 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
     ^numerator: value.magnitude.copy()
     ^divisor: denominator
     if shift >= 0 { numerator = numerator << shift } else { divisor = divisor << -shift }
-    ^significand: numerator /% divisor
-    remainder: numerator %% divisor
-    if remainder * 2 > divisor || (remainder * 2 == divisor && significand %% 2 != 0) {
-        significand += 1
+    ^quotient: numerator /% divisor
+    rem: numerator %% divisor
+    if rem * 2 > divisor || (rem * 2 == divisor && quotient %% 2 != 0) {
+        quotient += 1
     }
-    ^bits: significand
+    ^bits: quotient
     if exponent >= -1022 {
-        if significand >= 9007199254740992 {
-            significand = significand >> 1
+        if quotient >= 9007199254740992 {
+            quotient = quotient >> 1
             exponent += 1
         }
         if exponent > 1023 {
             if value.negative { return -INFINITY }
             return INFINITY
         }
-        bits = (exponent + 1023) * 4503599627370496 + significand - 4503599627370496
+        bits = (exponent + 1023) * 4503599627370496 + quotient - 4503599627370496
     }
     if value.negative { bits -= 9223372036854775808 }
     from_bits(bits)
@@ -8012,6 +8012,54 @@ Complex: struct {
     impl Neg {
         neg: fn(self) -> Complex { Complex{real: -self.real, imaginary: -self.imaginary} }
     }
+
+    impl DSL {
+        Hole: Float,
+        Slot: DSLSlot,
+        Shape: HyperDSLShape,
+
+        /// The compile-time hooks behind a `Complex{...}` literal. `parse` folds
+        /// constant terms into the value and records each runtime term as a hole;
+        /// an empty literal, a `j` or `k` term, a missing term or a trailing
+        /// operator is an error. `accepts`, which runs only at compile time,
+        /// admits `Float`, `F32` and `Int` holes and explains any other, and
+        /// `encode_hole` widens an accepted hole to `Float`.
+        ///
+        /// ```jet
+        /// parsed: Complex.parse("3 + 4i - y * i")
+        /// parsed.errors.len() // => 0
+        /// parsed.holes.len() // => 1
+        /// Complex.parse("1 + 2j").errors[0].message // => `Complex` has no `j` component
+        /// Complex.encode_hole(2, .Text) // => 2.0
+        /// numeric: #run Complex.accepts(.Text, Float)
+        /// numeric // => null
+        /// text: #run Complex.accepts(.Text, String)
+        /// text // => `Complex` holes expect a numeric value (`Float`, `F32`, or `Int`), not `String`
+        /// y: 2.0
+        /// Complex{3 + 4i - y * i}.display() // => 3 + 2i
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<HyperDSLShape, DSLSlot> {
+            math_dsl_parse_hyper(raw, 1, "Complex")
+        }
+
+        accepts: fn(_slot: DSLSlot, hole: Type) -[]> String? {
+            math_dsl_accepts_scalar("Complex", hole)
+        }
+
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Float {
+            math_dsl_encode_scalar(value)
+        }
+
+        build: fn(shape: HyperDSLShape, holes: [Float]) -[]> Complex {
+            ^r: shape.w
+            ^im: shape.x
+            loop idx in 0..<holes.len() {
+                v: holes[idx] * shape.hole_signs[idx]
+                if shape.hole_axes[idx] == 0 { r += v } else { im += v }
+            }
+            Complex{real: r, imaginary: im}
+        }
+    }
 }
 
 Complex32: struct {
@@ -8028,9 +8076,9 @@ Complex32: struct {
     /// Complex32.from_complex(huge) == .Err(_) // => true
     /// ```
     from_complex: fn(value: Complex) -> Complex32 Err! {
-        real: F32.from_float(value.real) !! return Err(err)
+        real_part: F32.from_float(value.real) !! return Err(err)
         imaginary: F32.from_float(value.imaginary) !! return Err(err)
-        Ok(Complex32{real: real, imaginary: imaginary})
+        Ok(Complex32{real: real_part, imaginary: imaginary})
     }
 
     impl Display {
@@ -8267,6 +8315,54 @@ Complex32: struct {
 
     impl Neg {
         neg: fn(self) -> Complex32 { Complex32{real: -self.real, imaginary: -self.imaginary} }
+    }
+
+    impl DSL {
+        Hole: Float,
+        Slot: DSLSlot,
+        Shape: HyperDSLShape,
+
+        /// The compile-time hooks behind a `Complex32{...}` literal. `parse` folds
+        /// constant terms into the value and records each runtime term as a hole;
+        /// an empty literal, a `j` or `k` term, a missing term or a trailing
+        /// operator is an error. `accepts`, which runs only at compile time,
+        /// admits `Float`, `F32` and `Int` holes and explains any other, and
+        /// `encode_hole` widens an accepted hole to `Float`.
+        ///
+        /// ```jet
+        /// parsed: Complex32.parse("1.5 - x * i")
+        /// parsed.errors.len() // => 0
+        /// parsed.holes.len() // => 1
+        /// Complex32.parse("  ").errors[0].message // => empty `Complex32{...}` literal
+        /// Complex32.encode_hole(F32{0.5}, .Text) // => 0.5
+        /// numeric: #run Complex32.accepts(.Text, F32)
+        /// numeric // => null
+        /// text: #run Complex32.accepts(.Text, Bool)
+        /// text // => `Complex32` holes expect a numeric value (`Float`, `F32`, or `Int`), not `Bool`
+        /// x: 3.0
+        /// Complex32{1.5 - x * i}.display() // => 1.5 - 3i
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<HyperDSLShape, DSLSlot> {
+            math_dsl_parse_hyper(raw, 1, "Complex32")
+        }
+
+        accepts: fn(_slot: DSLSlot, hole: Type) -[]> String? {
+            math_dsl_accepts_scalar("Complex32", hole)
+        }
+
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Float {
+            math_dsl_encode_scalar(value)
+        }
+
+        build: fn(shape: HyperDSLShape, holes: [Float]) -[]> Complex32 {
+            ^r: shape.w
+            ^im: shape.x
+            loop idx in 0..<holes.len() {
+                v: holes[idx] * shape.hole_signs[idx]
+                if shape.hole_axes[idx] == 0 { r += v } else { im += v }
+            }
+            Complex32{real: F32{r}, imaginary: F32{im}}
+        }
     }
 }
 
@@ -12650,17 +12746,17 @@ Transform2: struct<T, From, To> {
 }
 
 #Builtin.Role(.DecimalToString) priv __decimal_to_string: fn(value: Decimal) -> String {
-    digits: "{value.magnitude}".bytes()
+    digit_bytes: "{value.magnitude}".bytes()
     ^bytes: [U8]{}
     if value.negative { bytes.push(U8{45}) }
-    if value.scale >= digits.len() && value.scale != 0 {
+    if value.scale >= digit_bytes.len() && value.scale != 0 {
         bytes.push(U8{48})
         bytes.push(U8{46})
-        loop _ in 0..<(value.scale - digits.len()) { bytes.push(U8{48}) }
-        loop byte in digits { bytes.push(byte) }
+        loop _ in 0..<(value.scale - digit_bytes.len()) { bytes.push(U8{48}) }
+        loop byte in digit_bytes { bytes.push(byte) }
     } else {
-        boundary: digits.len() - value.scale
-        loop (index, byte) in digits {
+        boundary: digit_bytes.len() - value.scale
+        loop (index, byte) in digit_bytes {
             if value.scale != 0 && index == boundary { bytes.push(U8{46}) }
             bytes.push(byte)
         }
@@ -12673,8 +12769,8 @@ Transform2: struct<T, From, To> {
     "{value.num_value}/{value.den_value}"
 }
 
-#Builtin.Role(.ComplexFromParts) priv __complex_from_parts: fn(real: Float, imaginary: Float) -> Complex {
-    Complex{real: real, imaginary: imaginary}
+#Builtin.Role(.ComplexFromParts) priv __complex_from_parts: fn(real_part: Float, imaginary: Float) -> Complex {
+    Complex{real: real_part, imaginary: imaginary}
 }
 
 #Builtin.Role(.ComplexAdd) priv __complex_add: fn(left: Complex, right: Complex) -> Complex {
@@ -13341,155 +13437,59 @@ Quaternion: struct {
     impl Equatable {
         equal: fn(self, rhs: Quaternion) -> Bool { __quaternion_equal(self, rhs) }
     }
-}
 
-impl Complex.DSL {
-    Hole: Float,
-    Slot: DSLSlot,
-    Shape: HyperDSLShape,
+    impl DSL {
+        Hole: Float,
+        Slot: DSLSlot,
+        Shape: HyperDSLShape,
 
-    /// The compile-time hooks behind a `Complex{...}` literal. `parse` folds
-    /// constant terms into the value and records each runtime term as a hole;
-    /// an empty literal, a `j` or `k` term, a missing term or a trailing
-    /// operator is an error. `accepts`, which runs only at compile time,
-    /// admits `Float`, `F32` and `Int` holes and explains any other, and
-    /// `encode_hole` widens an accepted hole to `Float`.
-    ///
-    /// ```jet
-    /// parsed: Complex.parse("3 + 4i - y * i")
-    /// parsed.errors.len() // => 0
-    /// parsed.holes.len() // => 1
-    /// Complex.parse("1 + 2j").errors[0].message // => `Complex` has no `j` component
-    /// Complex.encode_hole(2, .Text) // => 2.0
-    /// numeric: #run Complex.accepts(.Text, Float)
-    /// numeric // => null
-    /// text: #run Complex.accepts(.Text, String)
-    /// text // => `Complex` holes expect a numeric value (`Float`, `F32`, or `Int`), not `String`
-    /// y: 2.0
-    /// Complex{3 + 4i - y * i}.display() // => 3 + 2i
-    /// ```
-    parse: fn(raw: String) -[]> DSLParseResult<HyperDSLShape, DSLSlot> {
-        math_dsl_parse_hyper(raw, 1, "Complex")
-    }
-
-    accepts: fn(_slot: DSLSlot, hole: Type) -[]> String? {
-        math_dsl_accepts_scalar("Complex", hole)
-    }
-
-    encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Float {
-        math_dsl_encode_scalar(value)
-    }
-
-    build: fn(shape: HyperDSLShape, holes: [Float]) -[]> Complex {
-        ^r: shape.w
-        ^im: shape.x
-        loop idx in 0..<holes.len() {
-            v: holes[idx] * shape.hole_signs[idx]
-            if shape.hole_axes[idx] == 0 { r += v } else { im += v }
+        /// The compile-time hooks behind a `Quaternion{...}` literal. `parse`
+        /// folds constant terms into the value and records each runtime term as a
+        /// hole; an empty literal, a missing term or a trailing operator is an
+        /// error. `accepts`, which runs only at compile time, admits `Float`,
+        /// `F32` and `Int` holes and explains any other, and `encode_hole` widens
+        /// an accepted hole to `Float`.
+        ///
+        /// ```jet
+        /// parsed: Quaternion.parse("1 + 2i - 3j + z * k")
+        /// parsed.errors.len() // => 0
+        /// parsed.holes.len() // => 1
+        /// Quaternion.parse("1 + 2i -").errors[0].message // => trailing operator in `Quaternion{...}`
+        /// Quaternion.encode_hole(-4, .Text) // => -4.0
+        /// numeric: #run Quaternion.accepts(.Text, Int)
+        /// numeric // => null
+        /// text: #run Quaternion.accepts(.Text, String)
+        /// text // => `Quaternion` holes expect a numeric value (`Float`, `F32`, or `Int`), not `String`
+        /// z: 4.0
+        /// Quaternion{1 + 2i - 3j + z * k}.display() // => 1 + 2i - 3j + 4k
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<HyperDSLShape, DSLSlot> {
+            math_dsl_parse_hyper(raw, 3, "Quaternion")
         }
-        Complex{real: r, imaginary: im}
-    }
-}
 
-impl Complex32.DSL {
-    Hole: Float,
-    Slot: DSLSlot,
-    Shape: HyperDSLShape,
-
-    /// The compile-time hooks behind a `Complex32{...}` literal. `parse` folds
-    /// constant terms into the value and records each runtime term as a hole;
-    /// an empty literal, a `j` or `k` term, a missing term or a trailing
-    /// operator is an error. `accepts`, which runs only at compile time,
-    /// admits `Float`, `F32` and `Int` holes and explains any other, and
-    /// `encode_hole` widens an accepted hole to `Float`.
-    ///
-    /// ```jet
-    /// parsed: Complex32.parse("1.5 - x * i")
-    /// parsed.errors.len() // => 0
-    /// parsed.holes.len() // => 1
-    /// Complex32.parse("  ").errors[0].message // => empty `Complex32{...}` literal
-    /// Complex32.encode_hole(F32{0.5}, .Text) // => 0.5
-    /// numeric: #run Complex32.accepts(.Text, F32)
-    /// numeric // => null
-    /// text: #run Complex32.accepts(.Text, Bool)
-    /// text // => `Complex32` holes expect a numeric value (`Float`, `F32`, or `Int`), not `Bool`
-    /// x: 3.0
-    /// Complex32{1.5 - x * i}.display() // => 1.5 - 3i
-    /// ```
-    parse: fn(raw: String) -[]> DSLParseResult<HyperDSLShape, DSLSlot> {
-        math_dsl_parse_hyper(raw, 1, "Complex32")
-    }
-
-    accepts: fn(_slot: DSLSlot, hole: Type) -[]> String? {
-        math_dsl_accepts_scalar("Complex32", hole)
-    }
-
-    encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Float {
-        math_dsl_encode_scalar(value)
-    }
-
-    build: fn(shape: HyperDSLShape, holes: [Float]) -[]> Complex32 {
-        ^r: shape.w
-        ^im: shape.x
-        loop idx in 0..<holes.len() {
-            v: holes[idx] * shape.hole_signs[idx]
-            if shape.hole_axes[idx] == 0 { r += v } else { im += v }
+        accepts: fn(_slot: DSLSlot, hole: Type) -[]> String? {
+            math_dsl_accepts_scalar("Quaternion", hole)
         }
-        Complex32{real: F32{r}, imaginary: F32{im}}
-    }
-}
 
-impl Quaternion.DSL {
-    Hole: Float,
-    Slot: DSLSlot,
-    Shape: HyperDSLShape,
-
-    /// The compile-time hooks behind a `Quaternion{...}` literal. `parse`
-    /// folds constant terms into the value and records each runtime term as a
-    /// hole; an empty literal, a missing term or a trailing operator is an
-    /// error. `accepts`, which runs only at compile time, admits `Float`,
-    /// `F32` and `Int` holes and explains any other, and `encode_hole` widens
-    /// an accepted hole to `Float`.
-    ///
-    /// ```jet
-    /// parsed: Quaternion.parse("1 + 2i - 3j + z * k")
-    /// parsed.errors.len() // => 0
-    /// parsed.holes.len() // => 1
-    /// Quaternion.parse("1 + 2i -").errors[0].message // => trailing operator in `Quaternion{...}`
-    /// Quaternion.encode_hole(-4, .Text) // => -4.0
-    /// numeric: #run Quaternion.accepts(.Text, Int)
-    /// numeric // => null
-    /// text: #run Quaternion.accepts(.Text, String)
-    /// text // => `Quaternion` holes expect a numeric value (`Float`, `F32`, or `Int`), not `String`
-    /// z: 4.0
-    /// Quaternion{1 + 2i - 3j + z * k}.display() // => 1 + 2i - 3j + 4k
-    /// ```
-    parse: fn(raw: String) -[]> DSLParseResult<HyperDSLShape, DSLSlot> {
-        math_dsl_parse_hyper(raw, 3, "Quaternion")
-    }
-
-    accepts: fn(_slot: DSLSlot, hole: Type) -[]> String? {
-        math_dsl_accepts_scalar("Quaternion", hole)
-    }
-
-    encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Float {
-        math_dsl_encode_scalar(value)
-    }
-
-    build: fn(shape: HyperDSLShape, holes: [Float]) -[]> Quaternion {
-        ^w: shape.w
-        ^x: shape.x
-        ^y: shape.y
-        ^z: shape.z
-        loop idx in 0..<holes.len() {
-            v: holes[idx] * shape.hole_signs[idx]
-            ax: shape.hole_axes[idx]
-            if ax == 0 { w += v
-            } else if ax == 1 { x += v
-            } else if ax == 2 { y += v
-            } else if ax == 3 { z += v }
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Float {
+            math_dsl_encode_scalar(value)
         }
-        Quaternion{w: w, x: x, y: y, z: z}
+
+        build: fn(shape: HyperDSLShape, holes: [Float]) -[]> Quaternion {
+            ^w: shape.w
+            ^x: shape.x
+            ^y: shape.y
+            ^z: shape.z
+            loop idx in 0..<holes.len() {
+                v: holes[idx] * shape.hole_signs[idx]
+                ax: shape.hole_axes[idx]
+                if ax == 0 { w += v
+                } else if ax == 1 { x += v
+                } else if ax == 2 { y += v
+                } else if ax == 3 { z += v }
+            }
+            Quaternion{w: w, x: x, y: y, z: z}
+        }
     }
 }
 
@@ -13791,37 +13791,37 @@ F8E5M2: struct {
 }
 
 // The bits of `value` rounded to nearest-even in a binary float of
-// `exponent` exponent bits and `fraction` fraction bits. An IEEE format
+// `exponent` exponent bits and `fraction_bits` fraction bits. An IEEE format
 // keeps its top exponent for infinities and NaNs (a NaN stays quiet and keeps
 // its payload's top bits); a `finite_only` one spends it on normals but the
 // all-ones pattern, its NaN, which an infinity and an overflow become.
 // Float subnormals are far below every such format's range and round to zero.
-priv __low_float_encode: fn(value: Float, exponent: Int, fraction: Int, finite_only: Bool) -> Int {
+priv __low_float_encode: fn(value: Float, exponent: Int, fraction_bits: Int, finite_only: Bool) -> Int {
     u: wrapping(U64{__to_bits_i64(value)})
-    sign: Int{(u >> U64{63}) & U64{1}}
-    exp: Int{(u >> U64{52}) & U64{0x7FF}}
+    sign_mask: Int{(u >> U64{63}) & U64{1}}
+    exp_bits: Int{(u >> U64{52}) & U64{0x7FF}}
     frac: u & U64{0xFFFFFFFFFFFFF}
     bias: (1 << (exponent - 1)) - 1
     top: (1 << exponent) - 1
-    mant_mask: (1 << fraction) - 1
-    sign_bits: sign << (exponent + fraction)
-    infinity: sign_bits | (top << fraction)
-    nan: if finite_only { infinity | mant_mask } else { infinity | (1 << (fraction - 1)) }
-    if exp == 0x7FF {
+    mant_mask: (1 << fraction_bits) - 1
+    sign_bits: sign_mask << (exponent + fraction_bits)
+    infinity: sign_bits | (top << fraction_bits)
+    nan: if finite_only { infinity | mant_mask } else { infinity | (1 << (fraction_bits - 1)) }
+    if exp_bits == 0x7FF {
         if frac != U64{0} && !finite_only {
-            return nan | (Int{frac >> U64{52 - fraction}} & ((1 << (fraction - 1)) - 1))
+            return nan | (Int{frac >> U64{52 - fraction_bits}} & ((1 << (fraction_bits - 1)) - 1))
         }
         return if finite_only { nan } else { infinity }
     }
-    if exp == 0 { return sign_bits }
-    unbiased: exp - 1023
+    if exp_bits == 0 { return sign_bits }
+    unbiased: exp_bits - 1023
     overflow: if finite_only { nan } else { infinity }
     if unbiased > top - bias { return overflow }
     if unbiased >= 1 - bias {
         ^field: unbiased + bias
-        ^mant: Int{frac >> U64{52 - fraction}}
-        round_bit: Int{(frac >> U64{51 - fraction}) & U64{1}}
-        sticky: (frac & ((U64{1} << U64{51 - fraction}) - U64{1})) != U64{0}
+        ^mant: Int{frac >> U64{52 - fraction_bits}}
+        round_bit: Int{(frac >> U64{51 - fraction_bits}) & U64{1}}
+        sticky: (frac & ((U64{1} << U64{51 - fraction_bits}) - U64{1})) != U64{0}
         if round_bit == 1 && (sticky || (mant & 1) == 1) {
             mant += 1
             if mant > mant_mask {
@@ -13830,11 +13830,11 @@ priv __low_float_encode: fn(value: Float, exponent: Int, fraction: Int, finite_o
             }
         }
         if field > top || (field == top && (!finite_only || mant == mant_mask)) { return overflow }
-        return sign_bits | (field << fraction) | mant
+        return sign_bits | (field << fraction_bits) | mant
     }
-    if unbiased >= -bias - fraction {
+    if unbiased >= -bias - fraction_bits {
         sig: (U64{1} << U64{52}) | frac
-        shift: 53 - bias - fraction - unbiased
+        shift: 53 - bias - fraction_bits - unbiased
         ^mant: Int{sig >> U64{shift}}
         round_bit: Int{(sig >> U64{shift - 1}) & U64{1}}
         sticky: (sig & ((U64{1} << U64{shift - 1}) - U64{1})) != U64{0}
@@ -13845,12 +13845,12 @@ priv __low_float_encode: fn(value: Float, exponent: Int, fraction: Int, finite_o
 }
 
 // The exact Float value of `bits` in the format __low_float_encode writes.
-priv __low_float_decode: fn(bits: Int, exponent: Int, fraction: Int, finite_only: Bool) -> Float {
+priv __low_float_decode: fn(bits: Int, exponent: Int, fraction_bits: Int, finite_only: Bool) -> Float {
     bias: (1 << (exponent - 1)) - 1
     top: (1 << exponent) - 1
-    mant_mask: (1 << fraction) - 1
-    sign64: U64{(bits >> (exponent + fraction)) & 1} << U64{63}
-    field: (bits >> fraction) & top
+    mant_mask: (1 << fraction_bits) - 1
+    sign64: U64{(bits >> (exponent + fraction_bits)) & 1} << U64{63}
+    field: (bits >> fraction_bits) & top
     mant: bits & mant_mask
     if field == 0 {
         if mant == 0 { return __from_bits_i64(wrapping(I64{sign64})) }
@@ -13860,12 +13860,12 @@ priv __low_float_decode: fn(bits: Int, exponent: Int, fraction: Int, finite_only
             m = m << 1
             e -= 1
         }
-        return __from_bits_i64(wrapping(I64{sign64 | (U64{e + 1023} << U64{52}) | (U64{m & mant_mask} << U64{52 - fraction})}))
+        return __from_bits_i64(wrapping(I64{sign64 | (U64{e + 1023} << U64{52}) | (U64{m & mant_mask} << U64{52 - fraction_bits})}))
     }
     if field == top && (!finite_only || mant == mant_mask) {
-        return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52}) | (U64{mant} << U64{52 - fraction})}))
+        return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52}) | (U64{mant} << U64{52 - fraction_bits})}))
     }
-    __from_bits_i64(wrapping(I64{sign64 | (U64{field - bias + 1023} << U64{52}) | (U64{mant} << U64{52 - fraction})}))
+    __from_bits_i64(wrapping(I64{sign64 | (U64{field - bias + 1023} << U64{52}) | (U64{mant} << U64{52 - fraction_bits})}))
 }
 
 #Test("low floats round to nearest-even and read back their exact value") {

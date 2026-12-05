@@ -26,7 +26,7 @@
 // sit within 5%.
 package: {
     name: "scriptbench"
-    authority: { allow: [Env, Exec, Exec.Args, FS, IO, Net, Time] }
+    authority: { allow: [Env, Exec, Exec.Args, FS, IO, Net, Rand, Time] }
 }
 
 use {
@@ -135,7 +135,8 @@ items: fn(d: Dyn) -> [Dyn] {
 
 texts_of: fn(d: Dyn, name: String) -> [String] {
     ^out: [String]{}
-    loop item in items(member(d, name)) {
+    named: member(d, name)
+    loop item in items(named) {
         out.push(item.text() !! fail("manifest: `{name}` holds a non-text item"))
     }
     out
@@ -155,17 +156,21 @@ load: fn(path: String) -> Manifest {
         timeout_s: int_of(md, "timeout_s"),
     }
     ^report: [String]{}
-    loop item in items(member(tree, "report_only")) {
+    report_rows: member(tree, "report_only")
+    loop item in items(report_rows) {
         report.push("{text_of(item, "workload")}/{text_of(item, "tier")}")
     }
     ^peers: [Peer]{}
-    loop item in items(member(tree, "peers")) {
+    peer_rows: member(tree, "peers")
+    loop item in items(peer_rows) {
         peers.push(Peer{name: text_of(item, "name"), file: text_of(item, "file"), argv: texts_of(item, "argv")})
     }
     ^workloads: [Workload]{}
-    loop item in items(member(tree, "workloads")) {
+    workload_rows: member(tree, "workloads")
+    loop item in items(workload_rows) {
         ^servers: [Server]{}
-        loop s in items(member(item, "servers")) {
+        server_rows: member(item, "servers")
+        loop s in items(server_rows) {
             servers.push(Server{port: int_of(s, "port"), delay_ms: int_of(s, "delay_ms")})
         }
         workloads.push(
@@ -293,17 +298,17 @@ ratio_text: fn(jet: Int, peer: Int) -> String {
 
 with_path: fn(spec: ProcessSpec, m: Manifest) -> ProcessSpec {
     inherited: process.env_get("PATH") ?? ""
-    spec.env("PATH", "{m.path.join(":")}:{inherited}")
+    spec.copy().env("PATH", "{m.path.join(":")}:{inherited}")
 }
 
 jet_env: fn(spec: ProcessSpec) -> ProcessSpec {
-    spec.env("JET_TEST_STATE_DIR", process.env_get("JET_TEST_STATE_DIR") ?? "")
+    spec.copy().env("JET_TEST_STATE_DIR", process.env_get("JET_TEST_STATE_DIR") ?? "")
 }
 
 // `spec` under the user cache of a jet-run phase, when it has its own.
 with_cache: fn(spec: ProcessSpec, c: Command) -> ProcessSpec {
     if c.cache == "" { return spec.copy() }
-    spec.env("XDG_CACHE_HOME", c.cache.copy())
+    spec.copy().env("XDG_CACHE_HOME", c.cache.copy())
 }
 
 // The gauntlet's launcher, from the repository's root. It reads each process's
@@ -339,7 +344,7 @@ edit: fn(file: String) -> Int {
 build: fn(opts: Options, bench: String, w: Workload, level: String, flag: String) -> String? {
     out: "{opts.out}/bin/{w.id}/{level}"
     fs.create_dir_all(out) !! fail("mkdir {out}")
-    receipt: process.cmd([opts.jet.copy(), "build", flag.copy(), "--output-dir", out, "{bench}/{w.dir}/run.jet"]).output_limit(16777216).run() !! fail("{opts.jet} could not start")
+    receipt: process.cmd([opts.jet.copy(), "build", flag.copy(), "--output-dir", out.copy(), "{bench}/{w.dir}/run.jet"]).output_limit(16777216).run() !! fail("{opts.jet} could not start")
     if !receipt.success {
         print("  {w.id} build {level} FAILED (exit {receipt.code})")
         loop line in "{receipt.output}{receipt.errors}".lines().take(12) { print("    {line}") }
@@ -397,9 +402,11 @@ round: fn(m: Manifest, opts: Options, c: Command, file: String, launcher: String
         return None
     }
     tree: json.parse(fs.read(file) !! fail("can't read {file}")) !! fail("{file} is not JSON")
-    result: items(member(tree, "results"))[0]
+    results: member(tree, "results")
+    result: items(results)[0].copy()
     ^sample: Sample{walls: [Int]{}, cpu: [Int]{}, rss: [Int]{}}
-    loop t in items(member(result, "times")) { sample.walls.push(micros(t)) }
+    times: member(result, "times")
+    loop t in items(times) { sample.walls.push(micros(t)) }
     per_run: micros(member(result, "user")) + micros(member(result, "system"))
     loop _ in 0..<runs { sample.cpu.push(per_run) }
     sample.rss.push(peak_memory(m, opts, c, launcher, "{file}.launch") ?? return None)
@@ -473,7 +480,7 @@ reader_kb: fn(reader: String, report: String, argv: [String], cwd: String) -> In
 // unless each launcher median sits within FLOOR_PERCENT of its VmHWM.
 check_floor: fn(m: Manifest, opts: Options, root: String, bench: String, launcher: String) -> Int {
     reader: "{opts.out}/vmhwm"
-    built: process.cmd(["cc", "-O2", "-o", reader, "{root}/{READER}"]).output_limit(16777216).run() !! fail("cc could not start")
+    built: process.cmd(["cc", "-O2", "-o", reader.copy(), "{root}/{READER}"]).output_limit(16777216).run() !! fail("cc could not start")
     if !built.success { fail("the reader {READER} does not build: {built.errors}") }
     ^hello: ""
     loop w in m.workloads {

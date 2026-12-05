@@ -33,15 +33,15 @@ TaskError: enum {
     NoTitle,
     Failed(String),
     Unreachable(String),
-}
 
-impl TaskError.From(app.CallError) {
-    from: fn(error: app.CallError) -> TaskError {
-        if error == {
-            .Unreachable(why) -> TaskError.Unreachable(why)
-            .Invalid(errors) -> TaskError.Unreachable("{errors.len()} invalid arguments")
-            .SignedOut -> TaskError.Unreachable("signed out")
-            .UpdateRequired -> TaskError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> TaskError {
+            if error == {
+                .Unreachable(why) -> TaskError.Unreachable(why.copy())
+                .Invalid(errors) -> TaskError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> TaskError.Unreachable("signed out")
+                .UpdateRequired -> TaskError.Unreachable("update required")
+            }
         }
     }
 }
@@ -59,7 +59,7 @@ Crew: struct {
     // Saves task `id` with `title`, assigned to `assignee`, and tells a new
     // assignee after the commit. A task with no title is refused after the
     // push is queued, so the call rolls back and the push with it.
-    #App.SignedIn update_task: fn(self, id: Int, title: String, assignee: auth.AccountID) -[DB.Read, DB.Replace, Env.Read, Rand, Time]> Int TaskError! {
+    #App.SignedIn update_task: fn(self, id: Int, title: String, assignee: auth.AccountID) -[DB.Read, DB.Replace, Env.Read, Rand, Time, State]> Int TaskError! {
         before: if tasks_in(self.store).get(id) == {
             .Val(found) -> found.assignee
             .None -> None
@@ -67,14 +67,14 @@ Crew: struct {
                 return Err(TaskError.Failed(failure.message()))
             }
         }
-        _: tasks_in(self.store).put(Task{id: id, title: title, assignee: Val(assignee.copy())}) !! return Err(TaskError.Failed(err.message()))
+        _: tasks_in(self.store).put(Task{id: id, title: title.copy(), assignee: Val(assignee.copy())}) !! return Err(TaskError.Failed(err.message()))
         if before != Val(assignee) { app.enqueue(fn() { self.tell_assignee(id) }) }
         if title == "" { return Err(TaskError.NoTitle) }
         Ok(id)
     }
 
     // Pushes "Assigned to you" to task `id`'s assignee; a tap opens the task.
-    #App.Job(retries: 3, at_least_once: true) tell_assignee: fn(self, id: Int) -[Net, Time, Rand, Env.Read, DB.Read]> Int TaskError! {
+    #App.Job(retries: 3, at_least_once: true) tell_assignee: fn(self, id: Int) -[Net, Time, Rand, Env.Read, DB.Read, State]> Int TaskError! {
         task: if tasks_in(self.store).get(id) == {
             .Val(found) -> found
             .None -> {
@@ -156,7 +156,7 @@ register: fn(addr: String, session: String, pushes: String) -> String HTTPError!
 
 // What Ben's `update_task` of task `id` with `title`, assigned to Ann,
 // came to.
-assigned: fn(crew: app.Remote<Crew>, id: Int, title: String) -[DB.Read, DB.Replace, Net, Time]> String {
+assigned: fn(crew: app.Remote<Crew>, id: Int, title: String) -[DB.Read, DB.Replace, Env.Read, Net, Rand, Time, State]> String {
     task: app.as_caller(auth.AccountID.from_string("ben"), fn() { crew.update_task(id, title, auth.AccountID.from_string("ann"))! }) !! return refused(err)
     "task {task} saved"
 }

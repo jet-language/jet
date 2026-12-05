@@ -21,6 +21,7 @@ use jet_foundation.[
     LambdaBody,
     LambdaParam,
     Marker,
+    MarkerCallArg,
     ModuleID,
     NAME_OK,
     NAME_RUN,
@@ -65,6 +66,7 @@ use jet_foundation.[
     ast_add_stmt_expr,
     ast_add_stmt_val,
     ast_binding,
+    ast_copy_expr,
     ast_empty_lambda_meta,
     ast_expr_kind,
     ast_expr_str,
@@ -204,6 +206,23 @@ sema_app_marker_arg_at: fn(ast_names: NameTable, marker: Marker, label: String, 
         if chosen { return Val(index) }
     }
     None
+}
+
+// `method` as the mount call's check reads it: the argument expressions of
+// the markers of a method module `method_module` declares, unless it is the
+// checked one, are in `source`, that module's tables, so they are copied into
+// the check's own tables.
+sema_app_mount_method_local: fn(method: Func, method_module: ModuleID, source: ASTTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Func {
+    ^local: method.copy()
+    if method_module == environment.module_identity { return local }
+    loop marker_index in 0..<local.markers.len() {
+        loop arg_index in 0..<local.markers[marker_index].args.len() {
+            if local.markers[marker_index].args[arg_index] == .Expr(value) {
+                local.markers[marker_index].args[arg_index] = MarkerCallArg.Expr{value: ast_copy_expr(source, source, value, ^check.tables_own)}
+            }
+        }
+    }
+    local
 }
 
 // The static String that argument `at` of `marker` gives; None when it
@@ -722,7 +741,10 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
             if on_graph {
                 prefix = graph.modules[nominal_row.module_index].nominals[nominal_row.row].identity_key.copy()
             }
-            loop method in definition.methods {
+            loop declared in definition.methods {
+                // A service another module declares has its markers'
+                // arguments in that module's tables.
+                method: sema_app_mount_method_local(declared, method_module, graph.modules[nominal_row.module_index].program.tables, environment, ^check)
                 uploads: sema_app_upload_params(^type_delta, method, graph, method_module)
                 // An endpoint method answers POST `{prefix}/{name}`, once
                 // whatever markers it carries; one that takes an `Upload`
@@ -840,12 +862,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                     receiver_read: ast_add_expr_ident(^check.tables_own, interned_name_852_0, span, AST_NODE_GENERATED)
                     invocation: ast_add_expr_method_call(^check.tables_own, receiver_read, Name{id: method.name.id}, method.name_span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
                     ^meta: ast_empty_lambda_meta()
-                    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-                    loop registered in nominal.methods {
-                        if registered.declaration.name == method.name {
-                            meta.http_route_source = Val(symbol_table_key(graph.symbols, registered.symbol.id))
-                        }
-                    }
+                    meta.http_route_source = sema_app_mount_route_source(graph, nominal_row, method)
                     handler_lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: invocation}, span: marker.span, meta: meta}
                     handler: ast_add_expr_lambda(^check.tables_own, handler_lambda, AST_NODE_GENERATED)
                     marked.push(sema_http_mount_arg(handler, marker.span))
@@ -870,14 +887,15 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                     }
                 }
                 // `#Server.WebSocket(path)` stands for the call
-                // `app.websocket(path, handler)`, checked as written.
+                // `app.websocket(path, handler)` at its marker.
                 loop marker in method.markers {
                     if !sema_http_websocket_marker(marker, graph, method_module) { skip }
                     if on_graph {
                         check.diagnostics.push(sema_app_graph_mount_refused(sema_name_text(program, check.context, method.name), "a WebSocket route", marker.span))
                         skip
                     }
-                    socket: sema_app_mount_websocket(^type_delta, tables, mux_name, value_name, method, method_module, marker, prefix, program, environment, ^check) ?? skip
+                    mux_node: sema_tree_node(program.registration_graph.interner, type_delta, receiver_value.ty, TExprKind.Local{local: mux_local.copy()}, span)
+                    socket: sema_app_mount_websocket(^type_delta, tables, receiver, receiver_value, mux_node, call_frame, value_name, method, method_module, sema_app_mount_route_source(graph, nominal_row, method), marker, prefix, span, program, environment, ^check) ?? skip
                     body.push(TStmt.ExprStmt{value: socket, span: marker.span})
                 }
             }
@@ -1220,14 +1238,28 @@ sema_http_websocket_marker: fn(marker: Marker, graph: SemaRegistrationGraph, mod
 
 SEMA_HTTP_WEBSOCKET_MARKER: "WebSocket"
 
+// The registration key of `method`, a method of the mounted nominal at
+// `nominal_row`, which a mounted method's generated handler names as its
+// route source (LambdaMeta.http_route_source).
+sema_app_mount_route_source: fn(graph: SemaRegistrationGraph, nominal_row: SemaRegistrationRowRef, method: Func) -> String? {
+    ^source: String?{None}
+    loop registered in graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods {
+        if registered.declaration.name == method.name { source = Val(symbol_table_key(graph.symbols, registered.symbol.id)) }
+    }
+    source
+}
+
 // The WebSocket method `method` of the mounted value `value_name`, marked
-// `#Server.WebSocket(path)`: the App `mux_name` registers it as the call
-// `mux.websocket("{prefix}{path}", fn(request, socket) { value.method(request,
-// socket) })`, checked as a written call is, so the receiver's StaticRoutes
-// rule hears its GET. The method takes read-only `self` and two parameters,
-// the request and the connection, with a concrete signature (E2805
-// otherwise), and the path is a static String.
-sema_app_mount_websocket: fn(type_delta: ^[InternerDelta], tables: ASTTables, mux_name: String, value_name: String, method: Func, method_module: ModuleID, marker: Marker, prefix: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+// `#Server.WebSocket(path)`, which stands for the call
+// `app.websocket("{prefix}{path}", fn(request, socket) { value.method(request,
+// socket) })` on the App `mux`. The receiver's StaticRoutes rule hears that
+// call at the marker, on the written `receiver` (`receiver_value`) mounted in
+// the block `call_frame`, as it hears a marked GET route. The method takes
+// read-only `self` and two parameters, the request and the connection, with a
+// concrete signature (E2805 otherwise), and the path is a static String.
+// `source` is the method's registration key (sema_app_mount_route_source).
+// The generated code is the mount call's, at `span`.
+sema_app_mount_websocket: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, mux: TExpr, call_frame: Int, value_name: String, method: Func, method_module: ModuleID, source: ^^String?, marker: Marker, prefix: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     graph: program.registration_graph
     method_text: sema_name_text(program, check.context, method.name)
     if !sema_app_mount_concrete(method) || method.params.len() != 3 {
@@ -1241,8 +1273,8 @@ sema_app_mount_websocket: fn(type_delta: ^[InternerDelta], tables: ASTTables, mu
         check.diagnostics.push(sema_error("E2805", path_span, "a WebSocket route's path must be a static String", "a marked route is fully checked while building, mount prefix included", "use a literal or compile-time String constant"))
         return None
     }
-    address: sema_intern_name(program, ^check.context, "{prefix}{route}")
-    path_text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: address}}, path_span, AST_NODE_GENERATED)
+    address: "{prefix}{route}"
+    path_text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: sema_intern_name(program, ^check.context, address)}}, path_span, AST_NODE_GENERATED)
     ^params: [LambdaParam]{}
     call_args: [loop index in 1..<method.params.len() {
         ty_id: types_intern_syntax(graph.interner, ^type_delta, method.params[index].ty)
@@ -1251,16 +1283,41 @@ sema_app_mount_websocket: fn(type_delta: ^[InternerDelta], tables: ASTTables, mu
         parameter_read: ast_add_expr_ident(^check.tables_own, Name{id: method.params[index].name.id}, method.params[index].name_span, AST_NODE_GENERATED)
         sema_http_mount_arg(parameter_read, method.params[index].name_span)
     }]
-    value_name_id: sema_intern_name(program, ^check.context, value_name)
-    value_read: ast_add_expr_ident(^check.tables_own, value_name_id, marker.span, AST_NODE_GENERATED)
+    value_read: ast_add_expr_ident(^check.tables_own, sema_intern_name(program, ^check.context, value_name), span, AST_NODE_GENERATED)
     invocation: ast_add_expr_method_call(^check.tables_own, value_read, Name{id: method.name.id}, method.name_span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
-    handler: ast_add_expr_lambda(^check.tables_own, Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: invocation}, span: marker.span, meta: ast_empty_lambda_meta()}, AST_NODE_GENERATED)
-    mux_name_id: sema_intern_name(program, ^check.context, mux_name)
-    mux_read: ast_add_expr_ident(^check.tables_own, mux_name_id, marker.span, AST_NODE_GENERATED)
-    websocket_id: sema_intern_name(program, ^check.context, "websocket")
-    registration: ast_add_expr_method_call(^check.tables_own, mux_read, websocket_id, marker.span, [Type]{}, [Type]{}, [CallArg]{sema_http_mount_arg(path_text, path_span), sema_http_mount_arg(handler, marker.span)}, AST_NODE_GENERATED)
+    ^meta: ast_empty_lambda_meta()
+    meta.http_route_source = source.move()
+    handler: ast_add_expr_lambda(^check.tables_own, Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: invocation}, span: marker.span, meta: meta}, AST_NODE_GENERATED)
+    ^args: [CallArg]{sema_http_mount_arg(path_text, path_span), sema_http_mount_arg(handler, marker.span)}
     sema_sync_own_names(^check)
-    sema_check_expression(^type_delta, tables, registration, type_none(), program, environment, ^check)
+    stand_in_rules: if sema_call_rules_heard_here(check.scopes) { sema_call_rules_of_type(^type_delta, graph, receiver_value.ty, environment.module_row) } else { [SemaCallRule]{} }
+    ^hearing: SemaCallRuleHearing{from: check.context.comptime_body_sources.len()}
+    if stand_in_rules.len() > 0 {
+        hearing = sema_call_rules_hear(^type_delta, tables, stand_in_rules, None, "websocket", marker.span, args, [TypeID]{}, [TypeID]{}, Val(receiver), receiver_value.ty, None, receiver_value.span, None, "mount{span.start}", call_frame, program, environment, ^check)
+        if hearing.rejected { return None }
+    }
+    ^held: [Diagnostic]{}
+    if hearing.staged { sema_body_check_swap_diagnostics(^check, ^held) }
+    registration: sema_app_mount_websocket_call(^type_delta, tables, mux, address, ^args, span, program, environment, ^check)
+    if hearing.staged {
+        sema_body_check_swap_diagnostics(^check, ^held)
+        if sema_call_rules_hold(hearing, held, ^check) { return None }
+    }
+    registration
+}
+
+// The App `mux`'s `websocket(address, handler)` call, the handler `args[1]`
+// checked as the escaping callback the App's `websocket` takes, which then
+// moves into the registration, as a mounted route's handler is.
+sema_app_mount_websocket_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, mux: TExpr, address: String, args: ^[CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    handler_type: sema_app_mux_param_type(^type_delta, tables, mux, "websocket", 1, span, program, environment, ^check)
+    if type_is_none(handler_type) { return None }
+    callback: sema_check_expression_with_lambda_escapes(^type_delta, tables, args[1].expr, handler_type, program, environment, ^check, Val(true)) ?? return None
+    if !sema_ownership_check_http_handler_callback(^type_delta, tables, callback, program, environment, ^check) { return None }
+    args[1].convention = AccessConvention.Move
+    path: sema_call_http_static_read_arg(program.registration_graph.interner, type_delta, sema_call_http_core_string(program.registration_graph.interner, type_delta, address, args[0].span))
+    handler: sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, callback, args[1])
+    sema_call_http_mux_source_call(^type_delta, tables, mux, "websocket", [TCallArg]{path, handler}, span, type_none(), program, environment, ^check).value
 }
 
 // Why `text` is not a cron line, in the grammar the app module's scheduler
@@ -1852,7 +1909,11 @@ sema_call_http_mux_source_call: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             skip
         }
         if !sema_site_is_caller(program.registration_graph.interner.names, tables, check.tables_own, resolved_default.expression) {
-            return sema_call_http_mux_unavailable(^check.context, "`{owner}.{method}` parameter `{params[index].name}` has a default other than `#caller`")
+            // A default that neither runs while building nor names the
+            // caller is checked as written, as a written call's is.
+            given: sema_check_expression(^type_delta, tables, resolved_default.expression, resolved_type, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            filled.push(sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, given, sema_call_http_core_synthetic_arg(resolved_default.expression, span)))
+            skip
         }
         location_expr: sema_site_location_expr("", environment, program, span, ^check)
         location: sema_check_expression(^type_delta, tables, location_expr, resolved_type, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -2029,7 +2090,7 @@ sema_http_route_constant_string: fn(type_delta: ^[InternerDelta], tables: ASTTab
                     if graph.modules[module_row_index].constants[constant_index].symbol.id != binding.symbol.id {
                         skip
                     }
-                    return sema_http_route_module_constant(tables, check.tables_own, graph, module_row_index, constant_index, 0)
+                    return sema_http_route_module_constant(graph, module_row_index, constant_index, 0)
                 }
             }
             None
@@ -2054,7 +2115,7 @@ sema_http_route_constant_string: fn(type_delta: ^[InternerDelta], tables: ASTTab
     }
 }
 
-sema_http_route_module_constant: fn(_tables: ASTTables, _own: ASTTables, graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> String? {
+sema_http_route_module_constant: fn(graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> String? {
     if depth > 32 { return None }
     if graph.modules[module_index].constants[constant_index].declaration.mutable { return None }
     if graph.modules[module_index].constants[constant_index].declaration.ct == .Val(ct_value) {
@@ -2093,7 +2154,7 @@ sema_http_route_constant_fold: fn(tables: ASTTables, own: ASTTables, graph: Sema
             name: ident_view.name
             loop constant_index in 0..<graph.modules[module_index].constants.len() {
                 if graph.modules[module_index].constants[constant_index].symbol.name == sema_graph_name_text(graph, name) {
-                    return sema_http_route_module_constant(tables, own, graph, module_index, constant_index, depth)
+                    return sema_http_route_module_constant(graph, module_index, constant_index, depth)
                 }
             }
             None

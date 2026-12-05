@@ -16,23 +16,23 @@ use {
 }
 
 cli_fix_fixture_edit: fn(start: Int, end: Int, text: String, applicability: DiagnosticFixApplicability, safety: DiagnosticFixSafety) -> JetCLIFix {
-    JetCLIFix{title: "fixture edit", edit: TextEdit{span: Span{start: start, end: end}, new_text: text}, applicability: applicability, safety: safety}
+    JetCLIFix{title: "fixture edit", edit: TextEdit{span: Span{start: start, end: end}, new_text: text.copy()}, applicability: applicability, safety: safety}
 }
 
 cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -> SemDefinitionFact {
-    SemDefinitionFact{stable_id: "def:{name}", signature_id: signature, content_id: "content:{name}", human_identity: "{module_path}.{name}", name: name, kind: "function", module_path: module_path, span: Span{start: 0, end: 1}}
+    SemDefinitionFact{stable_id: "def:{name}", signature_id: signature.copy(), content_id: "content:{name}", human_identity: "{module_path}.{name}", name: name.copy(), kind: "function", module_path: module_path.copy(), span: Span{start: 0, end: 1}}
 }
 
 #Test("fix_commands") {
     safe: cli_fix_fixture_edit(0, 1, "S", .Safe, .Formatting)
     suggested: cli_fix_fixture_edit(1, 2, "R", .Suggested, .NeedsReview)
     changing: cli_fix_fixture_edit(2, 3, "A", .Safe, .APIChanging)
-    selected: jet_cli_safe_fixes([JetCLIFix]{safe, suggested, changing})
+    selected: jet_cli_safe_fixes([JetCLIFix]{safe.copy(), suggested.copy(), changing})
     if selected.len() != 1 || selected[0].edit.new_text != "S" {
         panic("unattended edits require both safe applicability and safe class")
     }
     none: [JetCLIFixFile]{}
-    duplicated: [JetCLIFix]{safe, safe, suggested}
+    duplicated: [JetCLIFix]{safe.copy(), safe.copy(), suggested}
     edited: jet_cli_fix_apply_non_overlapping("abc", none, duplicated, jet_cli_fix_all(duplicated))
     if edited.source != "SRc" || edited.applied != 2 || edited.deferred != 0 {
         panic("duplicate exact edits apply once")
@@ -65,7 +65,7 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
     ^both: cli_fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
     both.edits = [TextEdit]{TextEdit{span: Span{start: 2, end: 3}, new_text: "Q"}, TextEdit{span: Span{start: 1, end: 2}, new_text: "W"}}
     both.files = [Int]{-1, 0}
-    spread_fixes: [JetCLIFix]{both}
+    spread_fixes: [JetCLIFix]{both.copy()}
     spread: jet_cli_fix_apply_non_overlapping("abc", other, spread_fixes, jet_cli_fix_all(spread_fixes))
     if spread.source != "SbQ" || spread.texts[0] != Val("xWz") || spread.texts[1] != None || spread.applied != 1 || spread.refused.len() != 0 {
         panic("a fix's edits in two files apply together")
@@ -105,7 +105,7 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
 
     old: cli_fix_fixture_fact("report", "sig1", "run.jet")
     renamed: cli_fix_fixture_fact("summarize", "sig1", "run.jet")
-    operations: jet_cli_semantic_rename_ops([SemDefinitionFact]{old}, [SemDefinitionFact]{renamed})
+    operations: jet_cli_semantic_rename_ops([SemDefinitionFact]{old.copy()}, [SemDefinitionFact]{renamed.copy()})
     if operations.len() != 1 || operations[0].kind != "rename" || operations[0].rule_id != Val("jet-fix") || operations[0].from != Val("report") || operations[0].to != Val("summarize") {
         panic("checked rename provenance")
     }
@@ -113,10 +113,10 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
         panic("rename retains original stable identity")
     }
     ambiguous: cli_fix_fixture_fact("other", "sig1", "run.jet")
-    if jet_cli_semantic_rename_ops([SemDefinitionFact]{old}, [SemDefinitionFact]{renamed, ambiguous}).len() != 0 {
+    if jet_cli_semantic_rename_ops([SemDefinitionFact]{old.copy()}, [SemDefinitionFact]{renamed.copy(), ambiguous.copy()}).len() != 0 {
         panic("ambiguous forward rename refused")
     }
-    if jet_cli_semantic_rename_ops([SemDefinitionFact]{old, ambiguous}, [SemDefinitionFact]{renamed}).len() != 0 {
+    if jet_cli_semantic_rename_ops([SemDefinitionFact]{old.copy(), ambiguous}, [SemDefinitionFact]{renamed}).len() != 0 {
         panic("ambiguous reverse rename refused")
     }
     different: cli_fix_fixture_fact("summarize", "sig2", "run.jet")
@@ -148,8 +148,8 @@ cli_fix_reference_rename_ops: fn(before: [SemDefinitionFact], after: [SemDefinit
         }
         if reverse != 1 { skip }
         used.push(index)
-        target: JetCLISemOpTarget{stable_id: old.stable_id, before: old.human_identity, after: candidate.human_identity, kind: candidate.kind, module_path: candidate.module_path}
-        operations.push(JetCLISemOp{kind: "rename", rule_id: Val("jet-fix"), from: Val(old.name), to: Val(candidate.name), node: None, match_template: None, replace_template: None, targets: [JetCLISemOpTarget]{target}, files: [JetCLISemOpFile]{}})
+        target: JetCLISemOpTarget{stable_id: old.stable_id.copy(), before: old.human_identity.copy(), after: candidate.human_identity.copy(), kind: candidate.kind.copy(), module_path: candidate.module_path.copy()}
+        operations.push(JetCLISemOp{kind: "rename", rule_id: Val("jet-fix"), from: Val(old.name.copy()), to: Val(candidate.name.copy()), node: None, match_template: None, replace_template: None, targets: [JetCLISemOpTarget]{target}, files: [JetCLISemOpFile]{}})
     }
     operations
 }
@@ -158,8 +158,8 @@ cli_fix_reference_rename_ops: fn(before: [SemDefinitionFact], after: [SemDefinit
 // before and after.
 cli_fix_rename_rows: fn(operations: [JetCLISemOp]) -> [String] {
     [loop operation in operations {
-        from: operation.from ?? ""
-        to: operation.to ?? ""
+        from: operation.from.copy() ?? ""
+        to: operation.to.copy() ?? ""
         target: operation.targets[0]
         "{from}>{to} {target.kind} {target.stable_id} {target.before}>{target.after}"
     }]
@@ -178,11 +178,11 @@ cli_fix_rename_rows: fn(operations: [JetCLISemOp]) -> [String] {
             signature: "sig{index % 6}"
             kind: if index % 9 < 3 { "type" } else { "function" }
             ^fact: cli_fix_fixture_fact("f{index}", signature, module_path)
-            fact.kind = kind
+            fact.kind = kind.copy()
             before.push(fact)
             if index % 5 == 4 { skip }
             ^moved: cli_fix_fixture_fact(if index % 3 == 0 { "g{index}" } else { "f{index}" }, signature, module_path)
-            moved.kind = kind
+            moved.kind = kind.copy()
             after.push(moved)
             if index % 7 == 6 {
                 ^twin: cli_fix_fixture_fact("h{index}", signature, module_path)

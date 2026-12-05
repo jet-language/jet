@@ -88,7 +88,7 @@ HangarArchiveNode: struct {
         store_archive_put_string(^out, self.path)!
         store_archive_put_raw_u32(^out, self.mode)
         store_archive_put_u64(^out, self.bytes.len())
-        out.extend(self.bytes)
+        out.extend(self.bytes.copy())
     }
 }
 
@@ -167,7 +167,7 @@ HangarArchiveSignature: struct {
     sig_hex: String,
 
     from_trust: fn(signature: TrustSignature) -> HangarArchiveSignature {
-        HangarArchiveSignature{key_id: signature.key_id, algorithm: signature.algorithm, sig_hex: signature.sig_hex}
+        HangarArchiveSignature{key_id: signature.key_id.copy(), algorithm: signature.algorithm.copy(), sig_hex: signature.sig_hex.copy()}
     }
 }
 
@@ -185,7 +185,7 @@ HangarArchive: struct {
             if object.meta == "" { objects += 1 }
             loop node in object.nodes { bytes += node.bytes.len() }
         }
-        HangarArchiveReport{objects: objects, bytes: bytes, signed: self.signature != None, root: self.root_id}
+        HangarArchiveReport{objects: objects, bytes: bytes, signed: self.signature != None, root: self.root_id.copy()}
     }
 
     // The signature payload: every byte before the signature trailer.
@@ -229,7 +229,7 @@ HangarArchive: struct {
 
     // The same archive without its signature trailer.
     unsigned: fn(self) -> HangarArchive {
-        HangarArchive{root_id: self.root_id, objects: self.objects, nix_manifest: self.nix_manifest, signature: None}
+        HangarArchive{root_id: self.root_id.copy(), objects: self.objects.copy(), nix_manifest: self.nix_manifest.copy(), signature: None}
     }
 
     // Bounded decode: every length, count, identity, path, and node kind is
@@ -238,7 +238,7 @@ HangarArchive: struct {
         if bytes.len() > STORE_MAX_ARCHIVE_BYTES {
             return Err(StoreError.InvalidData("archive exceeds the 1 GiB limit"))
         }
-        ^reader: HangarArchiveReader{bytes: bytes, at: 0}
+        ^reader: HangarArchiveReader{bytes: bytes.copy(), at: 0}
         magic: store_archive_magic()
         if reader.take_bytes(magic.len())! != magic {
             return Err(StoreError.InvalidData("archive has an unknown format"))
@@ -338,7 +338,7 @@ HangarArchive: struct {
     // detached HMAC covers the unsigned payload; unsigned archives only when
     // the caller allows them.
     verify_signature: fn(self, roots: HangarRoots, requested: String?, allow_unsigned: Bool) StoreError! {
-        signature: self.signature ?? {
+        signature: self.signature.copy() ?? {
             if allow_unsigned {
                 return
             }
@@ -367,7 +367,7 @@ HangarArchiveReader: struct {
         if len < 0 { return Err(StoreError.InvalidData("archive length overflows")) }
         end: self.at + len
         if end > self.bytes.len() { return Err(StoreError.InvalidData("archive is truncated")) }
-        taken: self.bytes[self.at..<end]
+        taken: self.bytes[self.at..<end].copy()
         self.at = end
         Ok(taken)
     }

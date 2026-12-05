@@ -71,7 +71,7 @@ ClosureGraph: struct {
         ^ids: self.records.keys().to_list()
         ids.sort()
         ^out: [ClosureRecord]{}
-        loop id in ids { out.push(self.records[id]) }
+        loop id in ids { out.push(self.records[id].copy()) }
         out
     }
 
@@ -256,7 +256,7 @@ store_lifecycle_closure_graph_unlocked_ignoring: fn(verification: StoreVerificat
 store_entry_record_store_proof: fn(graph: ClosureGraph, entry: StoreEntry) -> Bool {
     record: graph.records.get(entry.id) ?? return false
     ^outputs: entry.named_outputs.copy()
-    outputs["out"] = entry.envelope.output_hash
+    outputs["out"] = entry.envelope.output_hash.copy()
     record.primary == entry.envelope.output_hash && record.producer_record == entry.producer_record && record.action_key == store_entry_action_key(entry) && record.outputs == outputs && record.references == store_sorted_unique(entry.references)
 }
 
@@ -449,7 +449,7 @@ store_push_dir_stats: fn(table: ^[U8], dir: String) StoreError! {
     directory: if files.stat(dir) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if !StoreError.IO(error).is_not_found() { return Err(StoreError.IO(error)) }
+            if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
             store_push_bytes(^table, "directory-missing".bytes())
             table.push(U8{0})
             return
@@ -493,7 +493,7 @@ store_wal_state_stamp: fn(roots: HangarRoots) -> String StoreError! {
             }
         }
         .Err(error) -> {
-            if !StoreError.IO(error).is_not_found() { return Err(StoreError.IO(error)) }
+            if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
         }
     }
     Ok(store_sha256_hex(table))
@@ -566,7 +566,7 @@ store_migrate_closure_graph_from_entries: fn(verification: StoreVerification, ro
     }
     migrated: records.len()
     ^object_list: [ClosureObject]{}
-    loop digest in store_sorted_object_keys(objects) { object_list.push(objects[digest]) }
+    loop digest in store_sorted_object_keys(objects) { object_list.push(objects[digest].copy()) }
     transaction: ClosureJournalEntry{kind: ClosureJournalKind.Delta, objects: object_list, records: records, deleted_records: [String]{}}
     ^updated: graph
     store_apply_entry(^updated, transaction)!
@@ -674,7 +674,7 @@ store_register_entries_unlocked_with_mode: fn(verification: StoreVerification, r
     if records.len() == 0 && object_map.len() == 0 { return Ok(false) }
     records.sort_by(fn(record) { record.id })
     ^object_list: [ClosureObject]{}
-    loop digest in store_sorted_object_keys(object_map) { object_list.push(object_map[digest]) }
+    loop digest in store_sorted_object_keys(object_map) { object_list.push(object_map[digest].copy()) }
     transaction: ClosureJournalEntry{kind: ClosureJournalKind.Delta, objects: object_list, records: records, deleted_records: [String]{}}
     ^candidate: graph
     store_apply_entry(^candidate, transaction)!
@@ -883,7 +883,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
         .None -> {}
     }
     ^outputs: entry.named_outputs.copy()
-    outputs["out"] = primary
+    outputs["out"] = primary.copy()
     // A rejected producer is absent for path projection; the validation
     // boundary still rejects invalid records.
     decoded: if ProducerRecord.decode(entry.producer_record) == {
@@ -901,7 +901,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
                     name == "out" -> entry.out
                     else -> producer.facts.get("nix.output.{name}") ?? (producer.facts.get("output.path.{name}") ?? files.join(object_root, digest))
                 }
-                objects.push(ClosureObject{digest: digest, path: path, external: !store_path_starts_with(path, hangar)})
+                objects.push(ClosureObject{digest: digest.copy(), path: path.copy(), external: !store_path_starts_with(path, hangar)})
             }
             loop digest in entry.references {
                 relative: producer.facts.get("dependency.object.{digest}") ?? skip
@@ -920,7 +920,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
             loop name in store_sorted_keys(outputs) {
                 digest: outputs[name]
                 path: if name == "out" { entry.out } else { files.join(object_root, digest) }
-                objects.push(ClosureObject{digest: digest, path: path.copy(), external: !store_path_starts_with(path, hangar)})
+                objects.push(ClosureObject{digest: digest.copy(), path: path.copy(), external: !store_path_starts_with(path, hangar)})
             }
         }
     }
@@ -931,10 +931,10 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
         unique.push(object)
     }
     ^package_entry: entry.copy()
-    package_entry.named_outputs = outputs
+    package_entry.named_outputs = outputs.copy()
     record: ClosureRecord{
         id: entry.id,
-        primary: primary,
+        primary: primary.copy(),
         action_key: store_entry_action_key(entry),
         outputs: outputs,
         references: store_sorted_unique(entry.references),

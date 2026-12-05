@@ -919,26 +919,26 @@ priv server_request: fn(method: String, path: String, body: Body, fields: Header
     HTTPRequest{method: method.copy(), path: path.copy(), body: body_attach(body, cell, None), headers: fields.copy(), __url: path.copy(), __body_set: true, __cell: Val(cell)}
 }
 
-priv make_response: fn(status: Int, body: ^^Body, fields: ^^Headers) -> HTTPResponse {
+priv make_response: fn(status_code: Int, body: ^^Body, fields: ^^Headers) -> HTTPResponse {
     cell: Shared{HTTPBodyCell{taken: false}}
-    HTTPResponse{status: status, body: body_attach(body, cell, None), headers: fields, __cell: Val(cell)}
+    HTTPResponse{status: status_code, body: body_attach(body, cell, None), headers: fields, __cell: Val(cell)}
 }
 
 // A text response; an out-of-range status is a 500.
-priv text_response: fn(status: Int, text: String) -> HTTPResponse {
+priv text_response: fn(status_code: Int, text: String) -> HTTPResponse {
     fields: headers()
-    if status < 100 || status > 599 {
+    if status_code < 100 || status_code > 599 {
         fallback: body_text("500 {reason_phrase(500)}")
         return make_response(500, fallback, fields)
     }
     payload: body_text(text)
-    make_response(status, payload, fields)
+    make_response(status_code, payload, fields)
 }
 
-priv client_response: fn(status: Int, body: Body, fields: Headers, redirect_history: [String], timings: [Int], reused: Bool, raw_encoding: String?, body_error: HTTPError?, protocol: String, remote: String) -> HTTPResponse {
+priv client_response: fn(status_code: Int, body: Body, fields: Headers, redirect_history: [String], timings: [Int], reused: Bool, raw_encoding: String?, body_error: HTTPError?, protocol: String, remote: String) -> HTTPResponse {
     cell: Shared{HTTPBodyCell{taken: false}}
     HTTPResponse{
-        status: status,
+        status: status_code,
         body: body_attach(body, cell, body_error),
         headers: fields.copy(),
         __redirect_history: redirect_history.copy(),
@@ -958,8 +958,8 @@ priv request_target_path: fn(url: String) -> String {
     parsed: http_url.parse(url) !! return url.copy()
     ^path: parsed.path()
     if path == "" { path = "/" }
-    query: parsed.query()
-    if query != "" { return "{path}?{query}" }
+    query_text: parsed.query()
+    if query_text != "" { return "{path}?{query_text}" }
     path
 }
 
@@ -1461,7 +1461,7 @@ router: fn() -> HTTPRouter {
 }
 
 // The router's route table, for `web.openapi(router)`.
-priv router_mux: fn(router: HTTPRouter) -> HTTPMux { router.__mux.copy() }
+priv router_mux: fn(http_router: HTTPRouter) -> HTTPMux { http_router.__mux.copy() }
 
 // A request message, leniently: lines may end in `\n` or `\r\n`, a message
 // without a blank line is all head lines, and an unparseable message is
@@ -1478,10 +1478,10 @@ parse: fn(raw: String) -> HTTPRequest {
 
 // A request routed as a mux routes it, with no middleware or request id; a
 // handler's error is the dispatch error.
-dispatch: fn(router: HTTPRouter, request: HTTPRequest) -> HTTPResponse HTTPError! {
-    pick: routes.mux_pick(router.__mux, request)
+dispatch: fn(http_router: HTTPRouter, request: HTTPRequest) -> HTTPResponse HTTPError! {
+    pick: routes.mux_pick(http_router.__mux, request)
     if pick.answer == .Val(answer) { return Ok(answer) }
-    router_call(router.__state, pick.index, pick.request)!
+    router_call(http_router.__state, pick.index, pick.request)!
 }
 
 method_parse: fn(token: String) -> Method {
@@ -2001,30 +2001,30 @@ parse_response: fn(url: String, raw: [U8]) -> HTTPResponse HTTPError! {
     if !strict_crlf(raw, split) { return Err(.InvalidFraming) }
     head_end: header_text_end(raw, split)
     if head_end > C_MAX_HEADER_BYTES { return Err(.InvalidHeader) }
-    head: String.from_bytes(slice_b(raw, 0, head_end)) !! return Err(.Protocol{version: "HTTP"})
+    head_text: String.from_bytes(slice_b(raw, 0, head_end)) !! return Err(.Protocol{version: "HTTP"})
     if raw.len() - split > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
     body_raw: slice_b(raw, split, raw.len())
-    parsed: head_syntax.parse_response_head(head)
+    parsed: head_syntax.parse_response_head(head_text)
     if parsed.start_bytes > C_MAX_REQUEST_LINE_BYTES { return Err(.InvalidStatus) }
-    status: head_status(parsed) ?? return Err(.InvalidStatus)
+    parsed_status: head_status(parsed) ?? return Err(.InvalidStatus)
     if !parsed.fields_ok || !header_bytes_bounded(parsed.line_bytes) {
         return Err(.InvalidHeader)
     }
     h: head_headers(parsed)
     if has_ambiguous_framing(h) { return Err(.InvalidFraming) }
     if has_unsupported_encoding(h) { return Err(.UnsupportedEncoding) }
-    if response_forbids_content_length(status.code) && has_header(h, "content-length") {
+    if response_forbids_content_length(parsed_status.code) && has_header(h, "content-length") {
         return Err(.InvalidFraming)
     }
     expected: content_length(h)
-    if status.code != 304 && (expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_raw.len())) {
+    if parsed_status.code != 304 && (expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_raw.len())) {
         return Err(.InvalidFraming)
     }
-    if response_forbids_body(status.code) && body_raw.len() > 0 {
+    if response_forbids_body(parsed_status.code) && body_raw.len() > 0 {
         return Err(.InvalidFraming)
     }
-    body_text: String.from_bytes(body_raw) !! return Err(.UnsupportedEncoding)
-    ^parsed_response: text_response(status.code, body_text)
+    decoded_body: String.from_bytes(body_raw) !! return Err(.UnsupportedEncoding)
+    ^parsed_response: text_response(parsed_status.code, decoded_body)
     loop field in h.fields {
         parsed_response = parsed_response.__with_header(field.name, field.value)
     }
@@ -2037,10 +2037,10 @@ parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
     if !strict_crlf(raw, split) { return Err(.InvalidFraming) }
     head_end: header_text_end(raw, split)
     if head_end > C_MAX_HEADER_BYTES { return Err(.InvalidHeader) }
-    head: String.from_bytes(slice_b(raw, 0, head_end)) !! return Err(.Protocol{version: "HTTP"})
+    head_text: String.from_bytes(slice_b(raw, 0, head_end)) !! return Err(.Protocol{version: "HTTP"})
     if raw.len() - split > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
-    body_len: raw.len() - split
-    parsed: head_syntax.parse_request_head(head)
+    body_size: raw.len() - split
+    parsed: head_syntax.parse_request_head(head_text)
     if !parsed.start_ok || parsed.start_bytes > C_MAX_REQUEST_LINE_BYTES {
         return Err(.InvalidMethod)
     }
@@ -2071,7 +2071,7 @@ parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
     if has_ambiguous_framing(h) { return Err(.InvalidFraming) }
     if has_unsupported_encoding(h) { return Err(.UnsupportedEncoding) }
     expected: content_length(h)
-    if expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_len) || (expected < 0 && body_len > 0) {
+    if expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_size) || (expected < 0 && body_size > 0) {
         return Err(.InvalidFraming)
     }
     // The body stays the wire bytes, sliced once after every length check
@@ -2086,26 +2086,26 @@ parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
 // The status of a response head's status line: an HTTP/1.0 or HTTP/1.1
 // version, a three-digit code from 100 to 599, and a reason of words joined
 // by single spaces, or the code's own phrase when the line has none.
-priv head_status: fn(head: head_syntax.ParsedHead) -> Status? {
-    if !head.start_ok { return None }
-    version: head.words[0]
+priv head_status: fn(parsed_head: head_syntax.ParsedHead) -> Status? {
+    if !parsed_head.start_ok { return None }
+    version: parsed_head.words[0]
     parsed_version: version_parse(version)
     if version_text(parsed_version) != version { return None }
     if parsed_version == Version.HTTP2 || parsed_version == Version.HTTP3 { return None }
-    if head.words[1].bytes().len() != 3 { return None }
-    code: parse_decimal(head.words[1]) ?? return None
+    if parsed_head.words[1].bytes().len() != 3 { return None }
+    code: parse_decimal(parsed_head.words[1]) ?? return None
     if code < 100 || code > 599 { return None }
-    if !head.reason_space { return Val(Status{code: code, reason: reason_phrase(code)}) }
-    reason: head.reason ?? return None
+    if !parsed_head.reason_space { return Val(Status{code: code, reason: reason_phrase(code)}) }
+    reason: parsed_head.reason ?? return None
     if !head_syntax.single_spaced(reason) { return None }
     Val(Status{code: code, reason: reason.copy()})
 }
 
 // The field lines of a head as read, each value without its surrounding
 // spaces and tabs.
-priv head_headers: fn(head: head_syntax.ParsedHead) -> Headers {
+priv head_headers: fn(parsed_head: head_syntax.ParsedHead) -> Headers {
     ^h: headers()
-    loop field in head.headers {
+    loop field in parsed_head.headers {
         h.fields.push(Header{name: field.name.copy(), value: field.value.copy()})
     }
     h

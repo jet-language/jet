@@ -1417,8 +1417,7 @@ jfmt_fmt_err_constructor: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fiel
     // value; source has one canonical call shape.
     jfmt_write(^f, "Err(")
     source: jfmt_source_list_span_after(f, span.start, JFMT_DELIM_PAREN)
-    ^multiline: false
-    if source == .Val(list) { multiline = jfmt_source_span_multiline(f, list.span) }
+    multiline: if source == .Val(list) { jfmt_source_span_multiline(f, list.span) } else { false }
     if multiline { jfmt_newline(^f) }
     ^first: true
     loop field in fields {
@@ -1706,7 +1705,7 @@ jfmt_fmt_method_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiver
             return
         }
     }
-    if task_form_of(tables, receiver, method) == .Val(form) {
+    if task_form_of(tables, own, receiver, method) == .Val(form) {
         if jfmt_fmt_task_surface_method(tables, own, ^f, form, args, jfmt_task_marker_head(tables, own, f, receiver, form)) {
             return
         }
@@ -2687,7 +2686,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
             span: for_view.span
             jfmt_write(^f, jfmt_loop_word(kind))
             jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, inner)
-            ^current: if ast_loop_destructures(f.names, tables, var, inner) { inner[1..<inner.len()] } else { inner }
+            ^current: if ast_loop_destructures(f.names, tables, own, var, inner) { inner[1..<inner.len()] } else { inner }
             loop current.len() == 1 {
                 ^nested: false
                 if ast_over_stmt_kind(tables, own, current[0]) == .For {
@@ -2699,7 +2698,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
                     jfmt_write(^f, ", ")
                     jfmt_fmt_for_header(tables, own, ^f, next_var, next_var2, next_kind, next_body.copy())
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    current = if ast_loop_destructures(f.names, tables, next_var, next_body.copy()) { next_body[1..<next_body.len()].copy() } else { next_body.copy() }
+                    current = if ast_loop_destructures(f.names, tables, own, next_var, next_body.copy()) { next_body[1..<next_body.len()].copy() } else { next_body.copy() }
                     nested = true
                 }
                 if !nested { break }
@@ -2879,7 +2878,7 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
                 if !first_clause { jfmt_write(^f, ", ") }
                 first_clause = false
                 jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, body)
-                statements: if ast_loop_destructures(f.names, tables, var, body) { body[1..<body.len()] } else { body }
+                statements: if ast_loop_destructures(f.names, tables, own, var, body) { body[1..<body.len()] } else { body }
                 if statements.len() == 1 {
                     if ast_over_stmt_kind(tables, own, statements[0]) == .For {
                         current = statements[0]
@@ -3364,15 +3363,15 @@ jfmt_escape_binary_lit: fn(bytes: [U8]) -> String {
                 out.push(byte)
             }
             (byte >= 32 && byte <= 126) || byte == 9 || byte == 10 || byte == 13 -> {
-                single: String.from_bytes([U8]{byte}) !! panic("jfmt_escape_binary_lit: an ASCII byte is UTF-8")
-                loop escaped in ast_comptime_debug_escape(single, false).bytes() { out.push(escaped) }
+                loop escaped in ast_comptime_debug_escape(String.from_bytes_lossy([U8]{byte}), false).bytes() { out.push(escaped) }
             }
             else -> {
                 loop escaped in "\\x{jfmt_hex2(Int{byte})}".bytes() { out.push(escaped) }
             }
         }
     }
-    String.from_bytes(out) !! panic("jfmt_escape_binary_lit: escaped text is printable ASCII")
+    // Every byte pushed above is printable ASCII, so the text is exact.
+    String.from_bytes_lossy(out)
 }
 
 // A `BinMatchPart` list as `[U8]{"…"}`.
@@ -3585,7 +3584,7 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
             spawn_method: method_call_view.method
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             spawn_args: ast_view_owned(method_call_view.args)
-            if task_form_of(tables, receiver, spawn_method) == .Val(branch_form) && branch_form == .Spawn && spawn_args.len() == 1 {
+            if task_form_of(tables, own, receiver, spawn_method) == .Val(branch_form) && branch_form == .Spawn && spawn_args.len() == 1 {
                 if ast_over_expr_kind(tables, own, spawn_args[0].expr) == .Lambda {
                     lambda_view: ast_over_expr_lambda(tables, own, spawn_args[0].expr)
                     lambda: lambda_view.lambda

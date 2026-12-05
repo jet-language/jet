@@ -93,23 +93,23 @@ cli_scope_project_dir: fn(scope: RealizeScope) -[FS, Env]> String? {
 // `--fixtures <dir>`.
 cli_effective_fixtures: fn(flags: CLIFlags) -[Env]> String? {
     if flags.offline { return cli_fixtures_for(flags) }
-    flags.fixtures
+    flags.fixtures.copy()
 }
 
 cli_provider_ctx: fn(roots: HangarRoots, flags: CLIFlags, fixtures: String?, project_dir: String?, nix_index: ^^NixIndexClient?, nix_roots: HangarRoots?) -[Env]> ProviderCtx {
     ProviderCtx{
-        fixtures: fixtures,
+        fixtures: fixtures.copy(),
         store_dir: roots.hangar_dir(),
         offline: flags.offline,
-        project_dir: project_dir,
+        project_dir: project_dir.copy(),
         nix_index: nix_index,
-        nix_roots: nix_roots,
+        nix_roots: nix_roots.copy(),
         allow_local_nix_catalog: flags.local_nix_catalog != None,
     }
 }
 
 // The signed index client (or the explicit local catalog) for Nix refs.
-cli_nix_index_client: fn(roots: HangarRoots, flags: CLIFlags) -[FS, Env, Net, Time, State]> NixIndexClient NixIndexError! {
+cli_nix_index_client: fn(roots: HangarRoots, flags: CLIFlags) -[FS, Env, Net, Time, Rand, State]> NixIndexClient NixIndexError! {
     if flags.local_nix_catalog == .Val(catalog) {
         return NixIndexClient.from_local_catalog(catalog, flags.offline)!
     }
@@ -118,7 +118,7 @@ cli_nix_index_client: fn(roots: HangarRoots, flags: CLIFlags) -[FS, Env, Net, Ti
 
 // A cached plan row for a recorded Hangar entry.
 cli_cached_plan_item: fn(spec: RefSpec, entry: StoreEntry) -[FS]> PlanItem {
-    PlanItem{package: spec.raw, state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
+    PlanItem{package: spec.raw.copy(), state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
 }
 
 // Assemble the acquisition plan before provider realization. Nix narinfo is
@@ -183,7 +183,7 @@ cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: Han
         nix_index = Val(client)
     }
     ^ctx: cli_provider_ctx(roots, flags, fixtures, project_dir, nix_index, Val(roots))
-    ctx.progress = progress
+    ctx.progress = progress.copy()
     downloads: provider_plan_downloads(verification, pending, table, ctx) !! {
         err.report(theme)
         return Err(CLIError.Reported(EXIT_USAGE))
@@ -277,10 +277,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
     indexed_nix: flags.offline && uses_nix && offline_fixtures == None && (allow_local || provider_needs_nix_bridge(spec, table, flags.offline, store_dir, project_dir) == None)
     // A reference the project lock already pins was realized here before.
     // Preserve that authority during verified reuse or authenticated repair.
-    ^locked_pin: false
-    if project_dir == .Val(project) {
-        locked_pin = pkg_lock_nix_realization(project, spec.raw) != None
-    }
+    locked_pin: if project_dir == .Val(project) { pkg_lock_nix_realization(project, spec.raw) != None } else { false }
     if flags.offline && uses_nix && offline_fixtures == None && !cache_candidate_ok && !indexed_nix && !locked_pin {
         cli_stop_spinner(spinner)
         cli_clear_live_region(^live)
@@ -296,7 +293,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
     // Fixtures never override real resolution: a stray `JETPACK_FIXTURES`
     // must not force fixture mode for an ordinary online run, while an
     // explicit `--fixtures <dir>` without `--offline` is still honored.
-    fixtures: if flags.offline && uses_nix { offline_fixtures } else { flags.fixtures }
+    fixtures: if flags.offline && uses_nix { offline_fixtures } else { flags.fixtures.copy() }
     // Build the index client when an unresolved Nix ref may need discovery.
     // A lock-pinned ref is already bound to its project CAS bundle.
     ^nix_index: NixIndexClient?{None}
@@ -363,7 +360,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
             state: if parts.source_state == SourceState.Built && elapsed.ns >= 1000000000 { "Built {terminal_human_duration(elapsed)}" } else { parts.source_state.label() }
             // Nix-provided packages often carry no version of their own; the
             // store path's `<hash>-<name>-<version>` basename usually does.
-            version: if entry.version == "" { cli_version_from_out(entry.name, entry.out) ?? "" } else { entry.version }
+            version: if entry.version == "" { cli_version_from_out(entry.name, entry.out) ?? "" } else { entry.version.copy() }
             catalog_status: cli_nix_catalog_status(entry)
             row: theme.render_row(entry.name, name_w, version, state)
             line: if catalog_status == {
@@ -382,7 +379,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
                 }
                 .Silent -> {}
             }
-            RefOutcome.Realized{entry: entry, state: parts.source_state, line: line, lease: parts.lease.move()}
+            RefOutcome.Realized{entry: entry.copy(), state: parts.source_state, line: line, lease: parts.lease.move()}
         }
         .Err(error) -> {
             cli_stop_spinner(spinner)
@@ -411,7 +408,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
 // The verified recorded reuse, else one Store realization of the ref.
 cli_reuse_or_realize: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, spec: RefSpec, table: SourceTable, recorded: ^^VerifiedRealization?) -> VerifiedRealization RealizeError! {
     if recorded == .Val(reused) { return Ok(reused.move()) }
-    store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec, table: table})!
+    store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec.copy(), table: table.copy()})!
 }
 
 // Whether a recorded entry may be reused under this invocation's catalog
@@ -453,14 +450,14 @@ cli_package_fixture_available: fn(flags: CLIFlags, spec: RefSpec) -[FS, Env]> Bo
 cli_report_nix_bridge_required: fn(theme: Theme, flags: CLIFlags, holes: [NixBridgeNeed], realized_refs: [String]) -[IO, Time.Wait, State]> {
     if flags.json {
         ^hole_texts: [String]{}
-        loop hole in holes { hole_texts.push(hole.reference) }
+        loop hole in holes { hole_texts.push(hole.reference.copy()) }
         print(cli_json_render(Dyn.Object(["code": Dyn.Text("E1272"), "realized": cli_json_texts(realized_refs), "holes": cli_json_texts(hole_texts)])))
     }
     count: holes.len()
     subject: if count == 1 { "package lacks" } else { "packages lack" }
     ^quoted: [String]{}
     loop hole in holes { quoted.push("`{hole.reference}`") }
-    fix_ref: if count == 0 { "<ref>" } else { holes[0].reference }
+    fix_ref: if count == 0 { "<ref>" } else { holes[0].reference.copy() }
     theme.error_coded(
         "E1272",
         "{count} {subject} a supported Nix compatibility output",
@@ -485,7 +482,7 @@ cli_realize_adapter: fn(verification: StoreVerification, theme: Theme, roots: Ha
             return None
         }
     }
-    request: RealizeRequest.Adapter{plan: plan, table: table, expectation: expectation}
+    request: RealizeRequest.Adapter{plan: plan.copy(), table: table.copy(), expectation: expectation}
     if store_realize_verified(verification, roots, ctx, request) == {
         .Ok(realized) -> {
             parts: realized.into_parts()
@@ -498,7 +495,7 @@ cli_realize_adapter: fn(verification: StoreVerification, theme: Theme, roots: Ha
             }
             theme.ok("{theme.bold(entry.name)} {parts.source_state.label()}")
             theme.detail(theme.gray(entry.out))
-            Val({entry: entry, state: parts.source_state, lease: parts.lease.move()})
+            Val({entry: entry.copy(), state: parts.source_state, lease: parts.lease.move()})
         }
         .Err(error) -> {
             if error == {
@@ -550,12 +547,12 @@ cli_report_realize_error: fn(theme: Theme, error: RealizeError) -[IO, Time.Wait,
 // `<hash>-ripgrep-14.1.0`: everything after `<name>-`, if it starts with a
 // digit (so `my-tool-src` never masquerades as a version).
 cli_version_from_out: fn(name: String, out: String) -> String? {
-    base: out.cut_last("/")?.after ?? out
+    base: out.cut_last("/")?.after ?? out.copy()
     parts: base.split_once("-{name}-") ?? return None
     version: parts.after
     raw: version.bytes()
     if raw.len() == 0 { return None }
     first: Int{raw[0]}
     if first < 48 || first > 57 { return None }
-    Val(version)
+    Val(version.copy())
 }

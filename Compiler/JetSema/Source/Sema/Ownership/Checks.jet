@@ -4028,13 +4028,31 @@ sema_ownership_check_root_base_use: fn(type_table: Interner, type_delta: [Intern
         return false
     }
     places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, expr, check.scopes, check.state)
+    span: ast_over_expr_span(tables, check.tables_own, expr)
     loop place in places {
         if sema_ownership_place_moved_ancestor(check.state, place) == .Val(origin) {
-            sema_ownership_report_moved(type_table, type_delta, origin, place, ast_over_expr_span(tables, check.tables_own, expr), ^check.diagnostics)
+            // A use that goes on (E0209) was already labeled at the complete
+            // projected place (`p.x`); reading its base `p` is that same use.
+            if !sema_ownership_moved_refuses_use(origin) && sema_ownership_projection_reported(sema_ownership_place_name(place), span, check.diagnostics) { skip }
+            sema_ownership_report_moved(type_table, type_delta, origin, place, span, ^check.diagnostics)
             if sema_ownership_moved_refuses_use(origin) { return false }
         }
     }
     true
+}
+
+// Whether an E0209 already labels a use of a projection of `base` (`p.x` or
+// `p[i]` for `p`) at or after `span`, the base read's own span.
+sema_ownership_projection_reported: fn(base: String, span: Span, diagnostics: [Diagnostic]) -> Bool {
+    field_prefix: "`{base}."
+    index_prefix: "`{base}["
+    loop diagnostic in diagnostics {
+        if diagnostic.code != "E0209" { skip }
+        loop label in diagnostic.labels {
+            if label.span.start >= span.start && !sema_ownership_span_same(label.span, span) && (label.message.starts_with(field_prefix) || label.message.starts_with(index_prefix)) { return true }
+        }
+    }
+    false
 }
 
 sema_ownership_place_moved_ancestor: fn(state: SemaOwnershipState, place: SemaOwnershipPlace) -> SemaOwnershipMovedPlace? {
@@ -7737,7 +7755,7 @@ sema_ownership_bind_pattern_names: fn(ast_names: NameTable, tables: ASTTables, o
             }
         }
         .List | .Map -> {
-            loop name in pattern_binding_names(tables, pattern) {
+            loop name in pattern_binding_names(tables, own, pattern) {
                 sema_ownership_bound_push(^bound, if name.rename == .Val(rename) { ast_over_name_text(ast_names, own, rename.name) } else { ast_over_name_text(ast_names, own, name.name) })
             }
         }

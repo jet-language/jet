@@ -41,6 +41,7 @@ use jet_foundation.[
     TTryConvert,
     Type,
     TypeTupleField,
+    ViewSourcePath,
     ast_visit_expr,
     integer_bounds_exact,
     measure_literal_value,
@@ -1666,15 +1667,34 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // write releases the value's own views (sema_stmt_assignment_view_facts).
     ^stored_views: [SemaCallReturnViewFact]{}
     owned_copy: checked.kind == .MaterializeView(_)
+    // A view value with no call or store provenance (`held = view`, `held =
+    // if flag { view } else { other }`) holds the places it reads, as a
+    // binding's initializer does (sema_stmt_record_binding_views).
+    rebinds_view: op == None && binding.symbol.kind == SymbolKind.Local && !sema_pin_type(program.registration_graph.interner, type_delta, required) && sema_stmt_view_access(program.registration_graph.interner, type_delta, required) != None
     if op == None && binding.symbol.kind == SymbolKind.Local && !owned_copy {
         may_hold_view: sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, required)
         stored_views = sema_stmt_assignment_view_facts(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, expr, required, may_hold_view, check.scopes, ^check.state, ^check.context)
+        if rebinds_view && stored_views.len() == 0 && sema_stmt_view_access(program.registration_graph.interner, type_delta, required) == .Val(access) {
+            places: sema_stmt_view_value_places(program.registration_graph.interner.names, tables, check.tables_own, expr, check.scopes, check.state)
+            if places.len() > 0 { stored_views.push(SemaCallReturnViewFact{slot: [String]{}, access: access, places: places, sources: [ViewSourcePath]{}}) }
+        }
     }
     interned_name_1602_0: sema_intern_name(program, ^check.context, name)
     sema_ownership_release_value_only_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, LValue.Local{name: interned_name_1602_0, name_span: name_span})
     interned_name_1603_0: sema_intern_name(program, ^check.context, name)
     if op != None || !sema_stmt_expr_is_non_stopping_gap_refill(program.registration_graph.interner.names, check.context, tables, check.tables_own, expr) {
         sema_ownership_check_unbacked_gaps(^check.state, check.scopes, ^check.diagnostics)
+    }
+    // `held = view` rebinds a view-valued local: the window it held ends
+    // here, so the write is to `held` itself, not through that window into
+    // its owner. The views it holds now are recorded below (stored_views).
+    if rebinds_view {
+        loop view_index in 0..<check.state.views.len() {
+            if !check.state.views[view_index].active || check.state.views[view_index].carrier_id != binding.symbol.id { skip }
+            check.state.views[view_index].active = false
+            seq: check.state.views[view_index].seq
+            sema_ownership_release_view_loans(^check.state, seq, binding.symbol.id)
+        }
     }
     if !sema_ownership_check_lvalue_write(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, LValue.Local{name: interned_name_1603_0, name_span: name_span}, check.scopes, ^check.diagnostics) {
         return None

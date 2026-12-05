@@ -28,7 +28,7 @@ ProviderAdapter: enum {
             .Cran -> { CranProvider{}.validate_cache_authority(spec, table, ctx)! }
             .LuaRocks -> { LuaRocksProvider{}.validate_cache_authority(spec, table, ctx)! }
             .ScriptRegistry(kind) -> {
-                ScriptRegistryProvider{kind: kind}.validate_cache_authority(spec, table, ctx)!
+                ScriptRegistryProvider{kind: kind.copy()}.validate_cache_authority(spec, table, ctx)!
             }
             .Core | .Native | .Unsupported(_) -> {}
         }
@@ -42,7 +42,7 @@ ProviderAdapter: enum {
             .Core -> CoreProvider{}.cache_expectation(verification, spec, table, ctx)
             .Cran -> CranProvider{}.cache_expectation(verification, spec, table, ctx)
             .LuaRocks -> LuaRocksProvider{}.cache_expectation(verification, spec, table, ctx)
-            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind}.cache_expectation(verification, spec, table, ctx)
+            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind.copy()}.cache_expectation(verification, spec, table, ctx)
             .Native -> NativeReleaseProvider{}.cache_expectation(verification, spec, table, ctx)
             .Unsupported(_) -> None
         }
@@ -58,13 +58,13 @@ ProviderAdapter: enum {
 
     // Plan acquisition for this adapter's refs; the caller groups refs by
     // adapter so Nix can plan one shared closure.
-    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, State]> DownloadPlan ProviderError! {
+    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, Rand, State]> DownloadPlan ProviderError! {
         if self == {
             .Nix -> NixProvider{}.plan_downloads(verification, specs, table, ctx)!
             .Core -> CoreProvider{}.plan_downloads(verification, specs, table, ctx)!
             .Cran -> CranProvider{}.plan_downloads(verification, specs, table, ctx)!
             .LuaRocks -> LuaRocksProvider{}.plan_downloads(verification, specs, table, ctx)!
-            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind}.plan_downloads(verification, specs, table, ctx)!
+            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind.copy()}.plan_downloads(verification, specs, table, ctx)!
             .Native -> NativeReleaseProvider{}.plan_downloads(verification, specs, table, ctx)!
             .Unsupported(_) -> Ok(DownloadPlan.empty())
         }
@@ -93,7 +93,7 @@ ProviderAdapter: enum {
             .Core -> CoreProvider{}.realize(verification, spec, table, ctx)!
             .Cran -> CranProvider{}.realize(verification, spec, table, ctx)!
             .LuaRocks -> LuaRocksProvider{}.realize(verification, spec, table, ctx)!
-            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind}.realize(verification, spec, table, ctx)!
+            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind.copy()}.realize(verification, spec, table, ctx)!
             .Native -> NativeReleaseProvider{}.realize(verification, spec, table, ctx)!
             .Unsupported(label) -> Err(ProviderError.Unsupported("provider `{label}` has no realization path for `{spec.raw}`; import and lock its native facts first"))
         }
@@ -198,7 +198,7 @@ provider_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], t
         }
         if position < 0 {
             kinds.push(kind)
-            grouped.push([RefSpec]{spec})
+            grouped.push([RefSpec]{spec.copy()})
         } else { grouped[position].push(spec.copy()) }
     }
     ^plan: DownloadPlan.empty()
@@ -219,7 +219,7 @@ provider_needs_nix_bridge: fn(spec: RefSpec, table: SourceTable, offline: Bool, 
     if provider_has_locked_nix_index_key(spec, table, project_dir, provider_host_nix_system()) {
         return None
     }
-    Val(NixBridgeNeed{reference: spec.raw, package: spec.short_name()})
+    Val(NixBridgeNeed{reference: spec.raw.copy(), package: spec.short_name()})
 }
 
 // An invalid indexed-Nix cache entry may be repaired by the path that created
@@ -310,8 +310,8 @@ provider_remote_has_pack_jet: fn(remote: RemoteSource) -[FS, Env, Exec, Time.Wai
 
 // The peek itself, inside the throwaway repo `tmp`.
 provider_peek_pack_markers: fn(tmp: String, remote: RemoteSource) -[Env, Exec, Time.Wait]> Bool {
-    rev: remote.rev ?? "HEAD"
-    set_up: provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url})
+    rev: remote.rev.copy() ?? "HEAD"
+    set_up: provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url.copy()})
     fetched: set_up && provider_git_in(tmp, [String]{"fetch", "--quiet", "--depth", "1", "--filter=tree:0", "origin", rev})
     if !fetched { return false }
     listing: provider_git_output_in(tmp, [String]{"ls-tree", "FETCH_HEAD", PACKAGE_FILE}) ?? return false

@@ -18,7 +18,11 @@
 // and `cut_last`) whose text is a root or a place in one. Its bytes are a
 // window into the root's, which nothing changes, moves or drops while the
 // binding lives; lowering builds the pieces as frame views without a copy
-// (JetIR ir_text_piece) and every use that hands one on copies it.
+// (JetIR ir_text_piece) and every use that hands one on copies it. A string
+// view's text may also be any variable, changeable or not, written elsewhere
+// in the function or not: the view's read fact over it (StringViews.jet
+// sema_string_view_record_binding) refuses every write, move or drop of it
+// while the view lives, so the census does not stand in for that proof.
 //
 // So does a text walk (`loop piece in s.split(sep)`, `loop line in
 // s.lines()`) whose text and separator are string literals or places in
@@ -119,13 +123,19 @@ sema_place_borrow_statements: fn(type_delta: [InternerDelta], body: ^[TStmt], ce
             piece: sema_place_borrow_piece_root(type_delta, init, let_ty, program, context)
             if !symbol_is_none(key) && sema_place_borrow_plain_local(local, let_ty, piece) {
                 if !sema_place_borrow_consumed(census, key, local.name) {
-                    root: if {
-                        !symbol_is_none(piece.key) -> piece
-                        sema_place_borrow_place(type_delta, init, false, program, context) -> sema_place_borrow_root(init, arena)
-                        else -> sema_place_borrow_payload_root(type_delta, init, program, context)
-                    }
-                    if sema_place_borrow_lends(root, census, table) {
+                    // A string view's root needs no census (see the header):
+                    // its read fact holds the root still while it lives.
+                    if let_ty == .StrView {
                         borrow = true
+                    } else {
+                        root: if {
+                            !symbol_is_none(piece.key) -> piece
+                            sema_place_borrow_place(type_delta, init, false, program, context) -> sema_place_borrow_root(init, arena)
+                            else -> sema_place_borrow_payload_root(type_delta, init, program, context)
+                        }
+                        if sema_place_borrow_lends(root, census, table) {
+                            borrow = true
+                        }
                     }
                 }
                 // An owning immutable variable is a root for later places;
@@ -174,10 +184,10 @@ sema_place_borrow_piece_root: fn(type_delta: [InternerDelta], init: TExpr, let_t
     }
     if let_ty == .StrView {
         if init.kind == .BuiltinMethod(receiver, _, _) {
-            return sema_place_borrow_text_root(type_delta, receiver, program, context)
+            return sema_place_borrow_view_root(type_delta, receiver, program, context)
         }
         if init.kind == .Slice(base, _, _, _, _) {
-            return sema_place_borrow_text_root(type_delta, base, program, context)
+            return sema_place_borrow_view_root(type_delta, base, program, context)
         }
         return none
     }
@@ -235,10 +245,10 @@ sema_place_borrow_row_piece_root: fn(type_delta: [InternerDelta], program: SemaP
     kind: tree.nodes[index - tree.node_base].kind
     if let_ty == .StrView {
         if kind == .BuiltinMethod(receiver, _, _) {
-            return sema_place_borrow_row_text_root(type_delta, program, context, receiver)
+            return sema_place_borrow_row_view_root(type_delta, program, context, receiver)
         }
         if kind == .Slice(base, _, _, _, _) {
-            return sema_place_borrow_row_text_root(type_delta, program, context, base)
+            return sema_place_borrow_row_view_root(type_delta, program, context, base)
         }
         return none
     }
@@ -274,6 +284,31 @@ sema_place_borrow_row_text_root: fn(type_delta: [InternerDelta], program: SemaPr
         return sema_place_borrow_row_root(context.arena.tree, index)
     }
     SemaPlaceBorrowRoot{key: symbol_none(), name: ""}
+}
+
+// The root of a string view's text: a place in an immutable root
+// (sema_place_borrow_text_root), else the variable the view reads itself,
+// changeable or not (see the header); a none id for a deref or any other
+// text.
+sema_place_borrow_view_root: fn(type_delta: [InternerDelta], text: TExpr, program: SemaProgramTables, context: SemaCheckContext) -> SemaPlaceBorrowRoot {
+    if text.kind == .Flat(index) { return sema_place_borrow_row_view_root(type_delta, program, context, index) }
+    root: sema_place_borrow_text_root(type_delta, text, program, context)
+    if !symbol_is_none(root.key) { return root }
+    if text.kind == .Local(local) { return sema_place_borrow_view_local(local) }
+    root
+}
+
+sema_place_borrow_row_view_root: fn(type_delta: [InternerDelta], program: SemaProgramTables, context: SemaCheckContext, index: Int) -> SemaPlaceBorrowRoot {
+    root: sema_place_borrow_row_text_root(type_delta, program, context, index)
+    if !symbol_is_none(root.key) { return root }
+    tree: context.arena.tree
+    if tree.nodes[index - tree.node_base].kind == .Local(local) { return sema_place_borrow_view_local(local) }
+    root
+}
+
+sema_place_borrow_view_local: fn(local: TLocal) -> SemaPlaceBorrowRoot {
+    if local.deref { return SemaPlaceBorrowRoot{key: symbol_none(), name: ""} }
+    SemaPlaceBorrowRoot{key: local.symbol_id.copy() ?? symbol_none(), name: local.name.copy()}
 }
 
 // Whether `place` reads an immutable keyed variable through at least one

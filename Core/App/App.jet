@@ -1168,19 +1168,19 @@ priv RemoteReply: struct {
 // One send of a remote call: POST `body` to `url` with `headers`. A page
 // sends it through the browser's fetch (`remote_send_page`), every other
 // target through core.http (`remote_send_http`).
-priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
+priv remote_send_once: fn(endpoint: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
     #if #build.target.os == {
-        .Linux -> { return remote_send_http(url, headers, body) }
-        .MacOS -> { return remote_send_http(url, headers, body) }
-        .Windows -> { return remote_send_http(url, headers, body) }
-        .Web -> { return remote_send_page(url, headers, body) }
-        .Wasm -> { return remote_send_http(url, headers, body) }
-        .Freestanding -> { return remote_send_http(url, headers, body) }
+        .Linux -> { return remote_send_http(endpoint, headers, body) }
+        .MacOS -> { return remote_send_http(endpoint, headers, body) }
+        .Windows -> { return remote_send_http(endpoint, headers, body) }
+        .Web -> { return remote_send_page(endpoint, headers, body) }
+        .Wasm -> { return remote_send_http(endpoint, headers, body) }
+        .Freestanding -> { return remote_send_http(endpoint, headers, body) }
     }
 }
 
-priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
-    ^sent: http.__request("POST", url).__with_body(body)
+priv remote_send_http: fn(endpoint: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
+    ^sent: http.__request("POST", endpoint).__with_body(body)
     loop header in headers { sent = sent.__with_header(header.name, header.value) }
     response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
     text: response.body.text(REMOTE_MAX_REPLY) !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
@@ -1192,8 +1192,8 @@ priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[N
 // status, its `retry-after` ("" for none) and its body's text, or why no
 // reply came. A reply over `REMOTE_MAX_REPLY` bytes is lost, as core.http
 // loses it.
-priv remote_send_page: fn(url: String, headers: [http.Header], body: String) -> RemoteReply {
-    ^lines: [String]{url}
+priv remote_send_page: fn(endpoint: String, headers: [http.Header], body: String) -> RemoteReply {
+    ^lines: [String]{endpoint}
     loop header in headers { lines.push("{header.name}: {header.value}") }
     fields: app_page_answer(WEB_DEVICE_POST, "{lines.join("\n")}\n\n{body}")
     if fields.len() < 3 {
@@ -1512,11 +1512,16 @@ priv remote_invalid: fn(text: String) -> [FieldError] {
 // A live binding: one source function applied to one argument list, run as
 // the caller that made it. The compiler builds it from
 // `live(source, args...)` or `subscribe(source, args...)`; `state` reads it.
-// A source may read the database, fetch over the network and wait, nothing
-// more, so `state` runs on every target that has those, the web included.
+// A source may read the database, call over the network and wait, nothing
+// more, so `state` runs on every target that has those, the web included. A
+// call over the network is what a Remote call charges (`Remote.__call`): a
+// TLS connection reads the clock, entropy, the environment and CA files.
+// `run`'s row is the one bound: `__live_bind` and `__live_poll` take their
+// source under it, and the checker holds a `subscribe` source's declared row
+// to `__live_poll`'s.
 Live: struct<T, E> {
     id: Int,
-    run: fn() -[DB.Read, Net, Time, State]> T E!,
+    run: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!,
     priv acting: Acting?,
 }
 
@@ -1660,13 +1665,13 @@ priv live_query_count: fn(registry: LiveRegistry) -> Int {
 
 // `live(source, args...)`: `args` are the encoded arguments. The binding
 // runs as this task's caller.
-#Builtin.Role(.LiveBind) priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], run: ^^fn() -[DB.Read, Net, Time, State]> T E!) -> Live<T, E> {
+#Builtin.Role(.LiveBind) priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
     acting: acting_now(tasks.current_task())
     Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), 0), run: run, acting: acting}
 }
 
 // `subscribe(source, args..., every:)`: a binding polled every `every`.
-#Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, State]> T E!) -> Live<T, E> {
+#Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
     every_ns: if every == .Val(interval) && interval.ns > 0 { interval.ns } else { 0 }
     acting: acting_now(tasks.current_task())
     Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), every_ns), run: run, acting: acting}
@@ -1966,10 +1971,10 @@ priv(package) resume: module {
         script: open.tail.partition("</script>")
         if script.sep == "" { return 0 }
         reads: live_json.decode<[AppResumed]>(script.head) !! return 0
-        caller: acting_tag(acting_now(tasks.current_task()))
+        caller_tag: acting_tag(acting_now(tasks.current_task()))
         ^stored: 0
         loop read in reads {
-            id: live_register(read.source, read.key, caller, 0)
+            id: live_register(read.source, read.key, caller_tag, 0)
             if id == 0 { skip }
             live_store(id, read.value, -1, None)
             stored += 1
@@ -2757,14 +2762,14 @@ App: struct {
     // does, and `address` gives a state's fields' address text in the order
     // of `names` (`__address_arg`). The sitemap asks `list` each time it is
     // read (`sitemap.addresses`).
-    __sitemap: fn<V>(self, state: String, names: [String], list: ^^fn() -> [V], address: ^^fn(App, V) -> [String]) -> App {
+    __sitemap: fn<V>(self, state_key: String, names: [String], list: ^^fn() -> [V], address: ^^fn(App, V) -> [String]) -> App {
         graph: self.copy()
-        opens: state.copy()
+        opens: state_key.copy()
         fields: names.copy()
         ^listed: APP_SITEMAPS.guard_edit()
         listed.value.push(
             Shared{AppSitemap{
-                state: state.copy(),
+                state: state_key.copy(),
                 addresses: fn() {
                     ^found: [String]{}
                     loop view in list() {
@@ -2947,9 +2952,9 @@ App: struct {
     // be chosen, with the notice's text. Choosing an item runs it (`item`,
     // `quit_item`). A desktop with no tray leaves a notice in the app's
     // notice list (`notices`). Gives back the graph.
-    tray: fn(self, icon: String, menu: ^^fn() -> [MenuItem] Notice!) -> App {
+    tray: fn(self, icon: String, make_items: ^^fn() -> [MenuItem] Notice!) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.tray = Val(AppTray{icon: icon.copy(), menu: Shared{AppTrayMenu{menu: menu.move()}}})
+        held.value.tray = Val(AppTray{icon: icon.copy(), menu: Shared{AppTrayMenu{menu: make_items.move()}}})
         self.copy()
     }
 
@@ -2986,13 +2991,13 @@ App: struct {
     // until a click dismisses it; with no window open it joins the app's
     // notice list (`notices`). Gives back the graph.
     lifecycle: fn(self, on_resume: ^^fn() Notice!) -> App {
-        resume: Shared{AppResume{run: on_resume.move()}}
+        resumer: Shared{AppResume{run: on_resume.move()}}
         ^held: APP_LIFECYCLE.guard_edit()
         if held.value.scope == None { held.value.scope = Val(event.scope()) }
         held.value.adapted = true
         if held.value.scope == .Val(scope) {
             LIFECYCLE.on(scope, fn(_heard: LifecycleEvent) {
-                if app_lifecycle_resuming() { app_resume_start(Val(resume.copy())) }
+                if app_lifecycle_resuming() { app_resume_start(Val(resumer.copy())) }
             })
         }
         self.copy()
@@ -3008,14 +3013,14 @@ App: struct {
     // call's place. A service left out sends nothing: a push to one of its
     // devices is skipped. A second `.push` on the graph refuses the start,
     // naming both places. Gives back the graph.
-    push: fn(self, *, apns: APNs?{None}, fcm: FCM?{None}, web: WebPush?{None}, at: SourceLocation{#caller}) -[Env, State]> App {
+    push: fn(self, *, apns apns_settings: APNs?{None}, fcm fcm_settings: FCM?{None}, web: WebPush?{None}, at: SourceLocation{#caller}) -[Env, State]> App {
         ^held: APP_GRAPH.guard_edit()
         if held.value.push == .Val(first) {
             held.value.push = Val(AppPush{settings: first.settings.copy(), refused: first.refused.copy(), at: first.at.copy(), again: Val(at.copy())})
             return self.copy()
         }
         ^named: AppPush{settings: push_wire.PushSettings{apns: None, fcm: None, web: None}, refused: "", at: at.copy(), again: None}
-        if app_push_read(apns, fcm, web) == {
+        if app_push_read(apns_settings, fcm_settings, web) == {
             .Ok(settings) -> { named.settings = settings }
             .Err(problem) -> named.refused = problem.reason
         }
@@ -3083,9 +3088,9 @@ App: struct {
     // the graph's route set, in the order the graph adds it, where
     // `__url_of` finds its address, `__go` opens it, and a renderer walks it
     // (`screens`).
-    __screen: fn<V>(self, path: String, state: String, query: [String], signed_in: Bool, open: ^^fn(App, [String:String]) -[Net, FS.Read]> UINode?) -> App {
+    __screen: fn<V>(self, path: String, state_key: String, query: [String], is_signed_in: Bool, open: ^^fn(App, [String:String]) -[Net, FS.Read]> UINode?) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.screens.push(AppScreen{path: path.copy(), state: state.copy(), query: query.copy(), signed_in: signed_in, open: Shared{AppOpen{run: open.move()}}})
+        held.value.screens.push(AppScreen{path: path.copy(), state: state_key.copy(), query: query.copy(), signed_in: is_signed_in, open: Shared{AppOpen{run: open.move()}}})
         self.copy()
     }
 
@@ -3174,11 +3179,11 @@ App: struct {
     // the screen's route data (app_graph_route_data). The compiler refuses a
     // state that no screen of the program's graph opens, so a state with no
     // screen here is one whose graph this process has not built.
-    __go: fn<V>(state: String, names: [String], values: [String]) -[Net, FS.Read, State]> {
+    __go: fn<V>(state_key: String, names: [String], values: [String]) -[Net, FS.Read, State]> {
         ^fields: [String:String]{}
         loop index in 0..<names.len() { fields[names[index].copy()] = values[index].copy() }
-        screen: app_screen(state) ?? panic("no screen opens `{state}` yet: build the app graph (`app.new`) before opening a screen")
-        graph: app_graph_open(state, fields.copy())
+        screen: app_screen(state_key) ?? panic("no screen opens `{state_key}` yet: build the app graph (`app.new`) before opening a screen")
+        graph: app_graph_open(state_key, fields.copy())
         me: tasks.current_task()
         resume_begin(me)
         _: graph.__open(screen, fields)
@@ -3188,9 +3193,9 @@ App: struct {
     // `app.current<V>()` as the compiler lowers it: the state of the current
     // screen (`__go`) when it is a `V`, which `state` names, made from its
     // address's field texts by `decode`; None otherwise.
-    __current: fn<V>(state: String, decode: fn(App, [String:String]) -> V?) -> V? {
+    __current: fn<V>(state_key: String, decode: fn(App, [String:String]) -> V?) -> V? {
         now: app_graph_current() ?? return None
-        if now.state != state { return None }
+        if now.state != state_key { return None }
         decode(App{title: app_graph_title()}, now.fields)
     }
 
@@ -3236,9 +3241,9 @@ App: struct {
     // `__screen`'s does. `decode` makes a `V` from its address's field
     // texts, as `__current`'s does. The last head given for `V` holds; a
     // page asks it for the address it shows (`heads.of`).
-    __head: fn<V>(self, state: String, decode: ^^fn(App, [String:String]) -> V?, head: ^^fn(V) -> Head) -> App {
+    __head: fn<V>(self, state_key: String, decode: ^^fn(App, [String:String]) -> V?, head: ^^fn(V) -> Head) -> App {
         ^held: APP_HEADS.guard_edit()
-        held.value[state.copy()] = Shared{AppHead{
+        held.value[state_key.copy()] = Shared{AppHead{
             run: fn(graph: App, fields: [String:String]) {
                 shown: decode(graph, fields) ?? return None
                 Val(head(shown))
@@ -3255,8 +3260,8 @@ App: struct {
     // percent-encoded. The compiler refuses a state that no screen of the
     // program's graph opens, so a state with no screen here is one whose
     // graph this process has not built.
-    __url_of: fn<V>(state: String, names: [String], values: [String]) -> String {
-        screen: app_screen(state) ?? panic("no screen opens `{state}` yet: build the app graph (`app.new`) before taking an address")
+    __url_of: fn<V>(state_key: String, names: [String], values: [String]) -> String {
+        screen: app_screen(state_key) ?? panic("no screen opens `{state_key}` yet: build the app graph (`app.new`) before taking an address")
         ^parts: [String]{}
         loop segment in screen.path.split("/") {
             if !segment.starts_with(":") {
@@ -3264,16 +3269,16 @@ App: struct {
                 skip
             }
             name: segment.removeprefix(":")
-            index: names.index_of(name) ?? panic("`{state}` has no field `{name}` for the path `{screen.path}`")
+            index: names.index_of(name) ?? panic("`{state_key}` has no field `{name}` for the path `{screen.path}`")
             parts.push(url.percent_encode(values[index]))
         }
         ^address: parts.join("/")
-        ^separator: "?"
+        ^joiner: "?"
         loop field in screen.query {
             index: names.index_of(field) ?? skip
             if values[index] == "" { skip }
-            address = "{address}{separator}{url.percent_encode(field)}={url.percent_encode(values[index])}"
-            separator = "&"
+            address = "{address}{joiner}{url.percent_encode(field)}={url.percent_encode(values[index])}"
+            joiner = "&"
         }
         address
     }
@@ -3383,8 +3388,8 @@ Query: struct {
 new: fn(title: String) -> App {
     ^held: APP_GRAPH.guard_edit()
     held.value = AppGraph{title: title.copy(), apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None}
-    ^heads: APP_HEADS.guard_edit()
-    heads.value = [String:Shared<AppHead>]{}
+    ^head_table: APP_HEADS.guard_edit()
+    head_table.value = [String:Shared<AppHead>]{}
     app_lifecycle_graph()
     App{title: title.copy()}
 }
@@ -3517,14 +3522,14 @@ priv app_sessions_refresh: fn(mint: fn(String, Int, Int, Int) -> auth.Tokens Err
 // The settings of the services `apns`, `fcm` and `web` name, each from the
 // variables its maker names, read once here: a variable that is unset,
 // empty or holds no key its service takes fails, naming it.
-priv app_push_read: fn(apns: APNs?, fcm: FCM?, web: WebPush?) -[Env]> push_wire.PushSettings push_wire.PushError! {
+priv app_push_read: fn(apns_settings: APNs?, fcm_settings: FCM?, web: WebPush?) -[Env]> push_wire.PushSettings push_wire.PushError! {
     ^settings: push_wire.PushSettings{apns: None, fcm: None, web: None}
-    if apns == .Val(given) {
+    if apns_settings == .Val(given) {
         key: app_push_variable(given.key_env, "app.apns", "key_env") !! return Err(err)
         key_id: app_push_variable(given.key_id_env, "app.apns", "key_id_env") !! return Err(err)
         settings.apns = Val(push_wire.PushAPNs{origin: push_wire.PUSH_APNS_ORIGIN, team_id: given.team.copy(), key_id: key_id.trim(), key: push_wire.push_key_text(key), key_from: app_push_source(given.key_env, "app.apns", "key_env"), topic: given.topic.copy()})
     }
-    if fcm == .Val(given) {
+    if fcm_settings == .Val(given) {
         account: app_push_variable(given.service_account_env, "app.fcm", "service_account_env") !! return Err(err)
         source: app_push_source(given.service_account_env, "app.fcm", "service_account_env")
         settings.fcm = Val(push_wire.push_fcm_account(push_wire.push_key_text(account), source) !! return Err(err))
@@ -3773,8 +3778,8 @@ priv app_sitemaps: fn() -> [Shared<AppSitemap>] {
 
 // Whether a screen opens the state named `state` for a caller who is not
 // signed in.
-priv app_screen_public: fn(state: String) -> Bool {
-    screen: app_screen(state) ?? return false
+priv app_screen_public: fn(state_key: String) -> Bool {
+    screen: app_screen(state_key) ?? return false
     !screen.signed_in
 }
 
@@ -3794,8 +3799,8 @@ priv(package) heads: module {
     // The head `.head(fn)` gives the state named `state` of `graph` at the
     // address whose field texts are `fields`, by field name; None when no
     // head was given for it or the texts make no such state.
-    of: fn(graph: App, state: String, fields: [String:String]) -> Head? {
-        given: app_head(state) ?? return None
+    of: fn(graph: App, state_key: String, fields: [String:String]) -> Head? {
+        given: app_head(state_key) ?? return None
         held: given.guard_read()
         held.value.run(graph, fields)
     }
@@ -3803,8 +3808,8 @@ priv(package) heads: module {
     // Whether search engines may index the page of the state named
     // `state`, whose head is `head`: never when only a signed-in caller
     // opens its screen, else as its head says, and yes with no head.
-    indexed: fn(state: String, head: Head?) -> Bool {
-        if !app_screen_public(state) { return false }
+    indexed: fn(state_key: String, head: Head?) -> Bool {
+        if !app_screen_public(state_key) { return false }
         if head == .Val(given) { return given.index }
         true
     }
@@ -3812,9 +3817,9 @@ priv(package) heads: module {
 
 // The head given for the state named `state`, copied out so it runs with no
 // lock held.
-priv app_head: fn(state: String) -> Shared<AppHead>? {
+priv app_head: fn(state_key: String) -> Shared<AppHead>? {
     held: APP_HEADS.guard_read()
-    held.value.get(state)
+    held.value.get(state_key)
 }
 
 // The states of a sitemap test's public guide screen and signed-in inbox.
@@ -3925,8 +3930,8 @@ priv head_test_inbox: fn(_: App, fields: [String:String]) -> HeadTestInbox? {
             Val(KeptReply{reply: reply.copy(), age_ms: 0})
         },
         keep: fn(key: String, reply: String, _: Int, _: Int) {
-            ^guard: kept.guard_edit()
-            guard.value[key] = reply
+            guard: kept.guard_edit()
+            guard.value[key] = reply.copy()
             true
         },
     }
@@ -4230,9 +4235,9 @@ priv __api_max_upload: fn(service: String) -> Int? {
 
 // Makes the screen of `state`, at the address of the field texts `fields`,
 // the current one, and gives the graph.
-priv app_graph_open: fn(state: String, fields: [String:String]) -> App {
+priv app_graph_open: fn(state_key: String, fields: [String:String]) -> App {
     ^held: APP_GRAPH.guard_edit()
-    held.value.current = Val(AppCurrent{state: state.copy(), fields: fields.copy()})
+    held.value.current = Val(AppCurrent{state: state_key.copy(), fields: fields.copy()})
     App{title: held.value.title.copy()}
 }
 
@@ -4264,10 +4269,10 @@ priv app_graph_title: fn() -> String {
 }
 
 // The screen of the graph whose state `state` names.
-priv app_screen: fn(state: String) -> AppScreen? {
+priv app_screen: fn(state_key: String) -> AppScreen? {
     held: APP_GRAPH.guard_read()
     loop screen in held.value.screens {
-        if screen.state == state { return Val(screen.copy()) }
+        if screen.state == state_key { return Val(screen.copy()) }
     }
     None
 }
@@ -4878,8 +4883,8 @@ priv app_visibility: fn(shown: Bool?) -> Visibility {
 // Resumes the app in a task of its own, so the window's frames and the
 // sleep watch never wait on it (`app_resume_run`), with the graph's
 // `on_resume` (`App.lifecycle`) when it gave one.
-priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
-    running: task { app_resume_run(resume) }
+priv app_resume_start: fn(pending_resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
+    running: task { app_resume_run(pending_resume) }
     running.detach()
 }
 
@@ -4890,10 +4895,10 @@ priv app_resume_start: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Rea
 // there is one, runs once. The notice it fails with shows at the top of
 // the window (`app_window_resumed`), or joins the notice list without
 // one.
-priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
+priv app_resume_run: fn(pending_resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     queue_resume()
     live_invalidate(None, None, None, 0)
-    on_resume: resume.copy() ?? return
+    on_resume: pending_resume.copy() ?? return
     held: on_resume.guard_read()
     app_resume_once(held.value.run)
 }
@@ -5358,13 +5363,13 @@ priv app_page_file: fn(fields: [String], from: Int) -> PickedFile? {
 // The fields of the next reading of the sensor the page follows under
 // `watch` for a stream, once there is one; none when the page no longer
 // follows it.
-priv app_page_reading: fn(watch: String) -> [String]? {
-    said: ui_rt.device(WEB_DEVICE_NEXT, watch) ?? return None
+priv app_page_reading: fn(watch_id: String) -> [String]? {
+    said: ui_rt.device(WEB_DEVICE_NEXT, watch_id) ?? return None
     ui.host.provider_record_fields(said)
 }
 
 // Stops the page following the sensor under `watch`.
-priv app_page_unwatch: fn(watch: String) { _: ui_rt.device(WEB_DEVICE_STOP, watch) }
+priv app_page_unwatch: fn(watch_id: String) { _: ui_rt.device(WEB_DEVICE_STOP, watch_id) }
 
 // The folder a page's answer holds from its field `from` on: the number
 // the page keeps its handle under and its name. None when it has none.
@@ -5835,12 +5840,12 @@ priv app_page_paste: fn() -> String? {
 // says so, as on Linux. A share the person dismisses is no failure. The
 // other native targets keep a notice that says their share sheet is not
 // built yet.
-share: fn(url: String) {
+share: fn(link: String) {
     #if #build.target.os == {
-        .Linux -> { app_window_share(url) }
+        .Linux -> { app_window_share(link) }
         .MacOS -> { app_no_share() }
         .Windows -> { app_no_share() }
-        .Web -> { app_page_share(url) }
+        .Web -> { app_page_share(link) }
         .Wasm -> { app_no_share() }
         .Freestanding -> { app_no_share() }
     }
@@ -5852,12 +5857,12 @@ priv app_no_share: fn() {
 }
 
 // `share` in a page (Host.jet shareLink).
-priv app_page_share: fn(url: String) {
-    said: ui_rt.device(WEB_DEVICE_SHARE, url) ?? "copy"
+priv app_page_share: fn(link: String) {
+    said: ui_rt.device(WEB_DEVICE_SHARE, link) ?? "copy"
     if said != "copy" {
         return
     }
-    if app_page_copied(url) { __keep_notice(Notice{text: "Copied the link to share it: {url}"}) }
+    if app_page_copied(link) { __keep_notice(Notice{text: "Copied the link to share it: {link}"}) }
 }
 
 // `body`, taking the files a person drops on it: each one of a kind in
@@ -5873,7 +5878,7 @@ drop_files: fn(body: UINode, types: [FileType], on_drop: ^^fn([PickedFile]) Noti
         .Linux -> { return app_drop_target(body, types, ^^on_drop) }
         .MacOS -> { return app_undroppable(body) }
         .Windows -> { return app_undroppable(body) }
-        .Web -> { return app_drop_web(body, types, on_drop.move()) }
+        .Web -> { return app_drop_web(body, types, ^^on_drop) }
         .Wasm -> { return app_undroppable(body) }
         .Freestanding -> { return app_undroppable(body) }
     }
@@ -5958,8 +5963,8 @@ priv app_drop: fn(id: Int) -> AppDrop? {
 priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read, State]> {
     target: app_drop(id) ?? return
     ^dropped: [PickedFile]{}
-    loop item in items {
-        if item == .URI(uri) {
+    loop entry in items {
+        if entry == .URI(uri) {
             path: app_chosen_path(uri) ?? skip
             if !app_file_kind(files.basename(path), target.types) { skip }
             if app_picked(path) == {
@@ -6050,11 +6055,11 @@ priv app_no_context_menu: fn(body: UINode) -> UINode {
 // chosen.
 priv app_context_web: fn(body: UINode, items: [MenuItem]) -> UINode {
     ^entries: [UINode]{}
-    loop item in items {
-        if item.kind == .Separator { entries.push(ui.node("", 0.0, 0.0)) } else if item.kind == .Item && item.enabled {
-            run: item.run.copy()
-            entries.push(ui.button(item.label, fn() { app_context_web_run(run) }))
-        } else { entries.push(ui.text(item.label)) }
+    loop entry in items {
+        if entry.kind == .Separator { entries.push(ui.node("", 0.0, 0.0)) } else if entry.kind == .Item && entry.enabled {
+            run: entry.run.copy()
+            entries.push(ui.button(entry.label, fn() { app_context_web_run(run) }))
+        } else { entries.push(ui.text(entry.label)) }
     }
     body.__with_web_menu(entries)
 }
@@ -6084,8 +6089,8 @@ priv app_context_items: fn(id: Int) -> [MenuItem] {
 priv app_context_open: fn(frame: ui.Frame, items: [MenuItem]) -> AppOpenMenu? {
     if items.len() == 0 { return None }
     ^widest: 0
-    loop item in items {
-        length: item.label.chars().len()
+    loop entry in items {
+        length: entry.label.chars().len()
         if length > widest { widest = length }
     }
     width: frame.__pixels(widest * APP_MENU_CHAR + 2 * APP_MENU_PAD)
@@ -6106,28 +6111,28 @@ priv app_menu_fit: fn(at: Int, size: Int, room: Int) -> Int {
 // The item of the open menu `open` under the pointer of `frame`, if it
 // is one the person can choose.
 priv app_context_chosen: fn(frame: ui.Frame, open: AppOpenMenu?) -> MenuItem? {
-    menu: open.copy() ?? return None
+    open_menu: open.copy() ?? return None
     x: frame.get_mouse_x()
     y: frame.get_mouse_y()
-    if x < menu.x || x >= menu.x + menu.width || y < menu.y || menu.row < 1 { return None }
-    index: (y - menu.y) /% menu.row
-    if index >= menu.items.len() { return None }
-    item: menu.items[index]
-    if !item.enabled || item.kind == .Separator || item.kind == .Notice { return None }
-    Val(item.copy())
+    if x < open_menu.x || x >= open_menu.x + open_menu.width || y < open_menu.y || open_menu.row < 1 { return None }
+    index: (y - open_menu.y) /% open_menu.row
+    if index >= open_menu.items.len() { return None }
+    entry: open_menu.items[index]
+    if !entry.enabled || entry.kind == .Separator || entry.kind == .Notice { return None }
+    Val(entry.copy())
 }
 
 // Draws the open menu `menu` into `frame`, over the screen
 // (`Frame.__draw_menu`): a separator is a row with no label, and an item
 // that can't be chosen shows in gray.
-priv app_context_draw: fn(frame: ui.Frame, menu: AppOpenMenu) {
+priv app_context_draw: fn(frame: ui.Frame, open_menu: AppOpenMenu) {
     ^labels: [String]{}
     ^enabled: [Bool]{}
-    loop item in menu.items {
-        labels.push(if item.kind == .Separator { "" } else { item.label.copy() })
-        enabled.push(item.enabled && item.kind != .Separator && item.kind != .Notice)
+    loop entry in open_menu.items {
+        labels.push(if entry.kind == .Separator { "" } else { entry.label.copy() })
+        enabled.push(entry.enabled && entry.kind != .Separator && entry.kind != .Notice)
     }
-    frame.__draw_menu(menu.x, menu.y, menu.width, menu.row, labels, enabled)
+    frame.__draw_menu(open_menu.x, open_menu.y, open_menu.width, open_menu.row, labels, enabled)
 }
 
 // `body` as one a person drags `value` with, named `label`: dropped on a
@@ -6809,7 +6814,7 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
                 #Defer { app_page_unwatch(started[1]) }
                 loop {
                     reading: app_page_reading(started[1]) ?? break
-                    degrees: Float.parse(app_page_first(reading) ?? "") ?? skip
+                    degrees: Float.parse(app_page_first(reading) ?? "") !! skip
                     emit(degrees)
                 }
             }
@@ -6973,13 +6978,13 @@ priv app_graph_tray: fn() -> AppTray? {
 // call the desktop makes, and the desktop hears when the items change.
 // Choosing an item runs it (`app_menu_choose`). A desktop with no tray, or
 // a bus that goes away, leaves a notice.
-priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time, State]> {
+priv app_tray_run: fn(title: String, icon: String, tray_menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time, State]> {
     ^bus: dbus.session(TRAY_WAIT_NS) !! return app_tray_lost("{err:Debug}")
     ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) !! return app_tray_lost("{err:Debug}")
     ^shown: [MenuItem]{}
     ^loaded: [MenuItem]{}
     loop {
-        held: menu.guard_read()
+        held: tray_menu.guard_read()
         failed: if app_tray_menu_make(held.value.menu) == {
             .Ok(items) -> {
                 loaded = items.copy()
@@ -7012,22 +7017,22 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
 // shows but can't be chosen. `keys` shows each item's key equivalent.
 priv app_menu_entries: fn(items: [MenuItem], keys: Bool) -> [dbus.MenuEntry] {
     ^entries: [dbus.MenuEntry]{}
-    loop item in items {
-        shortcut: if keys { app_menu_key_names(item.key) } else { [String]{} }
-        entries.push(dbus.MenuEntry{label: item.label.copy(), enabled: item.enabled && item.kind != .Notice, separator: item.kind == .Separator, shortcut: shortcut, children: [dbus.MenuEntry]{}})
+    loop entry in items {
+        shortcut: if keys { app_menu_key_names(entry.key) } else { [String]{} }
+        entries.push(dbus.MenuEntry{label: entry.label.copy(), enabled: entry.enabled && entry.kind != .Notice, separator: entry.kind == .Separator, shortcut: shortcut, children: [dbus.MenuEntry]{}})
     }
     entries
 }
 
 // Runs the item the person chose: Quit ends the app, and an item's failed
 // run puts its notice in the app's notice list.
-priv app_menu_choose: fn(item: MenuItem) -[Exec.Exit, State]> {
-    if item.kind == .Quit { process.exit(0) }
-    held: item.run.guard_read()
+priv app_menu_choose: fn(chosen: MenuItem) -[Exec.Exit, State]> {
+    if chosen.kind == .Quit { process.exit(0) }
+    held: chosen.run.guard_read()
     app_background_once(held.value.run)
 }
 
-priv app_tray_menu_make: fn(menu: fn() -> [MenuItem] Notice!) -> [MenuItem] Notice! { menu()! }
+priv app_tray_menu_make: fn(make_items: fn() -> [MenuItem] Notice!) -> [MenuItem] Notice! { make_items()! }
 
 priv app_menu_nothing: fn() Notice! { Ok() }
 
@@ -7085,21 +7090,21 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
     ^picked: AppPicked?{None}
     loop frame in window.frames() {
         ^stale: !drawn
-        loop event in frame.events() {
-            if event == .Resize(_, _) { stale = true }
-            if event == .Focus(on) {
+        loop ui_event in frame.events() {
+            if ui_event == .Resize(_, _) { stale = true }
+            if ui_event == .Focus(on) {
                 app_moment(if on { AppMoment.Foreground } else { AppMoment.Background })
             }
-            if event == .Visible(visible) { app_moment(AppMoment.Shown(app_visibility(visible))) }
-            if event == .Drop(x, y, items) { app_window_dropped(tree, frame, x, y, items) }
-            if event == .PointerDown(.Right) {
+            if ui_event == .Visible(visible) { app_moment(AppMoment.Shown(app_visibility(visible))) }
+            if ui_event == .Drop(x, y, items) { app_window_dropped(tree, frame, x, y, items) }
+            if ui_event == .PointerDown(.Right) {
                 open = app_context_open(frame, app_context_items(tree.__menu_at(frame, frame.get_mouse_x(), frame.get_mouse_y())))
                 stale = true
                 skip
             }
             if open == .Val(_) {
                 // An open context menu takes the next click and Escape.
-                if event == .PointerDown(.Left) {
+                if ui_event == .PointerDown(.Left) {
                     chosen: app_context_chosen(frame, open)
                     open = None
                     stale = true
@@ -7108,31 +7113,31 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                     }
                     skip
                 }
-                if event == .KeyDown(.Escape) {
+                if ui_event == .KeyDown(.Escape) {
                     open = None
                     stale = true
                     skip
                 }
             }
-            if event == .PointerDown(.Left) && app_resumed_dismissed(frame, ^back) {
+            if ui_event == .PointerDown(.Left) && app_resumed_dismissed(frame, ^back) {
                 stale = true
                 skip
             }
-            if event == .PointerDown(.Left) && app_notice_dismissed(frame) {
+            if ui_event == .PointerDown(.Left) && app_notice_dismissed(frame) {
                 stale = true
                 skip
             }
-            if app_window_drag(frame, tree, event, focused, ^pressed, ^picked, ^open) {
+            if app_window_drag(frame, tree, ui_event, focused, ^pressed, ^picked, ^open) {
                 stale = true
                 skip
             }
-            if event == .KeyDown(key) {
+            if ui_event == .KeyDown(key) {
                 if app_menu_bar_keyed(frame, key) == .Val(chosen) {
                     if app_window_choose(window, frame, ^tree, ^focused, chosen) { stale = true }
                     skip
                 }
             }
-            if tree.__input(frame, event, ^focused) { stale = true }
+            if tree.__input(frame, ui_event, ^focused) { stale = true }
         }
         woken: app_window_take()
         loop chosen in woken.acts {
@@ -7183,16 +7188,16 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
 // it can move to (`open`). Space picks up the focused dragged body
 // (`picked`), which then takes the keys (`app_picked_key`). Whether it
 // took the event, which changes what the window shows.
-priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focused: Int, pressed: ^AppPress?, picked: ^AppPicked?, open: ^AppOpenMenu?) -[Time, State]> Bool {
+priv app_window_drag: fn(frame: ui.Frame, tree: UINode, ui_event: ui.UIEvent, focused: Int, pressed: ^AppPress?, picked: ^AppPicked?, open: ^AppOpenMenu?) -[Time, State]> Bool {
     held: picked.copy() ?? AppPicked{drag: 0, zone: 0}
     if held.drag != 0 {
-        if event == .KeyDown(key) {
+        if ui_event == .KeyDown(key) {
             picked = app_picked_key(held, key)
             return true
         }
         return false
     }
-    if event == {
+    if ui_event == {
         .PointerDown(button) -> {
             if button != .Left { return false }
             x: frame.get_mouse_x()
@@ -7230,9 +7235,9 @@ priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focus
 // `tree`: files on a body that takes them go to it (`app_window_drop`),
 // and a drop zone refuses it (`app_zone_refuse`).
 priv app_window_dropped: fn(tree: UINode, frame: ui.Frame, x: Int, y: Int, items: [UIDropItem]) -[FS.Read, State]> {
-    files: tree.__files_at(frame, x, y)
-    if files != 0 {
-        app_window_drop(files, items)
+    files_here: tree.__files_at(frame, x, y)
+    if files_here != 0 {
+        app_window_drop(files_here, items)
         return
     }
     app_zone_refuse(tree.__zone_at(frame, x, y))
@@ -7327,10 +7332,10 @@ priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[En
             .Ok(got) -> got
         }
         index: chosen ?? skip
-        item: shown.items[index]
-        if item.kind == .Cut || item.kind == .Copy || item.kind == .Paste || item.kind == .Minimize {
-            app_window_act(item)
-        } else { app_menu_choose(item) }
+        entry: shown.items[index]
+        if entry.kind == .Cut || entry.kind == .Copy || entry.kind == .Paste || entry.kind == .Minimize {
+            app_window_act(entry)
+        } else { app_menu_choose(entry) }
     }
 }
 
@@ -7345,10 +7350,10 @@ priv app_menu_bar_shown: fn(menus: [Menu], failed: String?) -> {entries: [dbus.M
         entries.push(dbus.MenuEntry{label: text.copy(), enabled: false, separator: false, shortcut: [String]{}, children: [dbus.MenuEntry]{}})
         items.push(app_menu_entry(text, .Notice, ""))
     }
-    loop menu in menus {
-        entries.push(dbus.MenuEntry{label: menu.title.copy(), enabled: true, separator: false, shortcut: [String]{}, children: app_menu_entries(menu.items, true)})
-        items.push(app_menu_entry(menu.title, .Notice, ""))
-        loop item in menu.items { items.push(item.copy()) }
+    loop bar_menu in menus {
+        entries.push(dbus.MenuEntry{label: bar_menu.title.copy(), enabled: true, separator: false, shortcut: [String]{}, children: app_menu_entries(bar_menu.items, true)})
+        items.push(app_menu_entry(bar_menu.title, .Notice, ""))
+        loop entry in bar_menu.items { items.push(entry.copy()) }
     }
     {entries: entries, items: items}
 }
@@ -7360,11 +7365,11 @@ priv app_menu_bar_keyed: fn(frame: ui.Frame, key: Key) -> MenuItem? {
     bar: app_graph_menu_bar() ?? return None
     held: bar.guard_read()
     menus: app_menu_bar_make(held.value.menus) !! return None
-    loop menu in menus {
-        loop item in menu.items {
-            if !item.enabled || item.kind == .Separator || item.kind == .Notice { skip }
-            shortcut: app_menu_shortcut(item.key) ?? skip
-            if frame.__pressed(shortcut, key) { return Val(item.copy()) }
+    loop bar_menu in menus {
+        loop entry in bar_menu.items {
+            if !entry.enabled || entry.kind == .Separator || entry.kind == .Notice { skip }
+            shortcut: app_menu_shortcut(entry.key) ?? skip
+            if frame.__pressed(shortcut, key) { return Val(entry.copy()) }
         }
     }
     None
@@ -7544,8 +7549,8 @@ priv app_window_copy: fn(text: String) {
 // `share` on Linux, which has no share sheet: wakes the window's frames to
 // copy `url` as `copy_text` does, and to keep a notice that they copied it
 // once they have. Without a window it keeps a notice.
-priv app_window_share: fn(url: String) {
-    if !app_window_copied(url, true) {
+priv app_window_share: fn(link: String) {
+    if !app_window_copied(link, true) {
         __keep_notice(Notice{text: "Couldn't share: the app has no window open"})
     }
 }
@@ -7692,8 +7697,8 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] {
     ^heard: [String]{}
     if !app_observe(moment) { return heard }
     loop {
-        event: app_lifecycle_next(true) ?? return heard
-        heard.push("{event.reason} {event.sequence} {event.after.visibility} {event.after.execution} resumes={app_lifecycle_resuming()}")
+        lifecycle_event: app_lifecycle_next(true) ?? return heard
+        heard.push("{lifecycle_event.reason} {lifecycle_event.sequence} {lifecycle_event.after.visibility} {lifecycle_event.after.execution} resumes={app_lifecycle_resuming()}")
     }
 }
 
@@ -8056,8 +8061,8 @@ priv RouteTestService: struct {}
 // it makes the state from the address's texts, and shows its project and
 // filter.
 priv route_test_open: fn(graph: App, fields: [String:String]) -[Net, FS.Read]> UINode? {
-    state: graph.__address_state<RouteTestBoard>([String]{"project", "q"}, [String?]{graph.__address_json<String>(fields, "project"), graph.__address_json<String>(fields, "q")}) ?? return None
-    Val(graph.__view_node<String>("{state.project} <{state.q}>"))
+    address_state: graph.__address_state<RouteTestBoard>([String]{"project", "q"}, [String?]{graph.__address_json<String>(fields, "project"), graph.__address_json<String>(fields, "q")}) ?? return None
+    Val(graph.__view_node<String>("{address_state.project} <{address_state.q}>"))
 }
 
 #Test("the app graph opens each screen at its state's address, with the graph's Remotes") {
@@ -9604,7 +9609,7 @@ priv outbox_unused: fn() -> CallOutbox {
             true
         }
     }
-    asked: fn(key: String) -> CallRequest { CallRequest{account: "ann", key: key, at: 1} }
+    asked: fn(key: String) -> CallRequest { CallRequest{account: "ann", key: key.copy(), at: 1} }
     committed: transactions.begin() ?? panic("no call is open")
     assert_eq(transactions.request(committed), CallRequest?{None})
     transactions.ask(committed, asked("k1"))
@@ -9770,13 +9775,13 @@ priv live_key: fn(args: [String]) -> String { "[{args.join(",")}]" }
 // registered when absent; a full registry evicts its oldest binding. Two
 // registrations of one binding poll at the shorter interval. 0 when the
 // registry is unavailable.
-priv live_register: fn(source: String, key: String, caller: String, every_ns: Int) -> Int {
+priv live_register: fn(source: String, key: String, caller_tag: String, every_ns: Int) -> Int {
     loop {
         seen: live_cell_load()
         ^registry: live_decode(seen) ?? return 0
         ^found: 0
         loop index in 0..<registry.records.len() {
-            if registry.records[index].source != source || registry.records[index].key != key || registry.records[index].caller != caller {
+            if registry.records[index].source != source || registry.records[index].key != key || registry.records[index].caller != caller_tag {
                 skip
             }
             found = registry.records[index].id
@@ -9801,7 +9806,7 @@ priv live_register: fn(source: String, key: String, caller: String, every_ns: In
                 registry.evictions += 1
             }
             // copy: a lost race retries with the same source, key and caller
-            registry.records.push(LiveRecord{id: found, source: source.copy(), key: key.copy(), value: "", dirty: false, generation: 0, overtaken: 0, held_ns: 0, every_ns: every_ns, ran_ns: 0, reads: [String]{}, caller: caller.copy()})
+            registry.records.push(LiveRecord{id: found, source: source.copy(), key: key.copy(), value: "", dirty: false, generation: 0, overtaken: 0, held_ns: 0, every_ns: every_ns, ran_ns: 0, reads: [String]{}, caller: caller_tag.copy()})
         }
         if live_cell_replace(seen, live_encode(registry)) { return found }
     }
@@ -9855,17 +9860,17 @@ priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
             registry.window_ns = now
             registry.window_runs = 0
         }
-        ^event: ""
+        ^hold_event: ""
         if registry.window_runs < LIVE_MAX_RERUNS_PER_SECOND { registry.window_runs += 1 } else {
             ends: registry.window_ns + LIVE_RERUN_WINDOW_NS
             registry.records[index].held_ns = ends
             registry.capped += 1
             registry.ws_pushes += 1
-            event = live_event(id, Val(live_hold_ms(ends - now)))
+            hold_event = live_event(id, Val(live_hold_ms(ends - now)))
         }
         if live_cell_replace(seen, live_encode(registry)) {
-            if event == "" { return LiveCurrent{value: None, generation: generation} }
-            ws.hub_publish("live:{id}", event)
+            if hold_event == "" { return LiveCurrent{value: None, generation: generation} }
+            ws.hub_publish("live:{id}", hold_event)
             return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}  // copy: the registry snapshot is dropped here
         }
     }
@@ -9914,7 +9919,7 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
             overtaken = true
         }
         // The hub event this store publishes: a hold's start or its end.
-        ^event: ""
+        ^hold_event: ""
         if overtaken {
             registry.records[index].overtaken += 1
             if registry.records[index].overtaken >= LIVE_HOLD_AFTER && now >= 0 {
@@ -9922,18 +9927,18 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
                 took: ended - now
                 hold: if took > LIVE_HOLD_MIN_NS { took } else { LIVE_HOLD_MIN_NS }
                 registry.records[index].held_ns = ended + hold
-                event = live_event(id, Val(live_hold_ms(hold)))
+                hold_event = live_event(id, Val(live_hold_ms(hold)))
             }
         } else {
-            if registry.records[index].held_ns != 0 { event = live_event(id, None) }
+            if registry.records[index].held_ns != 0 { hold_event = live_event(id, None) }
             registry.records[index].dirty = false
             registry.records[index].overtaken = 0
             registry.records[index].held_ns = 0
         }
-        if event != "" { registry.ws_pushes += 1 }
+        if hold_event != "" { registry.ws_pushes += 1 }
         if now >= 0 { registry.records[index].ran_ns = now }
         if live_cell_replace(seen, live_encode(registry)) {
-            if event != "" { ws.hub_publish("live:{id}", event) }
+            if hold_event != "" { ws.hub_publish("live:{id}", hold_event) }
             if started == None && changed { app_window_wake([Int]{id}) }
             return
         }
@@ -10128,10 +10133,10 @@ sync: fn(doc_show: String, over: String) -> String {
         seen: live_cell_load()
         ^registry: live_decode(seen) ?? return "SyncError(session registry is unavailable)"
         ^found: -1
-        ^sessions: 0
+        ^session_count: 0
         loop index in 0..<registry.records.len() {
             if registry.records[index].source != LIVE_SYNC_SOURCE { skip }
-            sessions += 1
+            session_count += 1
             if registry.records[index].key == over { found = index }
         }
         ^generation: 0
@@ -10140,7 +10145,7 @@ sync: fn(doc_show: String, over: String) -> String {
             stored: sync_session_decode(registry.records[found].value) ?? return "SyncError(session registry is unavailable)"
             generation = stored.generation
             current = stored.document.copy()
-        } else if sessions >= SYNC_MAX_ENTRIES { return "SyncError(session limit exceeded)" }
+        } else if session_count >= SYNC_MAX_ENTRIES { return "SyncError(session limit exceeded)" }
         ^changed: false
         if current != document {
             merged: sync_document_merge(current, document) ?? return "SyncError(document merge denied)"
@@ -10281,25 +10286,25 @@ priv sync_list_items: fn(value: String) -> [SyncPair]? {
 }
 
 // `items` with `item` in (first, second) order; None when already present.
-priv sync_pair_insert: fn(items: [SyncPair], item: SyncPair) -> [SyncPair]? {
+priv sync_pair_insert: fn(items: [SyncPair], pair: SyncPair) -> [SyncPair]? {
     ^out: [SyncPair]{}
     ^placed: false
     loop existing in items {
-        if existing.first == item.first && existing.second == item.second { return None }
-        later: if existing.first == item.first { existing.second > item.second } else { existing.first > item.first }
+        if existing.first == pair.first && existing.second == pair.second { return None }
+        later: if existing.first == pair.first { existing.second > pair.second } else { existing.first > pair.first }
         if !placed && later {
-            out.push(item.copy())
+            out.push(pair.copy())
             placed = true
         }
         out.push(existing.copy())
     }
-    if !placed { out.push(item.copy()) }
+    if !placed { out.push(pair.copy()) }
     Val(out)
 }
 
 priv sync_list_show: fn(items: [SyncPair]) -> String {
     ^shown: [String]{}
-    loop item in items { shown.push("{sync_escape(item.first)}:{sync_escape(item.second)}") }
+    loop entry in items { shown.push("{sync_escape(entry.first)}:{sync_escape(entry.second)}") }
     "SyncList({shown.join("|")})"
 }
 

@@ -644,22 +644,22 @@ run_case: fn(argv: [String], case: Case, inherited: [EnvVar], fixtures: String, 
 // `run` with the facts its job left in `cwd` as its output: what the case's
 // check, the entry's Jet program at `check`, prints when `jet` runs it in
 // `cwd` with the path of a file holding the program's own output.
-checked: fn(run: Run, check: String, jet: String, case: Case, inherited: [EnvVar], cwd: String) -> Run {
-    checked_cmd(run, [jet, check], case, inherited, cwd)
+checked: fn(case_run: Run, check: String, jet: String, case: Case, inherited: [EnvVar], cwd: String) -> Run {
+    checked_cmd(case_run, [jet, check], case, inherited, cwd)
 }
 
-checked_cmd: fn(run: Run, cmd: [String], case: Case, inherited: [EnvVar], cwd: String) -> Run {
-    if run.problem != "" { return run.copy() }
+checked_cmd: fn(case_run: Run, cmd: [String], case: Case, inherited: [EnvVar], cwd: String) -> Run {
+    if case_run.problem != "" { return case_run.copy() }
     printed: "{cwd}.stdout"
-    files.write(printed, run.output) !! return not_run("the program's output cannot be kept: {err:Debug}")
-    ^spec: process.cmd(cmd.concat([printed])).cwd(cwd).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
+    files.write(printed, case_run.output) !! return not_run("the program's output cannot be kept: {err:Debug}")
+    ^spec: process.cmd(cmd.concat([printed.copy()])).cwd(cwd).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     loop setting in inherited.concat(case.env) { spec = spec.env(setting.name, setting.value) }
     receipt: spec.run() !! return not_run("its check cannot start: {err:Debug}")
     files.remove(printed) !! ()
     if receipt.code != 0 || receipt.signal != None || receipt.timed_out {
         return not_run("its check `{case.check}` fails (exit {receipt.code}): {shown(near(receipt.errors.trim().bytes(), 0))}")
     }
-    Run{code: run.code, output: receipt.output, errors: run.errors, wall_ns: run.wall_ns, peak_bytes: run.peak_bytes, problem: ""}
+    Run{code: case_run.code, output: receipt.output, errors: case_run.errors.copy(), wall_ns: case_run.wall_ns, peak_bytes: case_run.peak_bytes, problem: ""}
 }
 
 // `text` quoted on one line.
@@ -688,12 +688,12 @@ mismatch: fn(expected: String, actual: String) -> String {
 }
 
 // Why one run failed its case, or "" when it passed.
-run_failure: fn(run: Run, case: Case, expected: String) -> String {
-    if run.problem != "" { return run.problem.copy() }
-    if run.code != case.exit {
-        return "exit {run.code}, not {case.exit}: {shown(near(run.errors.trim().bytes(), 0))}"
+run_failure: fn(case_run: Run, case: Case, expected: String) -> String {
+    if case_run.problem != "" { return case_run.problem.copy() }
+    if case_run.code != case.exit {
+        return "exit {case_run.code}, not {case.exit}: {shown(near(case_run.errors.trim().bytes(), 0))}"
     }
-    mismatch(expected, run.output)
+    mismatch(expected, case_run.output)
 }
 
 // ---- tokens ----
@@ -1085,16 +1085,16 @@ tokens: fn(source: String, language: Language) -> [Token] {
 
 // The language of a program at `path` whose first line is `first_line`:
 // by extension, else by its `#!` interpreter.
-language_of: fn(path: String, first_line: String) -> Language? {
+language_of: fn(path: String, head_line: String) -> Language? {
     if path.ends_with(".jet") { return Val(Language.Jet) }
     if path.ends_with(".mjs") || path.ends_with(".js") || path.ends_with(".cjs") || path.ends_with(".ts") {
         return Val(Language.JavaScript)
     }
     if path.ends_with(".py") { return Val(Language.Python) }
     if path.ends_with(".sh") || path.ends_with(".bash") { return Val(Language.Shell) }
-    if !first_line.starts_with("#!") { return None }
+    if !head_line.starts_with("#!") { return None }
     ^words: [String]{}
-    loop word in first_line.slice(2, first_line.len()).trim().split(" ").to_list() {
+    loop word in head_line.slice(2, head_line.len()).trim().split(" ").to_list() {
         if word.trim() != "" && !word.starts_with("-") && !word.contains("=") {
             words.push(word.trim().rpartition("/").tail.copy())
         }
@@ -1284,7 +1284,7 @@ declared: fn(text: String) -> [String] {
 // The files of the package at `dir`'s Source directory that declare one of
 // `wanted`, in name order.
 package_sources: fn(repo: String, dir: String, wanted: [String]) -[FS]> [String] {
-    source: if files.is_dir(files.join(repo, "{dir}/Source")) { "{dir}/Source" } else { dir }
+    source: if files.is_dir(files.join(repo, "{dir}/Source")) { "{dir}/Source" } else { dir.copy() }
     listed: files.list_dir(files.join(repo, source)) !! return [String]{}
     ^out: [String]{}
     loop item in listed {
@@ -1434,12 +1434,12 @@ references: fn(list: [Token], start: Int, end: Int, inner: [Token]) -> [String] 
 
 // The program whose roots are `roots` in `repo`, written in `language`; a
 // root may name the definition its reach starts at as `path#definition`.
-program: fn(repo: String, roots: [String], language: Language) -[FS]> Program {
-    ^found: Program{paths: [String]{}, roots: roots.len(), entries: [String]{}, counts: [Int]{}, tokens: [Token]{}, aliases: [String]{}}
+program: fn(repo: String, root_paths: [String], language: Language) -[FS]> Program {
+    ^found: Program{paths: [String]{}, roots: root_paths.len(), entries: [String]{}, counts: [Int]{}, tokens: [Token]{}, aliases: [String]{}}
     // The package directory each path belongs to, "" for none: a Jet root's
     // own directory when it holds a package.jet.
     ^owners: [String]{}
-    loop written in roots {
+    loop written in root_paths {
         root: written.partition("#")
         found.paths.push(root.head.copy())
         found.entries.push(root.tail.copy())
@@ -1451,10 +1451,10 @@ program: fn(repo: String, roots: [String], language: Language) -[FS]> Program {
         file: found.paths[index].copy()
         text: files.read(files.join(repo, file)) !! ""
         listed: tokens(text, language)
-        counted: if language == .Jet { without_tests(listed) } else { listed }
-        words: if language == .Jet { references(counted, 0, counted.len(), interpolations(counted, 0, counted.len(), .Jet)) } else { [String]{} }
-        found.counts.push(counted.len())
-        found.tokens.extend(counted)
+        counted_paths: if language == .Jet { without_tests(listed) } else { listed }
+        words: if language == .Jet { references(counted_paths, 0, counted_paths.len(), interpolations(counted_paths, 0, counted_paths.len(), .Jet)) } else { [String]{} }
+        found.counts.push(counted_paths.len())
+        found.tokens.extend(counted_paths)
         found.aliases.extend(namespace_aliases(text, language))
         loop written in imports_of(text, language) {
             loop spec in written.split("\n").to_list() {
@@ -1509,8 +1509,8 @@ program_files: fn(found: Program) -> String {
     ^parts: [String]{}
     loop index in 0..<found.paths.len() {
         chosen: if index < found.roots { found.entries[index].copy() } else { "" }
-        shown: if chosen == "" { found.paths[index].copy() } else { "{found.paths[index]}#{chosen}" }
-        parts.push("{shown} {found.counts[index]}")
+        shown_path: if chosen == "" { found.paths[index].copy() } else { "{found.paths[index]}#{chosen}" }
+        parts.push("{shown_path} {found.counts[index]}")
     }
     parts.join(", ")
 }
@@ -1590,8 +1590,8 @@ undeclared_entries: fn(sides: [Program], languages: [Language]) -> [String] {
             end: offset + found.counts[file]
             chosen: found.entries[file].copy()
             wanted: chosen.copy()
-            declared: definitions(found.tokens, offset, end, file, languages[side]).any(fn(item) { item.owner == "" && item.name == wanted })
-            if chosen != "" && !declared {
+            is_declared: definitions(found.tokens, offset, end, file, languages[side]).any(fn(item) { item.owner == "" && item.name == wanted })
+            if chosen != "" && !is_declared {
                 out.push("its `tool.programs.{SIDES[side]}` names `{found.paths[file]}#{chosen}`, but `{found.paths[file]}` declares no `{chosen}`")
             }
             offset = end
@@ -1682,14 +1682,14 @@ definition: fn(list: [Token], start: Int, end: Int, file: Int, language: Languag
         at += 1
         loop at < end && !list[at].first { at += 1 }
     }
-    lead: word_at(list, at, end)
+    lead_word: word_at(list, at, end)
     if language == .Jet {
         if {
-            lead == "use" -> out.inert = true
-            lead == "impl" -> out.owner = first_type(list, at + 1, end)
-            text_before(list, at + 1, end) == ":" -> out.name = lead.copy()
+            lead_word == "use" -> out.inert = true
+            lead_word == "impl" -> out.owner = first_type(list, at + 1, end)
+            text_before(list, at + 1, end) == ":" -> out.name = lead_word.copy()
             text_before(list, at + 1, end) == "." && text_before(list, at + 3, end) == ":" -> {
-                out.owner = lead.copy()
+                out.owner = lead_word.copy()
                 out.name = word_at(list, at + 2, end)
             }
         }
@@ -1699,7 +1699,7 @@ definition: fn(list: [Token], start: Int, end: Int, file: Int, language: Languag
         loop ["export", "default", "async"].contains(word_at(list, skip, end)) { skip += 1 }
         kind: word_at(list, skip, end)
         if {
-            lead == "import" -> out.inert = true
+            lead_word == "import" -> out.inert = true
             skip > at && ["{{", "*"].contains(text_before(list, skip, end)) -> out.inert = true
             kind == "function" -> {
                 out.name = word_at(list, if text_before(list, skip + 1, end) == "*" { skip + 2 } else { skip + 1 }, end)
@@ -1710,8 +1710,8 @@ definition: fn(list: [Token], start: Int, end: Int, file: Int, language: Languag
         }
     }
     if language == .Python {
-        kind: if lead == "async" { word_at(list, at + 1, end) } else { lead.copy() }
-        named: if lead == "async" { at + 2 } else { at + 1 }
+        kind: if lead_word == "async" { word_at(list, at + 1, end) } else { lead_word.copy() }
+        named: if lead_word == "async" { at + 2 } else { at + 1 }
         if {
             kind == "import" || kind == "from" -> out.inert = true
             kind == "def" || kind == "class" -> out.name = word_at(list, named, end)
@@ -1832,8 +1832,8 @@ reached_tokens: fn(found: Program, language: Language) -> [Token] {
             grown = true
             loop at in item.start..<item.end { kept[at] = true }
             inner: interpolations(list, item.start, item.end, language)
-            note_members(list, item.start, item.end, members)
-            note_members(inner, 0, inner.len(), members)
+            note_members(list, item.start, item.end, ^members)
+            note_members(inner, 0, inner.len(), ^members)
             loop word in referred(list, item, inner, language, found.aliases) {
                 key: "{item.file}\t{word}"
                 if own.has_key(key) { named[key] = true } else { anywhere[word.copy()] = true }
@@ -1921,7 +1921,7 @@ shell_arms: fn(list: [Token]) -> Int {
         token: list[index]
         word: token.kind == .Word
         symbol: token.kind == .Symbol
-        before: if index > 0 && list[index - 1].kind == .Symbol { list[index - 1].text } else { "" }
+        before: if index > 0 && list[index - 1].kind == .Symbol { list[index - 1].text.copy() } else { "" }
         if word && token.text == "case" {
             states.push(.Header)
             skip
@@ -2008,12 +2008,12 @@ jet_if_branches: fn(list: [Token], at: Int) -> Int {
 }
 
 branches: fn(list: [Token], language: Language) -> Int {
-    counted: branch_words(language)
+    counted_words: branch_words(language)
     ^count: if language == .Shell { shell_arms(list) } else { 0 }
     loop index in 0..<list.len() {
         token: list[index]
         if token.kind == .Text { skip }
-        count += if counted.contains(token.text) { 1 } else { ruled_branches(list, index, language) }
+        count += if counted_words.contains(token.text) { 1 } else { ruled_branches(list, index, language) }
     }
     count
 }
@@ -2025,9 +2025,9 @@ control_brace: fn(list: [Token], head: Int, at: Int) -> Bool {
         before: list[at - 1]
         if before.kind == .Symbol && (before.text == "->" || before.text == "??") { return true }
     }
-    lead: list[head]
-    if lead.kind == .Word && CONTROL_WORDS.contains(lead.text) { return true }
-    if lead.kind == .Symbol && lead.text == "}}" && head + 1 < list.len() {
+    lead_word: list[head]
+    if lead_word.kind == .Word && CONTROL_WORDS.contains(lead_word.text) { return true }
+    if lead_word.kind == .Symbol && lead_word.text == "}}" && head + 1 < list.len() {
         after: list[head + 1]
         if after.kind == .Word && (after.text == "else" || after.text == "catch" || after.text == "finally") {
             return true
@@ -2318,7 +2318,7 @@ speed_bar: fn(wall_original: [Int], wall_jet: [Int], peak_original: [Int], peak_
 // `gaps` names. A measured count never fails; only `unmeasured` (why a side
 // could not be counted) does.
 tokens_bar: fn(original: Int, twin: Int, gaps: [String], unmeasured: String) -> Bar {
-    if unmeasured != "" { return Bar{name: "tokens", pass: false, detail: unmeasured} }
+    if unmeasured != "" { return Bar{name: "tokens", pass: false, detail: unmeasured.copy()} }
     counts: "Jet {twin}, original {original} ({delta(twin - original)}, Jet/original {ratio(twin, original)})"
     if {
         twin <= original -> Bar{name: "tokens", pass: true, detail: counts}
@@ -2437,12 +2437,12 @@ judge_parity: fn(repo: String, name: String, jet: String, work: String) -[Env, E
         loop side in 0..<2 {
             raw: run_case(programs[side], entry.cases[index], inherited, fixtures, case_dir(work, name, index, side), "")
             check: entry.cases[index].check
-            run: if check == "" { raw } else {
+            case_run: if check == "" { raw } else {
                 check_path: files.join(repo, "{entry.dir}/{check}")
                 cmd: check_cmds.get(check_path) ?? [String]{jet.copy(), check_path}
                 checked_cmd(raw, cmd, entry.cases[index], inherited, case_dir(work, name, index, side))
             }
-            why: run_failure(run, entry.cases[index], expected[index])
+            why: run_failure(case_run, entry.cases[index], expected[index])
             if why != "" {
                 same = false
                 failures.push("case {index + 1} {SIDES[side]}: {why}")
@@ -2487,8 +2487,8 @@ judge: fn(repo: String, name: String, jet: String, runs: Int, work: String) -[En
         loop side in 0..<2 {
             raw: run_case(programs[side], entry.cases[index], inherited, fixtures, case_dir(work, name, index, side), launcher.path)
             check: entry.cases[index].check
-            run: if check == "" { raw } else { checked(raw, files.join(repo, "{entry.dir}/{check}"), jet, entry.cases[index], inherited, case_dir(work, name, index, side)) }
-            why: run_failure(run, entry.cases[index], expected[index])
+            case_run: if check == "" { raw } else { checked(raw, files.join(repo, "{entry.dir}/{check}"), jet, entry.cases[index], inherited, case_dir(work, name, index, side)) }
+            why: run_failure(case_run, entry.cases[index], expected[index])
             if why != "" {
                 same = false
                 failures.push("case {index + 1} {SIDES[side]}: {why}")
@@ -2511,12 +2511,12 @@ judge: fn(repo: String, name: String, jet: String, runs: Int, work: String) -[En
             ^wall: 0
             ^peak: 0
             loop index in 0..<cases {
-                run: run_case(programs[side], entry.cases[index], inherited, fixtures, case_dir(work, name, index, side), launcher.path)
-                if run.problem != "" && problems.len() == 0 {
-                    problems.push("case {index + 1} {SIDES[side]}: {run.problem}")
+                case_run: run_case(programs[side], entry.cases[index], inherited, fixtures, case_dir(work, name, index, side), launcher.path)
+                if case_run.problem != "" && problems.len() == 0 {
+                    problems.push("case {index + 1} {SIDES[side]}: {case_run.problem}")
                 }
-                wall += run.wall_ns
-                if run.peak_bytes > peak { peak = run.peak_bytes }
+                wall += case_run.wall_ns
+                if case_run.peak_bytes > peak { peak = case_run.peak_bytes }
             }
             if side == 0 {
                 wall_original.push(wall)
@@ -2621,7 +2621,7 @@ scratch_root: fn() -[Env, FS]> String { roots.value("JET_SCRATCH_ROOT") }
 // one whose pid (the name's second-to-last field) has no /proc entry.
 work_dir: fn(label: String) -[Env, FS, Time]> String IOError! {
     root: scratch_root()
-    loop dir in [root, files.gettempdir()] {
+    loop dir in [root.copy(), files.gettempdir()] {
         entries: files.list_dir(dir, matching: "port_bars_*") !! skip
         loop entry in entries {
             fields: entry.name.split("_").to_list()
@@ -3033,8 +3033,8 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
 // Plants tool entry `name` pairing `original` with `twin` on one case that
 // must print "3", or whose `check` must; `gaps` is its `tool.token_gaps`.
 plant_entry: fn(dir: String, name: String, original: String, twin: String, review: String, check: String{""}, gaps: String{"[]"}) -[FS]> () {
-    checked: if check == "" { "" } else { ", \"check\": \"check.jet\"" }
-    plant(dir, "{ENTRIES_ROOT}/{name}/entry.json", "{{\"name\": \"{name}\", \"mode\": \"tool\", \"tool\": {{\"original\": \"{original}\", \"jet\": \"{twin}\", \"token_gaps\": {gaps}, \"cases\": [{{\"args\": [], \"expected\": \"expected/three.out\"{checked}}}]}}}}\n")
+    check_field: if check == "" { "" } else { ", \"check\": \"check.jet\"" }
+    plant(dir, "{ENTRIES_ROOT}/{name}/entry.json", "{{\"name\": \"{name}\", \"mode\": \"tool\", \"tool\": {{\"original\": \"{original}\", \"jet\": \"{twin}\", \"token_gaps\": {gaps}, \"cases\": [{{\"args\": [], \"expected\": \"expected/three.out\"{check_field}}}]}}}}\n")
     plant(dir, "{ENTRIES_ROOT}/{name}/expected/three.out", "3\n")
     if check != "" { plant(dir, "{ENTRIES_ROOT}/{name}/check.jet", check) }
     if review != "" { plant(dir, "{ENTRIES_ROOT}/{name}/{REVIEW_FILE}", review) }

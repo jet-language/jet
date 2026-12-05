@@ -36,12 +36,12 @@ provider_refresh_provider_facts: fn(producer: ^ProducerRecord, reference: String
     }
     loop key in provider_sorted_keys(producer.facts) {
         if carriers.contains(key) { skip }
-        shared.add_fact(key, ProviderFactValue.Text(producer.facts[key]), "jet-producer-record-v1")
+        shared.add_fact(key, ProviderFactValue.Text(producer.facts[key].copy()), "jet-producer-record-v1")
     }
     extras: [{key: String, value: String}]{
-        {key: "provider.source_digest", value: producer.source_digest},
-        {key: "provider.toolchain_facts", value: producer.toolchain_facts},
-        {key: "provider.policy_facts", value: producer.policy_facts},
+        {key: "provider.source_digest", value: producer.source_digest.copy()},
+        {key: "provider.toolchain_facts", value: producer.toolchain_facts.copy()},
+        {key: "provider.policy_facts", value: producer.policy_facts.copy()},
     }
     loop extra in extras {
         shared.add_fact(extra.key, ProviderFactValue.Text(extra.value), "jet-producer-record-v1")
@@ -55,7 +55,7 @@ provider_refresh_provider_facts: fn(producer: ^ProducerRecord, reference: String
 // this host's platform.
 provider_plain_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx) -[FS, Env]> CacheIdentity {
     CacheIdentity{
-        source_fingerprint: source,
+        source_fingerprint: source.copy(),
         recipe_fingerprint: pkg_sha256_hex(recipe.bytes()),
         policy_fingerprint: env_cache_policy_fingerprint(ctx.offline),
         platform: pkg_host_platform(),
@@ -67,7 +67,7 @@ provider_plain_cache_identity: fn(source: String, recipe: String, ctx: ProviderC
 provider_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx, authority: String) -[FS, Env]> CacheIdentity {
     policy: "{env_cache_policy_fingerprint(ctx.offline)}\n{authority}"
     CacheIdentity{
-        source_fingerprint: source,
+        source_fingerprint: source.copy(),
         recipe_fingerprint: pkg_sha256_hex(recipe.bytes()),
         policy_fingerprint: pkg_sha256_hex(policy.bytes()),
         platform: pkg_host_platform(),
@@ -124,8 +124,8 @@ provider_adapter_cache_expectation: fn(plan: AdapterPlan, table: SourceTable, ct
     source_hash: provider_tree_fingerprint(staged) !! return Err(ProviderError.Adapter(err.message))
     source_fingerprint: pkg_try_output_hash_of(staged) !! return Err(ProviderError.Adapter(err.message()))
     identity_source: if plan.recipe == {
-        .Build(_) -> source_fingerprint
-        .Copy | .Prebuilt(_, _) -> source_hash
+        .Build(_) -> source_fingerprint.copy()
+        .Copy | .Prebuilt(_, _) -> source_hash.copy()
     }
     build_identity: provider_adapter_action_identity(plan, recipe, identity_source, pkg_host_platform(), table)
     fingerprint: pkg_sha256_hex(provider_adapter_id_input(plan, source_hash, build_identity).bytes())
@@ -146,7 +146,7 @@ provider_adapter_id_input: fn(plan: AdapterPlan, source_hash: String, build_iden
 // A locked provider authority must equal the current `authority.providers`.
 provider_ensure_locked_authority: fn(provider: String, repository: String, locked: String, current: RegistryAuthority) ProviderError! {
     if repository != current.registry() || locked != current.provenance() {
-        return Err(ProviderError.Registry{title: provider, reason: "locked provider authority does not match current authority.providers (locked repository `{repository}`, current `{current.registry()}`)"})
+        return Err(ProviderError.Registry{title: provider.copy(), reason: "locked provider authority does not match current authority.providers (locked repository `{repository}`, current `{current.registry()}`)"})
     }
 }
 
@@ -188,7 +188,7 @@ provider_nix_cache_identity: fn(source: String, platform: String, spec: RefSpec,
     parts: provider_nix_identity_parts(spec, table)
     authority: "source={parts.source}\nnode={parts.node}\nalias={parts.alias}\nquery={parts.query}\nbuild-facts={provider_nix_build_facts_digest()}"
     ^identity: provider_cache_identity(source, PROVIDER_NIX_RECIPE_ID, ctx, authority)
-    identity.platform = platform
+    identity.platform = platform.copy()
     identity
 }
 
@@ -204,8 +204,8 @@ provider_flake_ref: fn(spec: RefSpec, table: SourceTable) -> String {
     if spec.source == {
         .Jetpack | .Nixpkgs -> "nixpkgs#{provider_nix_package_name(spec.package)}"
         .Named(name) -> {
-            upstream: table.upstream(name) ?? name
-            package: if table.provider(name) == ProviderKind.Nix { provider_nix_package_name(spec.package) } else { spec.package }
+            upstream: table.upstream(name) ?? name.copy()
+            package: if table.provider(name) == ProviderKind.Nix { provider_nix_package_name(spec.package) } else { spec.package.copy() }
             "{upstream}#{package}"
         }
         .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases -> "{spec.source.label()}:{spec.package}"
@@ -225,7 +225,7 @@ provider_fixture_name: fn(spec: RefSpec) -> String {
 
 // The fixtures directory from an explicit flag or `JETPACK_FIXTURES`.
 provider_fixtures_from_env: fn(explicit: String?) -[Env]> String? {
-    if explicit != None { return explicit }
+    if explicit != None { return explicit.copy() }
     sys.get(ENV_JETPACK_FIXTURES)
 }
 
@@ -233,7 +233,7 @@ provider_fixtures_from_env: fn(explicit: String?) -[Env]> String? {
 provider_without_keys: fn(map: [String:String], keys: [String]) -> [String:String] {
     ^kept: [String:String]{}
     loop entry in map {
-        if !keys.contains(entry.key) { kept[entry.key] = entry.value }
+        if !keys.contains(entry.key) { kept[entry.key] = entry.value.copy() }
     }
     kept
 }

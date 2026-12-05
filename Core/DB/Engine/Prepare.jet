@@ -328,8 +328,8 @@ EngineBuilder: struct {
             unsupported(^a, "RETURNING")
         }
 
-        update: fn(^self, a: ^ast.AST, src: Int, changes: Int, where_expr: Int, on_error: Int, order_by: Int, limit: Int, upsert: Int) -[DB]> {
-            upd.update(^self.p, ^a, src, changes, where_expr, on_error, order_by, limit, upsert)
+        update: fn(^self, a: ^ast.AST, src: Int, changes_expr: Int, where_expr: Int, on_error: Int, order_by: Int, limit: Int, upsert: Int) -[DB]> {
+            upd.update(^self.p, ^a, src, changes_expr, where_expr, on_error, order_by, limit, upsert)
         }
 
         insert: fn(^self, a: ^ast.AST, src: Int, select: Int, cols: Int, on_error: Int, upsert: Int) -[DB]> {
@@ -441,12 +441,12 @@ EngineGen: struct {
             if p.db.init.busy { return base.OK }
             ^db: cg.take_conn(^p.db)
             ^h: EngineHost{unused: 0}
-            ^err: [U8]?{None}
-            rc: init<EngineHost>(^h, ^db, ^a, ^err)
+            ^failure: [U8]?{None}
+            rc: init<EngineHost>(^h, ^db, ^a, ^failure)
             if rc != base.OK {
                 a.ctx.rc = rc
                 a.ctx.nerr += 1
-                if err == .Val(m) { a.ctx.errmsg = Val(ast.text(m)) }
+                if failure == .Val(m) { a.ctx.errmsg = Val(ast.text(m)) }
             } else {
                 // db->noSharedCache: no Btree is shared in this build.
                 db.m_db_flags |= conn.DBFLAG_SCHEMA_KNOWN_OK
@@ -678,7 +678,7 @@ EngineHost: struct {
 
         // OP_SqlExec: sqlite3_exec of sql without a callback; `quiet` turns
         // the authorizer and tracing off for it.
-        sql_exec: fn(^self, db: ^conn.Conn, sql: [U8], quiet: Bool, err: ^[U8]?) -[DB]> Int {
+        sql_exec: fn(^self, db: ^conn.Conn, sql: [U8], quiet: Bool, failure: ^[U8]?) -[DB]> Int {
             saved_auth: db.has_auth
             saved_trace: db.m_trace
             if quiet {
@@ -688,7 +688,7 @@ EngineHost: struct {
             ^h: EngineHost{unused: 0}
             ^a: cg.take_ast(^db)
             ^data: init_data_new(0, 0)
-            rc: exec_in<EngineHost>(^h, ^db, ^a, sql, false, ^data, ^err)
+            rc: exec_in<EngineHost>(^h, ^db, ^a, sql, false, ^data, ^failure)
             db.ast = a
             db.has_auth = saved_auth
             db.m_trace = saved_trace
@@ -696,17 +696,17 @@ EngineHost: struct {
         }
 
         // OP_ParseSchema without a WHERE clause: sqlite3InitOne.
-        init_one: fn(^self, db: ^conn.Conn, i_db: Int, flags: Int, err: ^[U8]?) -[DB]> Int {
+        init_one: fn(^self, db: ^conn.Conn, i_db: Int, flags: Int, failure: ^[U8]?) -[DB]> Int {
             ^h: EngineHost{unused: 0}
             ^a: cg.take_ast(^db)
-            rc: init_one<EngineHost>(^h, ^db, ^a, i_db, ^err, flags)
+            rc: init_one<EngineHost>(^h, ^db, ^a, i_db, ^failure, flags)
             db.ast = a
             rc
         }
 
         // OP_ParseSchema with a WHERE clause (vdbe.c): the matching schema
         // rows, through sqlite3InitCallback with db->init.busy set.
-        parse_schema: fn(^self, db: ^conn.Conn, i_db: Int, where: [U8], err: ^[U8]?) -[DB]> Int {
+        parse_schema: fn(^self, db: ^conn.Conn, i_db: Int, where: [U8], failure: ^[U8]?) -[DB]> Int {
             ^h: EngineHost{unused: 0}
             ^a: cg.take_ast(^db)
             ^data: init_data_new(i_db, 0)
@@ -723,7 +723,7 @@ EngineHost: struct {
             // corrupt.
             if rc == base.OK && data.n_init_row == 0 { rc = base.CORRUPT }
             db.init.busy = false
-            if data.err != None { err = data.err }
+            if data.err != None { failure = data.err }
             db.ast = a
             rc
         }
@@ -828,7 +828,7 @@ init_callback: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, data: ^InitDa
 }
 
 // sqlite3InitOne: read the schema of database i_db.
-init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, err: ^[U8]?, flags: Int) -[DB]> Int {
+init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, failure: ^[U8]?, flags: Int) -[DB]> Int {
     mask: db.m_db_flags & conn.DBFLAG_ENCODING_FIXED | util.clear_bits(-1, conn.DBFLAG_ENCODING_FIXED)
     db.init.busy = true
     // The schema table itself, by the parser, as row 1 of a schema.
@@ -837,13 +837,13 @@ init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, err: ^[
     args: [[U8]?]{Val("table".bytes()), Val(schema_name), Val(schema_name), Val("1".bytes()), Val(SCHEMA_TABLE_SQL.bytes())}
     _: init_callback<H>(^h, ^db, ^a, ^data, Val(args))
     db.m_db_flags &= mask
-    if data.err != None { err = data.err }
+    if data.err != None { failure = data.err }
     ^rc: data.rc
     ^opened: false
     if rc == base.OK {
         bt: db.dbs[i_db].bt
         if bt < 0 { db_set_property(^db, 1, conn.DB_SCHEMA_LOADED) } else {
-            rc = init_one_read(^h, ^db, ^a, i_db, ^err, ^data, ^opened)
+            rc = init_one_read(^h, ^db, ^a, i_db, ^failure, ^data, ^opened)
             if opened { _: btree.btree_commit(^db.btrees[db.dbs[i_db].bt]) }
         }
     }
@@ -857,14 +857,14 @@ init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, err: ^[
 
 // The part of sqlite3InitOne between opening the read transaction (opened
 // says whether it did) and initone_error_out.
-init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, err: ^[U8]?, data: ^InitData, opened: ^Bool) -[DB]> Int {
+init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, failure: ^[U8]?, data: ^InitData, opened: ^Bool) -[DB]> Int {
     bt: db.dbs[i_db].bt
     s: db.dbs[i_db].schema
     if btree.btree_txn_state(db.btrees[bt]) == btree.TRANS_NONE {
         ^ignored: 0
         rc: btree.btree_begin_trans(^db.btrees[bt], 0, ^ignored)
         if rc != base.OK {
-            err = Val(base.error_string(rc).bytes())
+            failure = Val(base.error_string(rc).bytes())
             return rc
         }
         opened = true
@@ -886,7 +886,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
             }
             cat.set_text_encoding(^db, encoding)
         } else if meta[btree.BTREE_TEXT_ENCODING - 1] & 3 != db.enc {
-            err = Val("attached databases must use the same text encoding as main database".bytes())
+            failure = Val("attached databases must use the same text encoding as main database".bytes())
             return base.ERROR
         }
     }
@@ -901,7 +901,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
     db.schemas[s].file_format = meta[btree.BTREE_FILE_FORMAT - 1] & 255
     if db.schemas[s].file_format == 0 { db.schemas[s].file_format = 1 }
     if db.schemas[s].file_format > bld.MAX_FILE_FORMAT {
-        err = Val("unsupported file format".bytes())
+        failure = Val("unsupported file format".bytes())
         return base.ERROR
     }
     // Ticket #2804: a database in the newer file format clears
@@ -917,7 +917,7 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
     ^ignored: [U8]?{None}
     ^rc: exec_in<H>(^h, ^db, ^a, sql, true, ^data, ^ignored)
     db.has_auth = saved_auth
-    if data.err != None { err = data.err.copy() }
+    if data.err != None { failure = data.err.copy() }
     if rc == base.OK { rc = data.rc }
     if rc == base.OK { _: h.load_analysis(^db, i_db) }
     if db.malloc_failed {
@@ -934,17 +934,17 @@ init_one_read: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, er
 
 // sqlite3Init: load the schema of every database, main first and temp
 // last.
-init: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, err: ^[U8]?) -[DB]> Int {
+init: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, failure: ^[U8]?) -[DB]> Int {
     commit_internal: db.m_db_flags & conn.DBFLAG_SCHEMA_CHANGE == 0
     db.enc = db.schemas[db.dbs[0].schema].enc
     if !db_has_property(db, 0, conn.DB_SCHEMA_LOADED) {
-        rc: init_one<H>(^h, ^db, ^a, 0, ^err, 0)
+        rc: init_one<H>(^h, ^db, ^a, 0, ^failure, 0)
         if rc != base.OK { return rc }
     }
     ^i: db.dbs.len() - 1
     loop i > 0 {
         if !db_has_property(db, i, conn.DB_SCHEMA_LOADED) {
-            rc: init_one<H>(^h, ^db, ^a, i, ^err, 0)
+            rc: init_one<H>(^h, ^db, ^a, i, ^failure, 0)
             if rc != base.OK { return rc }
         }
         i -= 1
@@ -1150,7 +1150,7 @@ reprepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int {
 // (and the empty result of SQLITE_NullCallback) goes to
 // sqlite3InitCallback with data, the only callback the engine passes.
 // err gets the error message, None on success.
-exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Bool, data: ^InitData, err: ^[U8]?) -[DB]> Int {
+exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Bool, data: ^InitData, failure: ^[U8]?) -[DB]> Int {
     if !safety_check_ok(db) { return base.MISUSE }
     sql: c_text(sql0)
     ^rc: base.OK
@@ -1216,7 +1216,7 @@ exec_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], cb: Boo
     }
     if s >= 0 { _: finalize_stmt_in<H>(^h, ^db, s) }
     rc = aux.api_exit(^db, rc)
-    if rc != base.OK { err = Val(errmsg(db).bytes()) } else { err = None }
+    if rc != base.OK { failure = Val(errmsg(db).bytes()) } else { failure = None }
     rc
 }
 

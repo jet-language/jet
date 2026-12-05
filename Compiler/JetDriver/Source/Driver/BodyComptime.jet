@@ -136,10 +136,8 @@ jet_driver_comptime_diagnostic_key: fn(diagnostic: Diagnostic) -> String {
     }
     ^source_path: ""
     if diagnostic.source_path == .Val(path) { source_path = path.copy() }
-    ^source_offset: -1
-    if diagnostic.source_offset == .Val(offset) { source_offset = offset }
-    ^source_start: -1
-    if diagnostic.source_start == .Val(start) { source_start = start }
+    source_offset: diagnostic.source_offset ?? -1
+    source_start: diagnostic.source_start ?? -1
     ^detail: ""
     if diagnostic.detail == .Val(value) { detail = value.copy() }
     "{diagnostic.severity}:{diagnostic.code.len()}:{diagnostic.code}:{span_start}:{span_end}:{source_path.len()}:{source_path}:{source_offset}:{source_start}:{diagnostic.what.len()}:{diagnostic.what}:{diagnostic.why.len()}:{diagnostic.why}:{diagnostic.fix.len()}:{diagnostic.fix}:{detail.len()}:{detail}"
@@ -771,13 +769,16 @@ jet_driver_recheck_graph_rows: fn(graph: SemaGraphResult) -> String {
 }
 
 // The bodies of module `name` that differ between the splice (`ours`) and
-// the recheck (`theirs`), into `differences`: each body by its key, or, when
-// the two checked different bodies, each body only one of them checked.
+// the recheck (`theirs`), into `differences`: each body by its key and where
+// its two displays first part (jet_driver_recheck_display_difference), or,
+// when the two checked different bodies, each body only one of them checked.
 jet_driver_recheck_body_differences: fn(name: String, ours: [FnBody], theirs: [FnBody], differences: ^[String]) {
     if ours.len() == theirs.len() {
         loop index in 0..<ours.len() {
-            if "{ours[index]:Debug}" != "{theirs[index]:Debug}" {
-                differences.push("{name}: body {ours[index].key} differs")
+            spliced: "{ours[index]:Debug}"
+            rechecked: "{theirs[index]:Debug}"
+            if spliced != rechecked {
+                differences.push("{name}: body {ours[index].key} differs {jet_driver_recheck_display_difference(spliced, rechecked)}")
             }
         }
         return
@@ -796,6 +797,53 @@ jet_driver_recheck_body_differences: fn(name: String, ours: [FnBody], theirs: [F
             differences.push("{name}: body {function.key} checked only in the recheck")
         }
     }
+}
+
+// Where two displays of one row first part: the top-level field that holds
+// the first differing byte (jet_driver_recheck_display_field), its offset,
+// and each display from 200 bytes before it to 200 bytes after.
+jet_driver_recheck_display_difference: fn(spliced: String, rechecked: String) -> String {
+    ours: spliced.bytes()
+    theirs: rechecked.bytes()
+    shorter: if ours.len() < theirs.len() { ours.len() } else { theirs.len() }
+    ^at: 0
+    loop at < shorter && ours[at] == theirs[at] { at += 1 }
+    start: if at > 200 { at - 200 } else { 0 }
+    our_end: if at + 200 < ours.len() { at + 200 } else { ours.len() }
+    their_end: if at + 200 < theirs.len() { at + 200 } else { theirs.len() }
+    "In field `{jet_driver_recheck_display_field(ours, at)}` at byte {at}:\n  Spliced:   …{String.from_bytes_lossy(ours.slice(start, our_end))}…\n  Rechecked: …{String.from_bytes_lossy(theirs.slice(start, their_end))}…"
+}
+
+// The field of a struct's display (`Name{field: value, …}`) whose value holds
+// byte `at`: the last `field:` written at the display's first depth before
+// it, outside quoted text; "" when there is none.
+jet_driver_recheck_display_field: fn(display: [U8], at: Int) -> String {
+    ^depth: 0
+    ^quoted: false
+    ^name_start: -1
+    ^field: ""
+    ^index: 0
+    loop index < at {
+        byte: Int{display[index]}
+        if {
+            quoted && byte == 92 -> index += 1
+            quoted -> quoted = byte != 34
+            byte == 34 -> quoted = true
+            byte == 123 || byte == 91 || byte == 40 -> {
+                depth += 1
+                if depth == 1 { name_start = index + 1 }
+            }
+            byte == 125 || byte == 93 || byte == 41 -> depth -= 1
+            byte == 44 && depth == 1 -> name_start = index + 1
+            byte == 58 && depth == 1 && name_start >= 0 -> {
+                loop name_start < index && Int{display[name_start]} == 32 { name_start += 1 }
+                field = String.from_bytes_lossy(display.slice(name_start, index))
+                name_start = -1
+            }
+        }
+        index += 1
+    }
+    field
 }
 
 // As jet_driver_orchestrate_comptime_bodies: the registration graph moves in

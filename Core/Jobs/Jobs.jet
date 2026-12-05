@@ -171,14 +171,14 @@ queue: fn() -[DB, Env, FS, Rand, Time, State.Replace]> JobQueue ServiceError! {
         return Err(err)
     }
     queue_finish(^driver, initialized) !! return Err(err)
-    queue: JobQueue{
+    job_queue: JobQueue{
         data: Shared{QueueData{driver: driver.move()}},
         endpoint: endpoint,
         authority: authority,
         name: name,
     }
-    _: queue.status() !! return Err(err)
-    Ok(queue)
+    _: job_queue.status() !! return Err(err)
+    Ok(job_queue)
 }
 
 // The rule a queue's `enqueue` and `delay` are heard by: the job is named by
@@ -498,12 +498,12 @@ priv queue_encoded_payload: fn<T: Encode>(job_type: String, payload: T) -> JobPa
     }
 }
 
-priv queue_enqueue_request: fn(queue: JobQueue, request: EnqueueRequest) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
+priv queue_enqueue_request: fn(job_queue: JobQueue, request: EnqueueRequest) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
     requests: [EnqueueRequest]{request}
     queue_validate_bulk(requests) !! return Err(err)
     now: queue_now()
-    service.__authority_validate(queue.endpoint) !! return Err(err)
-    committed: queue_enqueue_transaction(queue, requests, now) !! return Err(err)
+    service.__authority_validate(job_queue.endpoint) !! return Err(err)
+    committed: queue_enqueue_transaction(job_queue, requests, now) !! return Err(err)
     queue_publish_transitions(committed.observations)
     if committed.receipts.len() == 0 {
         return Err(queue_unavailable("queue enqueue returned no receipt"))
@@ -511,104 +511,104 @@ priv queue_enqueue_request: fn(queue: JobQueue, request: EnqueueRequest) -[DB, T
     Ok(committed.receipts[0].copy())
 }
 
-priv queue_set_paused: fn(queue: JobQueue, paused: Bool) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
+priv queue_set_paused: fn(job_queue: JobQueue, paused: Bool) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
     now: queue_now()
-    service.__authority_validate(queue.endpoint) !! return Err(err)
-    queue_pause_transaction(queue, paused, now) !! return Err(err)
-    queue.status()!
+    service.__authority_validate(job_queue.endpoint) !! return Err(err)
+    queue_pause_transaction(job_queue, paused, now) !! return Err(err)
+    job_queue.status()!
 }
 
 // Returning from these helpers releases the lexical SharedGuard before any
 // publication or subsequent acquisition of the same queue lock.
-priv queue_enqueue_transaction: fn(queue: JobQueue, requests: [EnqueueRequest], now: Int) -[DB, State.Replace]> {receipts: [JobQueueReceipt], observations: [QueueTransition]} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_enqueue_transaction: fn(job_queue: JobQueue, requests: [EnqueueRequest], now: Int) -[DB, State.Replace]> {receipts: [JobQueueReceipt], observations: [QueueTransition]} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_enqueue_on_driver(^guard.value.driver, queue.authority, queue.name, 1024, false, requests, now) !! {
+    result: queue_enqueue_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, 1024, false, requests, now) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_claim_transaction: fn(queue: JobQueue, worker: String, limit: Int) -[DB, Rand, Time, State.Replace]> {claims: [JobQueueClaim], observations: [QueueTransition]} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_claim_transaction: fn(job_queue: JobQueue, worker: String, limit: Int) -[DB, Rand, Time, State.Replace]> {claims: [JobQueueClaim], observations: [QueueTransition]} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_claim_on_driver(^guard.value.driver, queue.authority, queue.name, worker, limit, 3, 30000, queue_now()) !! {
+    result: queue_claim_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, worker, limit, 3, 30000, queue_now()) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_heartbeat_transaction: fn(queue: JobQueue, claim: JobQueueClaim) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_heartbeat_transaction: fn(job_queue: JobQueue, claim: JobQueueClaim) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_heartbeat_on_driver(^guard.value.driver, queue.authority, queue.name, 30000, claim) !! {
+    result: queue_heartbeat_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, 30000, claim) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_acknowledge_transaction: fn(queue: JobQueue, claim: JobQueueClaim, result: JobResult) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_acknowledge_transaction: fn(job_queue: JobQueue, claim: JobQueueClaim, result: JobResult) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    outcome: queue_acknowledge_on_driver(^guard.value.driver, queue.authority, queue.name, claim, result) !! {
+    outcome: queue_acknowledge_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, claim, result) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, outcome)!
 }
 
-priv queue_fail_transaction: fn(queue: JobQueue, claim: JobQueueClaim, failure: JobError) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_fail_transaction: fn(job_queue: JobQueue, claim: JobQueueClaim, failure: JobError) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_fail_on_driver(^guard.value.driver, queue.authority, queue.name, 3, 1000, 60000, claim, failure) !! {
+    result: queue_fail_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, 3, 1000, 60000, claim, failure) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_cancel_transaction: fn(queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_cancel_transaction: fn(job_queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_cancel_on_driver(^guard.value.driver, queue.authority, queue.name, id, reason, lease_token) !! {
+    result: queue_cancel_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, id, reason, lease_token) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_dead_letter_transaction: fn(queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_dead_letter_transaction: fn(job_queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time, State.Replace]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_dead_letter_on_driver(^guard.value.driver, queue.authority, queue.name, id, reason, lease_token) !! {
+    result: queue_dead_letter_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, id, reason, lease_token) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_recover_transaction: fn(queue: JobQueue) -[DB, Time, State.Replace]> [QueueTransition] ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_recover_transaction: fn(job_queue: JobQueue) -[DB, Time, State.Replace]> [QueueTransition] ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_recover_on_driver(^guard.value.driver, queue.authority, queue.name, 3, queue_now()) !! {
+    result: queue_recover_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, 3, queue_now()) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_read_status: fn(queue: JobQueue) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
-    ^guard: queue.data.guard_edit()
-    queue_status_on_driver(^guard.value.driver, queue.authority, queue.name)!
+priv queue_read_status: fn(job_queue: JobQueue) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
+    ^guard: job_queue.data.guard_edit()
+    queue_status_on_driver(^guard.value.driver, job_queue.authority, job_queue.name)!
 }
 
-priv queue_pause_transaction: fn(queue: JobQueue, paused: Bool, now: Int) -[DB, State.Replace]> ServiceError! {
-    ^guard: queue.data.guard_edit()
+priv queue_pause_transaction: fn(job_queue: JobQueue, paused: Bool, now: Int) -[DB, State.Replace]> ServiceError! {
+    ^guard: job_queue.data.guard_edit()
     queue_begin(^guard.value.driver) !! return Err(err)
-    result: queue_pause_on_driver(^guard.value.driver, queue.authority, queue.name, paused, now) !! {
+    result: queue_pause_on_driver(^guard.value.driver, job_queue.authority, job_queue.name, paused, now) !! {
         _: db.__driver_rollback(^guard.value.driver)
         return Err(err)
     }
@@ -912,7 +912,7 @@ priv queue_u64: fn(value: Int, label: String) -> Int ServiceError! {
 priv queue_stored: fn(row: [String:DBValue]) -> StoredJob ServiceError! {
     id: queue_row_text(row, "id") !! return Err(err)
     authority: queue_row_text(row, "authority") !! return Err(err)
-    queue: queue_row_text(row, "queue") !! return Err(err)
+    job_queue: queue_row_text(row, "queue") !! return Err(err)
     job_type: queue_row_text(row, "job_type") !! return Err(err)
     payload_type: queue_row_text(row, "payload_type") !! return Err(err)
     payload: queue_row_blob(row, "payload") !! return Err(err)
@@ -1023,7 +1023,7 @@ priv queue_stored: fn(row: [String:DBValue]) -> StoredJob ServiceError! {
         StoredJob{
             id: id,
             authority: authority,
-            queue: queue,
+            queue: job_queue,
             job_type: job_type,
             payload_type: payload_type,
             payload: payload,

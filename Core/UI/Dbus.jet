@@ -1356,19 +1356,19 @@ open_location: fn(c: ^DbusConnection, follows: Bool, timeout_ns: Int) -[Net, Tim
     if follows { watch(^c, LOCATION, "LocationUpdated", "", deadline) !! return Err(err) }
     session_token: request_token(c)
     made: call_until(^c, PORTAL_NAME, PORTAL_PATH, LOCATION, "CreateSession", [DbusValue]{string_option("session_handle_token", session_token)}, deadline) !! return Err(err)
-    session_path: answered_path(made, "CreateSession") !! return Err(err)
-    start_body: [DbusValue]{DbusValue.Path(session_path.copy()), DbusValue.Text(""), string_option("handle_token", request_token(c))}
+    session_handle: answered_path(made, "CreateSession") !! return Err(err)
+    start_body: [DbusValue]{DbusValue.Path(session_handle.copy()), DbusValue.Text(""), string_option("handle_token", request_token(c))}
     started: call_until(^c, PORTAL_NAME, PORTAL_PATH, LOCATION, "Start", start_body, deadline) !! return Err(err)
     request: answered_path(started, "Start") !! return Err(err)
     portal_answer: response(^c, request, deadline) !! return Err(err)
-    Ok(PortalSession{answer: portal_answer, path: session_path})
+    Ok(PortalSession{answer: portal_answer, path: session_handle})
 }
 
 // Closes the location session at `session`, so the portal stops locating
 // the device for it. The bus drops the connection's match rules when the
 // connection closes.
-close_location: fn(c: ^DbusConnection, session session_path: String) -[Net, Time]> {
-    _: call(^c, PORTAL_NAME, session_path, SESSION, "Close", [DbusValue]{}, CLOSE_WAIT_NS) !! blank(DbusKind.Return)
+close_location: fn(c: ^DbusConnection, session session_handle: String) -[Net, Time]> {
+    _: call(^c, PORTAL_NAME, session_handle, SESSION, "Close", [DbusValue]{}, CLOSE_WAIT_NS) !! blank(DbusKind.Return)
 }
 
 // How long closing a location session, or giving a sensor back, may take.
@@ -1388,8 +1388,8 @@ watch: fn(c: ^DbusConnection, interface: String, member: String, path: String, d
 
 // The next LocationUpdated signal of the session at `session` that is here
 // or arrives within `timeout_ns`, read as a place; `None` when none came.
-next_place: fn(c: ^DbusConnection, session session_path: String, timeout_ns: Int) -[Net, Time]> PortalPlace? DbusError! {
-    found: if next_signal(^c, LOCATION, "LocationUpdated", "", DbusValue.Path(session_path.copy()), timeout_ns) == {
+next_place: fn(c: ^DbusConnection, session session_handle: String, timeout_ns: Int) -[Net, Time]> PortalPlace? DbusError! {
+    found: if next_signal(^c, LOCATION, "LocationUpdated", "", DbusValue.Path(session_handle.copy()), timeout_ns) == {
         .Err(err) -> {
             return Err(err)
         }
@@ -1780,9 +1780,9 @@ DEFAULT_COLLECTION: "/org/freedesktop/secrets/aliases/default"
 // may ask the person to unlock it; a dismissed prompt keeps nothing.
 secret_store: fn(c: ^DbusConnection, label: String, attributes: [String:String], secret: String, timeout_ns: Int) -[Net, Time]> DbusError! {
     deadline: now() + timeout_ns
-    session_path: secret_session(^c, deadline) !! return Err(err)
+    session_handle: secret_session(^c, deadline) !! return Err(err)
     properties: options_of([DbusValue]{entry_of("org.freedesktop.Secret.Item.Label", DbusValue.Text(label.copy())), entry_of("org.freedesktop.Secret.Item.Attributes", attributes_of(attributes))})
-    value: DbusValue.Struct([DbusValue]{DbusValue.Path(session_path), bytes_of(""), bytes_of(secret), DbusValue.Text("text/plain")})
+    value: DbusValue.Struct([DbusValue]{DbusValue.Path(session_handle), bytes_of(""), bytes_of(secret), DbusValue.Text("text/plain")})
     made: call_until(^c, SECRETS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection", "CreateItem", [DbusValue]{properties, value, DbusValue.Bool(true)}, deadline) !! return Err(err)
     if made.body.len() == 2 {
         if made.body[1] == .Path(prompt) { return prompted(^c, prompt, "CreateItem", deadline)! }
@@ -1802,8 +1802,8 @@ secret_lookup: fn(c: ^DbusConnection, attributes: [String:String], timeout_ns: I
         .Ok(got) -> got
     }
     found: item ?? return Ok(None)
-    session_path: secret_session(^c, deadline) !! return Err(err)
-    got: call_until(^c, SECRETS, SECRETS_PATH, SECRET_SERVICE, "GetSecrets", [DbusValue]{DbusValue.Array{signature: "o", items: [DbusValue]{DbusValue.Path(found)}}, DbusValue.Path(session_path)}, deadline) !! return Err(err)
+    session_handle: secret_session(^c, deadline) !! return Err(err)
+    got: call_until(^c, SECRETS, SECRETS_PATH, SECRET_SERVICE, "GetSecrets", [DbusValue]{DbusValue.Array{signature: "o", items: [DbusValue]{DbusValue.Path(found)}}, DbusValue.Path(session_handle)}, deadline) !! return Err(err)
     if got.body.len() == 1 {
         if got.body[0] == .Array(_, entries) {
             loop entry in entries {

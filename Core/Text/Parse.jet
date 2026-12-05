@@ -170,7 +170,7 @@ count: fn(text: String, needle: String) -> Int {
 /// replace("a-b-c", "-", "+", 1) // => a+b-c
 /// replace("a-b-c", "-", "+", -1) // => a+b+c
 /// ```
-replace: fn(text: String, old: String, new: String, count: Int) -> String {
+replace: fn(text: String, old: String, new: String, max_count: Int) -> String {
     if old.bytes().len() == 0 { return text.copy() }
     ^out: ""
     ^i: 0
@@ -178,7 +178,7 @@ replace: fn(text: String, old: String, new: String, count: Int) -> String {
     loop {
         rest: slice_str(text, i, text.bytes().len())
         j: find(rest, old) ?? return "{out}{rest}"
-        if count >= 0 && done >= count { return "{out}{rest}" }
+        if max_count >= 0 && done >= max_count { return "{out}{rest}" }
         out = "{out}{slice_str(rest, 0, j)}{new}"
         i = i + j + old.bytes().len()
         done += 1
@@ -739,9 +739,9 @@ is_hex_digit: fn(text: String) -> Bool {
     loop b in text.bytes() {
         n: b
         digit: n >= 48 && n <= 57
-        lower: n >= 97 && n <= 102
-        upper: n >= 65 && n <= 70
-        if !digit && !lower && !upper { return false }
+        hex_lower: n >= 97 && n <= 102
+        hex_upper: n >= 65 && n <= 70
+        if !digit && !hex_lower && !hex_upper { return false }
     }
     true
 }
@@ -790,11 +790,11 @@ is_title: fn(text: String) -> Bool {
     ^has_cased: false
     ^expect_upper: true
     loop ch in unicode.scalars(text) {
-        lower: unicode.lower(ch)
-        upper: unicode.upper(ch)
-        if lower != upper {
+        lowered: unicode.lower(ch)
+        uppered: unicode.upper(ch)
+        if lowered != uppered {
             // Uppercase and titlecase scalars both have a distinct lowercase mapping.
-            starts_word: ch != lower
+            starts_word: ch != lowered
             if starts_word != expect_upper { return false }
             has_cased = true
             expect_upper = false
@@ -1150,9 +1150,9 @@ priv repeat_char: fn(ch: String, n: Int) -> String {
     s
 }
 
-priv ascii_case: fn(b: U8, upper: Bool) -> U8 {
+priv ascii_case: fn(b: U8, to_upper: Bool) -> U8 {
     n: b
-    if upper {
+    if to_upper {
         if n >= 97 && n <= 122 { return (U8{n - 32}) }
         return b
     }
@@ -1188,11 +1188,11 @@ priv ascii_case: fn(b: U8, upper: Bool) -> U8 {
 
 // `text.first_lines(n)`: the first `n` lines (`head -n`); every line when
 // there are fewer, none when `n` is not positive.
-#Builtin.Role(.StringFirstLines) priv __string_first_lines: fn(text: String, count: Int) -> [String] {
+#Builtin.Role(.StringFirstLines) priv __string_first_lines: fn(text: String, max_count: Int) -> [String] {
     lines: text.lines()
     ^kept: [String]{}
     loop at in 0..<lines.len() {
-        if at >= count { return kept }
+        if at >= max_count { return kept }
         kept.push(lines[at].copy())
     }
     kept
@@ -1200,10 +1200,10 @@ priv ascii_case: fn(b: U8, upper: Bool) -> U8 {
 
 // `text.last_lines(n)`: the last `n` lines (`tail -n`); every line when
 // there are fewer, none when `n` is not positive.
-#Builtin.Role(.StringLastLines) priv __string_last_lines: fn(text: String, count: Int) -> [String] {
+#Builtin.Role(.StringLastLines) priv __string_last_lines: fn(text: String, max_count: Int) -> [String] {
     lines: text.lines()
-    ^start: lines.len() - count
-    if count <= 0 { start = lines.len() }
+    ^start: lines.len() - max_count
+    if max_count <= 0 { start = lines.len() }
     if start < 0 { start = 0 }
     ^kept: [String]{}
     loop at in start..<lines.len() { kept.push(lines[at].copy()) }

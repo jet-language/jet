@@ -60,7 +60,7 @@ print_probes: fn(file: String) {
     { sender, receiver: addresses }: channel<String>()
     server: task {
         listener: net.tcp_listen("127.0.0.1:0") !! panic("the fixture service cannot listen: {err:Debug}")
-        sender.send(listener.local_addr() !! panic("the fixture service has no address: {err:Debug}"))
+        sender.send(listener.local_addr() !! panic("the fixture service has no address: {err:Debug}")) !! panic("the fixture address cannot be sent: {err:Debug}")
         serve(listener, routes, connections)
     }
     address: addresses.receive() !! process.fail(1, "the fixture service did not start")
@@ -80,7 +80,7 @@ print_probe: fn(item: Dyn, port: Int, timeout_ms: Int) {
 shown: fn(result: Dyn, port: Int) -> Dyn {
     ^out: Dyn.object()
     out["ok"] = dyn_at(result, "ok")
-    loop key in ["status", "headers", "body"] { put_present(out, key, value_of(result, key)) }
+    loop key in ["status", "headers", "body"] { put_present(^out, key, value_of(result, key)) }
     if text_at(result, "error") == .Val(error) {
         out["error"] = Dyn.Text(error.replace("{port}", "PORT"))
     }
@@ -102,13 +102,13 @@ serve: fn(listener: TCPListener, routes: Dyn, connections: Int) {
         target: asked.target.copy()
         route: members(routes).find(fn(row) { row.key == target }).map(fn(row) { row.value })
         if route == .Val(found) && truthy_at(found, "drop") {
-            stream.close() ?? ()
+            stream.close()
             skip
         }
         delay: if route == .Val(found) { int_at(found, "delayMs") ?? 0 } else { 0 }
         if delay > 0 { time.sleep(Duration{ns: delay * 1000000}) }
         stream.write_bytes(response(route, asked).bytes()) !! ()
-        stream.close() ?? ()
+        stream.close()
     }
 }
 
@@ -138,10 +138,10 @@ complete: fn(text: String) -> Asked? {
 
 // The raw response `route` gives `asked`.
 response: fn(route: Dyn?, asked: Asked) -> String {
-    found: route ?? return NOT_FOUND
+    found: route.copy() ?? return NOT_FOUND
     if !truthy_at(found, "echo") { return text_or_empty(found, "raw") }
-    shown: "{asked.method} {asked.target} {asked.body.bytes().len()} {asked.body}"
-    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {shown.bytes().len()}\r\nConnection: close\r\n\r\n{shown}"
+    request_line: "{asked.method} {asked.target} {asked.body.bytes().len()} {asked.body}"
+    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {request_line.bytes().len()}\r\nConnection: close\r\n\r\n{request_line}"
 }
 
 run: fn() {

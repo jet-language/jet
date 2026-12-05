@@ -24,9 +24,10 @@ sema_todo_candidates: fn(type_delta: ^[InternerDelta], expected: TypeID, program
     goal: TypeID{id: expected.id}
     if type_is_none(goal) { return [String]{} }
     owner: sema_scope_function_owner_key(check.scopes)
-    // The bindings met so far, nearest first; a later binding of a name met
-    // already is shadowed.
-    ^met: [Int]{}
+    // The names of the bindings met so far, nearest first; a later binding of
+    // a name met already is shadowed. Keyed by name, so each binding costs one
+    // lookup rather than a scan of every binding met before it.
+    ^met: [String:Bool]{}
     ^locals: [Int]{}
     ^params: [Int]{}
     ^own: [String]{}
@@ -47,10 +48,11 @@ sema_todo_candidates: fn(type_delta: ^[InternerDelta], expected: TypeID, program
             binding: check.scopes.bindings[index]
             if binding.frame != visible || binding.compiler_builtin { skip }
             name: binding.symbol.name
-            if name == "" || name == "_" || name.starts_with("__") || name.starts_with("@") || name.starts_with("\u{0}") || sema_todo_candidates_met(check.scopes, met, name) {
+            if name == "" || name == "_" || name.starts_with("__") || name.starts_with("@") || name.starts_with("\u{0}") || met.has_key(name) {
                 skip
             }
-            met.push(index)
+            // copy: the map keeps the name past the scope table it is read from.
+            met[name.copy()] = true
             ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
             if type_is_none(ty) { skip }
             if binding.symbol.kind == {
@@ -88,12 +90,4 @@ sema_todo_candidates: fn(type_delta: ^[InternerDelta], expected: TypeID, program
     ranked.extend(^^imported)
     loop ranked.len() > SEMA_TODO_CANDIDATE_LIMIT { _: ranked.pop() }
     ranked
-}
-
-// Whether a binding met already, so nearer in scope, has this name.
-sema_todo_candidates_met: fn(scopes: SemaScopeTable, met: [Int], name: String) -> Bool {
-    loop index in met {
-        if scopes.bindings[index].symbol.name == name { return true }
-    }
-    false
 }

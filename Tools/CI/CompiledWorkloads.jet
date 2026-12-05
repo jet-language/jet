@@ -409,9 +409,9 @@ collect_files: fn(root: String, relative: String, out: ^[String]) -[FS]> Problem
 }
 
 // SHA-256 over `path NUL bytes NUL` of every file under the named roots, by path.
-hash_relative_files: fn(root: String, roots: [String]) -[FS]> String Problem! {
+hash_relative_files: fn(root: String, root_paths: [String]) -[FS]> String Problem! {
     ^found: [String]{}
-    loop relative in roots { collect_files(root, relative, ^found) !! return Err(err) }
+    loop relative in root_paths { collect_files(root, relative, ^found) !! return Err(err) }
     found.sort()
     ^buffer: [U8]{}
     loop relative in found {
@@ -646,9 +646,9 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
         }
     }
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
-    checked: process.cmd([String]{jet, "{root}/{CORE_CHECKER}", "--check"}).cwd(root).run() !! return Err(problem("Core competitor ledger drifted"))
-    if checked.errors != "" { term.eprint(checked.errors.trim_end()) }
-    if checked.code != 0 || checked.signal != None {
+    ledger_check: process.cmd([String]{jet, "{root}/{CORE_CHECKER}", "--check"}).cwd(root).run() !! return Err(problem("Core competitor ledger drifted"))
+    if ledger_check.errors != "" { term.eprint(ledger_check.errors.trim_end()) }
+    if ledger_check.code != 0 || ledger_check.signal != None {
         return Err(problem("Core competitor ledger drifted"))
     }
     manifest: read_contract_file(root, "manifest.tsv")
@@ -659,7 +659,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
     metric_contract: read_contract_file(root, "metric_contract.tsv")
     policy: read_contract_file(root, "measurement_policy.tsv")
     tier_matrix: read_contract_file(root, "tier_matrix.tsv")
-    canaries: read_contract_file(root, "canaries.tsv")
+    canary_rows: read_contract_file(root, "canaries.tsv")
     toolchains: read_contract_file(root, "toolchain_contract.tsv")
     if first_line(manifest) != MANIFEST_HEADER { return Err(problem("manifest schema drifted")) }
     if first_line(domain_contract) != DOMAIN_HEADER {
@@ -679,7 +679,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
         return Err(problem("measurement policy schema drifted"))
     }
     if first_line(tier_matrix) != TIER_HEADER { return Err(problem("tier matrix schema drifted")) }
-    if first_line(canaries) != CANARY_HEADER { return Err(problem("removal canary schema drifted")) }
+    if first_line(canary_rows) != CANARY_HEADER { return Err(problem("removal canary schema drifted")) }
     if first_line(toolchains) != TOOLCHAIN_HEADER {
         return Err(problem("toolchain contract schema drifted"))
     }
@@ -692,7 +692,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
         {text: metric_contract.copy(), name: "metric_contract.tsv", width: 5},
         {text: policy.copy(), name: "measurement_policy.tsv", width: 9},
         {text: tier_matrix.copy(), name: "tier_matrix.tsv", width: 9},
-        {text: canaries.copy(), name: "canaries.tsv", width: 4},
+        {text: canary_rows.copy(), name: "canaries.tsv", width: 4},
         {text: toolchains.copy(), name: "toolchain_contract.tsv", width: 4},
     }
     loop item in widths {
@@ -1091,7 +1091,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
     }
 
     ^canary_seen: [String:String]{}
-    loop row in read_rows(canaries, 4) {
+    loop row in read_rows(canary_rows, 4) {
         if row[0] == "" || row[0] == "version" { skip }
         if row[0] != "1" || row[1] == "" || row[2] == "" || row[3] == "" {
             return Err(problem("bad removal canary row"))
@@ -1124,9 +1124,9 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
         "missing-peer-coverage",
         "candidate-peer-loss",
     }
-    loop canary in required_canaries {
-        if !has(canary_seen, canary) {
-            return Err(problem("required removal canary missing: {canary}"))
+    loop required_canary in required_canaries {
+        if !has(canary_seen, required_canary) {
+            return Err(problem("required removal canary missing: {required_canary}"))
         }
     }
     summary: "compiled workload contract: pass tasks={tasks.len()} peer-rows={peers.len()} languages={languages_seen.len()} metrics={metric_unit.len()} tiers={tier_keys.len()}"
@@ -1239,12 +1239,12 @@ near: fn(actual: Float, expected: Float) -> Bool {
 sort_floats: fn(values: ^[Float]) {
     loop index in 1..<values.len() {
         current: values[index]
-        ^at: index
-        loop at > 0 && values[at - 1] > current {
-            values[at] = values[at - 1]
-            at -= 1
+        ^cursor: index
+        loop cursor > 0 && values[cursor - 1] > current {
+            values[cursor] = values[cursor - 1]
+            cursor -= 1
         }
-        values[at] = current
+        values[cursor] = current
     }
 }
 
@@ -1802,7 +1802,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
     }
 
     ^peer_median: [String:String]{}
-    ^peer_measured: [String:String]{}
+    ^measured_peers: [String:String]{}
     loop row in read_rows(peer_measurements, 17) {
         if row[0] == "" || row[0] == "version" { skip }
         key: row[1]
@@ -1831,14 +1831,14 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         } else if !(row[12] == "not-applicable" && row[6] == "0" && row[7] == "-" && row[8] == "-" && row[9] == "-" && row[10] == "-" && row[13].starts_with("peer-targets=") && row[13].ends_with(";reason=host-platform")) {
             return Err(problem("non-applicable peer measurement is incomplete: {key}/{metric}"))
         }
-        cell: "{key}|{metric}"
-        if has(peer_measured, cell) { return Err(problem("duplicate peer measurement: {cell}")) }
-        peer_measured[cell.copy()] = "1"
+        cell_key: "{key}|{metric}"
+        if has(measured_peers, cell_key) { return Err(problem("duplicate peer measurement: {cell_key}")) }
+        measured_peers[cell_key.copy()] = "1"
     }
     loop key in contract.peers {
         if !has(coverage_seen, key) { return Err(problem("missing peer coverage: {key}")) }
         loop metric in metrics() {
-            if !has(peer_measured, "{key}|{metric}") {
+            if !has(measured_peers, "{key}|{metric}") {
                 return Err(problem("missing peer measurement: {key}/{metric}"))
             }
         }
@@ -2572,10 +2572,10 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
             return Err(problem("not-applicable tier receipt carries proof: {label}/{tier}"))
         }
     }
-    run: if provenance_file != "" { dyn_text(field(field(provenance, "review"), "id")) } else { inputs.run.copy() }
+    run_id: if provenance_file != "" { dyn_text(field(field(provenance, "review"), "id")) } else { inputs.run.copy() }
     login: text_of(field(field(field(provenance, "review"), "actor"), "login"))
     actor: if login != "" { login.copy() } else { inputs.actor.copy() }
-    if !full("[1-9][0-9]*|self-check-[1-9][0-9]*", run) || !full("[A-Za-z0-9_.-]+", actor) || actor.contains("synthetic") {
+    if !full("[1-9][0-9]*|self-check-[1-9][0-9]*", run_id) || !full("[A-Za-z0-9_.-]+", actor) || actor.contains("synthetic") {
         return Err(problem("review provenance is not authenticated"))
     }
     digest: hash_report_files(dir) !! return Err(err)
@@ -2594,15 +2594,15 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
         "pass",
         "pass",
         "pass",
-        "independent-report-schema-and-boundary-review;workflow={REVIEW_WORKFLOW};run={run};actor={actor}",
+        "independent-report-schema-and-boundary-review;workflow={REVIEW_WORKFLOW};run={run_id};actor={actor}",
         REVIEW_WORKFLOW,
-        run.copy(),
+        run_id.copy(),
         actor.copy(),
     }
     files.write("{dir}/review.tsv", "{REVIEW_HEADER}\n{row.join("\t")}\n") !! return Err(problem("`{dir}/review.tsv` cannot be written: {err:Debug}"))
     contract: static_contract(root) !! return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
     check_report(contract, dir, candidate, board) !! return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
-    "compiled workload review: pass report={dir} candidate={candidate} run={run}"
+    "compiled workload review: pass report={dir} candidate={candidate} run={run_id}"
 }
 
 text_of: fn(value: Dyn) -> String {
@@ -2710,20 +2710,20 @@ self_check_in: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wait]> Int P
     rejected: main(state.root, [String]{"--review", state.report.copy()}) == 64 && USAGE.starts_with("usage:")
     if !rejected { return Err(problem("canary accepted: removed-self-review-command")) }
     term.print("canary: removed-self-review-command")
-    loop canary in canaries(state) {
-        dir: "{state.work}/{canary.name}"
+    loop canary_row in canaries(state) {
+        dir: "{state.work}/{canary_row.name}"
         files.copy_dir(state.report, dir) !! return Err(problem("`{dir}` cannot be created: {err:Debug}"))
-        loop edit in canary.edits { apply_edit(dir, edit) !! return Err(err) }
-        if canary.refresh { refresh_review_digest(dir) !! return Err(err) }
+        loop edit in canary_row.edits { apply_edit(dir, edit) !! return Err(err) }
+        if canary_row.refresh { refresh_review_digest(dir) !! return Err(err) }
         if check_report(state.contract, dir, state.candidate, state.board) == {
-            .Ok(_) -> return Err(problem("canary accepted: {canary.name}"))
+            .Ok(_) -> return Err(problem("canary accepted: {canary_row.name}"))
             .Err(failure) -> {
-                if !failure.message.contains(canary.expected) {
-                    return Err(problem("canary drifted: {canary.name}\ncompiled workload gate: {failure.message}"))
+                if !failure.message.contains(canary_row.expected) {
+                    return Err(problem("canary drifted: {canary_row.name}\ncompiled workload gate: {failure.message}"))
                 }
             }
         }
-        term.print("canary: {canary.name}")
+        term.print("canary: {canary_row.name}")
     }
     term.print("test result: compiled workload gate self-check: pass")
     0
@@ -2747,8 +2747,8 @@ Canary: struct {
     edits: [Edit],
 }
 
-set: fn(file: String, field: Int, value: String, where: String) -> Edit {
-    Edit{file: file.copy(), action: "set", field: field, value: value.copy(), where: where.copy()}
+set: fn(file: String, field_index: Int, value: String, where: String) -> Edit {
+    Edit{file: file.copy(), action: "set", field: field_index, value: value.copy(), where: where.copy()}
 }
 
 canary: fn(name: String, expected: String, refresh: Bool, edits: [Edit]) -> Canary {
@@ -2780,7 +2780,7 @@ canaries: fn(state: SelfCheck) -[FS]> [Canary] {
             loss_task = row[1].copy()
         }
     }
-    peer_key: fn(selection: String, language: String) -> String {
+    ledger_peer_key: fn(selection: String, language: String) -> String {
         ^found: ""
         loop row in ledger {
             if found == "" && row[0] == "1" && row[2] == selection && row[3] == language {
@@ -2795,8 +2795,8 @@ canaries: fn(state: SelfCheck) -[FS]> [Canary] {
             rust_task = row[1].copy()
         }
     }
-    cxx_candidate: peer_key("candidate", "cxx")
-    rust_candidate: peer_key("candidate", "rust")
+    cxx_candidate: ledger_peer_key("candidate", "cxx")
+    rust_candidate: ledger_peer_key("candidate", "rust")
     tier_loss_edits: [Edit]{
         set("tiers.tsv", 7, "loss", "first-jet={loss_task}"),
         set("tiers.tsv", 9, loss_owner, "first-jet={loss_task}"),
@@ -4680,14 +4680,14 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     toolchains: ledger_rows(root, "toolchain_contract.tsv") !! return Err(err)
     ^commands: [String:String]{}
     ^prefixes: [String:String]{}
-    ^languages: [String]{}
+    ^language_list: [String]{}
     loop row in toolchains {
         language: at(row, "language")
         commands[language.copy()] = at(row, "command")
         prefixes[language.copy()] = at(row, "version_prefix")
-        languages.push(language)
+        language_list.push(language)
     }
-    if distinct_count(languages) != 6 {
+    if distinct_count(language_list) != 6 {
         return Err(problem("frozen toolchain contract is incomplete"))
     }
     ^counts: [String]{}
@@ -4765,8 +4765,7 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     source_hash: hash_relative_files(root, source_paths()) !! return Err(err)
     launcher: peer_launcher(root, jet, setup.suffix) !! return Err(err)
     node_found: resolve_executable(if platform == "windows" { "node.exe" } else { "node" })
-    ^node: ""
-    if node_found != "" { node = files.canonicalize(node_found) !! node_found.copy() }
+    node: if node_found != "" { files.canonicalize(node_found) !! node_found.copy() } else { "" }
     state: Producer{
         root: root.copy(),
         corpus: corpus.copy(),
@@ -5202,7 +5201,7 @@ tier_rows_for: fn(state: Producer, rows: ^Rows, task: [String:String], peer: [St
         kind: at(tier, "tier")
         excluded: at(tier, "requirement") == "excluded"
         in_scope: tier_platform == platform || (platform == "linux" && tier_platform == "cross-target")
-        peer_applies: tier_platform != "cross-target" || peer_supports(targets, target)
+        applies: tier_platform != "cross-target" || peer_supports(targets, target)
         prefix: if excluded { "excluded;availability={at(tier, "availability")};reason={at(tier, "availability_reason")};rationale={at(tier, "rationale")}" } else if !in_scope { "platform-scope={platform};availability={at(tier, "availability")};reason={at(tier, "availability_reason")}" } else { "" }
         active: !excluded && in_scope
         loop jet in ([Bool]{true, false}) {
@@ -5217,7 +5216,7 @@ tier_rows_for: fn(state: Producer, rows: ^Rows, task: [String:String], peer: [St
                 command = "{evidence.jit_command};{authority}"
             } else if active && kind == "jit" {
                 command = "not-run:reason=peer-native-only;{authority}"
-            } else if active && !jet && !peer_applies {
+            } else if active && !jet && !applies {
                 command = "not-run:reason=peer-target-not-declared;target={target};peer-targets={targets};{authority}"
             } else if active && tier_platform == "cross-target" && target == "web" {
                 status = "pass"
@@ -5329,7 +5328,7 @@ coverage_key_path: fn(key: String) -> String {
 }
 
 // Every peer candidate, selected or not, measured natively on its own.
-run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task: [String:String], adapter: [String:String], metrics: [[String:String]]) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
+run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task: [String:String], adapter: [String:String], metric_rows: [[String:String]]) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     key: peer_key(peer)
     task_id: at(task, "task_id")
     language: at(peer, "language")
@@ -5413,7 +5412,7 @@ run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task:
     evidence: "toolchain={tool.version};source-sha256={source_hash};input-sha256={input_hash};expected-sha256={expected_hash};output-sha256={first_output};hostile-input-sha256={hostile_input_hash};hostile-output-sha256={hostile_output};diagnostic={first_diagnostic}"
     rows.peer_coverage.push("{head}\t{first_output}\t{hostile_input_hash}\t{hostile_output}\tmeasured\t{state.platform}\t-\tnative\t{command_line}\t{evidence}")
     count: state.sample_count
-    loop metric in metrics {
+    loop metric in metric_rows {
         name: at(metric, "metric")
         values: if name == "source_effort" { repeated(lines, count) } else if name == "build_time" { build_values.copy() } else if name == "edit_time" { edit_values.copy() } else if name == "runtime" { runtime_values.copy() } else if name == "memory" { memory_values.copy() } else if name == "artifact_size" { artifact_sizes.copy() } else if name == "diagnostics" { diagnostic_values.copy() } else if name == "debugging" { debugging_values.copy() } else if name == "deployment" { deployment_values.copy() } else if name == "unsafe_burden" { repeated(sites.count, count) } else { [Int]{} }
         if values.len() != count {

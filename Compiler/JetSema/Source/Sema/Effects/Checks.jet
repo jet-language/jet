@@ -1864,12 +1864,13 @@ sema_effect_check_tfunc_unsafe: fn(function: FnBody, diagnostics: ^[Diagnostic])
     sema_effect_check_unsafe_function_reason(function.unsafe_gate.map(fn(gate) { gate.reason }), function.source_span, ^diagnostics)
 }
 
-// `e0740`: the span is the row's first entry. A scoped need that a bare
-// need in the same list covers is not named twice.
+// `e0740`: the span is the row's first entry. A need that another need in
+// the same list covers (a leaf under its listed root, a scoped need under
+// its bare name) is not named twice.
 sema_effect_bound_diagnostic: fn(node: SemaEffectNode, over: [String]) -> Diagnostic {
     ^sorted: [String]{}
     loop name in over {
-        if !sema_effect_bare_covered(over, name) { sorted.push(name.copy()) }
+        if !sema_effect_covered_by_other(over, name) { sorted.push(name.copy()) }
     }
     sorted.sort()
     over_list: sema_effect_show(sorted)
@@ -1879,11 +1880,11 @@ sema_effect_bound_diagnostic: fn(node: SemaEffectNode, over: [String]) -> Diagno
     diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None)
 }
 
-// True when `name` is scoped and a bare name in `names` covers it.
-sema_effect_bare_covered: fn(names: [String], name: String) -> Bool {
-    if !effect_scope_is_scoped(name) { return false }
+// True when another name in `names` covers `name`: `Env` covers `Env.Read`,
+// `FS` covers `FS.Read("a")`.
+sema_effect_covered_by_other: fn(names: [String], name: String) -> Bool {
     loop other in names {
-        if !effect_scope_is_scoped(other) && effect_scope_covers(other, name) { return true }
+        if other != name && effect_scope_covers(other, name) { return true }
     }
     false
 }
@@ -6342,7 +6343,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             sema_effect_record_function_arguments(type_table, ^nodes, facts, node_index, tree, args)
             call_target: sema_effect_decl_node(facts, callee)
             if call_target >= 0 {
-                sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, facts.node_keys[call_target], None, args, node.span)
+                sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, facts.node_keys[call_target], args, node.span)
             }
         }
         .MethodCall(receiver, method, _, args) -> {
@@ -6360,7 +6361,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
                 }
             }
             if !symbol_is_none(method.symbol) {
-                sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, symbol_key(facts.symbols, tree.symbols, method.symbol), Val(receiver), args, node.span)
+                sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, symbol_key(facts.symbols, tree.symbols, method.symbol), args, node.span)
             }
             sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
         }
@@ -6402,7 +6403,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
                 return true
             }
             if !symbol_is_none(method.symbol) {
-                sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, symbol_key(facts.symbols, tree.symbols, method.symbol), None, args, node.span)
+                sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, symbol_key(facts.symbols, tree.symbols, method.symbol), args, node.span)
             }
             // `Shared{x}`: new shared storage that every handle copy retains.
             if owner == .Prelude(_, path, _) && path == "jet_std.JetShared" && method.name == "new" {
@@ -9082,10 +9083,13 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
 // (sema_effect_check_transaction_wall), so each one whose solved row reaches
 // an irreversible effect is E0746 at its call. A callee that declares a row
 // met the wall at its call, and its body is held to that row. The wall reads
-// only Prelude effects, so a call reaching an irreversible library effect
-// (sema_effect_library_irreversible_reached) is E0746 here unless its
-// declared row already met the wall with an irreversible Prelude effect. A
-// lambda's body and a call through a function value are no call of the block.
+// only the Prelude effects the row writes itself (`written_declared`, not the
+// kernel effects its package effects add to `declared`), so a call whose
+// declared row names or reaches an irreversible package effect
+// (sema_effect_declared_library_irreversible,
+// sema_effect_library_irreversible_reached) is E0746 here unless the row
+// already met the wall with an irreversible Prelude effect. A lambda's body
+// and a call through a function value are no call of the block.
 sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], owner: Int, function: FnBody, span: Span, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, span, "Transact", facts, module_facts, module_index)
     loop call in walked.memory_calls {
@@ -9095,8 +9099,8 @@ sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[Interne
         // its own row's name.
         library: inputs[nodes[target].module_index].library_effects
         if nodes[target].has_declared_row {
-            if nodes[target].declared.any(fn(effect_name) { sema_effect_vocabulary_irreversible(effect_name) }) { skip }
-            if sema_effect_package_irreversible_written(nodes[target].declared, library) == .Val(written) {
+            if nodes[target].rare == .Val(target_rare) && target_rare.written_declared.any(fn(effect_name) { sema_effect_vocabulary_irreversible(effect_name) }) { skip }
+            if sema_effect_declared_library_irreversible(nodes, target) == .Val(written) {
                 diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
                 skip
             }
@@ -12089,6 +12093,16 @@ sema_effect_library_name_irreversible: fn(name: SemaLibraryEffectName) -> Bool {
 sema_effect_library_irreversible_reached: fn(nodes: [SemaEffectNode], node_index: Int) -> String? {
     rare: nodes[node_index].rare ?? return None
     loop name in rare.library_reached {
+        if sema_effect_library_name_irreversible(name) { return Val(name.written.copy()) }
+    }
+    None
+}
+
+// The first library effect the declared row of `nodes[node_index]` names
+// that can't be rolled back, by its written name; None when it names none.
+sema_effect_declared_library_irreversible: fn(nodes: [SemaEffectNode], node_index: Int) -> String? {
+    rare: nodes[node_index].rare ?? return None
+    loop name in rare.library_rows {
         if sema_effect_library_name_irreversible(name) { return Val(name.written.copy()) }
     }
     None

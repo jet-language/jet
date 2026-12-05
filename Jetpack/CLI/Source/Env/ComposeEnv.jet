@@ -59,8 +59,8 @@ EnvReadyStats: struct {
     realized_set: fn(self) -> [{name: String, version: String}] {
         ^pairs: [{name: String, version: String}]{}
         loop selection in self.realized {
-            version: if selection.version == "" { cli_version_from_out(selection.name, selection.output_hash) ?? "" } else { selection.version }
-            pair: {name: selection.name, version: version}
+            version: if selection.version == "" { cli_version_from_out(selection.name, selection.output_hash) ?? "" } else { selection.version.copy() }
+            pair: {name: selection.name.copy(), version: version}
             if !pairs.contains(pair) { pairs.push(pair) }
         }
         pairs.sort_by(fn(left: {name: String, version: String}, right: {name: String, version: String}) { (left.name <=> right.name).then(left.version <=> right.version) })
@@ -68,7 +68,7 @@ EnvReadyStats: struct {
     }
 
     realized_entries: fn(self) -> [EnvironmentSelection] {
-        ^entries: self.realized
+        ^entries: self.realized.copy()
         entries.sort_by(fn(left: EnvironmentSelection, right: EnvironmentSelection) { left.key() <=> right.key() })
         entries
     }
@@ -84,7 +84,7 @@ cli_seal_project_producer_records: fn(verification: StoreVerification, roots: Ha
     }
     ^references: [String]{}
     loop selection in ready_stats.realized {
-        if !references.contains(selection.reference) { references.push(selection.reference) }
+        if !references.contains(selection.reference) { references.push(selection.reference.copy()) }
     }
     references.sort()
     loop reference in references {
@@ -200,19 +200,19 @@ NativeEnvironmentProjection: struct {
             }
         }
         if sys.name() == "linux" {
-            inherited: inherited_loader_path ?? ""
+            inherited: inherited_loader_path.copy() ?? ""
             loop path in inherited.split(pkg_path_separator_for_os(sys.name())) {
                 if path != "" { loader_paths.push(LeaseText.plain(path)) }
             }
         }
-        NativeEnvironmentProjection{project_root: project_root, native_bin_dirs: native_bin_dirs, tzdir: tzdir, loader_paths: loader_paths, activation: NativeActivation.Disabled}
+        NativeEnvironmentProjection{project_root: project_root.copy(), native_bin_dirs: native_bin_dirs, tzdir: tzdir, loader_paths: loader_paths, activation: NativeActivation.Disabled}
     }
 
-    bin_dirs: fn(self) -> [String] { self.native_bin_dirs }
+    bin_dirs: fn(self) -> [String] { self.native_bin_dirs.copy() }
 
     env_vars: fn(self) -[Env]> [String:String] {
         ^vars: [String:String]{}
-        vars[ENV_JET_ROOT] = self.project_root
+        vars[ENV_JET_ROOT] = self.project_root.copy()
         if self.activation == {
             .Disabled -> vars[ENV_DISABLE_VAR] = "1"
         }
@@ -222,7 +222,7 @@ NativeEnvironmentProjection: struct {
     // The variables naming paths inside realized outputs.
     lease_vars: fn(self) -[Env]> [String:LeaseText] {
         ^vars: [String:LeaseText]{}
-        if self.tzdir == .Val(tzdir) { vars["TZDIR"] = tzdir }
+        if self.tzdir == .Val(tzdir) { vars["TZDIR"] = tzdir.copy() }
         if sys.name() == "linux" && self.loader_paths.len() > 0 {
             vars["LD_LIBRARY_PATH"] = LeaseText.join(self.loader_paths, pkg_path_separator_for_os(sys.name()))
         }
@@ -495,10 +495,10 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     }
     if plan.environment.selected_preset == .Val(preset) {
         theme.detail("preset: {preset.applied.join(" -> ")}")
-        loop entry in preset.variables { composed_vars[entry.key] = entry.value }
+        loop entry in preset.variables { composed_vars[entry.key] = entry.value.copy() }
     }
     loop pack in plan.environment.language_packs {
-        loop entry in pack.variables { composed_vars[entry.key] = entry.value }
+        loop entry in pack.variables { composed_vars[entry.key] = entry.value.copy() }
     }
     loop dotenv in plan.environment.lifecycle.dotenv {
         values: cli_read_dotenv_snapshot(plan.project_root, dotenv.file, dotenv.allow) !! {
@@ -531,7 +531,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
         values: provider_vars.get(name) ?? skip
         lease_vars[name] = if name == {
             "LUA_PATH" | "LUA_CPATH" -> LeaseText.join(values, ";").append(";;")
-            "GEM_HOME" -> values[0]
+            "GEM_HOME" -> values[0].copy()
             else -> LeaseText.join(values, pkg_path_separator_for_os(sys.name()))
         }
     }
@@ -563,9 +563,9 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     env: ShellEnv{
         bin_dirs: bin_dirs,
         vars: composed_vars,
-        unset_vars: plan.environment.lifecycle.unset,
+        unset_vars: plan.environment.lifecycle.unset.copy(),
         refs: realized_refs,
-        label: plan.label,
+        label: plan.label.copy(),
         prompt_path: plan.prompt_path,
         prompt_strip: plan.prompt_strip,
         cache_leases: cache_leases,
@@ -638,7 +638,7 @@ cli_reject_unprompted_acquisition: fn(verification: StoreVerification, theme: Th
 // matches its recorded Hangar entry is cached. A remote source is never
 // fetched before the confirmation gate, so it stays new.
 cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: AdapterPlan, table: SourceTable) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> PlanItem {
-    new: PlanItem{package: adapter.name, state: PlanState.New, download_bytes: None, disk_bytes: None}
+    new: PlanItem{package: adapter.name.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None}
     source: ProviderRef.classify(adapter.source) !! return new
     if source.provider == {
         .Path -> {}
@@ -648,7 +648,7 @@ cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: Adapter
     reference: RunPlan.adapter_reference(adapter)
     if !store_cache_candidate_matches(roots, reference, expected) { return new }
     entry: store_find_by_reference_read_only(roots, reference) ?? return new
-    PlanItem{package: adapter.name, state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
+    PlanItem{package: adapter.name.copy(), state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
 }
 
 // Every integration fact must still be executable: disclosed tasks keep their

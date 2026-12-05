@@ -186,7 +186,7 @@ services_stop_action_argv: fn(pid: Int, action: StopAction) -[Env]> [String] {
 
 // One stop request through the service's platform authority.
 services_run_authority_stop_action: fn(state: ServiceProcessState, action: StopAction, authority: ServiceAuthority?) -[FS, Env, Exec, Time.Wait]> ServicesError! {
-    selected: authority ?? ServiceAuthority.TestProcessGroup
+    selected: authority.copy() ?? ServiceAuthority.TestProcessGroup
     if selected == {
         .LinuxSystemdUser(unit) -> {
             signal: action.signal_name()
@@ -218,7 +218,7 @@ services_run_authority_stop_action: fn(state: ServiceProcessState, action: StopA
 services_stop_platform_authority: fn(authority: ServiceAuthority) -[Env, Exec, Time.Wait]> ServicesError! {
     if authority == {
         .LinuxSystemdUser(unit) -> {
-            receipt: process.cmd([String]{"systemctl", "--user", "stop", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority stop: {err:Debug}"))
+            receipt: process.cmd([String]{"systemctl", "--user", "stop", unit.copy()}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority stop: {err:Debug}"))
             if !receipt.success {
                 return Err(ServicesError.new("service authority stop exited with {env_shell_exit_status_text(receipt)}"))
             }
@@ -232,7 +232,7 @@ services_stop_platform_authority: fn(authority: ServiceAuthority) -[Env, Exec, T
 services_persisted_authority_is_active: fn(state: ServiceProcessState, authority: ServiceAuthority) -[FS, Env, Exec, Time.Wait]> Bool ServicesError! {
     if authority == {
         .LinuxSystemdUser(unit) -> {
-            receipt: process.cmd([String]{"systemctl", "--user", "is-active", "--quiet", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't inspect service authority: {err:Debug}"))
+            receipt: process.cmd([String]{"systemctl", "--user", "is-active", "--quiet", unit.copy()}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't inspect service authority: {err:Debug}"))
             if receipt.signal != None {
                 return Err(ServicesError.new("service authority activity probe was terminated by a signal"))
             }
@@ -324,7 +324,7 @@ services_kill_authority_now: fn(authority: ServiceAuthority) -[Env, Exec, Time.W
 
 // The `{:?}` spelling of an optional string.
 services_debug_option: fn(value: String?) -> String {
-    text: value ?? return "None"
+    text: value.copy() ?? return "None"
     // Text is always encodable: no Float or map-key exclusion can apply here.
     quoted: json.to_string(Dyn.Text(text)) !! panic("Text must be JSON-encodable")
     "Some({quoted})"
@@ -369,7 +369,7 @@ services_now_ms: fn() -[Time]> Int { time.unix_ns() /% 1000000 }
 services_authority_for: fn(host: ServiceHost, project_dir: String, plan: DevServicePlan, generation: Int) -[Env, Rand]> ServiceAuthority ServicesError! {
     if host == ServiceHost.InProcess { return Ok(ServiceAuthority.TestProcessGroup) }
     if sys.is_linux() {
-        digest: trust_sha256_nul_joined([String]{project_dir, plan.name, "{generation}"})
+        digest: trust_sha256_nul_joined([String]{project_dir, plan.name.copy(), "{generation}"})
         return Ok(ServiceAuthority.LinuxSystemdUser{unit: "jetpack-{pkg_bytes_text(digest.bytes(), 0, 16)}-{services_unit_safe_name(plan.name)}-g{generation}.scope"})
     }
     if sys.is_windows() {
@@ -401,7 +401,7 @@ services_attach_authority: fn(authority: ServiceAuthority) -> ServiceAuthority S
     if authority == {
         .WindowsGuardianJobObject(_) -> Err(ServicesError.new(SERVICES_GUARDIAN_UNAVAILABLE))
         .Unsupported -> Err(ServicesError.new("service authority is unavailable"))
-        .TestProcessGroup | .LinuxSystemdUser(_) -> Ok(authority)
+        .TestProcessGroup | .LinuxSystemdUser(_) -> Ok(authority.copy())
     }
 }
 

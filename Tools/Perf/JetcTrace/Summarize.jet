@@ -77,7 +77,7 @@ mb: fn(kb: Int?) -> String { kb.map(fn(k) { "{(k + 512) /% 1024}" }) ?? "-" }
 row: fn(rows: ^[Row], at: ^[String:Int], kind: String, ts: Int) -> Int {
     at.get(kind) ?? {
         at[kind] = rows.len()
-        rows.push(Row{kind: kind, first: ts})
+        rows.push(Row{kind: kind.copy(), first: ts})
         rows.len() - 1
     }
 }
@@ -94,7 +94,7 @@ render: fn(file: String) -> String IOError! {
     ^peak: Int?{None}
     // One event per line; the array may be unterminated and its last line may be
     // half written by a running compiler.
-    loop raw in files.read(file).split("\n") {
+    loop raw in files.read(file)!.split("\n") {
         line: raw.trim().remove_suffix(",")
         if line == "" || line == "[" || line == "]" { skip }
         // A partial last line: the next read sees it whole.
@@ -109,10 +109,10 @@ render: fn(file: String) -> String IOError! {
         }
         if event.ph == "B" {
             threads[t].spans.push(Span{kind: event.cat ?? event.name, label: event.name, ts: ts, args: event.args})
-            _: row(rows, at, event.cat ?? event.name, ts)
+            _: row(^rows, ^at, event.cat ?? event.name, ts)
         } else if event.ph == "E" {
             open: threads[t].spans.pop() ?? skip
-            r: row(rows, at, open.kind, open.ts)
+            r: row(^rows, ^at, open.kind, open.ts)
             duration: ts - open.ts
             rows[r].count += 1
             rows[r].total += duration
@@ -134,7 +134,7 @@ render: fn(file: String) -> String IOError! {
     // Spans still open count with their running time so far.
     loop thread in threads {
         loop open in thread.spans {
-            r: row(rows, at, open.kind, open.ts)
+            r: row(^rows, ^at, open.kind, open.ts)
             rows[r].open += 1
             rows[r].total += last - open.ts
             rows[r].max = max(rows[r].max, last - open.ts)

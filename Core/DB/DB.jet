@@ -689,9 +689,7 @@ SQL: struct {
             Err([FieldError{path: "", reason: "expected encoded SQL object"}])
         }
     }
-}
 
-impl SQL {
     /// The one audited escape for runtime-assembled SQL. Requires an `#Unsafe`
     /// gate and a non-empty audit reason; produces a `Dynamic`-class `SQL`
     /// whose reason and provenance seal survive transport.
@@ -745,73 +743,73 @@ impl SQL {
         }
         Ok(sql_seal_new(self.text.copy(), self.values.copy(), self.kind, true, trimmed.copy(), self.raw_reason.copy()))
     }
-}
 
-impl SQL.DSL {
-    Hole: SQLHole,
-    Slot: SQLSlot,
-    Shape: [String],
+    impl DSL {
+        Hole: SQLHole,
+        Slot: SQLSlot,
+        Shape: [String],
 
-    scan_end: fn(source: String, start: Int) -[]> Int? {
-        sql_dsl_scan_end(source, start)
-    }
-
-    parse: fn(raw: String) -[]> DSLParseResult<[String], SQLSlot> {
-        split: DSLSpan.split_holes(raw, false, false, false, true)
-        tokens: sql_dsl_tokens(raw, split.hole_spans)
-        codes: sql_syntax.sql_check_parts(split.parts) !! {
-            off: DSLSpan.part_offset(split, err.part, err.offset)
-            raw_len: raw.count_bytes()
-            clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
-            end_off: if clamped < raw_len { clamped + 1 } else { clamped }
-            return DSLParseResult{
-                shape: [String]?{None},
-                holes: [DSLHoleSpec<SQLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the SQL syntax inside `SQL{{...}}`"}},
-            }
+        scan_end: fn(source: String, start: Int) -[]> Int? {
+            sql_dsl_scan_end(source, start)
         }
-        ^holes: [DSLHoleSpec<SQLSlot>]{}
-        loop (idx, hspan) in split.hole_spans {
-            slot: if idx < codes.len() { sql_slot_from_code(codes[idx]) } else { SQLSlot.Operand }
-            holes.push(DSLHoleSpec{span: hspan, slot: slot})
-        }
-        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
-    }
 
-    accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
-        if slot == {
-            .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
-            .Name -> {
-                if hole.identity == SQLName.reflect().identity.identity { return None }
-                Val("a SQL identifier slot expects `SQLName`, not `{hole.name}`; construct one with `SQLName.new(...)`")
-            }
-            .Operand -> {
-                kind: hole.kind
-                if (kind == .List && hole.name != "[U8]") || kind == .FixedList || kind == .Map {
-                    return Val("a SQL value hole binds one scalar or `[U8]` blob, not `{hole.name}`")
+        parse: fn(raw: String) -[]> DSLParseResult<[String], SQLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, true)
+            tokens: sql_dsl_tokens(raw, split.hole_spans)
+            codes: sql_syntax.sql_check_parts(split.parts) !! {
+                off: DSLSpan.part_offset(split, err.part, err.offset)
+                raw_len: raw.count_bytes()
+                clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
+                end_off: if clamped < raw_len { clamped + 1 } else { clamped }
+                return DSLParseResult{
+                    shape: [String]?{None},
+                    holes: [DSLHoleSpec<SQLSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the SQL syntax inside `SQL{{...}}`"}},
                 }
-                None
+            }
+            ^holes: [DSLHoleSpec<SQLSlot>]{}
+            loop (idx, hspan) in split.hole_spans {
+                slot: if idx < codes.len() { sql_slot_from_code(codes[idx]) } else { SQLSlot.Operand }
+                holes.push(DSLHoleSpec{span: hspan, slot: slot})
+            }
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+        }
+
+        accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
+            if slot == {
+                .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
+                .Name -> {
+                    if hole.identity == SQLName.reflect().identity.identity { return None }
+                    Val("a SQL identifier slot expects `SQLName`, not `{hole.name}`; construct one with `SQLName.new(...)`")
+                }
+                .Operand -> {
+                    kind: hole.kind
+                    if (kind == .List && hole.name != "[U8]") || kind == .FixedList || kind == .Map {
+                        return Val("a SQL value hole binds one scalar or `[U8]` blob, not `{hole.name}`")
+                    }
+                    None
+                }
             }
         }
-    }
 
-    // A SQLName splices as a double-quoted identifier; a DBValue binds as-is;
-    // Int, Float, Bool and `[U8]` bind as their own variant; anything else
-    // binds its display text.
-    encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole {
-        if T == {
-            SQLName -> SQLHole.Name(value.copy())
-            DBValue -> SQLHole.Value(value.copy())
-            Int -> SQLHole.Value(DBValue.Int(value))
-            Float -> SQLHole.Value(DBValue.Float(value))
-            Bool -> SQLHole.Value(DBValue.Bool(value))
-            [U8] -> SQLHole.Value(DBValue.Blob(value.copy()))
-            else -> SQLHole.Value(DBValue.Text("{value}"))
+        // A SQLName splices as a double-quoted identifier; a DBValue binds as-is;
+        // Int, Float, Bool and `[U8]` bind as their own variant; anything else
+        // binds its display text.
+        encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole {
+            if T == {
+                SQLName -> SQLHole.Name(value.copy())
+                DBValue -> SQLHole.Value(value.copy())
+                Int -> SQLHole.Value(DBValue.Int(value))
+                Float -> SQLHole.Value(DBValue.Float(value))
+                Bool -> SQLHole.Value(DBValue.Bool(value))
+                [U8] -> SQLHole.Value(DBValue.Blob(value.copy()))
+                else -> SQLHole.Value(DBValue.Text("{value}"))
+            }
         }
-    }
 
-    build: fn(shape: [String], holes: [SQLHole]) -[]> SQL { __sql_build(shape, holes) }
+        build: fn(shape: [String], holes: [SQLHole]) -[]> SQL { __sql_build(shape, holes) }
+    }
 }
 
 priv sql_dsl_scan_end: fn(source: String, start: Int) -[]> Int? {
@@ -1010,12 +1008,12 @@ RowPolicy: struct {
     owner: Bool,
 }
 
-priv policy_expression: fn(policy: RowPolicy) -> String {
-    if policy.owner { "owner == user" } else { "true" }
+priv policy_expression: fn(row_policy: RowPolicy) -> String {
+    if row_policy.owner { "owner == user" } else { "true" }
 }
 
-priv policy_predicate: fn(policy: RowPolicy) -> String {
-    if policy.owner { "owner = ?" } else { "true" }
+priv policy_predicate: fn(row_policy: RowPolicy) -> String {
+    if row_policy.owner { "owner = ?" } else { "true" }
 }
 
 policy: fn(table: String, expression: String) -[DB.Read]> RowPolicy DBError! {
@@ -1034,12 +1032,12 @@ policy: fn(table: String, expression: String) -[DB.Read]> RowPolicy DBError! {
     Err(db_error("unsupported row policy expression `{expr}`; supported forms are `true` and `owner == user`"))
 }
 
-policy_show: fn(policy: RowPolicy) -> String {
-    "RowPolicy(table={policy.table}, expr={policy_expression(policy)})"
+policy_show: fn(row_policy: RowPolicy) -> String {
+    "RowPolicy(table={row_policy.table}, expr={policy_expression(row_policy)})"
 }
 
-policy_allows: fn(policy: RowPolicy, *, user: String, owner: String) -> Bool {
-    if !policy.owner { return true }
+policy_allows: fn(row_policy: RowPolicy, *, user: String, owner: String) -> Bool {
+    if !row_policy.owner { return true }
     user == owner
 }
 
@@ -1131,8 +1129,8 @@ priv sql_has_control: fn(raw: [U8], allow_whitespace: Bool) -> Bool {
     false
 }
 
-priv sql_skip_quoted: fn(raw: [U8], open: Int, quote: Int, limit: Int) -> Int {
-    ^at: open + 1
+priv sql_skip_quoted: fn(raw: [U8], open_at: Int, quote: Int, limit: Int) -> Int {
+    ^at: open_at + 1
     loop at < limit {
         if {
             (Int{raw[at]}) == quote -> {
@@ -1367,7 +1365,7 @@ priv sql_is_migration_metadata: fn(raw: [U8]) -> Bool {
     text.starts_with("select ") && text.contains(" from __jet_migrations")
 }
 
-priv policy_apply: fn(sql: SQL, policy: RowPolicy, user: String, allow_schema: Bool) -> SQL DBError! {
+priv policy_apply: fn(sql: SQL, row_policy: RowPolicy, user: String, allow_schema: Bool) -> SQL DBError! {
     raw: sql.text.bytes()
     if raw.len() > 1048576 || sql_find(raw, 0, 59) >= 0 || sql_has_control(raw, true) {
         return Err(db_error("policy-scoped SQL must be one statement without control characters"))
@@ -1376,7 +1374,7 @@ priv policy_apply: fn(sql: SQL, policy: RowPolicy, user: String, allow_schema: B
     // An all-rows scope (`Store.all_rows`, a policy with no table) acts for
     // no user.
     user_raw: user.bytes()
-    if policy.table != "" && (sql_blank(user_raw, 0, user_raw.len()) || user_raw.len() > 1048576 || sql_has_control(user_raw, false)) {
+    if row_policy.table != "" && (sql_blank(user_raw, 0, user_raw.len()) || user_raw.len() > 1048576 || sql_has_control(user_raw, false)) {
         return Err(db_error("policy user identity is empty, too long, or contains control characters"))
     }
     tokens: sql_tokens(raw)
@@ -1387,16 +1385,16 @@ priv policy_apply: fn(sql: SQL, policy: RowPolicy, user: String, allow_schema: B
     }
     kind: tokens[0].word.copy()
     if kind != "select" && kind != "update" && kind != "delete" && kind != "insert" {
-        if kind == "pragma" && (allow_schema || policy.table == "") { return Ok(sql.copy()) }
+        if kind == "pragma" && (allow_schema || row_policy.table == "") { return Ok(sql.copy()) }
         if kind == "create" || kind == "alter" || kind == "drop" || kind == "pragma" || kind == "begin" || kind == "commit" || kind == "rollback" {
             if allow_schema { return Ok(sql.copy()) }
             return Err(db_error("schema and transaction-control SQL is only allowed in db.migrate or through the scope transaction controls"))
         }
         return Err(db_error("row policy supports SELECT, INSERT, UPDATE, and DELETE only"))
     }
-    if policy.table == "" { return Ok(sql.copy()) }
+    if row_policy.table == "" { return Ok(sql.copy()) }
     target: sql_target_index(tokens, kind)
-    table: sql_lower_text(policy.table)
+    table: sql_lower_text(row_policy.table)
     // A row policy constrains the rows of its own table. SQL that targets no
     // table (`SELECT 1`) or another table passes here unchanged; the scope's
     // confinement (scope_confine) then refuses any that names a table outside
@@ -1408,7 +1406,7 @@ priv policy_apply: fn(sql: SQL, policy: RowPolicy, user: String, allow_schema: B
     if !sql_simple_target(raw, tokens, kind) {
         return Err(db_error("policy-scoped SQL must name one simple target table without joins or subqueries"))
     }
-    if !policy.owner { return Ok(sql.copy()) }
+    if !row_policy.owner { return Ok(sql.copy()) }
     if kind == "insert" {
         shape: sql_insert_shape(raw, tokens) ?? return Err(db_error("owner policy requires INSERT columns and `?` values with an owner column"))
         if shape.columns != sql.values.len() {
@@ -1578,8 +1576,8 @@ priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
 Store: struct {
     priv state: Shared<DBState>,
 
-    with_policy: fn(self, policy: RowPolicy, user: String) -[DB.Read]> DBScope {
-        DBScope{state: self.state.copy(), policy: RowPolicy{table: policy.table.copy(), owner: policy.owner}, user: user.copy()}
+    with_policy: fn(self, row_policy: RowPolicy, user: String) -[DB.Read]> DBScope {
+        DBScope{state: self.state.copy(), policy: RowPolicy{table: row_policy.table.copy(), owner: row_policy.owner}, user: user.copy()}
     }
 
     // The scope over every row: no row policy narrows what it reads or
@@ -1862,19 +1860,21 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     priv name: String,
     priv key_of: fn(T) -[]> K,
     priv search_of: (fn(T) -[]> String)?,
-    priv policy: (fn(T, Op, Who, Store) -[DB.Read]> Bool DBError!)?,
+    priv policy: (fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!)?,
     priv policy_join: TablePolicyJoin?,
 
     // This table judged by the row policy `policy`, in place of any it had.
-    guard: fn(self, policy: ^^fn(T, Op, Who, Store) -[DB.Read]> Bool DBError!) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(policy.move()), policy_join: None}
+    // A policy reads tables, and every table read reaches `State` (the
+    // store's own cell), so the policy's row allows it.
+    guard: fn(self, check: ^^fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!) -> Table<K, T> {
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(check.move()), policy_join: None}
     }
 
     // Compiler lowering target for `Table.guard(policy)`: carries the policy
     // name and compiled SQL join plan (or per-row reason) so queries run
     // key-lookup policies in SQL and `jet inspect choices` names every policy.
-    __guard_plan: fn(self, _policy_name: String, join_spec: String, policy: ^^fn(T, Op, Who, Store) -[DB.Read]> Bool DBError!) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(policy.move()), policy_join: table_parse_policy_join(join_spec)}
+    __guard_plan: fn(self, _policy_name: String, join_spec: String, check: ^^fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!) -> Table<K, T> {
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(check.move()), policy_join: table_parse_policy_join(join_spec)}
     }
 
     // This table again, over the same store, for a query to read later.
@@ -2251,7 +2251,7 @@ priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>
     join: table.policy_join ?? return Ok(None)
     if who == Who.System { return Ok(None) }
     if !sql_identifier(table.name.bytes()) { return Err(table_name_error(table.name)) }
-    policy: table_policy_sql(table.name, join, who)
+    row_policy: table_policy_sql(table.name, join, who)
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
@@ -2262,31 +2262,31 @@ priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>
         if filter.len() > 0 && narrowed == .Val(bound) {
             app.live_reads.record_where(live_source(table.name), filter, bound)
         } else { app.live_reads.record(live_source(table.name)) }
-        loop joined_table in policy.tables {
+        loop joined_table in row_policy.tables {
             app.live_reads.record(live_source(joined_table))
             db_live_watch(^guard.value, table.state, joined_table)
         }
     }
-    if policy.denied { return Ok(Val([[String:DBValue]]{})) }
+    if row_policy.denied { return Ok(Val([[String:DBValue]]{})) }
     ^where_clause: ""
     ^bound_values: [DBValue]{}
-    if filter.len() > 0 && policy.sql.len() > 0 {
-        where_clause = " WHERE ({filter}) AND ({policy.sql})"
+    if filter.len() > 0 && row_policy.sql.len() > 0 {
+        where_clause = " WHERE ({filter}) AND ({row_policy.sql})"
         bound_values = values.copy()
-        bound_values.extend(policy.values.copy())
+        bound_values.extend(row_policy.values.copy())
     } else if filter.len() > 0 {
         where_clause = " WHERE {filter}"
         bound_values = values.copy()
-    } else if policy.sql.len() > 0 {
-        where_clause = " WHERE {policy.sql}"
-        bound_values = policy.values.copy()
+    } else if row_policy.sql.len() > 0 {
+        where_clause = " WHERE {row_policy.sql}"
+        bound_values = row_policy.values.copy()
     }
     sql: "SELECT {TABLE_ROW_COLUMN} FROM \"{table.name}\"{where_clause}"
     if __driver_query(^guard.value.driver, sql, bound_values) == {
         .Ok(rows) -> Ok(Val(rows))
         .Err(_) -> {
             if !table_exists(^guard.value.driver, table.name) { return Ok(Val([[String:DBValue]]{})) }
-            loop joined_table in policy.tables {
+            loop joined_table in row_policy.tables {
                 if !table_exists(^guard.value.driver, joined_table) {
                     return Ok(Val([[String:DBValue]]{}))
                 }
@@ -3164,11 +3164,11 @@ priv db_job_done: fn(state: Shared<DBState>, key: String) -> Int {
 // Records on the outbox row of key `key` that its job ran `runs` times and
 // failed each time, the last with `error`, and takes it until `until`;
 // false when the store couldn't.
-priv db_job_failed: fn(state: Shared<DBState>, key: String, runs: Int, error: String, until: Int) -> Bool {
+priv db_job_failed: fn(state: Shared<DBState>, key: String, runs: Int, message: String, until: Int) -> Bool {
     ^guard: state.guard_edit()
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
     if db_join(^guard.value, state, 0) == .Err(_) { return false }
-    __driver_execute(^guard.value.driver, "UPDATE __jet_jobs SET runs = ?, error = ?, due = ? WHERE key = ?", [DBValue]{.Int(runs), .Text(error.copy()), .Int(until), .Text(key.copy())}) == .Ok(_)
+    __driver_execute(^guard.value.driver, "UPDATE __jet_jobs SET runs = ?, error = ?, due = ? WHERE key = ?", [DBValue]{.Int(runs), .Text(message.copy()), .Int(until), .Text(key.copy())}) == .Ok(_)
 }
 
 // The outbox rows of keys `keys` are taken until `until`, unless they are
@@ -3266,8 +3266,8 @@ priv db_push_of: fn(state: Shared<DBState>, account: String) -> [app.PushDevice]
         service: row_text(row, "service") !! skip
         token: row_text(row, "token") !! skip
         key: row_text(row, "key") !! skip
-        auth: row_text(row, "auth") !! skip
-        found.push(app.PushDevice{account: account.copy(), service: service, token: token, key: key, auth: auth})
+        auth_text: row_text(row, "auth") !! skip
+        found.push(app.PushDevice{account: account.copy(), service: service, token: token, key: key, auth: auth_text})
     }
     Val(found)
 }
@@ -3744,20 +3744,20 @@ priv scope_execute_schema: fn(scope: DBScope, sql: SQL) -> Int DBError! {
 // policy. db.migrate's steps (`allow_schema`) may change any table, so they
 // pass; a statement that does not compile is left for its run to report.
 // policy_apply has already refused every other statement kind.
-priv scope_confine: fn(driver: ^DBDriver, policy: RowPolicy, scoped: SQL, allow_schema: Bool) -> DBError? {
-    if policy.table == "" || allow_schema { return None }
+priv scope_confine: fn(driver: ^DBDriver, row_policy: RowPolicy, scoped: SQL, allow_schema: Bool) -> DBError? {
+    if row_policy.table == "" || allow_schema { return None }
     tokens: sql_tokens(scoped.text.bytes())
     if tokens.len() == 0 { return None }
     tables: driver_tables(^driver, scoped.text) !! return None
-    table: sql_lower_text(policy.table)
+    table: sql_lower_text(row_policy.table)
     loop name in tables {
         if sql_lower_text(name) != table {
-            return Val(db_error("Jet.ScopedQueryOutsideScope: a scope over `{policy.table}` cannot reach `{name}`; query it through the store or a scope over it"))
+            return Val(db_error("Jet.ScopedQueryOutsideScope: a scope over `{row_policy.table}` cannot reach `{name}`; query it through the store or a scope over it"))
         }
     }
     target: sql_target_index(tokens, tokens[0].word)
     if tables.len() > 0 && (target < 0 || tokens[target].word != table) {
-        return Val(db_error("policy-scoped SQL that reads `{policy.table}` must target it as its one simple table"))
+        return Val(db_error("policy-scoped SQL that reads `{row_policy.table}` must target it as its one simple table"))
     }
     None
 }
@@ -4752,10 +4752,10 @@ priv pool_replace_one: fn(state: ^PoolState) {
     state.replacements += 1
 }
 
-priv pool_release: fn(pool: Shared<PoolState>, driver: ^^DBDriver) {
+priv pool_release: fn(pool_state: Shared<PoolState>, driver: ^^DBDriver) {
     ^held: driver.move()
     fit: __driver_reset(^held)
-    ^guard: pool.guard_edit()
+    ^guard: pool_state.guard_edit()
     if guard.value.leased > 0 { guard.value.leased -= 1 }
     guard.value.releases += 1
     if guard.value.lifecycle == .Open && fit {
@@ -4777,9 +4777,9 @@ priv PoolClaim: struct {
 
 // One admission attempt under the pool lock: lease a healthy idle driver,
 // open a new one within `max`, or queue the ticket to wait.
-priv pool_claim: fn(pool: Shared<PoolState>, ticket: Int, deadline_ns: Int) -> PoolClaim {
+priv pool_claim: fn(pool_state: Shared<PoolState>, ticket: Int, deadline_ns: Int) -> PoolClaim {
     ^claim: PoolClaim{drivers: [DBDriver]{}, failure: None, ticket: ticket, retry: false}
-    ^guard: pool.guard_edit()
+    ^guard: pool_state.guard_edit()
     if guard.value.lifecycle != .Open {
         if ticket >= 0 { pool_remove_waiter(^guard.value, ticket) }
         claim.ticket = -1
@@ -4850,8 +4850,8 @@ priv pool_claim: fn(pool: Shared<PoolState>, ticket: Int, deadline_ns: Int) -> P
     claim
 }
 
-priv pool_drain_step: fn(pool: Shared<PoolState>, deadline_ns: Int) -> DBPoolReceipt? DBError! {
-    ^guard: pool.guard_edit()
+priv pool_drain_step: fn(pool_state: Shared<PoolState>, deadline_ns: Int) -> DBPoolReceipt? DBError! {
+    ^guard: pool_state.guard_edit()
     if guard.value.lifecycle == .Open { guard.value.lifecycle = .Draining }
     loop guard.value.available.len() > 0 {
         driver: guard.value.available.pop() ?? panic("database pool lost an idle connection")
@@ -4867,8 +4867,8 @@ priv pool_drain_step: fn(pool: Shared<PoolState>, deadline_ns: Int) -> DBPoolRec
 }
 
 // 0: not open, 1: already serving leases, 2: needs a probe lease.
-priv pool_ready_state: fn(pool: Shared<PoolState>) -> Int {
-    guard: pool.guard_read()
+priv pool_ready_state: fn(pool_state: Shared<PoolState>) -> Int {
+    guard: pool_state.guard_read()
     if guard.value.lifecycle != .Open { return 0 }
     if guard.value.leased > 0 { return 1 }
     2
@@ -5703,10 +5703,10 @@ priv parse_trace: fn(text: String) -> [VfsEvent] Err! {
 }
 
 // Apply a single write to a byte buffer (zero-extending if offset > len).
-priv apply_write_bytes: fn(buf: ^[U8], offset: Int, data: [U8]) {
-    end: offset + data.len()
+priv apply_write_bytes: fn(buf: ^[U8], offset: Int, bytes: [U8]) {
+    end: offset + bytes.len()
     loop buf.len() < end { buf.push(U8{0}) }
-    loop i in 0..<data.len() { buf[offset + i] = data[i] }
+    loop i in 0..<bytes.len() { buf[offset + i] = bytes[i] }
 }
 
 // Apply a truncate to a byte buffer.
@@ -6208,7 +6208,7 @@ priv validate_crash_oracle: fn(oracle: CrashOracleSpec) -> String? {
     None
 }
 
-priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent], seed: Int, storage: CrashStorageSpec, oracle: CrashOracleSpec, budget: CrashBudget) -[FS, DB, State]> CrashVerdict {
+priv run_crash_harness: fn(work_dir: String, base_files: [DiskFile], events: [VfsEvent], seed: Int, storage: CrashStorageSpec, oracle: CrashOracleSpec, budget: CrashBudget) -[FS, DB, State]> CrashVerdict {
     if validate_crash_storage(storage) == .Val(reason) { return CrashVerdict.Refused(reason) }
     if validate_crash_oracle(oracle) == .Val(reason) { return CrashVerdict.Refused(reason) }
     if events.len() == 0 { return CrashVerdict.Refused("incomplete schedule: VFS trace recorded zero events") }
@@ -6226,7 +6226,7 @@ priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent
     if budget.budget_ms == .Val(limit_ms) && limit_ms <= 0 {
         return CrashVerdict.Refused("timeout: non-positive time budget ({limit_ms}ms)")
     }
-    schedules: build_schedules(base, events, seed)
+    schedules: build_schedules(base_files, events, seed)
     if schedules.len() == 0 { return CrashVerdict.Refused("incomplete schedule: zero crash schedules generated") }
     if budget.max_schedules > 0 && schedules.len() > budget.max_schedules {
         return CrashVerdict.Refused("incomplete schedule: cap {budget.max_schedules} omits {schedules.len() - budget.max_schedules} reachable crash states")
@@ -6239,7 +6239,7 @@ priv run_crash_harness: fn(work_dir: String, base: [DiskFile], events: [VfsEvent
         if budget.budget_ms == .Val(limit_ms) && elapsed_ms > limit_ms {
             return CrashVerdict.Refused("timeout: crash schedule budget {limit_ms}ms exceeded before completing all {schedules.len()} schedules")
         }
-        if check_schedule(work_dir, base, events, sched, oracle.allowed_states) == {
+        if check_schedule(work_dir, base_files, events, sched, oracle.allowed_states) == {
             .Ok(state_idx) -> { seen[state_idx] = seen[state_idx] + 1 }
             .Err(reason) -> return CrashVerdict.Failed("{storage.journal_mode}/{storage.synchronous} crash failed at {sched.label} (b={sched.boundary}, kept={sched.kept_unsynced}): {reason}")
         }
@@ -6288,7 +6288,7 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
     s0: "1:alice:1000,2:bob:1000|1:0:opening"
     s1: "1:alice:750,2:bob:1250|1:0:opening,2:250:tx1"
     s2: "1:alice:850,2:bob:1150,3:carol:500|1:0:opening,2:250:tx1,3:100:tx2"
-    allowed: [String]{s0, s1, s2}
+    allowed: [String]{s0.copy(), s1, s2}
     // Part 1: Every documented journal/sync mode combination:
     // {DELETE, TRUNCATE, PERSIST, WAL} x {NORMAL, FULL, EXTRA} — every
     // reachable write, truncate, delete, and sync boundary + dropped and
@@ -6308,11 +6308,11 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
     // Part 2: Fail-closed harness refusals exercised directly on the real
     // `run_crash_harness` over the real `del_rec` trace.
     valid_storage: CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}
-    valid_oracle: CrashOracleSpec{require_integrity_check: true, allowed_states: allowed}
+    valid_oracle: CrashOracleSpec{require_integrity_check: true, allowed_states: allowed.copy()}
     valid_budget: CrashBudget{budget_ms: None, step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}
     net_fs_list: [String]{"nfs", "nfs4", "cifs", "smb", "smb3", "sshfs", "fuse.sshfs", "9p", "davfs", "glusterfs", "ceph", "lustre", "afp", "webdav"}
     loop net_fs in net_fs_list {
-        net_spec: CrashStorageSpec{fs_type: net_fs, journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}
+        net_spec: CrashStorageSpec{fs_type: net_fs.copy(), journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}
         assert_crash_refused(run_crash_harness("{root}/refuse_net", del_rec.base, del_rec.events, 6876, net_spec, valid_oracle, valid_budget), "network filesystem", "net:{net_fs}")
     }
     assert_crash_refused(run_crash_harness("{root}/refuse_tmpfs", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "tmpfs", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}, valid_oracle, valid_budget), "unsupported storage", "tmpfs")
@@ -6320,9 +6320,9 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
     assert_crash_refused(run_crash_harness("{root}/refuse_fsync", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: false, honors_dirsync: true}, valid_oracle, valid_budget), "fsync", "no-fsync")
     assert_crash_refused(run_crash_harness("{root}/refuse_dirsync", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: false}, valid_oracle, valid_budget), "directory sync", "no-dirsync")
     assert_crash_refused(run_crash_harness("{root}/refuse_sync_off", del_rec.base, del_rec.events, 6876, CrashStorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "OFF", honors_fsync: true, honors_dirsync: true}, valid_oracle, valid_budget), "synchronous=OFF", "sync-off")
-    assert_crash_refused(run_crash_harness("{root}/refuse_oracle", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: false, allowed_states: allowed}, valid_budget), "invalid oracle", "no-integrity-check")
+    assert_crash_refused(run_crash_harness("{root}/refuse_oracle", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: false, allowed_states: allowed.copy()}, valid_budget), "invalid oracle", "no-integrity-check")
     assert_crash_refused(run_crash_harness("{root}/refuse_oracle_empty", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{}}, valid_budget), "invalid oracle", "empty-oracle")
-    assert_crash_refused(run_crash_harness("{root}/refuse_oracle_dup", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{s0, s0}}, valid_budget), "invalid oracle", "dup-oracle")
+    assert_crash_refused(run_crash_harness("{root}/refuse_oracle_dup", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{s0.copy(), s0.copy()}}, valid_budget), "invalid oracle", "dup-oracle")
     assert_crash_refused(run_crash_harness("{root}/refuse_oracle_blank", del_rec.base, del_rec.events, 6876, valid_storage, CrashOracleSpec{require_integrity_check: true, allowed_states: [String]{s0, ""}}, valid_budget), "invalid oracle", "blank-oracle")
     assert_crash_refused(run_crash_harness("{root}/refuse_zero_budget", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: Val(0), step_cost_ms: 1, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}), "timeout", "zero-budget")
     assert_crash_refused(run_crash_harness("{root}/refuse_timeout", del_rec.base, del_rec.events, 6876, valid_storage, valid_oracle, CrashBudget{budget_ms: Val(2), step_cost_ms: 5, max_schedules: 0, skip_boundary: None, include_dropped: true, include_reordered: true}), "timeout", "timeout")

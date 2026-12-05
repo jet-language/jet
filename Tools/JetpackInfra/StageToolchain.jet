@@ -76,7 +76,7 @@ run: fn() {
     print("prepared toolchain channel at {output}; external signatures and hosting remain pending")
 }
 
-failed: fn(message: String) -> StageError { StageError{message: message} }
+failed: fn(message: String) -> StageError { StageError{message: message.copy()} }
 
 usage: fn() -> String {
     "usage: StageToolchain.jet --version <version> --sequence <n> --output <dir> [--channel <name>] [--min-version <version>] [--published-at <unix-seconds>] [--expires-at <unix-seconds>] --artifact <target>=<file> ..."
@@ -104,7 +104,7 @@ stage: fn(args: [String]) -[Env, FS, Time]> String StageError! {
         bytes: read_bounded(artifact.file, size, "artifact input", MAX_ARTIFACT_BYTES) !! return Err(err)
         staged.push(
             Staged{
-                target: artifact.target,
+                target: artifact.target.copy(),
                 path: "v1/{options.channel}/{options.version}/jet-{options.version}-{artifact.target}",
                 sha256: crypto.sha256(bytes).hex(),
                 bytes: bytes,
@@ -145,7 +145,7 @@ parse_args: fn(args: [String]) -[Env, FS, Time]> Options StageError! {
     ^artifacts: [Artifact]{}
     ^version: ""
     ^sequence: 0
-    ^channel: "stable"
+    ^channel_name: "stable"
     ^min_version: "1.0.0"
     ^published: Int?{None}
     ^expires: Int?{None}
@@ -154,7 +154,7 @@ parse_args: fn(args: [String]) -[Env, FS, Time]> Options StageError! {
     loop index < args.len() {
         name: args[index]
         index += 1
-        value: if index < args.len() { args[index] } else { "" }
+        value: if index < args.len() { args[index].copy() } else { "" }
         if name != "--artifact" && !VALUED.contains(name) {
             return Err(failed("{usage()}\nunknown option {name}"))
         }
@@ -172,7 +172,7 @@ parse_args: fn(args: [String]) -[Env, FS, Time]> Options StageError! {
             }
             "--version" -> version = value
             "--sequence" -> sequence = parse_positive(value, "sequence") !! return Err(err)
-            "--channel" -> channel = value
+            "--channel" -> channel_name = value
             "--min-version" -> min_version = value
             "--published-at" -> {
                 published = Val(parse_positive(value, "published-at") !! return Err(err))
@@ -186,7 +186,7 @@ parse_args: fn(args: [String]) -[Env, FS, Time]> Options StageError! {
         return Err(failed("{usage()}\nversion, sequence, output, and at least one artifact are required"))
     }
     validate_semver(version, "version") !! return Err(err)
-    validate_component(channel, "channel") !! return Err(err)
+    validate_component(channel_name, "channel") !! return Err(err)
     validate_semver(min_version, "min-version") !! return Err(err)
     if artifacts.len() > MAX_ARTIFACTS { return Err(failed("too many artifact inputs")) }
     published_at: published ?? time.now().to_timestamp()
@@ -207,7 +207,7 @@ parse_args: fn(args: [String]) -[Env, FS, Time]> Options StageError! {
         Options{
             version: version,
             sequence: sequence,
-            channel: channel,
+            channel: channel_name,
             min_version: min_version,
             published_at: published_at,
             expires_at: expires_at,
@@ -363,7 +363,7 @@ immutable: fn(file: String, bytes: [U8]) -[Env, FS]> StageError! {
         return Err(failed("publication temporary file is already present: {partial}"))
     }
     ^writer: files.create_new(partial, mode: Val(0o644), links: .Refuse) !! return Err(failed("publication temporary file cannot be created: {partial}: {err:Debug}"))
-    if publish(writer, partial, file, parent, bytes) == .Err(error) {
+    if publish(^writer, partial, file, parent, bytes) == .Err(error) {
         files.remove(partial).drop("the partial file is removed best-effort")
         return Err(failed("publication write failed: {file}: {error:Debug}"))
     }

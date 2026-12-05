@@ -18,22 +18,22 @@ files: fn(path: String) -[FS]> WatchHandle IOError! { rt.files(path)! }
 
 process_pid: fn(pid: Int) -> WatchHandle { rt.process_pid(pid) }
 
-port: fn(host: String, port: Int) -[Net]> WatchHandle { rt.port(host, port) }
+port: fn(host: String, port_number: Int) -[Net]> WatchHandle { rt.port(host, port_number) }
 
 set: fn() -> WatchSet { rt.set() }
 
-add: fn(set: WatchSet, handle: WatchHandle) -[IO]> WatchSet {
-    set.add(handle)
-    set.copy()
+add: fn(watch_set: WatchSet, handle: WatchHandle) -[IO]> WatchSet {
+    watch_set.add(handle)
+    watch_set.copy()
 }
 
-contains: fn(set: WatchSet, target: String) -> Bool IOError! {
-    if target.len() == 0 { return Ok(false) }
+contains: fn(watch_set: WatchSet, target_path: String) -> Bool IOError! {
+    if target_path.len() == 0 { return Ok(false) }
     Err(
         IOError.Other(
             IOContext{
                 operation: .Resolve,
-                resource: Val(target.copy()),
+                resource: Val(target_path.copy()),
                 os_code: None,
                 cause: Val("watch sets do not expose target lookup"),
             },
@@ -41,7 +41,7 @@ contains: fn(set: WatchSet, target: String) -> Bool IOError! {
     )
 }
 
-len: fn(set: WatchSet) -> Int { summary_count(set.summary()) }
+len: fn(watch_set: WatchSet) -> Int { summary_count(watch_set.summary()) }
 
 kind: fn(handle: WatchHandle) -> String { summary_kind(handle.summary()) }
 
@@ -145,10 +145,10 @@ WatchEvent: struct {
     }
 }
 
-priv watch_domain_of: fn(target: Int) -> WatchDomain {
+priv watch_domain_of: fn(code: Int) -> WatchDomain {
     if {
-        target == 1 -> WatchDomain.Process
-        target == 2 -> WatchDomain.Port
+        code == 1 -> WatchDomain.Process
+        code == 2 -> WatchDomain.Port
         else -> WatchDomain.File
     }
 }
@@ -171,15 +171,15 @@ priv watch_kind_named: fn(name: String) -> WatchKind {
 impl WatchHandle {
     poll: fn(self) -[IO]> [WatchEvent] {
         texts: rt.poll(self)
-        target: rt.target(self)
+        target_kind: rt.target(self)
         number: rt.number(self)
-        pid: if target == 1 { number } else { 0 }
-        port: if target == 2 { number } else { 0 }
+        pid: if target_kind == 1 { number } else { 0 }
+        port_number: if target_kind == 2 { number } else { 0 }
         bus: rt.event(self)
         ^out: [WatchEvent]{}
         ^at: 0
         loop at + 2 < texts.len() {
-            ev: WatchEvent{domain: watch_domain_of(target), kind: watch_kind_named(texts[at]), path: texts[at + 1].copy(), detail: texts[at + 2].copy(), pid: pid, port: port}
+            ev: WatchEvent{domain: watch_domain_of(target_kind), kind: watch_kind_named(texts[at]), path: texts[at + 1].copy(), detail: texts[at + 2].copy(), pid: pid, port: port_number}
             out.push(ev.copy())
             ^_: bus.emit(ev)
             at += 3
@@ -202,9 +202,9 @@ impl WatchHandle {
     is_active: fn(self) -> Bool { rt.is_active(self) }
 
     summary: fn(self) -> String {
-        target: rt.target(self)
-        if target == 1 { return "watch process {rt.number(self)}" }
-        if target == 2 { return "watch port {rt.text(self)}:{rt.number(self)}" }
+        target_kind: rt.target(self)
+        if target_kind == 1 { return "watch process {rt.number(self)}" }
+        if target_kind == 2 { return "watch port {rt.text(self)}:{rt.number(self)}" }
         "watch file {rt.text(self)}"
     }
 }
@@ -272,7 +272,7 @@ is_active: fn(handle: WatchHandle) -> Bool { handle.is_active() }
 
 summary: fn(handle: WatchHandle) -> String { handle.summary() }
 
-drain: fn(set: WatchSet) -[IO]> [WatchEvent] { set.poll() }
+drain: fn(watch_set: WatchSet) -[IO]> [WatchEvent] { watch_set.poll() }
 
 priv summary_kind: fn(text: String) -> String {
     if has_prefix(text, "watch file ") { return "file" }

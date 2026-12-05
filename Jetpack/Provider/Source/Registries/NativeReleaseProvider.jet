@@ -51,26 +51,26 @@ NativeReleaseFacts: struct {
 }
 
 NativeReleaseProvider: struct {
-    cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Time.Wait, State]> CacheExpectation? {
+    cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Time.Wait, Rand, State]> CacheExpectation? {
         if provider_cc_toolchain_is_reference(spec) {
             return provider_cc_toolchain_cache_expectation(verification, spec, ctx)
         }
         provider_native_cache_expectation(spec, table, ctx)
     }
 
-    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, State]> DownloadPlan ProviderError! {
+    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, Rand, State]> DownloadPlan ProviderError! {
         ^plan: DownloadPlan.empty()
         loop spec in specs {
             if provider_cc_toolchain_is_reference(spec) {
-                plan.extend(provider_cc_toolchain_plan_downloads(verification, [RefSpec]{spec}, ctx)!)
+                plan.extend(provider_cc_toolchain_plan_downloads(verification, [RefSpec]{spec.copy()}, ctx)!)
                 skip
             }
-            plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: provider_native_download_size(spec, table, ctx)!, disk_bytes: None})
+            plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: provider_native_download_size(spec, table, ctx)!, disk_bytes: None})
         }
         Ok(plan)
     }
 
-    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Realized ProviderError! {
+    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
         if provider_cc_toolchain_is_reference(spec) {
             return provider_cc_toolchain_realize(verification, spec, ctx)!
         }
@@ -101,7 +101,7 @@ NativeReleaseProvider: struct {
 }
 
 // Fetch, verify, seal, and publish the release artifact.
-provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, identity: CacheIdentity, staging: String, out_dir: String) -[FS, Env, Net, Time.Wait, State]> Realized RegistryError! {
+provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, identity: CacheIdentity, staging: String, out_dir: String) -[FS, Env, Net, Time, Rand, State]> Realized RegistryError! {
     artifact: files.join(files.join(staging, "bin"), "omp")
     provider_native_fetch_artifact(facts, artifact)!
     actual: foundation_sha256_file_hex(artifact) !! return Err(RegistryError.Reason("could not hash release artifact: {err:Debug}"))
@@ -126,9 +126,9 @@ provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, id
     release_facts: [String:String]{
         "source.kind": "github-release",
         "source.repository": NATIVE_UPSTREAM,
-        "source.tag": facts.release_tag,
-        "source.url": facts.url,
-        "source.sha256": facts.sha256,
+        "source.tag": facts.release_tag.copy(),
+        "source.url": facts.url.copy(),
+        "source.sha256": facts.sha256.copy(),
         "artifact.name": NATIVE_ARTIFACT,
         "artifact.platform": "x86_64-linux",
         "artifact.verification": "github-release-sha256",
@@ -137,13 +137,13 @@ provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, id
     Ok(
         Realized{
             name: NATIVE_PACKAGE,
-            version: facts.version,
-            reference: spec.raw,
-            out: out_dir,
+            version: facts.version.copy(),
+            reference: spec.raw.copy(),
+            out: out_dir.copy(),
             bin: files.join(out_dir, "bin"),
             rlib: "",
             envelope: envelope,
-            cache_identity: identity,
+            cache_identity: identity.copy(),
             source_state: SourceState.Downloaded,
             named_outputs: [String:String]{"out": out_dir},
             references: [String]{},
@@ -152,7 +152,7 @@ provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, id
     )
 }
 
-provider_native_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time.Wait, State]> CacheExpectation? {
+provider_native_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Rand, State]> CacheExpectation? {
     facts: provider_native_release_facts(spec, table, ctx) !! return None
     Val(CacheExpectation{
         identity: provider_plain_cache_identity(provider_native_source_fingerprint(facts), NATIVE_RECIPE_ID, ctx),
@@ -164,7 +164,7 @@ provider_native_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: Pr
 // The artifact size already available in a fixture. Remote release metadata
 // carries no trusted size in the native recipe, so callers keep that total
 // unknown rather than printing a fabricated number.
-provider_native_download_size: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time.Wait, State]> Int? ProviderError! {
+provider_native_download_size: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Rand, State]> Int? ProviderError! {
     facts: provider_native_release_facts(spec, table, ctx) !! return Err(err.into_provider(RegistryErrorKind.NativeRelease))
     path: facts.fixture_artifact ?? return Ok(None)
     stat: files.stat(path) !! return Err(provider_native_error("could not stat fixture artifact: {err:Debug}"))
@@ -186,7 +186,7 @@ provider_native_catalog_download_size: fn(recipe: NixNativeRecipe) -[FS]> Int? P
     Ok(Val(stat.size))
 }
 
-provider_native_realize_catalog_recipe: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx) -[FS, Env, Net, Time.Wait, State]> Realized ProviderError! {
+provider_native_realize_catalog_recipe: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx) -[FS, Env, Net, Time, Rand, State]> Realized ProviderError! {
     identity: provider_native_catalog_cache_expectation(spec, recipe, ctx).identity
     out_dir: provider_native_catalog_output_path(ctx.store_dir, recipe)
     if provider_registry_exists(out_dir) {
@@ -211,7 +211,7 @@ provider_native_realize_catalog_recipe: fn(spec: RefSpec, recipe: NixNativeRecip
     }
 }
 
-provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx, identity: CacheIdentity, staging: String, out_dir: String) -[FS, Env, Net, Time.Wait, State]> Realized RegistryError! {
+provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx, identity: CacheIdentity, staging: String, out_dir: String) -[FS, Env, Net, Time, Rand, State]> Realized RegistryError! {
     artifact: files.join(files.join(staging, "bin"), recipe.bin)
     provider_native_fetch_declared_artifact(recipe.url, artifact)!
     actual: foundation_sha256_file_hex(artifact) !! return Err(RegistryError.Reason("could not hash native recipe artifact: {err:Debug}"))
@@ -237,9 +237,9 @@ provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx:
     }
     catalog_facts: [String:String]{
         "source.kind": "local-unofficial-catalog",
-        "source.url": recipe.url,
-        "source.sha256": recipe.sha256,
-        "artifact.binary": recipe.bin,
+        "source.url": recipe.url.copy(),
+        "source.sha256": recipe.sha256.copy(),
+        "artifact.binary": recipe.bin.copy(),
         "artifact.verification": "sha256",
         "nix.index.tier": "local-unofficial",
         "nix.index.trust": "unverified",
@@ -252,14 +252,14 @@ provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx:
     envelope.provenance = "local-unofficial-catalog:{recipe.url}"
     Ok(
         Realized{
-            name: recipe.name,
-            version: recipe.version,
-            reference: spec.raw,
-            out: out_dir,
+            name: recipe.name.copy(),
+            version: recipe.version.copy(),
+            reference: spec.raw.copy(),
+            out: out_dir.copy(),
             bin: files.join(out_dir, "bin"),
             rlib: "",
             envelope: envelope,
-            cache_identity: identity,
+            cache_identity: identity.copy(),
             source_state: SourceState.Downloaded,
             named_outputs: [String:String]{"out": out_dir},
             references: [String]{},
@@ -274,11 +274,11 @@ provider_native_catalog_output_path: fn(store_dir: String, recipe: NixNativeReci
 
 // Resolve the release a native ref names: a fixture first, then the pinned
 // v18.0.0 facts, then GitHub release metadata (never offline).
-provider_native_release_facts: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time.Wait, State]> NativeReleaseFacts RegistryError! {
+provider_native_release_facts: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time, Rand, State]> NativeReleaseFacts RegistryError! {
     halves: spec.package.split_once("#")
     package: if halves == {
         .Val(pair) -> pair.before
-        .None -> spec.package
+        .None -> spec.package.copy()
     }
     selector: if halves == {
         .Val(pair) -> Val(pair.after)
@@ -352,7 +352,7 @@ provider_native_exact_tag: fn(selector: String) -> String? {
     if selector == "" || selector == REF_CHANNEL_LATEST || selector == REF_CHANNEL_MAIN || selector == REF_CHANNEL_AUTO || (selector.starts_with("v") && selector.ends_with(".x")) {
         return None
     }
-    release_tag: if selector.starts_with("v") { selector } else { "v{selector}" }
+    release_tag: if selector.starts_with("v") { selector.copy() } else { "v{selector}" }
     if provider_native_valid_tag(release_tag) { Val(release_tag) } else { None }
 }
 
@@ -375,7 +375,7 @@ provider_native_valid_version: fn(version: String) -> Bool {
 
 provider_native_static_facts: fn(release_tag: String) -> NativeReleaseFacts? {
     if release_tag != "v18.0.0" { return None }
-    Val(NativeReleaseFacts{version: "18.0.0", release_tag: release_tag, url: "{NATIVE_ARTIFACT_ROOT}/{release_tag}/{NATIVE_ARTIFACT}", sha256: NATIVE_V18_SHA256, fixture_artifact: None})
+    Val(NativeReleaseFacts{version: "18.0.0", release_tag: release_tag.copy(), url: "{NATIVE_ARTIFACT_ROOT}/{release_tag}/{NATIVE_ARTIFACT}", sha256: NATIVE_V18_SHA256, fixture_artifact: None})
 }
 
 // `jetpackage-omp.json` in the fixtures directory, when present and matching
@@ -415,7 +415,7 @@ provider_native_fixture_facts: fn(fixtures: String, requested_tag: String?) -[FS
 
 // GitHub release metadata for `tag` (or the latest release): the
 // `omp-linux-x64` asset URL and its published SHA-256.
-provider_native_fetch_release_metadata: fn(requested: String?) -[Env, Net, Time.Wait, State]> NativeReleaseFacts RegistryError! {
+provider_native_fetch_release_metadata: fn(requested: String?) -[Env, Net, Time, Rand, FS.Read, State]> NativeReleaseFacts RegistryError! {
     provider_ensure_network_allowed("native release metadata")!
     url: if requested == {
         .Val(name) -> "{NATIVE_API_ROOT}/tags/{name}"
@@ -502,7 +502,7 @@ provider_native_output_path: fn(store_dir: String, facts: NativeReleaseFacts) ->
 }
 
 // The fixture artifact, else the remote asset, staged at `destination`.
-provider_native_fetch_artifact: fn(facts: NativeReleaseFacts, destination: String) -[FS, Env, Net, Time.Wait, State]> RegistryError! {
+provider_native_fetch_artifact: fn(facts: NativeReleaseFacts, destination: String) -[FS, Env, Net, Time, Rand, State]> RegistryError! {
     if facts.fixture_artifact == {
         .Val(source) -> return provider_native_copy_bounded_file(source, destination)!
         .None -> {}
@@ -512,7 +512,7 @@ provider_native_fetch_artifact: fn(facts: NativeReleaseFacts, destination: Strin
 }
 
 // A catalog recipe's `file://` artifact is copied; any other URL is fetched.
-provider_native_fetch_declared_artifact: fn(url: String, destination: String) -[FS, Env, Net, Time.Wait, State]> RegistryError! {
+provider_native_fetch_declared_artifact: fn(url: String, destination: String) -[FS, Env, Net, Time, Rand, State]> RegistryError! {
     if url.starts_with("file://") {
         return provider_native_copy_bounded_file(url.removeprefix("file://"), destination)!
     }
@@ -522,13 +522,13 @@ provider_native_fetch_declared_artifact: fn(url: String, destination: String) -[
 // The native network seam: at most five redirects, a 120 s budget, identity
 // encoding, and a byte cap checked on Content-Length and while streaming into
 // a staging file that must not exist yet.
-provider_native_get: fn(url: String, label: String) -[Net, Time.Wait, State]> HTTPResponse RegistryError! {
+provider_native_get: fn(url: String, label: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse RegistryError! {
     provider_native_get_within(url, label, 120000)!
 }
 
 // The same seam with a caller-chosen total budget, for the large C toolchain
 // pack.
-provider_native_get_within: fn(url: String, label: String, timeout_ms: Int) -[Net, Time.Wait, State]> HTTPResponse RegistryError! {
+provider_native_get_within: fn(url: String, label: String, timeout_ms: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse RegistryError! {
     request: http_client.request("GET", url).total_timeout(timeout_ms).redirects(NATIVE_FETCH_MAX_REDIRECTS).header("Accept-Encoding", "identity")
     response: http_client.send(request) !! return Err(RegistryError.Reason("could not fetch {label}: {err:Debug}"))
     status: response.status()
@@ -545,7 +545,7 @@ provider_native_content_length: fn(response: HTTPResponse, url: String) -> Int? 
     Ok(Val(length))
 }
 
-provider_native_fetch_remote_artifact: fn(url: String, destination: String, label: String) -[FS, Env, Net, Time.Wait, State]> RegistryError! {
+provider_native_fetch_remote_artifact: fn(url: String, destination: String, label: String) -[FS, Env, Net, Time, Rand, State]> RegistryError! {
     provider_ensure_network_allowed(label)!
     response: provider_native_get(url, label)!
     if provider_native_content_length(response, url)! == {
@@ -603,7 +603,7 @@ provider_native_copy_bounded_file: fn(source: String, destination: String) -[FS]
 // Fetch one bounded remote payload through the native provider's network
 // policy, so no second HTTP client grows different redirect, timeout, size,
 // or offline behavior.
-provider_native_fetch_bounded_bytes: fn(url: String, limit: Int, label: String) -[Env, Net, Time.Wait, State]> [U8] RegistryError! {
+provider_native_fetch_bounded_bytes: fn(url: String, limit: Int, label: String) -[Env, Net, Time, Rand, FS.Read, State]> [U8] RegistryError! {
     provider_ensure_network_allowed(label) !! return Err(RegistryError.Reason(err.message()))
     response: provider_native_get(url, label)!
     content_length: provider_native_content_length(response, url)!
@@ -633,7 +633,7 @@ provider_native_fetch_bounded_bytes: fn(url: String, limit: Int, label: String) 
 // A fixture path below `root` (never `root` itself) with no `..` component.
 provider_native_safe_fixture_path: fn(root: String, path: String) -> Bool {
     if path == root { return false }
-    base: if root.ends_with("/") { root } else { "{root}/" }
+    base: if root.ends_with("/") { root.copy() } else { "{root}/" }
     if !path.starts_with(base) { return false }
     pieces: path.split("/").to_list()
     !pieces.contains("..")

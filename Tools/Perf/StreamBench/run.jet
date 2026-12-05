@@ -140,14 +140,14 @@ run: fn() -> Never Err! {
     }
     if args.get(0) == Val("--jet-worker") {
         if args.len() < 4 { return Err("IndexError: list index out of range") }
-        size: Int.parse(args[2].trim()) ?? return Err("ValueError: invalid literal for int() with base 10: {python_repr(args[2])}")
-        print(tight(json.to_string_pretty(jet_worker(root, args[1], size, args[3]))))
+        size: Int.parse(args[2].trim()) !! return Err("ValueError: invalid literal for int() with base 10: {python_repr(args[2])}")
+        print(tight(json.to_string_pretty(jet_worker(root, args[1], size, args[3])!)!))
         process.exit(0)
     }
-    report: Report{benchmark: "stream-pull-v1", results: bench(root)}
+    report: Report{benchmark: "stream-pull-v1", results: bench(root)!}
     // json.canonical writes every object's keys sorted, and parsing keeps
     // their order: the report as json.dumps(sort_keys=True, indent=2) writes it.
-    print(json.to_string_pretty(json.parse(json.canonical(report.encode()))))
+    print(json.to_string_pretty(json.parse(json.canonical(report.encode())!)!)!)
     process.exit(0)
 }
 
@@ -155,11 +155,11 @@ run: fn() -> Never Err! {
 // directory that is gone when this returns; the first failing worker ends
 // the run.
 bench: fn(root: String) -> [Row] Err! {
-    temp: files.temp_dir("jet-stream-bench-")
+    temp: files.temp_dir("jet-stream-bench-")!
     ^results: [Row]{}
     loop size in SIZES {
         loop case in CASES {
-            results.push(row(root, files.join(temp.path, "{case}-{size}.jet"), case, size))
+            results.push(row(root, files.join(temp.path, "{case}-{size}.jet"), case, size)!)
         }
     }
     Ok(results)
@@ -168,12 +168,12 @@ bench: fn(root: String) -> [Row] Err! {
 // One row: the case's program written to `source`, one Python worker, then
 // one Jet run.
 row: fn(root: String, source: String, case: String, size: Int) -> Row Err! {
-    files.write(source, jet_source(case, size))
-    receipt: process.cmd(["python3", "-c", LAUNCH, "python3", "-c", PYTHON_WORKER, case, "{size}"]).cwd(root).run()
+    files.write(source, jet_source(case, size)!)!
+    receipt: process.cmd(["python3", "-c", LAUNCH, "python3", "-c", PYTHON_WORKER, case, "{size}"]).cwd(root).run()!
     if !receipt.success {
         return Err(if receipt.errors != "" { receipt.errors.copy() } else { receipt.output.copy() })  // copy: the message outlives the receipt
     }
-    Ok(Row{case: case, n: size, python: json.parse(receipt.output), jet: jet_worker(root, case, size, source)})
+    Ok(Row{case: case.copy(), n: size, python: json.parse(receipt.output)!, jet: jet_worker(root, case, size, source)!})
 }
 
 // What the case's program prints.
@@ -185,7 +185,7 @@ expected_stdout: fn(case: String, size: Int) -> String Err! {
 // The Jet program of one row: `size` times, one loop over the case's stream.
 jet_source: fn(case: String, size: Int) -> String Err! {
     shape: SHAPES[case]
-    "{shape.producer}\n\nrun: fn() {{\n    ^total: 0\n    ^i: 0\n    loop i < {size} {{\n        {shape.body}\n        i += 1\n    }}\n    print(\"{expected_stdout(case, size)}\")\n}}\n"
+    "{shape.producer}\n\nrun: fn() {{\n    ^total: 0\n    ^i: 0\n    loop i < {size} {{\n        {shape.body}\n        i += 1\n    }}\n    print(\"{expected_stdout(case, size)!}\")\n}}\n"
 }
 
 // The Jet command: JET_STREAM_BENCH_COMMAND split as shlex.split splits it,
@@ -204,7 +204,8 @@ jet_command: fn() -> [String] Err! {
 // A shlex word without its quoting: in double quotes a backslash escapes
 // only a double quote or a backslash.
 unquote: fn(word: String) -> String {
-    PIECE.replace_all_with(word, fn(found) { "{found.groups[0]}{found.groups[1]}{found.groups[2]}{regex.replace(Regex{\\([\"\\])}, found.groups[3], "$1")}" })
+    escaped: Regex{\\([\"\\])}
+    PIECE.replace_all_with(word, fn(found) { "{found.groups[0]}{found.groups[1]}{found.groups[2]}{regex.replace(escaped, found.groups[3], "$1")}" })
 }
 
 // repr of printable text: in single quotes, or in double quotes when it has
@@ -212,9 +213,11 @@ unquote: fn(word: String) -> String {
 // characters escaped.
 python_repr: fn(text: String) -> String {
     if text.contains("'") && !text.contains("\"") {
-        return "\"{Regex{[\\\x{0}-\x{1F}\x{7F}]}.replace_all_with(text, fn(found) { repr_escape(found.text) })}\""
+        double_body: Regex{[\\\x{0}-\x{1F}\x{7F}]}.replace_all_with(text, fn(found) { repr_escape(found.text) })
+        return "\"{double_body}\""
     }
-    "'{Regex{[\\\x{0}-\x{1F}\x{7F}']}.replace_all_with(text, fn(found) { repr_escape(found.text) })}'"
+    single_body: Regex{[\\\x{0}-\x{1F}\x{7F}']}.replace_all_with(text, fn(found) { repr_escape(found.text) })
+    "'{single_body}'"
 }
 
 repr_escape: fn(character: String) -> String {
@@ -227,16 +230,16 @@ repr_escape: fn(character: String) -> String {
 // output.
 jet_worker: fn(root: String, case: String, size: Int, source: String) -> JetRow Err! {
     ^argv: ["python3", "-c", JET_MEASURE]
-    argv.extend(jet_command())
+    argv.extend(jet_command()!)
     argv.extend(["run", source])
-    receipt: process.cmd(argv).cwd(root).run()
+    receipt: process.cmd(argv).cwd(root).run()!
     if !receipt.success { return Err(receipt.errors.copy()) }  // copy: the message outlives the receipt
-    measured: json.decode<Measured>(receipt.output)
+    measured: json.decode<Measured>(receipt.output)!
     if measured.returncode != 0 {
         return Err("Jet benchmark failed for {case}/{size}:\nstdout:\n{measured.stdout}\nstderr:\n{measured.stderr}")
     }
     actual: measured.stdout.trim()
-    expected: expected_stdout(case, size)
+    expected: expected_stdout(case, size)!
     if actual != expected {
         return Err("Jet benchmark output failed for {case}/{size}: expected {python_repr(expected)}, got {python_repr(actual)}")
     }

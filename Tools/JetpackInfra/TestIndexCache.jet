@@ -85,7 +85,7 @@ run: fn() {
     proof: Proof{
         jet: jet,
         stager: "{repo}{STAGER}",
-        work: work,
+        work: work.copy(),
         index: "{work}/producer",
         root: "{work}/jetpack-root",
         fake: "{work}/fake-jetpack",
@@ -106,7 +106,7 @@ clean: fn(work: String) -[FS]> {
     files.remove_all(work).drop("the scratch tree is removed best-effort, as the shell trap did")
 }
 
-failed: fn(message: String) -> ProofError { ProofError{message: message} }
+failed: fn(message: String) -> ProofError { ProofError{message: message.copy()} }
 
 // The checkout holding this script, or else the one around the working directory.
 repo_root: fn() -[Env, FS]> String {
@@ -237,7 +237,7 @@ hostile_inputs: fn(proof: Proof, digest: String) -[Env, Exec, FS, Time.Wait]> Pr
     restore(original, target) !! return Err(err)
 
     remove(target) !! return Err(err)
-    fifo: invoke(["mkfifo", target]) !! return Err(err)
+    fifo: invoke(["mkfifo", target.copy()]) !! return Err(err)
     if fifo.code != 0 { return Err(failed("cannot make a FIFO at {target}: {fifo.errors.trim()}")) }
     expect_stage_failure(proof, "target-special") !! return Err(err)
     restore(original, target) !! return Err(err)
@@ -269,7 +269,7 @@ ancestor_race: fn(proof: Proof, digest: String) -[Env, Exec, FS, Time.Wait]> Pro
     write("{trap}/manifest.json", manifest_text(1, attacker_digest, attacker.len()).bytes()) !! return Err(err)
 
     output: "{proof.work}/race-output"
-    argv: [proof.jet.copy(), proof.stager.copy(), "--index-root", race_root, "--hangar-root", proof.root.copy(), "--output", output, "--channel", CHANNEL, "--jetpack", proof.fake.copy()]
+    argv: [proof.jet.copy(), proof.stager.copy(), "--index-root", race_root.copy(), "--hangar-root", proof.root.copy(), "--output", output.copy(), "--channel", CHANNEL, "--jetpack", proof.fake.copy()]
     child: process.cmd(argv).stdout(.Capture).stderr(.Capture).spawn() !! return Err(failed("cannot start the race stager: {err:Debug}"))
     loop !(child.exited() !! true) {
         swap(race_root, trap, saved)
@@ -378,7 +378,7 @@ invoke: fn(argv: [String]) -[Exec, Time.Wait]> Ran ProofError! {
     Ok(Ran{code: code, output: receipt.output, errors: receipt.errors})
 }
 
-stage: fn(proof: Proof, index: String, output: String, channel: String, extra: [String]) -[Exec, Time.Wait]> Ran ProofError! {
+stage: fn(proof: Proof, index: String, output: String, channel_name: String, extra: [String]) -[Exec, Time.Wait]> Ran ProofError! {
     invoke(
         [
             proof.jet.copy(),
@@ -390,7 +390,7 @@ stage: fn(proof: Proof, index: String, output: String, channel: String, extra: [
             "--output",
             output,
             "--channel",
-            channel,
+            channel_name,
             "--jetpack",
             proof.fake.copy(),
         ].concat(extra),

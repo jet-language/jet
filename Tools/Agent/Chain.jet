@@ -358,9 +358,9 @@ stage_inputs: fn(tree: String) -[Env, Exec, FS, IO, Time.Wait]> [String] {
     if files.exists(sources) {
         text: files.read(sources) !! fail("cannot read `{sources}`: {err:Debug}")
         loop line in text.split("\n") {
-            row: line.trim()
+            row: line.trim().copy()
             if row == "" || row.starts_with("#") { skip }
-            owned: row.copy()
+            owned: row
             if files.exists(files.join(tree, owned)) { read.push(owned) }
         }
     }
@@ -420,10 +420,10 @@ diff: fn(tree: String, base: String, repo: String) -[Env, Exec, FS, IO, Time.Wai
         path: split.tail.copy()
         base_sha[path.copy()] = meta[2].copy()
         base_paths.push(path.copy())
-        ^prefix: path.copy()
-        loop prefix.contains("/") {
-            prefix = prefix.rpartition("/").head.copy()
-            prefixes[prefix.copy()] = true
+        ^prefix_text: path.copy()
+        loop prefix_text.contains("/") {
+            prefix_text = prefix_text.rpartition("/").head.copy()
+            prefixes[prefix_text.copy()] = true
         }
     }
     ^seen: [String:Bool]{}
@@ -469,12 +469,12 @@ diff: fn(tree: String, base: String, repo: String) -[Env, Exec, FS, IO, Time.Wai
     Diff{base: base.copy(), changed: changed, digest: hasher.digest()}
 }
 
-render_diff: fn(diff: Diff) -> String {
+render_diff: fn(diff_value: Diff) -> String {
     ^rows: [String]{}
-    loop change in diff.changed {
+    loop change in diff_value.changed {
         rows.push("{{\"path\":{json_text(change.path)},\"status\":{json_text(change.status)},\"sha\":{json_text(change.sha)}}}")
     }
-    "{{\"base\":{json_text(diff.base)},\"changed\":[{rows.join(",")}],\"digest\":{json_text(diff.digest)}}}"
+    "{{\"base\":{json_text(diff_value.base)},\"changed\":[{rows.join(",")}],\"digest\":{json_text(diff_value.digest)}}}"
 }
 
 // `text` as a JSON string, escaped as JavaScript's JSON.stringify does.
@@ -619,9 +619,9 @@ plan: fn(tree: String, diff_path: String) -[Env, Exec, FS, IO, Time.Wait]> Plan 
         // A compiler package (or Core, which every compiler package reads) is
         // checked through Compiler/JetCLI, whose check covers every package it
         // depends on; other packages are checked themselves.
-        ^owner: if path.starts_with("Core/") { "Compiler/JetCLI" } else { owner_package(tree, path) }
-        if compiler_dirs.has_key(owner) { owner = "Compiler/JetCLI" }
-        if owner != "" && !members.contains(owner) { members.push(owner.copy()) }
+        ^owner_name: if path.starts_with("Core/") { "Compiler/JetCLI" } else { owner_package(tree, path) }
+        if compiler_dirs.has_key(owner_name) { owner_name = "Compiler/JetCLI" }
+        if owner_name != "" && !members.contains(owner_name) { members.push(owner_name.copy()) }
     }
     ^reasons: [String]{}
     loop wanted in ([Int]{2, 1, 0}) {
@@ -643,12 +643,12 @@ plan: fn(tree: String, diff_path: String) -[Env, Exec, FS, IO, Time.Wait]> Plan 
     Plan{level: level, reasons: reasons, members: members}
 }
 
-render_plan: fn(plan: Plan) -> String {
+render_plan: fn(plan_value: Plan) -> String {
     ^reasons: [String]{}
-    loop reason in plan.reasons { reasons.push(json_text(reason)) }
+    loop reason in plan_value.reasons { reasons.push(json_text(reason)) }
     ^members: [String]{}
-    loop member in plan.members { members.push(json_text(member)) }
-    "{{\"level\":{json_text(plan.level)},\"reasons\":[{reasons.join(",")}],\"members\":[{members.join(",")}]}}"
+    loop member in plan_value.members { members.push(json_text(member)) }
+    "{{\"level\":{json_text(plan_value.level)},\"reasons\":[{reasons.join(",")}],\"members\":[{members.join(",")}]}}"
 }
 
 field: fn(tree: Dyn, name: String) -> Dyn {
@@ -778,12 +778,12 @@ Roots: struct {
 roots: fn() -[Env, Exec, FS, IO]> Roots {
     state: dev_roots.value("JET_STATE_ROOT")
     scratch: dev_roots.value("JET_SCRATCH_ROOT")
-    run: dev_roots.value("JET_RUN_ROOT")
+    run_root: dev_roots.value("JET_RUN_ROOT")
     seeds: dev_roots.value("JET_SEEDS")
     named: process.env_nonempty("JET_TOOLCHAIN_ROOT") ?? ""
     tools: if named != "" { absolute(named) } else { files.cwd() !! fail("no current directory: {err:Debug}") }
     r14: "{scratch}/discovery/r14"
-    Roots{state: state, scratch: scratch, run: run, seeds: seeds, tools: tools.copy(), repo: root_of("JET_DEV_WORKTREE", tools), r14: r14.copy(), root: "{r14}/snap"}
+    Roots{state: state, scratch: scratch, run: run_root, seeds: seeds, tools: tools.copy(), repo: root_of("JET_DEV_WORKTREE", tools), r14: r14.copy(), root: "{r14}/snap"}
 }
 
 // --- small helpers ----------------------------------------------------------
@@ -947,8 +947,8 @@ copy_tree: fn(from: String, to: String) -[Exec, FS, IO]> {
 
 same_file: fn(left: String, right: String) -[FS]> Bool {
     one: files.read_bytes(left) !! return false
-    two: files.read_bytes(right) !! return false
-    one == two
+    second: files.read_bytes(right) !! return false
+    one == second
 }
 
 // `mode` without its write bits.
@@ -978,10 +978,10 @@ export_tree: fn(r: Roots, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]>
     files.remove_all(dir) !! ()
     files.create_dir_all(dir) !! fail("cannot create `{dir}`: {err:Debug}")
     archive: "{dir}.export-{sys.pid()}.tar"
-    archived: process.cmd([String]{"git", "-C", r.repo.copy(), "archive", "--format=tar", "-o", archive, sha.copy()}).run() !! fail("git archive: {err:Debug}")
+    archived: process.cmd([String]{"git", "-C", r.repo.copy(), "archive", "--format=tar", "-o", archive.copy(), sha.copy()}).run() !! fail("git archive: {err:Debug}")
     ^ok: archived.success
     if ok {
-        unpacked: process.cmd([String]{"tar", "-x", "-f", archive, "-C", dir.copy()}).run() !! fail("tar: {err:Debug}")
+        unpacked: process.cmd([String]{"tar", "-x", "-f", archive.copy(), "-C", dir.copy()}).run() !! fail("tar: {err:Debug}")
         ok = unpacked.success
     }
     files.remove(archive) !! ()
@@ -1553,9 +1553,9 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
         ^lines: [String]{"stage={n}", "kind=build", "sha256={sha}", "packhash={hash}", "native_key={native_key}", "wall_s={wall}", "rss_mb={ran.rss}", "lane={lane_of(c.tree)}", "tree={c.tree}"}
         lines.extend(mat)
         store_put(c, k, "build", dir, lines)
-        rec(^c, [String]{n.copy(), "BUILT", "0", wall, "{ran.rss}", sha.copy(), k.copy(), "pack {prefix(hash, 16)}, native.key {prefix(native_key, 16)}; stored"})
+        rec(^c, [String]{n.copy(), "BUILT", "0", wall.copy(), "{ran.rss}", sha.copy(), k.copy(), "pack {prefix(hash, 16)}, native.key {prefix(native_key, 16)}; stored"})
     } else {
-        rec(^c, [String]{n.copy(), "DIRTY", "{ran.rc}", wall, "{ran.rss}", sha.copy(), k.copy(), "binary with rc={ran.rc} keep-going rows={rows} traps={traps} (not stored; {c.logs}/{n}-traps.txt)"})
+        rec(^c, [String]{n.copy(), "DIRTY", "{ran.rc}", wall.copy(), "{ran.rss}", sha.copy(), k.copy(), "binary with rc={ran.rc} keep-going rows={rows} traps={traps} (not stored; {c.logs}/{n}-traps.txt)"})
     }
     say("{n} built rc={ran.rc} rows={rows} traps={traps} wall {wall}s rss {ran.rss}MB (jet {prefix(sha, 16)}, pack {prefix(hash, 16)}, native.key {prefix(native_key, 16)})")
     0
@@ -1633,10 +1633,10 @@ check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
 
 same_build: fn(c: Chain, left: String, right: String) -[FS]> Bool {
     one: files.join(c.out, left)
-    two: files.join(c.out, right)
-    if !same_file("{one}/jet", "{two}/jet") { return false }
-    if !files.exists("{one}/jet.o") && !files.exists("{two}/jet.o") { return true }
-    same_file("{one}/jet.o", "{two}/jet.o")
+    second: files.join(c.out, right)
+    if !same_file("{one}/jet", "{second}/jet") { return false }
+    if !files.exists("{one}/jet.o") && !files.exists("{second}/jet.o") { return true }
+    same_file("{one}/jet.o", "{second}/jet.o")
 }
 
 // The largest peak of the stages this run built, in MB.
@@ -2301,12 +2301,12 @@ put_text: fn(b: ^[U8], at: Int, text: String) {
 
 // A runtime pack whose provenance names `compiler` and `recipe`, whose other
 // provenance field is `object`, and whose object holds `byte`.
-sample_pack: fn(compiler: String, recipe: String, object: String, byte: Int) -> [PackFile] {
+sample_pack: fn(compiler: String, recipe: String, object: String, byte_value: Int) -> [PackFile] {
     provenance: "{{\"backend\":\"jet-native\",\"compilerSha256\":\"{compiler}\",\"objectSha256\":\"{object}\",\"recipeSha256\":\"{recipe}\"}}"
     [PackFile]{
         PackFile{path: "provenance.json", bytes: provenance.bytes()},
         PackFile{path: "native.key", bytes: "f2a10ea90b64b2a5df415c5912d5a42da5d3cda2c0cd122c0e42117dea596b33\n".bytes()},
-        PackFile{path: "jet_runtime.pack.o", bytes: [U8]{U8{127}, U8{69}, checked(U8{byte}) ?? U8{0}}},
+        PackFile{path: "jet_runtime.pack.o", bytes: [U8]{U8{127}, U8{69}, checked(U8{byte_value}) ?? U8{0}}},
     }
 }
 

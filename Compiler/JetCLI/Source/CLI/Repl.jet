@@ -385,10 +385,10 @@ jet_cli_repl_write_err: fn(session: JetCLIReplSession, text: String) {
     jet_cli_repl_err(text)
 }
 
-// One `--json` status line: the submitted `input` (None for what the session
-// printed before its first), the turn it recorded at `recorded` if any, and
-// what the writers held back, which it then clears. A held-back problem or a
-// failed turn fails the line.
+// One `--json` status line: its `repl` object holds the submitted `input`
+// (None for what the session printed before its first), the turn it recorded
+// at `recorded` if any, and what the writers held back, which it then clears.
+// A held-back problem or a failed turn fails the line.
 jet_cli_repl_json_line: fn(session: JetCLIReplSession, input: String?, recorded: Int) {
     capture: session.capture ?? return
     ^permit: capture.guard_edit()
@@ -404,13 +404,14 @@ jet_cli_repl_json_line: fn(session: JetCLIReplSession, input: String?, recorded:
         })
         if found.status != JetCLIReplStatus.Ok { failed = true }
     }
-    fields: [JetCLIStatusField]{
+    turn_fields: [JetCLIStatusField]{
         jet_cli_status_field("input", jet_cli_status_optional_text(input)),
         jet_cli_status_field("turn", turn),
         jet_cli_status_field("status", status),
         jet_cli_status_field("stdout", jet_cli_status_text(permit.value.stdout.copy())),
         jet_cli_status_field("stderr", jet_cli_status_text(permit.value.stderr.copy())),
     }
+    fields: [JetCLIStatusField]{jet_cli_status_field("repl", jet_cli_status_object(turn_fields))}
     jet_cli_repl_out("{jet_cli_status_render_with_reports("repl", !failed, permit.value.reports.copy(), fields)}\n")
     permit.value.stdout = ""
     permit.value.stderr = ""
@@ -820,8 +821,11 @@ jet_cli_repl_moves: fn(session: JetCLIReplSession, ast_names: NameTable, tables:
             .Val -> {
                 val_view: ast_stmt_val(tables, stmt)
                 binding: val_view.binding.move()
+                // The echo only reads its value (jet_cli_repl_stmts): a name
+                // it shows stays the session's.
+                echo: ast_name_text(ast_names, binding.name) == "__repl_echo__"
                 if {
-                    ast_expr_kind(tables, binding.init) == .Ident -> {
+                    !echo && ast_expr_kind(tables, binding.init) == .Ident -> {
                         jet_cli_repl_move_ident(session, ast_names, tables, binding.init, ^moved)
                     }
                     else -> { jet_cli_repl_moves_in_expr(session, ast_names, tables, binding.init, ^moved) }
@@ -1197,13 +1201,20 @@ jet_cli_repl_is_string: fn(ty: Type?) -> Bool {
 // lines that show this turn's values, in one program; run it and keep what
 // the statements bind. An echo binds the last statement, the one after the
 // last line break or `;` the parser ends a statement at, so `a(); b` echoes
-// `b`.
+// `b`. Binding a name the session or the turn binds would move it (`x: y`),
+// so the echo of one shows that binding itself and its line discards a read
+// of it (`_: y`), which keeps nothing. Later turns replay an echo's line as
+// such a discard: it runs again and binds nothing, so it moves nothing.
 jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLIReplTurnResult Err! {
-    echo_name: "jet_repl_echo_{session.nonce}_{session.step}"
     starts: statement_starts(lex(check_source.bytes()).tokens)
     last: starts[starts.len() - 1]
-    prefix: if echo { "{echo_name}: " } else { "" }
-    statement: "{jet_cli_repl_bytes(check_source, 0, last)}{prefix}{jet_cli_repl_bytes(check_source, last, check_source.count_bytes())}"
+    head: jet_cli_repl_bytes(check_source, 0, last)
+    tail: jet_cli_repl_bytes(check_source, last, check_source.count_bytes())
+    shown_ident: if echo { jet_cli_repl_echo_ident(session, ast_names, tables, body) } else { String?{None} }
+    echo_name: shown_ident.copy() ?? "jet_repl_echo_{session.nonce}_{session.step}"
+    prefix: if !echo { "" } else if shown_ident != None { "_: " } else { "{echo_name}: " }
+    ^statement: "{head}{prefix}{tail}"
+    replayed: if echo { "{head}_: {tail}" } else { statement.copy() }
     moved: jet_cli_repl_moves(session, ast_names, tables, body)
     // This turn's new bindings, the last of a name winning; the compile gives
     // their types.
@@ -1252,6 +1263,24 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
     }
     program: jet_cli_repl_source(session, "", "", true, true, statement, reports, held_names)
     ^built: jet_cli_repl_build(^session, program, program.statements_at + prefix.count_bytes(), true)!
+    // An echo of a value read in place (`files.status()[5]`, an element of a
+    // call's list) would copy it into the echo's binding, a copy the compiler
+    // refuses until it is written (E0120 with the Safe `.copy()` edit). The
+    // echo only shows the value, so it writes that copy where the edit says,
+    // as a debugger's print does (JetSema sema_eval_probe_copies); a value
+    // that can't be copied has no such edit and stays refused.
+    if echo && shown_ident == None {
+        if jet_cli_repl_echo_copy_at(built, check_source, last) == .Val(at) {
+            copied: "{head}{prefix}{jet_cli_repl_bytes(check_source, last, at)}.copy(){jet_cli_repl_bytes(check_source, at, check_source.count_bytes())}"
+            copying: jet_cli_repl_source(session, "", "", true, true, copied, reports, held_names)
+            rebuilt: jet_cli_repl_build(^session, copying, copying.statements_at + prefix.count_bytes(), true)!
+            placed: if rebuilt == .Failed(_, only_reports) { !only_reports } else { false }
+            if !placed {
+                statement = copied
+                built = rebuilt
+            }
+        }
+    }
     // A binding whose type has no `Display` (`^cell: Shared{...}`) still
     // binds: when only the value lines fail, the turn is built again showing
     // only the echo, and each binding keeps its type with no shown text.
@@ -1306,7 +1335,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
                 .Unstarted(diagnostic) -> JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: [Diagnostic]{diagnostic}, report: ""}
                 .Stopped(stdout, report) -> JetCLIReplTurnResult.Failed{stdout: stdout, stderr: "", diagnostics: [Diagnostic]{}, report: report}
                 .Done(stdout, stderr, values) -> {
-                    session.statements.push(statement)
+                    session.statements.push(replayed)
                     ^echo_shown: if echo_unshown { JET_CLI_REPL_UNSHOWN } else { "" }
                     loop value in values {
                         if echo_lines == 1 && value.index == 0 {
@@ -1332,6 +1361,47 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
             }
         }
     }
+}
+
+// The name the echo of `body` reads when its value is a bare name the
+// session or an earlier statement of the turn binds (jet_cli_repl_stmts),
+// which the turn shows as that binding.
+jet_cli_repl_echo_ident: fn(session: JetCLIReplSession, ast_names: NameTable, tables: ASTTables, body: [StmtNode]) -> String? {
+    if body.len() == 0 || ast_stmt_kind(tables, body[body.len() - 1]) != .Val { return None }
+    echo_view: ast_stmt_val(tables, body[body.len() - 1])
+    init: echo_view.binding.init
+    if ast_expr_kind(tables, init) != .Ident { return None }
+    ident_view: ast_expr_ident(tables, init)
+    name: ast_name_text(ast_names, ident_view.name)
+    ^bound: jet_cli_repl_binding_index(session.bindings, name) != None
+    loop index in 0..<body.len() - 1 {
+        if bound { break }
+        if ast_stmt_kind(tables, body[index]) == .Val {
+            val_view: ast_stmt_val(tables, body[index])
+            bound = ast_name_text(ast_names, val_view.binding.name) == name
+        }
+    }
+    if bound { Val(name) } else { None }
+}
+
+// Where the echo of the user's input from byte `start` writes its copy
+// (jet_cli_repl_stmts): the end of its value, when the turn's one problem
+// is a place read in place there (E0120) whose Safe `.copy()` edit ends the
+// value. A place the value holds inside (`[xs[0]]`, `f(xs[0])`) ends before
+// it and stays the user's to copy.
+jet_cli_repl_echo_copy_at: fn(built: JetCLIReplChecked, source: String, start: Int) -> Int? {
+    ^value: jet_cli_repl_bytes(source, start, source.count_bytes()).trim_end()
+    if value.ends_with(";") { value = jet_cli_repl_bytes(value, 0, value.count_bytes() - 1).trim_end() }
+    end: start + value.count_bytes()
+    if built == .Failed(diagnostics, reports) {
+        if reports || diagnostics.len() != 1 || diagnostics[0].code != "E0120" { return None }
+        if diagnostics[0].span == .Val(span) {
+            if diagnostics[0].edit == .Val(edit) {
+                if span.start >= start && span.end == end && edit.new_text == ".copy()" && edit.span.start == end && edit.span.end == end { return Val(end) }
+            }
+        }
+    }
+    None
 }
 
 jet_cli_repl_bind: fn(session: ^JetCLIReplSession, report: JetCLIReplReport, shown: String) {

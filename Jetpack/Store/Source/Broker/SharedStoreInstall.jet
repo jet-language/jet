@@ -21,10 +21,10 @@ SharedStoreConfig: struct {
     // Descriptor field order.
     fields: fn(self) -> [BrokerField] {
         [BrokerField]{
-            {key: "socket", value: self.socket},
-            {key: "shared_root", value: self.shared_root},
-            {key: "trust_key", value: self.trust_key},
-            {key: "grants", value: self.grants},
+            {key: "socket", value: self.socket.copy()},
+            {key: "shared_root", value: self.shared_root.copy()},
+            {key: "trust_key", value: self.trust_key.copy()},
+            {key: "grants", value: self.grants.copy()},
         }
     }
 
@@ -50,12 +50,12 @@ BrokerLayout: struct {
 
 store_broker_user_layout: fn(roots: HangarRoots) -> BrokerLayout {
     base: files.join(store_broker_absolute_path(roots.root), STORE_BROKER_SHARED_DIR)
-    BrokerLayout{admin: false, config: files.join(base, "config"), base: base, socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
+    BrokerLayout{admin: false, config: files.join(base, "config"), base: base.copy(), socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
 }
 
 store_broker_admin_layout: fn() -> BrokerLayout {
     base: STORE_BROKER_ADMIN_BASE
-    BrokerLayout{admin: true, config: STORE_BROKER_ADMIN_CONFIG, base: base, socket: STORE_BROKER_ADMIN_SOCKET, shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
+    BrokerLayout{admin: true, config: STORE_BROKER_ADMIN_CONFIG, base: base.copy(), socket: STORE_BROKER_ADMIN_SOCKET, shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
 }
 
 // Normal callers resolve their private root; the administrator layout is
@@ -240,7 +240,7 @@ store_install_shared_store: fn(roots: HangarRoots) -> SharedStoreInstallReport S
     if layout.admin { store_broker_set_mode(config_path, 0o644)! }
 
     if sys.family() == "windows" {
-        return Ok(SharedStoreInstallReport{config: config_path, socket_unit: None, service_unit: None})
+        return Ok(SharedStoreInstallReport{config: config_path.copy(), socket_unit: None, service_unit: None})
     }
     executable: sys.executable()
     unit_dir: if layout.admin { "/etc/systemd/system" } else { store_broker_user_systemd_unit_dir()! }
@@ -252,7 +252,7 @@ store_install_shared_store: fn(roots: HangarRoots) -> SharedStoreInstallReport S
     store_broker_atomic_write(socket_unit, socket_text.bytes())!
     store_broker_atomic_write(service_unit, service_text.bytes())!
     if layout.admin && sys.name() == "linux" { store_broker_activate_admin_socket()! }
-    Ok(SharedStoreInstallReport{config: config_path, socket_unit: Val(socket_unit), service_unit: Val(service_unit)})
+    Ok(SharedStoreInstallReport{config: config_path.copy(), socket_unit: Val(socket_unit), service_unit: Val(service_unit)})
 }
 
 store_broker_parent_or_root: fn(path: String) -> String {
@@ -281,7 +281,7 @@ store_broker_admin_service_unit_text: fn(executable: String, config: SharedStore
         writable.push(store_broker_systemd_escape_path(files.join(config.shared_root, member)))
     }
     ^readonly: [String]{}
-    readonly_roots: [String]{config.shared_root, config.grants, store_broker_parent_or_root(config.trust_key)}
+    readonly_roots: [String]{config.shared_root.copy(), config.grants.copy(), store_broker_parent_or_root(config.trust_key)}
     loop path in readonly_roots { readonly.push(store_broker_systemd_escape_path(path)) }
     "[Unit]\nDescription=Jet shared-store broker request\nRequires=jet-shared-store.socket\n\n[Service]\nType=oneshot\nExecStart={store_broker_systemd_escape_path(executable)} hangar shared broker --fd 3\nDynamicUser=yes\nStateDirectory={state_directories}\nStateDirectoryMode=0700\nLoadCredential=hangar.key:{store_broker_systemd_escape_path(config.trust_key)}\nEnvironment=JET_SHARED_STORE_TRUST_KEY=%d/hangar.key\nNoNewPrivileges=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectSystem=strict\nProtectHome=read-only\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nProtectClock=yes\nProtectProc=invisible\nProcSubset=pid\nLockPersonality=yes\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nRestrictRealtime=yes\nMemoryDenyWriteExecute=yes\nCapabilityBoundingSet=\nAmbientCapabilities=\nRestrictAddressFamilies=AF_UNIX\nIPAddressDeny=any\nReadOnlyPaths={readonly.join(" ")}\nUMask=0077\nTimeoutStartSec=120\nReadWritePaths={writable.join(" ")}\n"
 }

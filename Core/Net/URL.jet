@@ -185,34 +185,34 @@ URL: struct {
         with_query(self, rows)
     }
 
-}
 
-// A checked `URL{…{host}…}` literal: `check` validates the URL template with
-// the RFC 3986 grammar before the program runs; holes stay opaque, so their
-// slashes and dot segments never become URL grammar.
-impl URL.DSL {
-    Hole: String,
-    Slot: DSLSlot,
-    Shape: [String],
+    // A checked `URL{…{host}…}` literal: `check` validates the URL template with
+    // the RFC 3986 grammar before the program runs; holes stay opaque, so their
+    // slashes and dot segments never become URL grammar.
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: [String],
 
-    parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
-        split: DSLSpan.split_holes(raw, false, false, false, false)
-        tokens: url_dsl_tokens(raw, split.hole_spans)
-        if url_literal_reason(split.parts) == .Val(reason) {
-            return DSLParseResult{
-                shape: [String]?{None},
-                holes: [DSLHoleSpec<DSLSlot>]{},
-                tokens: tokens,
-                errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: reason.copy(), why: reason.copy(), fix: "write a valid RFC 3986 URL inside `URL{{...}}`"}},
+        parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            tokens: url_dsl_tokens(raw, split.hole_spans)
+            if url_literal_reason(split.parts) == .Val(reason) {
+                return DSLParseResult{
+                    shape: [String]?{None},
+                    holes: [DSLHoleSpec<DSLSlot>]{},
+                    tokens: tokens,
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: reason.copy(), why: reason.copy(), fix: "write a valid RFC 3986 URL inside `URL{{...}}`"}},
+                }
             }
+            holes: [loop hspan in split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
         }
-        holes: [loop hspan in split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
-        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
+
+        build: fn(parts: [String], holes: [String]) -[]> URL { literal(parts, holes) }
     }
-
-    encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
-
-    build: fn(parts: [String], holes: [String]) -[]> URL { literal(parts, holes) }
 }
 
 priv url_dsl_in_hole: fn(pos: Int, holes: [DSLSpan]) -> Int {
@@ -541,11 +541,11 @@ priv recipe_segments: fn(parts: [URLPart]) -> [String] {
     out
 }
 
-priv render_recipe: fn(parts: [URLPart], path: Bool, data: Bool) -> String {
+priv render_recipe: fn(parts: [URLPart], path: Bool, as_data: Bool) -> String {
     ^out: ""
     ^payload: false
     loop part in parts {
-        if data {
+        if as_data {
             if part.hole { out = "{out}{percent_encode(part.text)}" } else if payload {
                 out = "{out}{part.text}"
             } else {
@@ -608,7 +608,7 @@ parse: fn(text: String) -> URL URLError! {
     ^path: parts_plain_text(parsed.path_parts)
     if parsed.scheme != "data" { path = normalize_path(path, host.bytes().len() > 0) }
     if path.bytes().len() == 0 && host.bytes().len() > 0 { path = "/" }
-    query: if parsed.has_query { escape_query(parts_plain_text(parsed.query_parts)) } else { "" }
+    query_text: if parsed.has_query { escape_query(parts_plain_text(parsed.query_parts)) } else { "" }
     fragment: if parsed.has_fragment { parts_plain_text(parsed.fragment_parts) } else { "" }
     Ok(URL{
         scheme_text: parsed.scheme,
@@ -618,7 +618,7 @@ parse: fn(text: String) -> URL URLError! {
         port_value: parsed.port_value,
         port_explicit: parsed.port_explicit,
         path_text: path,
-        query_text: query,
+        query_text: query_text,
         fragment_text: fragment,
         raw: input,
         host_recipe: [URLPart]{},
@@ -626,7 +626,7 @@ parse: fn(text: String) -> URL URLError! {
     })
 }
 
-from_parts: fn(scheme: String, host: String, path: String, query: [[String]], fragment: String) -> URL URLError! {
+from_parts: fn(scheme: String, host: String, path: String, query_pairs: [[String]], fragment: String) -> URL URLError! {
     scheme_l: ascii_lower(scheme)
     if !valid_scheme(scheme_l) { return Err(URLError.Syntax) }
     if host.bytes().len() == 0 && (scheme_l == "http" || scheme_l == "https" || scheme_l == "ws" || scheme_l == "wss") {
@@ -636,7 +636,7 @@ from_parts: fn(scheme: String, host: String, path: String, query: [[String]], fr
     ^p: path
     if host.bytes().len() > 0 && p.bytes().len() == 0 { p = "/" }
     if host.bytes().len() > 0 && p.bytes().len() > 0 && p.bytes()[0] != (U8{47}) { p = "/{p}" }
-    q: encode_query(query)
+    q: encode_query(query_pairs)
     ^raw: "{scheme_l}:"
     if host.bytes().len() > 0 {
         ^rendered_host: ascii_lower(host)
@@ -777,18 +777,18 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
     rel_query: if qpos >= 0 { slice(rel_no_frag.bytes(), qpos + 1, rel_no_frag.bytes().len()) } else { "" }
     if !valid_percent(rel_query) { return Err(URLError.Percent) }
     ^path: parsed.path_text.copy()
-    ^query: parsed.query_text.copy()
+    ^query_text: parsed.query_text.copy()
     ^path_recipe: parsed.path_recipe.copy()
     if rel_path.bytes().len() == 0 {
-        if qpos >= 0 { query = escape_query(rel_query) }
+        if qpos >= 0 { query_text = escape_query(rel_query) }
     } else if rel_path.bytes()[0] == (U8{47}) {
         path = normalize_path(rel_path, parsed.host_text.bytes().len() > 0)
-        query = escape_query(rel_query)
+        query_text = escape_query(rel_query)
         path_recipe = [URLPart]{}
     } else {
         dir: dirname_url(parsed.path_text)
         path = normalize_path("{dir}{rel_path}", parsed.host_text.bytes().len() > 0)
-        query = escape_query(rel_query)
+        query_text = escape_query(rel_query)
         if parsed.path_recipe.len() > 0 {
             path_recipe = recipe_directory(parsed.path_recipe)
             if path_recipe.len() == 0 { path_recipe.push(URLPart{text: "/", hole: false}) }
@@ -797,12 +797,12 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
             path = recipe_text(path_recipe)
         }
     }
-    ^joined: with_parts(parsed, path, query, frag)
+    ^joined: with_parts(parsed, path, query_text, frag)
     joined.path_recipe = path_recipe
     joined
 }
 
-priv with_parts: fn(url: URL, path: String, query: String, fragment: String) -> URL {
+priv with_parts: fn(url: URL, path: String, query_text: String, fragment: String) -> URL {
     URL{
         scheme_text: url.scheme_text.copy(),
         user_text: url.user_text.copy(),
@@ -811,7 +811,7 @@ priv with_parts: fn(url: URL, path: String, query: String, fragment: String) -> 
         port_value: url.port_value,
         port_explicit: url.port_explicit,
         path_text: path.copy(),
-        query_text: query.copy(),
+        query_text: query_text.copy(),
         fragment_text: fragment.copy(),
         raw: "",
         host_recipe: url.host_recipe.copy(),
@@ -976,9 +976,9 @@ priv punycode_adapt: fn(delta_in: Int, points: Int, first: Bool) -> Int {
     k + (36 * delta) /% (delta + 38)
 }
 
-parse_qsl: fn(query: String) -> [[String]] URLError! {
+parse_qsl: fn(query_text: String) -> [[String]] URLError! {
     ^rows: [[String]]{}
-    raw: query.bytes()
+    raw: query_text.bytes()
     if raw.len() == 0 { return rows }
     ^start: 0
     if raw[0] == (U8{63}) { start = 1 }
@@ -1013,7 +1013,7 @@ split_fragment: fn(url: String) -> {fragment: String, url: String} {
 quote: fn(text: String) -> String { encode_component(text.bytes(), true, false) }
 
 // Every byte of `data` is quoted as it is, UTF-8 or not.
-quote_from_bytes: fn(data: [U8]) -> String { encode_component(data, true, false) }
+quote_from_bytes: fn(bytes: [U8]) -> String { encode_component(bytes, true, false) }
 
 quote_plus: fn(text: String) -> String { encode_component(text.bytes(), false, true) }
 
@@ -1041,7 +1041,7 @@ urldefrag: fn(text: String) -> {url: String, fragment: String} {
     {url: slice(raw, 0, i), fragment: slice(raw, i + 1, raw.len())}
 }
 
-parse_qs: fn(query: String) -> [[String]] URLError! { parse_qsl(query)! }
+parse_qs: fn(query_text: String) -> [[String]] URLError! { parse_qsl(query_text)! }
 
 priv encode_component: fn(raw: [U8], allow_slash: Bool, plus_space: Bool) -> String {
     ^out: [U8]{}

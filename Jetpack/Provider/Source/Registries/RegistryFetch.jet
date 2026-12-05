@@ -69,18 +69,18 @@ RegistryError: enum {
         if self == {
             .Provider(error) -> error
             .Reason(reason) -> if kind == {
-                .Cran -> ProviderError.Cran(reason)
-                .LuaRocks -> ProviderError.LuaRocks(reason)
-                .Registry(title) -> ProviderError.Registry{title: title, reason: reason}
+                .Cran -> ProviderError.Cran(reason.copy())
+                .LuaRocks -> ProviderError.LuaRocks(reason.copy())
+                .Registry(title) -> ProviderError.Registry{title: title.copy(), reason: reason.copy()}
                 .NativeRelease -> ProviderError.BuildFailed("native jetpackage `{NATIVE_PACKAGE}`: {reason}")
                 .NativeCatalog -> ProviderError.BuildFailed("local unofficial native catalog: {reason}")
             }
         }
     }
-}
 
-impl RegistryError.From(ProviderError) {
-    from: fn(error: ProviderError) -> RegistryError { RegistryError.Provider(error) }
+    impl From(ProviderError) {
+        from: fn(error: ProviderError) -> RegistryError { RegistryError.Provider(error.copy()) }
+    }
 }
 
 // ── Filesystem steps with a failure context (`{context}: {error}`) ──
@@ -148,7 +148,7 @@ provider_registry_archive_root: fn(unpack: String) -[FS]> String RegistryError! 
             return Err(RegistryError.Reason("could not inspect unpacked source: {error:Debug}"))
         }
     }
-    if entries.len() == 1 && files.is_dir(entries[0].path) { return Ok(entries[0].path) }
+    if entries.len() == 1 && files.is_dir(entries[0].path) { return Ok(entries[0].path.copy()) }
     Ok(unpack)
 }
 
@@ -202,7 +202,7 @@ provider_registry_which: fn(tool: String) -[FS, Env]> String? { files.which(tool
 // when it cannot start, `failure` when it exits unsuccessfully.
 provider_registry_run: fn(spec: ProcessSpec, action: String, failure: String) -[Exec, Time.Wait]> RegistryError! {
     receipt: spec.run() !! return Err(RegistryError.Reason("could not {action}: {err:Debug}"))
-    if !receipt.success { return Err(RegistryError.Reason(failure)) }
+    if !receipt.success { return Err(RegistryError.Reason(failure.copy())) }
 }
 
 // ── Text helpers ──
@@ -362,17 +362,17 @@ provider_registry_identity_hash: fn(prefix: String, values: [String]) -> String 
 // A lock envelope carrying a realized output's envelope.
 provider_registry_lock_envelope: fn(envelope: Envelope) -> LockEnvelope {
     LockEnvelope{
-        output_hash: envelope.output_hash,
-        platform: envelope.platform,
-        signature: envelope.signature,
-        provenance: envelope.provenance,
+        output_hash: envelope.output_hash.copy(),
+        platform: envelope.platform.copy(),
+        signature: envelope.signature.copy(),
+        provenance: envelope.provenance.copy(),
     }
 }
 
 // The platform of a locked envelope, or this host when it recorded none.
 provider_registry_locked_platform: fn(envelope: LockEnvelope) -[Env]> String {
     if envelope.platform == "" { return pkg_host_platform() }
-    envelope.platform
+    envelope.platform.copy()
 }
 
 // The producer record of a registry closure realization: the closure's
@@ -386,7 +386,7 @@ provider_registry_producer: fn(provider: String, action_kind: String, source_has
         "fetch.authority": fetch_authority,
         "package.version": version,
     }
-    loop entry in extra_plan_facts { plan_facts[entry.key] = entry.value }
+    loop entry in extra_plan_facts { plan_facts[entry.key] = entry.value.copy() }
     record: provider_producer_record(provider, "cas:{source_hash}", source_hash, plan_facts, recipe, identity, facts) !! return Err(RegistryError.Reason("invalid producer record: CoreBuild({pkg_debug_str(err.message())})"))
     Ok(record)
 }
@@ -463,12 +463,12 @@ RegistryAuthority: struct {
                 return Err(RegistryError.Reason("authority.providers.{provider} denies an explicitly allowed authority"))
             }
         }
-        result: RegistryAuthority{provider: provider, registry: registry, allow: normalized_allow, deny: normalized_deny}
+        result: RegistryAuthority{provider: provider.copy(), registry: registry, allow: normalized_allow, deny: normalized_deny}
         result.check_url(result.registry)!
         Ok(result)
     }
 
-    registry: fn(self) -> String { self.registry }
+    registry: fn(self) -> String { self.registry.copy() }
 
     // The fetch-policy fingerprint recorded in locks and cache identities.
     provenance: fn(self) -> String {
@@ -476,7 +476,7 @@ RegistryAuthority: struct {
     }
 
     // Fetch `url` as UTF-8 text through scratch.
-    text: fn(self, url: String, scratch: String) -[Net, Time.Wait, FS, State]> String RegistryError! {
+    text: fn(self, url: String, scratch: String) -[Net, Time, FS, Rand, Env.Read, State]> String RegistryError! {
         path: files.join(scratch, "fetch-{provider_registry_stable_suffix(url)}-metadata")
         self.to_path(url, path, scratch)!
         bytes: provider_registry_read_bytes(path, "could not read fetch")!
@@ -486,7 +486,7 @@ RegistryAuthority: struct {
     // Fetch `url` into `destination`. The body lands in scratch first, so a
     // refused hop, failed status, or oversized body never creates the
     // destination.
-    to_path: fn(self, url: String, destination: String, scratch: String) -[Net, Time.Wait, FS, State]> RegistryError! {
+    to_path: fn(self, url: String, destination: String, scratch: String) -[Net, Time, FS, Rand, Env.Read, State]> RegistryError! {
         self.check_url(url)!
         response: self.get_checked(url)!
         status: response.status()
@@ -523,7 +523,7 @@ RegistryAuthority: struct {
     // GET `url` without the client following redirects: each hop, at most
     // PROVIDER_FETCH_MAX_REDIRECTS, is followed here only after its target
     // passes the same allow/deny check as the first URL.
-    get_checked: fn(self, url: String) -[Net, Time.Wait, State]> HTTPResponse RegistryError! {
+    get_checked: fn(self, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse RegistryError! {
         ^current: url
         ^hops: 0
         loop {

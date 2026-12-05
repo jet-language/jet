@@ -42,8 +42,8 @@ Recipient: struct {
     public: crypto.X25519PublicKey,
 }
 
-append: fn(out: ^[U8], bytes: [U8]) {
-    loop byte in bytes { out.push(byte) }
+append: fn(out: ^[U8], data: [U8]) {
+    loop byte in data { out.push(byte) }
 }
 
 bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
@@ -116,18 +116,18 @@ chunk_aad: fn(hash: [U8], index: Int, length: Int, flags: U8) -> [U8] {
     out
 }
 
-seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
+seal: fn(key: [U8], nonce_bytes: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 applies the fixed XChaCha20-Poly1305 suite and protocol-owned nonce/AAD domains") {
-        if expert.xchacha20poly1305_seal(key, nonce, plain, aad) == {
+        if expert.xchacha20poly1305_seal(key, nonce_bytes, plain, aad) == {
             .Ok(bytes) -> return Ok(bytes)
             .Err(_) -> return Err(.SealFailed)
         }
     }
 }
 
-open_record: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
+open_record: fn(key: [U8], nonce_bytes: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 authenticates a bounded record before releasing its plaintext") {
-        expert.xchacha20poly1305_open(key, nonce, cipher, aad) !! return Err(.OpenFailed)
+        expert.xchacha20poly1305_open(key, nonce_bytes, cipher, aad) !! return Err(.OpenFailed)
     }
 }
 
@@ -149,10 +149,10 @@ derive_key: fn(shared: crypto.SharedSecret, salt: [U8], context: [U8], width: In
     }
 }
 
-seal_key: fn(key: crypto.Secret, nonce: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
+seal_key: fn(key: crypto.Secret, nonce_bytes: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 exposes only an operation-scoped key copy and wipes it before either seal outcome escapes") {
         ^material: expert.secret_bytes(key)
-        if seal(material, nonce, plain, aad) == {
+        if seal(material, nonce_bytes, plain, aad) == {
             .Ok(value) -> {
                 crypto.wipe(^material)
                 return Ok(value)
@@ -165,10 +165,10 @@ seal_key: fn(key: crypto.Secret, nonce: [U8], plain: [U8], aad: [U8]) -> [U8] cr
     }
 }
 
-open_key: fn(key: crypto.Secret, nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
+open_key: fn(key: crypto.Secret, nonce_bytes: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 exposes only an operation-scoped key copy and wipes it before either authentication outcome escapes") {
         ^material: expert.secret_bytes(key)
-        if open_record(material, nonce, cipher, aad) == {
+        if open_record(material, nonce_bytes, cipher, aad) == {
             .Ok(value) -> {
                 crypto.wipe(^material)
                 return Ok(value)
@@ -181,9 +181,9 @@ open_key: fn(key: crypto.Secret, nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] c
     }
 }
 
-seal_wrap: fn(key: crypto.Secret, nonce: crypto.Secret, plain: crypto.Secret, aad: [U8]) -> [U8] crypto.FileCryptoError! {
+seal_wrap: fn(key: crypto.Secret, nonce_secret: crypto.Secret, plain: crypto.Secret, aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 copies its derived wrap nonce and file key only for sealing, wiping both copies on either outcome") {
-        ^nonce_bytes: expert.secret_bytes(nonce)
+        ^nonce_bytes: expert.secret_bytes(nonce_secret)
         ^plain_bytes: expert.secret_bytes(plain)
         if seal_key(key, nonce_bytes, plain_bytes, aad) == {
             .Ok(value) -> {
@@ -200,9 +200,9 @@ seal_wrap: fn(key: crypto.Secret, nonce: crypto.Secret, plain: crypto.Secret, aa
     }
 }
 
-open_wrap: fn(key: crypto.Secret, nonce: crypto.Secret, cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
+open_wrap: fn(key: crypto.Secret, nonce_secret: crypto.Secret, cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 copies its derived wrap nonce only for authentication, wiping the copy on either outcome") {
-        ^nonce_bytes: expert.secret_bytes(nonce)
+        ^nonce_bytes: expert.secret_bytes(nonce_secret)
         if open_key(key, nonce_bytes, cipher, aad) == {
             .Ok(value) -> {
                 crypto.wipe(^nonce_bytes)
@@ -298,13 +298,13 @@ secret_length: fn(secret: crypto.Secret) -> Int {
 // file id 16, key 32, ephemeral secret 32, nonce prefix 16.
 writer: fn(
     sorted: [Recipient],
-    plain_length: Int,
+    plain_len: Int,
     file_id: [U8],
     file_key: ^^crypto.Secret,
     ephemeral_secret: ^^crypto.Secret,
     nonce_prefix: [U8],
 ) -> Writer crypto.FileCryptoError! {
-    body: body_length(plain_length) ?? return Err(.SourceIO)
+    body: body_length(plain_len) ?? return Err(.SourceIO)
     if file_id.len() != 16 || secret_length(file_key) != 32 || secret_length(ephemeral_secret) != 32 || nonce_prefix.len() != 16 {
         return Err(.SealFailed)
     }
@@ -368,7 +368,7 @@ writer: fn(
             header_hash: hash,
             key: file_key.move(),
             nonce_prefix: nonce_prefix.copy(),
-            remaining: plain_length,
+            remaining: plain_len,
             index: 1,
             final: false,
         },
