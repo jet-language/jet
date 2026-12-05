@@ -22,6 +22,7 @@ use {
     crypto: core.crypto
     files: core.files
     hex: core.encoding.hex
+    json: core.encoding.json
     sys: core.sys
 }
 
@@ -32,24 +33,60 @@ trusted_test_seed: fn() -> [U8] {
     hex.decode("07".repeat(32)) !! panic("seed")
 }
 
+// One JWKS entry; a member a key kind does not use stays empty.
+TrustedTestJwk: struct {
+    kty: String,
+    crv: String,
+    kid: String,
+    x: String,
+    n: String,
+    e: String,
+}
+
+TrustedTestJwks: struct {
+    keys: [TrustedTestJwk],
+}
+
+TrustedTestHeader: struct {
+    alg: String,
+    kid: String,
+    typ: String,
+}
+
+TrustedTestClaims: struct {
+    iss: String,
+    aud: String,
+    iat: Int,
+    nbf: Int,
+    exp: Int,
+    repository: String,
+    workflow_ref: String,
+    sha: String,
+    ref: String,
+}
+
+// The issuer's JWKS: a decoy RSA key the parser skips, then the Ed25519 key.
 trusted_test_jwks: fn(seed: [U8], kid: String) -> String {
     key: crypto.SigningKey.from_bytes(seed) !! panic("32 byte seed fixture")
     x: base64.encode_url(key.public_key().bytes)
     close(key)
-    "{{\"keys\":[{{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"AQAB\",\"e\":\"AQAB\"}},{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"{kid}\",\"x\":\"{x}\"}}]}}"
+    rsa: TrustedTestJwk{kty: "RSA", crv: "", kid: "rsa-1", x: "", n: "AQAB", e: "AQAB"}
+    okp: TrustedTestJwk{kty: "OKP", crv: "Ed25519", kid: kid.copy(), x: x, n: "", e: ""}
+    json.to_string(TrustedTestJwks{keys: [TrustedTestJwk]{rsa, okp}}) !! panic("encode jwks")
 }
 
-// A GitHub Actions shaped token, `claims` the JSON object members.
+// A GitHub Actions shaped token, `claims` the JSON object.
 trusted_test_token: fn(seed: [U8], alg: String, kid: String, claims: String) -> String {
-    header: base64.encode_url("{{\"alg\":\"{alg}\",\"kid\":\"{kid}\",\"typ\":\"JWT\"}}".bytes())
-    payload: base64.encode_url("{{{claims}}}".bytes())
+    header: base64.encode_url((json.to_string(TrustedTestHeader{alg: alg.copy(), kid: kid.copy(), typ: "JWT"}) !! panic("encode header")).bytes())
+    payload: base64.encode_url(claims.bytes())
     signed: publication_sign_bytes(seed, "{header}.{payload}") !! panic("sign token")
     signature: base64.decode(signed) !! panic("signature base64")
     "{header}.{payload}.{base64.encode_url(signature)}"
 }
 
 trusted_test_claims: fn(iat: Int, exp: Int, repository: String, workflow: String) -> String {
-    "\"iss\":\"{TRUSTED_TEST_ISSUER}\",\"aud\":\"jet-registry:jet\",\"iat\":{iat},\"nbf\":{iat},\"exp\":{exp},\"repository\":\"{repository}\",\"workflow_ref\":\"{repository}/.github/workflows/{workflow}@refs/tags/v1.2.0\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"ref\":\"refs/tags/v1.2.0\""
+    claims: TrustedTestClaims{iss: TRUSTED_TEST_ISSUER, aud: "jet-registry:jet", iat: iat, nbf: iat, exp: exp, repository: repository.copy(), workflow_ref: "{repository}/.github/workflows/{workflow}@refs/tags/v1.2.0", sha: "0123456789abcdef0123456789abcdef01234567", ref: "refs/tags/v1.2.0"}
+    json.to_string(claims) !! panic("encode claims")
 }
 
 trusted_test_registry: fn(label: String, seed: [U8]) -[FS, Env]> String {
@@ -114,7 +151,7 @@ trusted_test_rejection: fn(repo: String, token: String?, now: Int) -[FS]> String
         }
     }
     // A token without `exp` never expires.
-    forever: trusted_test_token(seed, "EdDSA", "ci-1", "\"iss\":\"{TRUSTED_TEST_ISSUER}\",\"iat\":{TRUSTED_TEST_NOW}")
+    forever: trusted_test_token(seed, "EdDSA", "ci-1", "{{\"iss\":\"{TRUSTED_TEST_ISSUER}\",\"iat\":{TRUSTED_TEST_NOW}}}")
     if publication_require_short_lived("textkit", forever) == {
         .Ok(_) -> panic("non-expiring token accepted")
         .Err(error) -> { assert(error.diagnostic.what.contains("never expires")) }
@@ -180,7 +217,7 @@ trusted_test_rejection: fn(repo: String, token: String?, now: Int) -[FS]> String
     files.remove_all(repo).drop("fixture cleanup")
     // GitLab names the project path and the CI config file.
     gitlab: PublicationTrustedPublisher{issuer: "https://gitlab.com", repository: "group/textkit", workflow: ".gitlab-ci.yml"}
-    gitlab_claims: "\"iss\":\"https://gitlab.com\",\"aud\":\"jet-registry:jet\",\"iat\":{TRUSTED_TEST_NOW},\"exp\":{TRUSTED_TEST_NOW + 300},\"project_path\":\"group/textkit\",\"ci_config_ref_uri\":\"gitlab.com/group/textkit//.gitlab-ci.yml@refs/heads/main\",\"sha\":\"89abcdef\""
+    gitlab_claims: "{{\"iss\":\"https://gitlab.com\",\"aud\":\"jet-registry:jet\",\"iat\":{TRUSTED_TEST_NOW},\"exp\":{TRUSTED_TEST_NOW + 300},\"project_path\":\"group/textkit\",\"ci_config_ref_uri\":\"gitlab.com/group/textkit//.gitlab-ci.yml@refs/heads/main\",\"sha\":\"89abcdef\"}}"
     key: crypto.SigningKey.from_bytes(seed) !! panic("seed")
     pinned: publication_parse_jwks("{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"gl\",\"x\":\"{base64.encode_url(key.public_key().bytes)}\"}}]}}") ?? panic("gitlab jwks")
     close(key)
