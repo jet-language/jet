@@ -121,6 +121,9 @@ function sendBody(req, res, encoded, contentType = 'application/json') {
 // route → (state, payload, config) mutation. Same verbs as the CLI.
 const routes = {
   'briefing/post':   (s, p) => db.postBriefing(s, p),
+  'notification/post': (s, p) => db.postNotification(s, p),
+  'notification/clear': (s, p) => db.clearNotification(s, p.id, { by: p.by }),
+  'notification/clear-all': (s, p) => db.clearAllNotifications(s, { by: p.by }),
   'status/post':     (s, p) => db.postStatus(s, p),
   'card/add':        (s, p, cfg) => db.addCard(s, p, cfg),
   'card/update':     (s, p, cfg) => db.updateCard(s, p.id, p, cfg),
@@ -458,6 +461,12 @@ export function serve(store, port = 7878, open = false, { json = false } = {}) {
         return send(res, 200, db.listMessages(s, {
           cardId: url.searchParams.get('card') || undefined,
           status: url.searchParams.has('status') ? url.searchParams.get('status') : 'open',
+        }), { revision: s.meta.rev });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/notifications') {
+        const s = live.state();
+        return send(res, 200, db.listNotifications(s, {
+          all: url.searchParams.get('all') === '1',
         }), { revision: s.meta.rev });
       }
       if (req.method === 'GET' && url.pathname === '/api/stream') {

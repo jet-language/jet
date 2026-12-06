@@ -8,6 +8,7 @@
 //   questions   — owner ⇄ agent notes/questions on a card
 //   ideas       — lightweight capture; promotable to cards
 //   briefings   — attributed markdown reports, newest first
+//   notifications — clearable owner notification feed, newest first
 //   statusSnapshot — latest posted progress report (not a card/closure gate)
 //   events      — append-only audit trail of every mutation
 //
@@ -176,7 +177,7 @@ export const empty = (project = 'Project') => ({
   meta: { version: VERSION, project, currentEpoch: null, nextNum: 1, rev: 0, ui: { toggled: [] } },
   epochs: [{ id: 'e1', name: 'First epoch', goal: '', status: 'active' }],
   milestones: [], cards: [], decisions: [], questions: [], ideas: [], events: [],
-  briefings: [], statusSnapshot: null,
+  briefings: [], notifications: [], statusSnapshot: null,
 });
 
 // ---- store handle ---------------------------------------------------------
@@ -684,7 +685,7 @@ export function validateStoredState(state, source = 'live store') {
     validateStoredNumber(state.meta.nextNum, `${source}.meta.nextNum`, { integer: true, min: 1 });
     validateStoredNumber(state.meta.rev, `${source}.meta.rev`, { integer: true, min: 0 });
   }
-  for (const key of ['epochs', 'milestones', 'cards', 'decisions', 'questions', 'ideas', 'events', 'briefings']) {
+  for (const key of ['epochs', 'milestones', 'cards', 'decisions', 'questions', 'ideas', 'events', 'briefings', 'notifications']) {
     if (state[key] !== undefined && !Array.isArray(state[key])) fail('E_INVALID', `${source}.${key} must be an array`);
   }
   const seenNums = new Set();
@@ -695,6 +696,7 @@ export function validateStoredState(state, source = 'live store') {
   (state.cards || []).forEach((card, index) => validateStoredCard(card, index, source, seenNums, seenIds));
   (state.decisions || []).forEach((decision, index) => validateStoredDecision(decision, index, source));
   (state.briefings || []).forEach(validateBriefing);
+  (state.notifications || []).forEach(validateNotification);
   // The owner-actions report was removed 2026-10-04; a board written before then still carries the key. Drop it on read; the next write persists the board without it.
   if (state.statusSnapshot != null) delete state.statusSnapshot.ownerActions;
   if (state.statusSnapshot != null) validateStatusSnapshot(state.statusSnapshot);
@@ -897,7 +899,7 @@ export function normalize(s, historyCards = null, sync = true) {
     s.meta.completionCursor = s.meta.digestCursor;
   delete s.meta.digestCursor;
   migrateRetiredPlanning(s);
-  for (const k of ['epochs', 'milestones', 'cards', 'decisions', 'questions', 'ideas', 'events', 'briefings']) s[k] ||= [];
+  for (const k of ['epochs', 'milestones', 'cards', 'decisions', 'questions', 'ideas', 'events', 'briefings', 'notifications']) s[k] ||= [];
   s.statusSnapshot ??= null;
   delete s.messages;   // messaging was removed; drop the legacy key on next write
   // D-TWR-OPS1=A: active epoch is derived solely from epoch.status === 'active'.
@@ -1261,6 +1263,7 @@ function withoutDrafts(s) {
     questions: questions(s.questions),
     events: (s.events || []).filter(e => !hidden.has(e.ref)),
     briefings: (s.briefings || []).map(b => ({ ...b, sections: (b.sections || []).map(linked) })),
+    notifications: (s.notifications || []).map(linked),
     statusSnapshot: s.statusSnapshot ? {
       ...s.statusSnapshot,
       milestones: s.statusSnapshot.milestones.map(linked),
@@ -1289,6 +1292,7 @@ export function project(s, config = null, history = null) {
   const recentlyDecided = s.decisions.filter(d => d.status === 'ratified' && !d.draft && !isOlderThanDays(d.ratifiedAt, bufferDays))
     .map(d => ({ id: d.id, title: d.title, outcome: d.outcome, comment: d.comment || '', ratifiedAt: d.ratifiedAt, cardId: d.cardId }))
     .sort((a, b) => (b.ratifiedAt || '').localeCompare(a.ratifiedAt || ''));
+  const notifications = (s.notifications || []).filter(n => !n.clearedAt);
   const counts = {
     byPhase: Object.fromEntries(PHASE_IDS.map(p => [p, cards.filter(c => c.phase === p).length])),
     forYou: openDecisions.length,
@@ -1298,11 +1302,12 @@ export function project(s, config = null, history = null) {
     frozen: cards.filter(c => c.phase === 'frozen').length,
     ideas: s.ideas.filter(b => b.status !== 'tagged').length,
     openQuestions: s.questions.filter(q => q.kind !== 'message' && q.status === 'open').length,
+    notifications: notifications.length,
     today: openToday(s),
   };
   return { meta: s.meta, config: publicConfig(config) || undefined, epochs: sortEpochs(s.epochs), milestones, phases: PHASES, lanes: LANES,
     cards, decisions: s.decisions, questions: s.questions, ideas: s.ideas,
-    events: s.events.slice(0, 300), counts, recentlyDecided, radar: radarData(s, historyCards) };
+    events: s.events.slice(0, 300), counts, recentlyDecided, notifications, radar: radarData(s, historyCards) };
 }
 
 // Board HTTP reads use this projection. Keep the initial payload useful for
@@ -1332,6 +1337,7 @@ export function projectBoard(s, config = null) {
     }
   }
   const noticeCards = s.cards.filter(c => c.phase === 'done' && noticeIds.has(c.id)).map(cardSummary);
+  const notifications = (s.notifications || []).filter(n => !n.clearedAt);
   const counts = {
     byPhase: Object.fromEntries(PHASE_IDS.map(p => [p, s.cards.filter(c => c.phase === p).length])),
     forYou: genericDecisions.length,
@@ -1341,6 +1347,7 @@ export function projectBoard(s, config = null) {
     frozen: s.cards.filter(c => c.phase === 'frozen').length,
     ideas: s.ideas.filter(b => b.status !== 'tagged').length,
     openQuestions: s.questions.filter(q => q.kind !== 'message' && q.status === 'open').length,
+    notifications: notifications.length,
     today: openToday(s),
   };
   return {
@@ -1348,7 +1355,7 @@ export function projectBoard(s, config = null) {
     phases: PHASES, lanes: LANES, cards, decisions: openDecisions,
     questions: s.questions.filter(q => activeIds.has(q.cardId) || (q.decisionId && openDecisions.some(d => d.id === q.decisionId))), ideas: s.ideas,
     events: s.events.slice(0, 300), counts, recentlyDecided,
-    briefings: s.briefings || [], statusSnapshot: s.statusSnapshot || null,
+    briefings: s.briefings || [], notifications, statusSnapshot: s.statusSnapshot || null,
     notices: { cards: noticeCards, messages: noticeMessages }, radar: radarData(s),
   };
 }
@@ -3579,6 +3586,75 @@ export function postBriefing(s, p) {
   s.briefings.unshift(record);
   logEvent(s, { by: record.by, action: 'briefing.post', ref: record.id, note: record.title });
   return record;
+}
+
+const NOTIFICATION_KINDS = new Set(['info', 'ready', 'alert']);
+
+function validateNotification(record) {
+  if (!plainObject(record)) fail('E_INVALID', 'notification must be an object');
+  for (const key of ['id', 'title', 'by']) reportText(record[key], `notification.${key}`);
+  if (record.body !== undefined && typeof record.body !== 'string')
+    fail('E_INVALID', 'notification.body must be a string');
+  const kind = record.kind ?? 'info';
+  if (typeof kind !== 'string' || !NOTIFICATION_KINDS.has(kind))
+    fail('E_INVALID', `notification.kind must be one of ${[...NOTIFICATION_KINDS].join(', ')}`);
+  reportTime(record.created, 'notification.created');
+  if (record.clearedAt != null) reportTime(record.clearedAt, 'notification.clearedAt');
+  if (record.clearedBy != null) reportText(record.clearedBy, 'notification.clearedBy');
+  reportLinks(record.links ?? []);
+}
+
+export function postNotification(s, p) {
+  const record = {
+    id: newId('notif'),
+    title: typeof p.title === 'string' ? p.title.trim() : p.title,
+    body: p.body == null ? '' : String(p.body),
+    kind: p.kind ?? 'info',
+    by: p.by,
+    created: now(),
+    links: structuredClone(p.links ?? []),
+    clearedAt: null,
+    clearedBy: null,
+  };
+  validateNotification(record);
+  resolveReportLinks(s, [record]);
+  s.notifications ||= [];
+  s.notifications.unshift(record);
+  logEvent(s, { by: record.by, action: 'notification.post', ref: record.id, note: record.title });
+  return record;
+}
+
+export function clearNotification(s, id, { by } = {}) {
+  const record = (s.notifications || []).find(n => n.id === id);
+  if (!record) fail('E_NOT_FOUND', `no notification ${id}`);
+  const actor = by || 'owner';
+  if (!record.clearedAt) {
+    record.clearedAt = now();
+    record.clearedBy = actor;
+    logEvent(s, { by: actor, action: 'notification.clear', ref: record.id, note: record.title });
+  }
+  return record;
+}
+
+export function clearAllNotifications(s, { by } = {}) {
+  const actor = by || 'owner';
+  const at = now();
+  const ids = [];
+  for (const record of s.notifications || []) {
+    if (record.clearedAt) continue;
+    record.clearedAt = at;
+    record.clearedBy = actor;
+    ids.push(record.id);
+  }
+  if (ids.length) {
+    logEvent(s, { by: actor, action: 'notification.clear_all', ref: `${ids.length}`, note: `cleared ${ids.length} notification${ids.length === 1 ? '' : 's'}` });
+  }
+  return { count: ids.length, ids };
+}
+
+export function listNotifications(s, { all = false } = {}) {
+  const records = s.notifications || [];
+  return all ? records : records.filter(n => !n.clearedAt);
 }
 
 export function postStatus(s, p) {
