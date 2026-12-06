@@ -104,13 +104,15 @@ pc_trait_effect_slots: fn() {
     pc_require(if slots.program.items[0] == .Trait(value) { value.methods.len() == 3 && value.methods[0].default_body == None && value.methods[1].default_body == None } else { false }, "effect-arrow trait slots stay requirements")
     free: parse_source("Sink: struct {{}}\nimpl Sink {{\n    begin: fn(self, name: String) -[FS]> Never!\n}}\nrun: fn() {{}}\n".bytes())
     pc_require(free.diagnostics.len() == 1 && free.diagnostics[0].code == "E0081", "an effect-arrow impl method without a body is E0081")
-    // The effect row precedes the unit error contract.
-    once: jet_format_source("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\npure: fn() -[]> Never! {{}}\nSink: trait {{ save: fn(self) -[FS]> IOError! }}\n", false)
+    // The effect row precedes the unit error contract; a written `Never!` is
+    // the default contract, so the formatter drops it.
+    once: jet_format_source("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\npure: fn() -[]> IOError! {{}}\ninfallible: fn() -[]> Never! {{}}\nSink: trait {{ save: fn(self) -[FS]> IOError! }}\n", false)
     pc_require(once.ok, "unit-fallible signatures format")
     pc_require(once.text.contains("save: fn(path: String) IOError!"), "unit success omits the plain arrow")
     pc_require(once.text.contains("sync: fn() Err!"), "explicit default error suffix")
     pc_require(once.text.contains("bounded: fn() -[FS]> IOError!"), "error suffix follows the effect arrow")
-    pc_require(once.text.contains("pure: fn() -[]> Never!"), "error suffix follows the pure effect arrow")
+    pc_require(once.text.contains("pure: fn() -[]> IOError!"), "error suffix follows the pure effect arrow")
+    pc_require(once.text.contains("infallible: fn() -[]> {{") && !once.text.contains("Never!"), "a written Never! contract is dropped")
     pc_require(once.text.contains("save: fn(self) -[FS]> IOError!"), "trait error suffix follows the effect arrow")
     pc_require(parse_source(once.text.bytes()).diagnostics.len() == 0, "formatted unit-fallible declarations parse")
     twice: jet_format_source(once.text, false)

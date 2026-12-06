@@ -35,7 +35,7 @@ use {
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
     jet_foundation.[
         InternerDelta,
         OutputCallableAuthority,
@@ -50,6 +50,7 @@ use {
         module_intern,
         module_table,
         name_count,
+        name_table_compilation,
         name_table_sized,
         symbol_key_text,
         symbol_table_key,
@@ -64,6 +65,10 @@ output_fixture_graph: fn(label: String, source: String, effects_source: String, 
         failures.push("{label}: source parsing failed: {parsed.diagnostics:Debug}")
         return None
     }
+    // The fixture's words join the compilation's names, as the loader merges
+    // each source's.
+    ^names: name_table_compilation()
+    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     ^table: module_table()
     main_id: module_intern(^table, "output-fixture.main")
     canonical: jet_driver_canonical_effect_module(effect_vocabulary_module(effects_source), ^table) ?? {
@@ -73,8 +78,8 @@ output_fixture_graph: fn(label: String, source: String, effects_source: String, 
     canonical_id: canonical.module_identity
     facts: SemaBuildFacts{package_name: "output-fixture", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "output-fixture", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "output-fixture", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single()) !! {
+    input: SemaRegistrationModuleInput{package_identity: "output-fixture", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
+    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "output-fixture", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(names.move())) !! {
         failures.push("{label}: registration failed: {err:Debug}")
         return None
     }
@@ -246,19 +251,23 @@ output_fixture_visibility: fn(label: String, main_source: String, bank_source: S
     ^inputs: [SemaRegistrationModuleInput]{}
     ^edges: [SemaRegistrationImportEdge]{}
     ^table: module_table()
+    // Each module's words join the compilation's names, as the loader merges
+    // each source's.
+    ^ast_names: name_table_compilation()
     loop (index, source) in sources {
         parsed: parse_source(source.bytes())
         if sema_has_error_since(parsed.diagnostics, 0) {
             failures.push("{label}: real module {names[index]} did not parse {parsed.diagnostics:Debug}")
             return
         }
+        program: jet_driver_remap_parsed_program(^ast_names, parsed.names, parsed.program.move())
         identity: module_intern(^table, "{packages[index]}.{names[index]}")
-        loop declaration in parsed.program.imports {
+        loop declaration in program.imports {
             ^target: Int?{None}
             if declaration.kind == .File(path, _) {
                 loop (candidate, name) in names {
                     file_name: "{name}.jet"
-                    if ast_name_text(parsed.names, path) == file_name { target = Val(candidate) }
+                    if ast_name_text(ast_names, path) == file_name { target = Val(candidate) }
                 }
             }
             target_index: target ?? {
@@ -267,7 +276,7 @@ output_fixture_visibility: fn(label: String, main_source: String, bank_source: S
             }
             edges.push(SemaRegistrationImportEdge{source_module_identity: identity, target_module_identity: module_intern(^table, "{packages[target_index]}.{names[target_index]}"), target_package_identity: packages[target_index].copy(), foreign_binding: None, declaration: declaration.copy()})
         }
-        inputs.push(SemaRegistrationModuleInput{package_identity: packages[index].copy(), module_identity: identity, module_name: names[index].copy(), core_source_alias: "", module_path: "{names[index]}.jet", source_file: "{names[index]}.jet", source_segments: [SemaSourceSegment]{}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()})
+        inputs.push(SemaRegistrationModuleInput{package_identity: packages[index].copy(), module_identity: identity, module_name: names[index].copy(), core_source_alias: "", module_path: "{names[index]}.jet", source_file: "{names[index]}.jet", source_segments: [SemaSourceSegment]{}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()})
     }
     canonical: jet_driver_canonical_effect_module(effect_vocabulary_module(effects_source), ^table) ?? {
         failures.push("{label}: canonical effect module declares no effects")
@@ -277,7 +286,7 @@ output_fixture_visibility: fn(label: String, main_source: String, bank_source: S
     inputs.push(canonical)
     facts: SemaBuildFacts{package_name: main_package.copy(), package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     main_id: module_intern(^table, "{main_package}.main")
-    ^graph: sema_registration_prepare_graph(inputs, edges, main_package, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single())!
+    ^graph: sema_registration_prepare_graph(inputs, edges, main_package, main_id, effect_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(ast_names.move()))!
     if !graph.complete || graph.internal_problem != None || sema_has_error_since(graph.diagnostics, 0) {
         failures.push("{label}: ordinary registration failed {graph.diagnostics:Debug}")
         return

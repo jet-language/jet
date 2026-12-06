@@ -62,7 +62,7 @@ use {
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
     jet_codec.[
         BodyCodecIn,
         body_codec_get_count,
@@ -104,6 +104,7 @@ use {
         name_count,
         name_find,
         name_table_sized,
+        name_table_compilation,
         type_syntax,
     ]
 }
@@ -220,6 +221,10 @@ body_codec_declared: fn(type_delta: ^[InternerDelta], failures: ^[String], packa
         failures.push("source parsing failed: {parsed.diagnostics:Debug}")
         return None
     }
+    // Each source's words join the compilation's names, as the loader merges
+    // each source's.
+    ^names: name_table_compilation()
+    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     ^table: module_table()
     main_id: module_intern(^table, if core { "<corelib>/body-codec" } else { "body-codec.main" })
     canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? {
@@ -229,17 +234,18 @@ body_codec_declared: fn(type_delta: ^[InternerDelta], failures: ^[String], packa
     canonical_id: canonical.module_identity
     facts: SemaBuildFacts{package_name: "body-codec", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: package.copy(), module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
+    input: SemaRegistrationModuleInput{package_identity: package.copy(), module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
     ^inputs: [SemaRegistrationModuleInput]{input, canonical}
     ^entry_id: main_id
     if own_entry {
         entry_source: "start: fn() {{}}\n"
         entry_parsed: parse_source(entry_source.bytes())
+        entry_program: jet_driver_remap_parsed_program(^names, entry_parsed.names, entry_parsed.program.move())
         entry_id = module_intern(^table, "body-codec.entry")
         entry_segment: SemaSourceSegment{generated: Span{start: 0, end: entry_source.len()}, source_file: "entry.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-        inputs.push(SemaRegistrationModuleInput{package_identity: package.copy(), module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [SemaSourceSegment]{entry_segment}, source_origin: SemaSourceOrigin.Snapshot, program: entry_parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: entry_source})
+        inputs.push(SemaRegistrationModuleInput{package_identity: package.copy(), module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [SemaSourceSegment]{entry_segment}, source_origin: SemaSourceOrigin.Snapshot, program: entry_program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: entry_source})
     }
-    ^graph: sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, package, entry_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads) !! {
+    ^graph: sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, package, entry_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: Val(names.move())) !! {
         failures.push("registration failed: {err:Debug}")
         return None
     }

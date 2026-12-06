@@ -22,8 +22,8 @@ use {
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[InternerDelta, CompilerThreads, ModuleTable, Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table]
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
+    jet_foundation.[InternerDelta, CompilerThreads, ModuleTable, NameTable, Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, name_table_compilation]
 }
 
 FAILURE_THREADS_MODULES: 4
@@ -44,15 +44,18 @@ failure_threads_source: fn(index: Int, count: Int) -> String {
     parts.join("")
 }
 
-failure_threads_input: fn(table: ^ModuleTable, index: Int, count: Int, failures: ^[String]) -> SemaRegistrationModuleInput? {
+// The module's words join the compilation's `names`, as the loader merges
+// each source's.
+failure_threads_input: fn(table: ^ModuleTable, names: ^NameTable, index: Int, count: Int, failures: ^[String]) -> SemaRegistrationModuleInput? {
     source: failure_threads_source(index, count)
     parsed: parse_source(source.bytes())
     if sema_has_error_since(parsed.diagnostics, 0) {
         failures.push("module {index}: source parsing failed: {parsed.diagnostics:Debug}")
         return None
     }
+    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "m{index}.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    Val(SemaRegistrationModuleInput{package_identity: "failure-threads", module_identity: module_intern(^table, "failure-threads.m{index}"), module_name: "m{index}", core_source_alias: "", module_path: "m{index}.jet", source_file: "m{index}.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source})
+    Val(SemaRegistrationModuleInput{package_identity: "failure-threads", module_identity: module_intern(^table, "failure-threads.m{index}"), module_name: "m{index}", core_source_alias: "", module_path: "m{index}.jet", source_file: "m{index}.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source})
 }
 
 // Each checked function's return and failure carrier, then the
@@ -60,9 +63,10 @@ failure_threads_input: fn(table: ^ModuleTable, index: Int, count: Int, failures:
 failure_threads_rows: fn(count: Int, threads: CompilerThreads, failures: ^[String]) -> [String] Err! {
     label: "{threads.cores} cores"
     ^table: module_table()
+    ^names: name_table_compilation()
     ^inputs: [SemaRegistrationModuleInput]{}
     loop index in 0..<FAILURE_THREADS_MODULES {
-        input: failure_threads_input(^table, index, count, ^failures) ?? return [String]{}
+        input: failure_threads_input(^table, ^names, index, count, ^failures) ?? return [String]{}
         inputs.push(input)
     }
     main_id: inputs[0].module_identity
@@ -73,7 +77,7 @@ failure_threads_rows: fn(count: Int, threads: CompilerThreads, failures: ^[Strin
     canonical_id: canonical.module_identity
     inputs.push(canonical)
     facts: SemaBuildFacts{package_name: "failure-threads", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    ^graph: sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, "failure-threads", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads) !! {
+    ^graph: sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, "failure-threads", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: Val(names.move())) !! {
         failures.push("{label}: registration failed: {err:Debug}")
         return [String]{}
     }

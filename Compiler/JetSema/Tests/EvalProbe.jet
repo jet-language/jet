@@ -28,8 +28,8 @@ use {
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[InternerDelta, Interner, DIAGNOSTIC_ERROR, ExprNode, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, ast_copy_expr, ast_expr_span, ast_tables, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table]
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program, jet_driver_remap_parsed_tables]
+    jet_foundation.[InternerDelta, Interner, DIAGNOSTIC_ERROR, ExprNode, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, ast_copy_expr, ast_expr_span, ast_tables, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table, name_table_compilation]
 }
 
 // The expressions asked at `offset`.
@@ -61,6 +61,10 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
         failures.push("the fixture did not parse: {parsed.diagnostics:Debug}")
         return run
     }
+    // The fixture's words join the compilation's names, as the loader merges
+    // each source's.
+    ^names: name_table_compilation()
+    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     ^table: module_table()
     main_id: module_intern(^table, "module:10:eval-probe:main")
     canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? {
@@ -69,27 +73,29 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
     }
     canonical_id: canonical.module_identity
     // A probe's expressions live in its one set of tables, so each parse's
-    // expression is copied into them.
+    // expression is copied into them, its words joined to the compilation's
+    // names as the driver's probes' are (jet_driver_eval_probes).
     probes: [loop ask in asks {
         ^expressions: [ExprNode]{}
         ^probe_tables: ast_tables()
         loop text in ask.texts {
             parse: sema_eval_probe_parse(text, ask.offset)
-            if {
-                parse.expression == .Val(asked) -> expressions.push(ast_copy_expr(asked.tables, asked.tables, asked.node, ^probe_tables))
-                else -> {
-                    failures.push("`{text}` did not parse as a probe: {parse.diagnostics:Debug}")
-                }
+            asked: parse.expression.move() ?? {
+                failures.push("`{text}` did not parse as a probe: {parse.diagnostics:Debug}")
+                skip
             }
+            ^asked_tables: asked.tables.move()
+            jet_driver_remap_parsed_tables(^names, asked.names.move(), ^asked_tables)
+            expressions.push(ast_copy_expr(asked_tables, asked_tables, asked.node, ^probe_tables))
         }
         SemaEvalProbe{module_identity: main_id, offset: ask.offset, expressions: expressions, tables: probe_tables}
     }]
     eval_probes: sema_eval_probes(probes)
     facts: SemaBuildFacts{package_name: "eval-probe", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "eval-probe", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
+    input: SemaRegistrationModuleInput{package_identity: "eval-probe", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
     threads: compiler_threads_single()
-    ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "eval-probe", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads) !! {
+    ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "eval-probe", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: Val(names.move())) !! {
         failures.push("registration failed: {err:Debug}")
         return run
     }

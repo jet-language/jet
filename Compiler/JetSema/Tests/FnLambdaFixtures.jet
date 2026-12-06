@@ -40,8 +40,8 @@ run: fn() {
 }
 
 #Test("a named function that can't fail binds a callback's failure parameter to Never") {
-    accepted: `apply: fn<E>(f: fn(Int) -> Int? E!, n: Int) -> Int? E! { f(n) }
-step: fn<E>(f: fn(Int) -> Int E!, n: Int) -> Int E! { f(n) }
+    accepted: `apply: fn<E>(f: fn(Int) -> Int? E!, n: Int) -> Int? E! { f(n)! }
+step: fn<E>(f: fn(Int) -> Int E!, n: Int) -> Int E! { f(n)! }
 run: fn() {
     lower: fn(n: Int) -> Int? {
         if n > 0 { Val(n - 1) } else { None }
@@ -55,21 +55,21 @@ run: fn() {
     assert_eq(fn_lambda_errors(accepted).join("; "), "")
 }
 
-#Test("a stored lambda that writes a captured local refuses that local's later use") {
+#Test("a lambda that writes a captured local can't be stored, returned, or handed off") {
     holder: `Holder: struct {
     action: fn() -[]>,
 }
 `
     in_field: `run: fn() {
     ^k: 0
-    h: Holder{action: fn() { k += 1 }}
+    h: Holder{action: fn(^k) { k += 1 }}
     h.action()
     print(k)
 }
 `
     in_list: `run: fn() {
     ^j: 0
-    list: [fn() -[]>]{fn() { j += 1 }}
+    list: [fn() -[]>]{fn(^j) { j += 1 }}
     act: list[0]
     act()
     print(j)
@@ -77,46 +77,60 @@ run: fn() {
 `
     by_method: `run: fn() {
     ^items: [Int]{}
-    h: Holder{action: fn() { items.push(1) }}
+    h: Holder{action: fn(^items) { items.push(1) }}
     h.action()
     print(items.len())
 }
 `
     assigned_later: `run: fn() {
     ^n: 0
-    stored: fn() { n += 1 }
+    stored: fn(^n) { n += 1 }
     kept: [stored]
     act: kept[0]
     act()
     n = 5
 }
 `
-    loop body in [in_field, in_list, by_method, assigned_later] {
-        source: "{holder}{body}"
-        found: fn_lambda_errors(source)
-        assert(found.len() == 1 && found[0].starts_with("E0204") && found[0].contains("stored lambda"), "{found.join("; ")}: {source}")
-    }
-    accepted: `counter: fn() -> fn() -> Int {
+    returned: `counter: fn() -> fn() -> Int {
     ^n: 0
-    fn() {
+    fn(^n) {
         n += 1
         n
     }
 }
-fill: fn(values: ^[Int]) {
-    h: Holder{action: fn() { values.push(1) }}
+run: fn() {}
+`
+    parameter_in_field: `fill: fn(values: ^[Int]) {
+    h: Holder{action: fn(^values) { values.push(1) }}
     h.action()
+    print(values.len())
+}
+run: fn() {}
+`
+    loop body in [in_field, in_list, by_method, assigned_later, returned, parameter_in_field] {
+        source: "{holder}{body}"
+        found: fn_lambda_errors(source)
+        assert(found.len() == 1 && found[0].starts_with("E0233") && found[0].contains("can't be stored"), "{found.join("; ")}: {source}")
+    }
+    accepted: `twice: fn(action: fn() -[]>) {
+    action()
+    action()
+}
+fill: fn(values: ^[Int]) {
+    twice(fn(^values) { values.push(1) })
     print(values.len())
 }
 run: fn() {
     ^k: 0
-    bump: fn(n: Int) { k += n }
+    bump: fn(^k, n: Int) { k += n }
     bump(2)
     print(k)
-    tick: counter()
-    print(tick())
+    ^ticks: 0
+    tick: fn(^ticks) { ticks += 1 }
+    twice(tick)
+    print(ticks)
     ^values: [Int]{}
-    fill(values)
+    fill(^values)
     ^base: 10
     reads: [fn() -[]> Int]{fn() { base + 1 }}
     base = 20
@@ -136,28 +150,28 @@ Holder: struct {
 }
 store: fn(cb: ^^#Once fn(Int) -> Int) -> Holder { Holder{cb: cb} }
 make_once: fn(log: ^^[String]) -> #Once fn(Int) -> Int {
-    fn(code) { keep(log.move(), code) }
+    fn(code) { keep(^^log, code) }
 }
 borrow_read: fn(prefix: String, code: Int) -> Int {
     finish(code, fn(n) { prefix.len() + n })
 }
 run: fn() {
     log1: [String]{"a", "b"}
-    a: finish(7, fn(code) { keep(log1.move(), code) })
+    a: finish(7, fn(code) { keep(^^log1, code) })
     log2: [String]{"c"}
-    b: forward(3, fn(code) { keep(log2.move(), code) })
+    b: forward(3, fn(code) { keep(^^log2, code) })
     log3: [String]{"d"}
-    h: store(fn(code) { keep(log3.move(), code) })
+    h: store(fn(code) { keep(^^log3, code) })
     c: (h.cb)(5)
     log4: [String]{"e"}
-    list: [#Once fn(Int) -> Int]{make_once(log4.move())}
+    list: [#Once fn(Int) -> Int]{make_once(^^log4)}
     d: (list[0])(2)
     rep: fn(n: Int) -> Int { n * 2 }
     e: finish(4, rep)
     f: rep(5)
     g: borrow_read("hi", 1)
     log5: [String]{"f"}
-    cb_task: make_once(log5.move())
+    cb_task: make_once(^^log5)
     t: task { cb_task(10) }
     k: t.join() !! 0
     print(a + b + c + d + e + f + g + k)

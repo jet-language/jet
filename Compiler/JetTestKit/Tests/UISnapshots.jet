@@ -31,8 +31,10 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     assert_eq(kit_ui_rendered_only("Error: Jet.OperatorTypeMismatch: mismatch\n\n1 problem found\nnot a hint\n"), "Error: Jet.OperatorTypeMismatch: mismatch\n\n1 problem found\nnot a hint\n")
     crlf: "\r\n"
     assert_eq(kit_ui_normalize("Tests/UI/project/workspace.jet", "/staged/Tests/UI/project/member.jet{crlf}Blocking waiting for file lock on package cache\n", "/staged"), "/tmp/member.jet\n")
+    // A lint fixture checks with `--session off` (kit_ui_invocation): its
+    // snapshot is the fresh compiler's report, never a session note.
     lint: kit_ui_invocation("", "Tests/UILint/one.jet", true)
-    assert_eq(lint.argv, ["check", "--verbose", "Tests/UILint/one.jet"])
+    assert_eq(lint.argv, ["check", "--verbose", "--session", "off", "Tests/UILint/one.jet"])
     assert_eq(kit_ui_actual(lint, kit_ui_test_run(0, "Warning: Jet.SameEnumGuardTable: lint\n\nOK: `one.jet` has no errors (1 warning)\nRun `jet explain Jet.SameEnumGuardTable` to learn more\n")), "Warning: Jet.SameEnumGuardTable: lint\n")
     all: kit_ui_invocation("// @all_diags\nrun: fn() {{}}", "Tests/UI/example.jet", false)
     assert_eq(kit_ui_actual(all, kit_ui_test_run(0, "Warning: Jet.DivergentStatePaths: split\n\nOK: `example.jet` has no errors (1 warning)\nRun `jet explain Jet.DivergentStatePaths` to learn more\n")), "Warning: Jet.DivergentStatePaths: split\n")
@@ -60,7 +62,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
 
 #Test("UI directive table preserves argv cwd streams and refuses internal or unknown facts") {
     loop row in kit_ui_directives() {
-        argument: if row.name == "complexity_cli" { "branches 8" } else if row.name == "compiler_extension" { "Tools/hook.wasm" } else if row.name == "org_policy" { "organization.policy" } else if row.name == "signal_child" { "KILL" } else { "" }
+        argument: if row.name == "complexity_cli" { "branches 8" } else if row.name == "compiler_extension" { "Tools/hook.wasm" } else if row.name == "org_policy" { "organization.policy" } else if row.name == "signal_child" { "KILL" } else if row.name == "package_engine" { "silent" } else { "" }
         call: kit_ui_invocation("// @{row.name} {argument}\nprint(1)\n", "Tests/UI/a.jet", false)
         if row.capability != "" {
             assert_eq(call.refused, row.capability)
@@ -182,7 +184,9 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     call: kit_ui_invocation("// @check_core Collections/Set.jet\nuse probe: core.files\n", "Tests/UI/layers/main.jet", false)
     assert(call.check_core)
     assert_eq(call.core_top, "Collections/Set.jet")
-    assert_eq(call.argv, ["check", "Core"])
+    // `--errors` keeps the staged Core's own warnings out of the snapshot
+    // (the check_core row in kit_ui_directives).
+    assert_eq(call.argv, ["check", "--errors", "Core"])
     assert_eq(call.exit, "nonzero")
     assert_eq(kit_ui_invocation("// @check_core\n", "Tests/UI/layers/main.jet", false).core_top, "")
     assert(!kit_ui_invocation("run: fn() {{}}\n", "Tests/UI/a.jet", false).check_core)
