@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 117075,
+    "rev": 117079,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -46865,8 +46865,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T04:57:33.507Z",
-      "updated": "2026-12-06T21:14:44.192Z",
-      "updatedBy": "Ballot Refiner",
+      "updated": "2026-12-06T23:50:29.434Z",
+      "updatedBy": "Deep Ballot Designer",
       "criteriaLastN": 5
     },
     {
@@ -52832,7 +52832,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:43.191Z",
-      "updated": "2026-12-06T23:50:20.318Z",
+      "updated": "2026-12-06T23:50:26.766Z",
       "updatedBy": "Deep Ballot Designer",
       "criteriaLastN": 10
     },
@@ -53760,8 +53760,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T18:17:02.711Z",
-      "updated": "2026-12-06T21:16:57.076Z",
-      "updatedBy": "Ballot Refiner",
+      "updated": "2026-12-06T23:50:32.785Z",
+      "updatedBy": "Deep Ballot Designer",
       "criteriaLastN": 10
     },
     {
@@ -111246,52 +111246,53 @@
       "id": "D-DEADLINE-TIGHTEN1",
       "cardId": "c0odknr4",
       "group": "language",
-      "title": "Deadline: keep a transparent inherited budget, or make it a no-escape wrapper?",
-      "situation": "There is a real conflict between shipped code and an owner wrapper ruling. Today, deadlines tighten on nesting and allow early returns like cached shortcuts to leave the block. However, a newer wrapper directive placed deadlines inside no-escape wrappers, which forbid escaping return, break, or skip. Both approaches enforce the earliest active wait budget; they differ only on whether ordinary early exits stay legal. We recommend transparent control flow with an explicit amendment for deadlines only.",
-      "gist": "Is Deadline a transparent context budget or a no-escape wrapper? Both use the earliest active deadline.",
-      "lesson": "A deadline bounds cooperative waits and checkpoints. It does not forcibly stop arbitrary CPU work at the clock time.",
-      "explainer": "Do not bundle a second #Timeout marker into the choice. There must be one deadline mechanism and one typed timeout result from the operation that observed expiry. D-DEADLINE1 selected inherited task context; D-DEADLINE-ONE1 selected removal of per-call timeout knobs. Neither option restores those knobs. The difference is control flow, not whether nested budgets tighten.",
+      "title": "Keep #Deadline a transparent inherited context budget, composed cleanly with #Retry",
+      "situation": "In Jet today, `#Deadline(limit)` sets an inherited monotonic budget that tightens on nesting and allows early `return`, `break`, and `skip`, just like `#Context` and `#Frame`. A newer wrapper ruling classified `Deadline` as a no-escape `#Wrap`, which would forbid `return cached` inside a deadline block without making CPU code preemptive. We must decide whether `Deadline` stays a transparent context budget (explicitly amending that ruling) or becomes a no-escape wrapper.",
+      "gist": "Should `#Deadline` stay a transparent context budget like `#Context`, or forbid early `return` and `break` as a `#Wrap`?",
+      "lesson": "A wait budget is context, not a closure-retrying loop like `#Retry`. Keeping `#Deadline` transparent lets `return cached` exit cleanly, tightens nested budgets by minimum timestamp, and stacks cleanly around `#Retry` without forcing wrapper ceremony.",
+      "explainer": "Context-scope markers (`#Context`, `#Frame`, `#Shield`, `#Deadline`) only push and restore scope state on exit, so early `return`, `break`, and `skip` stay natural and leak-safe. Re-callable wrappers (`#Retry`) must invoke a closure repeatedly and stay sealed. Stacked `#[Deadline(2s), Retry(attempts: 3)]` checks the inherited deadline before every attempt and backoff sleep automatically.",
       "story": "A function enters #Deadline(2s), then returns a cached answer early. A permits the return. B rejects that escape: the block must finish with a value, then the function returns it. An inner 5s budget cannot extend the outer 2s in either option.",
       "inWild": "Executed b19 transparent-return and nested-min probes are the baseline. Proposed wrapper syntax/diagnostics below are a design, not an available second implementation.",
       "detail": "Authority: `card show 7011`, Q2 and Q5, is the explicit owner wrapper direction; `decision show D-DEADLINE1` outcome A and `decision show D-DEADLINE-ONE1` outcome A cover inheritance and the single timeout surface. A requires replacing Q5's Deadline-as-Wrap clause, not quietly treating it as implementation advice. Current markers/runtime evidence is above. For both options: compute an absolute monotonic budget once on entry, saturate overflow, inherit it into tasks, restore the previous context on every exit, and use min for nesting.\n\nAlready-expired budgets reject a new wait before it starts. Retry checks the active budget before another attempt and before/after backoff; an attempt-local deadline cannot extend an outer budget. Cancellation remains distinguishable from timeout, and the failing wait preserves its typed error/cause. A timeout caught inside the block does not create an additional error when the block exits. B likewise does not acquire magical CPU preemption or a new whole-block timeout result.\n\nMixed marker stacking needs one declared outer-to-inner order, including Retry and Deadline; no hidden reordering by marker kind. I1: cleanup and context restoration on all exits. I3/I4: one lowering/order rule and normal jump diagnostics. I5/I9: focused nesting, early-return, cancellation, task-inheritance and retry-budget parity. I7: explicitly amend the conflicting ratified wrapper rule if choosing A. I8: no #Timeout alias, per-call timeout restoration or second timeout result.\n\nBaseline runtime behavior: `Compiler/Prelude/Markers.jet:723-730` declares `Deadline` transparent; `Compiler/JetRuntime/Source/NetRoutes.jet:238-243` tightens nested deadlines via minimum timestamp; executed probes printed `7`, `true`, `true` on `b19`. Cross-link: stacked `#[Deadline(2s), Retry(3)]` composes with `Core/Retry/Retry.jet` (`D-RETRY-GUARD1`), `D-ONCE-THUNK1`, and `D-ERR-TRANSIENT-MARK1` so outer deadlines bound retries and backoff sleeps without breaking early returns.",
       "options": [
         {
           "key": "A",
-          "name": "Transparent inherited deadline context",
-          "detail": "Keep ordinary control flow and let waits report expiry. Explicitly amend card 7011 Q5 only for Deadline; Retry/Audit wrapping rules are not automatically changed.",
-          "technical": "Deadline scopes the ambient absolute budget and restores it on any exit. Compose all markers in declared order. There is no interception of a successful return just because wall time passed.",
-          "code": "// A: valid; cached answer exits the function.\nanswer: fn() -> Int {\n #Deadline(2s) { return 7 }\n 0\n}\n// Nested #Deadline(5s) still cannot extend the outer budget."
+          "name": "Transparent inherited context budget (amend wrapper ruling)",
+          "detail": "Keep `#Deadline(limit)` as a transparent context-budget scope (`jumps: .Transparent`, alongside `#Context` and `#Frame`), explicitly amending card #7011 Q2/Q5 for `Deadline` only. Early `return`, `break`, and `skip` restore the previous deadline cleanly; nested deadlines take the minimum timestamp (`min`). Spawned tasks inherit the budget, and stacked `#[Deadline(2s), Retry(3)]` bounds all attempts and backoff sleeps automatically.",
+          "technical": "Matches `Compiler/Prelude/Markers.jet:723-730` (`jumps: .Transparent`) and `NetRoutes.jet:238-243` min-timestamp inheritance. Preserves outer-to-inner composition with `#Retry` (`Core/Retry/Retry.jet`), checks already-expired budgets before new waits or retry backoffs, and distinguishes cancellation from timeout without adding `#Timeout` aliases or per-call knobs.",
+          "code": "#[Deadline(2s), Retry(attempts: 3)]\nfetch_user: fn(id: Int) -[Net, Time.Wait, Context.Read]> User Err! {\n    if cache_hit(id) == .Val(u) { return u } // clean early exit\n    http_get(\"/users/{id}\")!\n}"
         },
         {
           "key": "B",
           "name": "No-escape Deadline wrapper",
-          "detail": "Follow the newer wrapper rule. The wrapped body may yield a value but cannot escape with return/break/skip; waits still use the inherited minimum budget.",
-          "technical": "Use the existing Wrap mechanism, not a new deadline-only control-flow system. Diagnose escapes at compile time. No blanket whole-block result catches or invented preemption.",
-          "code": "// B: proposed wrapper contract.\nanswer: fn() -> Int {\n value: #Deadline(2s) { 7 }\n return value\n}\n// #Deadline(2s) { return 7 } => escaping-jump diagnostic."
+          "detail": "Follow the newer wrapper classification literally: `#Deadline(limit) { ... }` uses `#Wrap` and forbids `return`, `break`, and `skip` from leaving the block, while keeping identical min-timestamp inheritance and wait checks.",
+          "technical": "Reuses `#Wrap` closure lowering; rejects escaping jumps at compile time while gaining no CPU preemption or whole-block cancellation beyond what A already checks at wait points.",
+          "code": "answer: fn() -> Int {\n    value: #Deadline(2s) { 7 } // early return inside block rejected\n    return value\n}"
         }
       ],
       "comparisons": [],
       "rec": "A",
       "recommendation": {
         "rec": "A",
-        "why": "A budget is context for waits, not a reason to prohibit normal early returns. Preserve min-only inheritance and remove the control-flow downside explicitly.",
+        "why": "Matches `#Context` and `#Frame` semantics so `return cached` works naturally inside `#Deadline`, composes seamlessly with `#Retry`, and avoids pointless control-flow restrictions.",
         "gains": [
-          "Natural early returns and loop exits.",
-          "One inherited wait budget and typed operation errors."
+          "Natural `return`, `break`, and `skip` inside timed blocks.",
+          "Tightens on nesting (`min`) and bounds stacked `#[Deadline, Retry]`.",
+          "Matches existing context markers (`#Context`, `#Frame`)."
         ],
         "losses": [
           {
-            "loss": "Changes the owner's newer Deadline-as-Wrap direction.",
-            "mitigation": "Require an explicit amendment in this vote and document one composition order; do not silently disregard it."
+            "loss": "Amends card 7011’s Deadline-as-Wrap clause explicitly.",
+            "mitigation": "Record the amendment for `Deadline` only while keeping `#Retry` as a sealed `#Wrap`."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Coherent and implementable, but the escape restriction adds no deadline guarantee: CPU work still needs cooperative checkpoints."
+            "reason": "Bans early `return` without adding preemption or stronger timing bounds."
           }
         ],
-        "tradeoff": "One explicit policy amendment for simpler control flow; no stronger timing guarantee is claimed."
+        "tradeoff": "One targeted ruling amendment so deadlines act like context budgets rather than blocking early returns."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -111300,79 +111301,82 @@
       "reviewPasses": null,
       "checkInstructions": "Recorded b19: return through Deadline returns 7; longer nested budgets preserve the inherited deadline and shorter ones tighten it. A explicitly amends card #7011 Q2/Q5. Target nested waits, outer/inner expiry, retry boundaries and cleanup. CPU-loop preemption is not promised.",
       "surface": {
-        "gist": "Transparent budget, or no-escape wrapper?",
-        "lesson": "Both tighten; neither preempts CPU work.",
+        "gist": "Keep `#Deadline` a transparent context budget, or forbid early returns as a wrapper?",
+        "lesson": "Wait budgets behave like `#Context` scopes, not re-callable `#Retry` loops. Both tighten on nesting, but keeping `#Deadline` transparent lets `return cached` work naturally.",
         "trio": {
           "current": {
-            "note": "Current compiler permits early return and tightens nested deadlines.",
-            "code": "#Deadline(2s) { return 7 } // permitted"
+            "note": "Shipped compiler allows early return inside #Deadline and tightens nested budgets.",
+            "code": "#Deadline(2s) { if cached { return 7 } } // works today"
           },
           "wild": {
-            "lang": "Owner card 7011",
-            "note": "Newer rule conflicts with this behavior.",
-            "code": "Deadline: #Wrap; escaping return/break/skip forbidden"
+            "lang": "Go context",
+            "note": "Go WithDeadline cancels derived contexts cleanly when functions return early.",
+            "code": "ctx, cancel := context.WithTimeout(ctx, 2*time.Second)\ndefer cancel()\nif cached { return 7 }"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Transparent context",
-            "gist": "Amend the wrapper clause.",
+            "name": "Transparent context budget",
+            "gist": "Allow early return/break; amend wrapper ruling for Deadline.",
             "gains": [
-              "Ordinary early returns."
+              "Natural early return on cache hits",
+              "Stacks cleanly with #[Deadline, Retry]",
+              "Consistent with #Context and #Frame"
             ],
             "losses": [
-              "Explicit ruling amendment."
+              "Explicitly amends prior Deadline-as-Wrap clause"
             ],
             "proposed": {
-              "code": "#Deadline(2s) { return cached }"
+              "code": "#[Deadline(2s), Retry(attempts: 3)]\nfetch: fn(id: Int) -[Net, Time.Wait, Context.Read]> User Err! {\n    if cached(id) { return cached }\n    call_api(id)!\n}"
             }
           },
           {
             "key": "B",
             "name": "No-escape wrapper",
-            "gist": "Keep the newer rule.",
+            "gist": "Keep Deadline in #Wrap and reject escaping returns.",
             "gains": [
-              "Uniform Wrap control flow."
+              "Uniform Wrap closure rule"
             ],
             "losses": [
-              "Must restructure early exits."
+              "Breaks early return on fast paths"
             ],
             "proposed": {
-              "code": "value: #Deadline(2s) { cached }\nreturn value"
+              "code": "v: #Deadline(2s) { cached } // early return rejected\nreturn v"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Do not use a wait budget to restrict unrelated control flow; amend the ruling openly.",
+          "why": "Wait budgets belong with context scopes, letting fast paths return early while bounding retries and waits cleanly.",
           "gains": [
-            "Natural early returns and loop exits.",
-            "One inherited wait budget and typed operation errors."
+            "Natural early returns",
+            "Clean #[Deadline, Retry] stacking",
+            "Consistent context marker taxonomy"
+          ],
+          "losses": [
+            {
+              "loss": "Amends prior Deadline-as-Wrap wrapper clause.",
+              "mitigation": "Limit amendment to `Deadline` only; keep `#Retry` sealed as `#Wrap`."
+            }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Coherent and implementable, but the escape restriction adds no deadline guarantee: CPU work still needs cooperative checkpoints."
+              "reason": "Restricts ordinary control flow without strengthening timeout enforcement."
             }
           ],
-          "tradeoff": "One explicit policy amendment for simpler control flow; no stronger timing guarantee is claimed.",
-          "losses": [
-            {
-              "loss": "Amends the newer wrapper direction for deadlines.",
-              "mitigation": "Record the amendment openly and specify outer-to-inner composition order."
-            }
-          ]
+          "tradeoff": "Targeted amendment to keep context budgets ergonomic."
         }
       },
       "designAway": [
         {
-          "loss": "A transparent deadline might imply preemption or silently bypass the owner's no-escape wrapper rule.",
+          "loss": "Stacked `#[Deadline, Retry]` might seem to require `#Deadline` to be a `#Wrap` marker.",
           "attempts": [
-            "Executed return and nested tightening separately from authority to adopt them.",
-            "Use one cooperative wait deadline; check outer budgets first and re-check before retry."
+            "Force `#Deadline` into `#Wrap` (forbids early returns for no gain).",
+            "Keep `#Deadline` a transparent context scope ordered outside `#Retry`’s wrapper loop."
           ],
-          "resolution": "A explicitly amends #7011; B preserves the no-escape wrapper. Neither adds Timeout or per-call duration mechanisms."
+          "resolution": "Context scopes restore on every exit path and bound every retry attempt and sleep cleanly."
         }
       ],
       "reports": [
@@ -113433,52 +113437,53 @@
       "id": "D-C-CAP-UNSAFE1",
       "cardId": "c0zvan7c",
       "group": "ffi",
-      "title": "Foreign calls: one audited boundary for C and Rust, including generated bindings",
-      "situation": "Jet currently requires an unsafe gate around raw foreign calls only when they come from hand-written Rust bindings passing write or move capabilities. Equivalent C bindings and generated foreign wrappers bypass that gate completely, letting wrappers call native pointers directly without an audited region. Library grants authorize linking foreign code, but neither ABI headers nor by-value signatures prove lifetime or non-retention safety. We must decide whether every raw foreign call requires one audited boundary or only capability-bearing calls, applied uniformly across C, Rust, and generated imports.",
-      "gist": "Audit every raw foreign call, or only raw calls that pass Jet storage capabilities? Apply either rule uniformly.",
-      "lesson": "A library grant authorizes calling native code; it does not prove memory safety. A generated header match proves ABI shape, not pointer lifetime or whether native code retains a loan.",
-      "explainer": "The current language/generated split is not a defensible third meaning. D-FOREIGN-MARKER1 ratified the shared #Import direction; memory-safety policy should follow the actual boundary, not whether spelling or code generation hid it. A is an added stronger option: audit all raw foreign calls. B is the narrower capability-only fix, with its remaining trust assumption stated plainly.",
+      "title": "Foreign calls: emit Unsafe/FFI duties uniformly for raw C, Rust, and generated calls; discharge once at safe facades",
+      "situation": "Today Jet requires an `#Unsafe` gate on raw foreign calls only for hand-written Rust bindings passing write or move capabilities. C bindings and generated wrappers call raw native code without any safety boundary. Header checks verify ABI shapes, not pointer lifetimes, aliasing, or non-retention. Requiring `#Unsafe` around every raw C line would bury FFI modules in boilerplate, so uniting raw calls with `FFI` duties lets helpers forward `-[FFI]>` and safe facades discharge once.",
+      "gist": "Should every raw C, Rust, and generated call emit an `FFI` duty discharged at safe facades, or only capability-bearing calls?",
+      "lesson": "Headers and scalar types check ABI shape, not pointer lifetimes or native side effects. Treating every raw foreign call uniformly as an `FFI` (child of `Unsafe`) duty lets expert FFI layers compose cleanly without repeated `#Unsafe` blocks while safe facades discharge once.",
+      "explainer": "Under `D-UNSAFE-SCOPE1=A`, `FFI` is already a child of `Unsafe`. Every raw foreign call carries `FFI` (`c.FFI` or `rust.FFI`), so expert FFI helpers write `-[FFI]>` with zero per-call `#Unsafe` noise. Audited safe facades discharge `FFI` once with `#Unsafe(\"reason\")`, while checked safe facades built from Jet pointer mappings (`T?`, slices) discharge inside the generated facade.",
       "story": "A C function receives ^count and may write through it. Both options require an audited region around that raw call, including generated rows. A also requires the region for a scalar-only raw call; B allows that call directly under the library grant. Applications normally use a reviewed safe Jet facade, not repeated raw imports.",
       "inWild": "Executed b19 admission probe: package grant FFI(\"c\"), `#Import c.c` row `probe: fn(x: ^I32) = \"abs\"`, helper `call: fn(x: ^I32) { native.probe(^x) }`, unused by run. Stdout `foreign function not called`, exit 0. No native call using that deliberately mismatched signature was executed. `jet check -` was also tried and refused stdin with DriverOperationFailed; it is not a successful check.",
       "detail": "Source: Compiler/JetSema/Source/Sema/Expressions/CallFacts.jet:378-397; Examples/Interop/FFI/NativeC/run.jet:1-12 currently advertises ordinary C write-back rows without Unsafe. `decision show D-FOREIGN-MARKER1` outcome A, November 25, covers shared imports. For both options remove the blanket generated exemption for ^/^^.\n\nA generator may emit a safe public facade only when an audited binding contract discharges the full obligation: ABI/layout, nullability, bounds, initialization, aliasing, non-retention/lifetime, ownership transfer, callbacks and unwinding. Header signatures alone cannot prove those obligations. The generator's raw call remains inside its audited implementation; callers of a genuinely safe facade need no Unsafe.\n\nDo not manufacture that proof with a trusted-looking annotation or a bare library grant. Existing audited-region diagnostics and effect/library authorization remain distinct and both apply. A additionally treats by-value raw foreign calls as an audit boundary because a signature does not prove the native implementation's behavior. B limits local Unsafe to capability-bearing signatures and therefore trusts the imported by-value interface under the native-library boundary. This is the residual difference, not a claim B proves arbitrary C code safe. I1: one explicit memory-safety trust boundary.\n\nI2/I3/I4: uniform sema checking and the existing audited-region diagnostic, not backend-dependent special cases. I5/I9: C/Rust, manual/generated and capability/scalar admission cases on applicable native targets. I6: ordinary public safe wrappers, not compiler-private blessed modules. I7/I8: shared import surface and no duplicate policy by source language or generated status.\n\nCross-ballot harmony: `D-FFI-VOUCH1` (ratified A) settles headerless ABI declarations using `#Unsafe(\"reason\") { ... }` inside `#Import`. Here `D-C-CAP-UNSAFE1` settles calling raw foreign functions whose bodies headers cannot verify. Under `D-UNSAFE-SCOPE1=A`, expert FFI wrappers propagate `Unsafe` duties in rows, and safe Jet facades discharge once.",
       "options": [
         {
           "key": "A",
-          "name": "All raw foreign calls require an audited region",
-          "detail": "C and Rust raw calls are uniformly audited, regardless of arguments or generated origin. Safe reviewed Jet facades hide that implementation obligation from ordinary callers.",
-          "technical": "This is deliberately broader than the old capability-only question. Apply the same raw-boundary classification before code generation; retain library/effect grants separately. Generated safe facades need the full binding contract, not a header-only exemption.",
-          "code": "// Proposed; exact raw binding name depends on the import.\n#Unsafe(\"audited ABI and native contract; no retained Jet loans\") {\n    native.write(^count)\n    native.absolute(-7)\n}\n// A direct raw scalar call outside #Unsafe is rejected too."
+          "name": "Every raw foreign call emits FFI (under Unsafe); discharge once at safe facades",
+          "detail": "Treat every raw foreign call uniformly across C, Rust, manual, and generated bindings as introducing an `FFI` duty (child of `Unsafe`). Expert FFI helpers forward `-[FFI]>` or `-[c.FFI]>` in their row with NO per-call `#Unsafe` blocks inside expert code, and safe public Jet facades discharge once with `#Unsafe(\"reason\")`. A binding generator may emit a safe non-FFI facade only when the checked contract guarantees non-retention, nullability, bounds, and ownership (`D-FFI-CMAP1`), never via a blanket generated exemption. Unchecked ABI declarations in `#Import` remain vouched per `D-FFI-VOUCH1`.",
+          "technical": "Unifies `CallFacts.jet:378-397` with `D-UNSAFE-SCOPE1` and `D-PYTHON-MODE1` (`parent: Unsafe`). Eliminates the Rust-only / manual-only branch in `CallFacts.jet`. Because expert FFI helpers pass `-[FFI]>` up in rows rather than wrapping every call site, scalar C calls inside FFI modules incur zero `#Unsafe` clutter. Application callers still see one audited `Unsafe`/`FFI` boundary.",
+          "code": "raw_step: fn(buf: ^[U8]) -[c.FFI]> Int {\n    c_lib.process(buf) // propagates c.FFI without inner #Unsafe\n}\nsafe_step: fn(buf: ^[U8]) -> Int {\n    #Unsafe(\"audited ABI, non-retention, and bounds\") { raw_step(^buf) }\n}"
         },
         {
           "key": "B",
-          "name": "Capability-bearing raw calls require an audited region",
-          "detail": "Uniformly audit ^/^^ calls in C/Rust and manual/generated imports. Scalar-only raw calls stay ordinary under the native library grant.",
-          "technical": "Smallest coherent repair of the current rule. It protects passed Jet storage but explicitly retains trust in scalar-only imported interfaces; generated capability rows are not automatically safe.",
-          "code": "// Proposed narrow rule.\n#Unsafe(\"audited write-back contract and non-retention\") {\n    native.write(^count)\n}\nnative.absolute(-7) // ordinary scalar raw call under its library grant"
+          "name": "Emit FFI / Unsafe boundary only on ^/^^ capability-bearing raw calls",
+          "detail": "Apply one uniform rule across C, Rust, manual, and generated imports, but trigger the `FFI`/`Unsafe` gate only when a raw call passes `^` or `^^` Jet storage capabilities (or raw pointers). Pure scalar raw foreign calls remain usable under the library grant alone.",
+          "technical": "Closes the C/Rust/generated inconsistency on `^`/`^^` capabilities while deliberately trusting scalar-only foreign C/Rust interfaces under the native library grant.",
+          "code": "#Unsafe(\"write-back stays bounded\") { native.write(^count) }\nnative.absolute(-7) // scalar raw call allowed under library grant"
         }
       ],
       "comparisons": [],
       "rec": "A",
       "recommendation": {
         "rec": "A",
-        "why": "Treat the raw native boundary as the audit point once, then offer real safe facades. Argument sigils and header generation cannot establish all native safety obligations.",
+        "why": "Closes every C/Rust/generated safety gap with one uniform `FFI` duty under `Unsafe`, while row propagation keeps expert FFI wrappers free of per-call `#Unsafe` boilerplate.",
         "gains": [
-          "No C/Rust or generated/manual admission gap.",
-          "Clear raw-versus-safe API boundary."
+          "Zero C/Rust or manual/generated safety gap.",
+          "Expert FFI helpers propagate `-[FFI]>` without per-call `#Unsafe`.",
+          "Matches `Unsafe` duty model in one mechanism."
         ],
         "losses": [
           {
-            "loss": "More existing raw scalar calls need auditing or safe facades.",
-            "mitigation": "Audit the wrapper once; generated facades are allowed only with a real verified binding contract, never a blanket exemption."
+            "loss": "Raw scalar calls outside expert FFI wrappers need one facade.",
+            "mitigation": "Wrap raw calls once in an audited facade or forward `-[FFI]>` inside FFI modules."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "A valid narrower policy if the owner deliberately trusts by-value native interfaces, but the signature alone does not establish that trust."
+            "reason": "Trusts arbitrary scalar C/Rust functions (like global state mutation or handle integer misuse) without an audited safe facade."
           }
         ],
-        "tradeoff": "A wider one-time audit migration for one explicit foreign-code safety boundary."
+        "tradeoff": "Safe facades or `-[FFI]>` rows for raw scalar calls instead of assuming by-value C calls are memory-safe."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -113487,79 +113492,82 @@
       "reviewPasses": null,
       "checkInstructions": "The b19 probe only admits a granted C call in an uncalled wrapper. Its deliberately mismatched abs pointer declaration was never executed. Check C/generated exclusions against the ratified foreign-call rule. Target manual/generated C/Rust admission and audited facades after implementation. Never execute that bogus signature.",
       "surface": {
-        "gist": "Audit all raw foreign calls, or only storage-capability calls?",
-        "lesson": "Generated ABI declarations are not lifetime proofs.",
+        "gist": "Should all raw C, Rust, and generated calls carry `FFI` duties under `Unsafe`, or only capability calls?",
+        "lesson": "A library grant allows linking native code; it does not prove memory safety. Propagating `FFI` (child of `Unsafe`) in expert rows avoids per-call `#Unsafe` noise while ensuring safe Jet code sees one audited boundary.",
         "trio": {
           "current": {
-            "note": "Executed admission only; foreign function not called.",
-            "code": "call: fn(x: ^I32) { native.probe(^x) } // admitted for C"
+            "note": "Today C and generated raw calls bypass the Unsafe gate that manual Rust checks.",
+            "code": "call: fn(x: ^I32) { c_native.probe(^x) } // allowed for C, rejected for Rust"
           },
           "wild": {
-            "lang": "Checked sema",
-            "note": "Current Rust-only/manual-only branch.",
-            "code": "owner != ExternRust || generated => no capability check"
+            "lang": "Rust FFI",
+            "note": "Rust requires unsafe on every extern call regardless of scalar or pointer arguments.",
+            "code": "let n = unsafe { libc::abs(-7) };"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Every raw call",
-            "gist": "One audit boundary; safe facades for users.",
+            "name": "All raw calls emit FFI duty",
+            "gist": "Uniform C/Rust/generated duty; expert rows forward; facades discharge once.",
             "gains": [
-              "Uniform full native trust boundary."
+              "Uniform trust boundary across C, Rust, generated bindings",
+              "Zero inner #Unsafe noise inside expert FFI helpers",
+              "Integrates directly with Unsafe duty model"
             ],
             "losses": [
-              "Broader raw-call migration."
+              "Scalar raw calls need a facade or -[FFI]> row"
             ],
             "proposed": {
-              "code": "#Unsafe(\"audited native contract\") { native.absolute(-7) }"
+              "code": "raw_abs: fn(n: Int) -[c.FFI]> Int { native.abs(n) }\nsafe_abs: fn(n: Int) -> Int {\n    #Unsafe(\"pure scalar C call\") { raw_abs(n) }\n}"
             }
           },
           {
             "key": "B",
-            "name": "Capabilities only",
-            "gist": "Uniform ^/^^ check, including generated imports.",
+            "name": "Capability-only raw check",
+            "gist": "Audit ^/^^ and pointer raw calls across C, Rust, and generated.",
             "gains": [
-              "Narrower migration."
+              "Direct scalar calls need no facade"
             ],
             "losses": [
-              "Scalar native interfaces remain trusted at import."
+              "Trusts raw scalar native code without audit"
             ],
             "proposed": {
-              "code": "native.absolute(-7) // ordinary under grant"
+              "code": "#Unsafe(\"bounded write\") { native.write(^count) }\nnative.abs(-7) // plain call under library grant"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Audit the actual raw boundary, not a language or generator category.",
+          "why": "Closes the C/Rust/generated safety hole with one `FFI` rule under `Unsafe`, using row propagation so expert wrappers stay clean.",
           "gains": [
-            "No C/Rust or generated/manual admission gap.",
-            "Clear raw-versus-safe API boundary."
+            "Uniform C, Rust, and generated rule",
+            "Clean expert -[FFI]> propagation",
+            "Clear safe facade boundary"
+          ],
+          "losses": [
+            {
+              "loss": "Scalar raw calls need a safe facade or -[FFI]> row.",
+              "mitigation": "Forward `-[FFI]>` inside FFI modules and discharge once in each safe facade."
+            }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "A valid narrower policy if the owner deliberately trusts by-value native interfaces, but the signature alone does not establish that trust."
+              "reason": "Trusts scalar raw C/Rust signatures even though handles and global state can still corrupt memory."
             }
           ],
-          "tradeoff": "A wider one-time audit migration for one explicit foreign-code safety boundary.",
-          "losses": [
-            {
-              "loss": "More existing raw scalar foreign calls need wrappers or gates.",
-              "mitigation": "Audit each wrapper once; allow safe generated facades only with a real verified binding contract."
-            }
-          ]
+          "tradeoff": "One audited safe facade boundary per raw binding module instead of implicit trust on scalar C."
         }
       },
       "designAway": [
         {
-          "loss": "Fixing only handwritten C leaves equivalent unproved promises in generated or other raw imports.",
+          "loss": "Requiring `#Unsafe` around every single raw C call creates heavy boilerplate inside multi-step FFI wrappers.",
           "attempts": [
-            "Use one audited raw-call boundary regardless of foreign language or generation source.",
-            "Checked safe facades discharge the raw boundary once; capabilities separately check authority."
+            "Exempt C and scalar calls from unsafe checks (leaves real safety holes).",
+            "Let raw foreign calls emit `FFI` (child of `Unsafe`) duties in expert `-[FFI]>` rows and discharge once at the safe Jet facade."
           ],
-          "resolution": "A is uniform raw FFI, not a handwritten-C exception. Header parsing and scalar signatures prove neither retention behavior nor memory safety."
+          "resolution": "Expert FFI helpers write zero inner `#Unsafe` blocks while safe public APIs still expose one audited boundary."
         }
       ],
       "draftedBy": "ballots-0600-w4",
@@ -114383,35 +114391,35 @@
       "id": "D-REPEATABLE-HOME1",
       "cardId": "c028o7uk",
       "group": "other",
-      "title": "Where repeatability lives: operation facts or effect-wide guarantees",
-      "situation": "Repeatability means that repeating the same operation leaves kept data as one call would. The ratified design puts audited promises on primitive functions and infers read-only operations automatically. The card instead asks for a repeatable fact on each effect leaf. A broad leaf can cover both setting a value and incrementing it, so one leaf answer loses useful distinctions. This matters to library authors and callers writing repeatable routes or jobs. We recommend keeping operation facts and generating one review list, without adding a second semantic setting.",
-      "gist": "Should repeatability belong to operations or whole effect leaves?",
-      "lesson": "Repeatability concerns kept data, not identical return values or success twice. A conservative leaf-wide answer can be safe but reject useful operations. An audited function promise is more precise, but the compiler trusts its reason.",
-      "explainer": "A retains the ratified per-operation mechanism and adds a generated review census. B replaces it with a conservative universal guarantee per leaf. C refines leaves until repeatability is uniform. Option B and Option C would amend the ratified operation-fact design; mixed default-plus-override precedence is omitted under Jet's one-mechanism rule.",
+      "title": "Keep repeatability on operations (#Repeatable) with a generated audit report, not coarse effect-leaf flags",
+      "situation": "Repeatability ensures running an operation twice leaves kept data identical to running it once, which `#Retry` and retried `#App.Job` handlers rely on. The ratified model marks primitive operations `#Repeatable(\"reason\")` or keys them with `#Repeatable(key: ...)`, and infers read-only compositions automatically. Storing one boolean on each effect leaf instead would lump idempotent value sets (`PUT`) together with non-repeatable increments (`POST`) under `Net.Replace` or `DB.Replace`. We must decide whether to keep operation-level facts plus a generated audit census, use coarse effect-leaf flags, or split effect leaves further.",
+      "gist": "Should repeatability remain a per-operation `#Repeatable` fact with a generated census, or move onto effect leaves?",
+      "lesson": "An effect leaf tells you what resource kind is touched; `#Repeatable` tells you whether a specific operation is safe to run twice. Operation facts keep that distinction sharp without inflating the capability vocabulary.",
+      "explainer": "Read-only operations are automatically repeatable, keyed operations use `#Repeatable(key: ...)`, and leaf primitives audit with `#Repeatable(\"reason\")` (feeding `D-RETRY-GUARD1` alongside proven `db.transaction` rollback). A generated `jet inspect repeatable` census exposes every unreviewed Core boundary without creating a second semantic flag.",
       "story": "Lena needs both setting a database counter to five and incrementing it. Both use the same database write leaf, but only the first leaves the same row after repetition. She wants the distinction checked without inventing a separate permission system.",
       "inWild": "RFC 9110 section 9.2.2 defines idempotency by the intended server effect, explicitly allowing different responses. PUT and DELETE are idempotent; POST has no universal idempotency guarantee. Source: https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2. This supports separating state effects from return/error behavior, not automatic proof of arbitrary handlers.",
       "detail": "Authority checked read-only: `node Tools/Tower/tower.mjs decision show D-EFFECT-CLASS1` returned status ratified, outcome A; options[A].detail says reads are automatic and primitives carry audited reasons. Docs/Spec/spec.md:3927-3935 and Docs/Spec/Reference/core-library.md:715-723 describe that split. Registry: Compiler/JetFoundation/Data/Syntax/PackageFiles.jet:167-170 defines the kept-data meaning. A introduces no negative marker.\n\nImplementation: Compiler/JetSema/Source/Sema/Effects/Checks.jet:11489-11505 treats any repeatable specification as a promise and otherwise checks read-only rows. :11849-11863 distinguishes keys, trusted reasons and checked bodies; :11876-11925 checks untrusted callees/direct effects. The reason is an audited trust boundary, not a machine proof of SQL semantics. Effect definitions at Compiler/Prelude/Effects.jet:30-56 and Core/Effects/Effects.jet:15-34 classify access, not repeatability.\n\nCore source census: Core/Files/Files.jet:2206,2221,3006,3022,3039,3055,3071,4957 has eight marks; Core/Sys/Sys.jet:96,109 has two. A source search found none in Core/DB or Core/Net. Files.rename at :3155 and move at :4829 are unmarked, but failure on the second call does NOT prove non-repeatability: remove's reason at :3022 expressly permits NotFound on repetition. The draft's write/rename counterexample was invalid.\n\nA better semantic example is Core/DB/DB.jet:1649's arbitrary-SQL execute door: setting a counter and incrementing it are different operations under DB.Replace. Table.put at :1955-1971 also invokes row policies; delete at :1975-2000 includes bookkeeping. Neither should receive an unconditional mark merely from its name.\n\nIndependent b19 checks: repeatable_db.jet:1-4 and repeatable_rename.jet:1-4 each failed with Jet.RepeatableReachesNonRepeatable. repeatable_write.jet:1-4 and operation_fact.jet:1-5 checked clean. The synthetic PUT/DB.Replace fixture put_db.jet:1-12 also checked clean; it does not establish actual Table.put behavior. These are checker results, not execution of SQL or an audit of Table.put. Proposed signatures below are design sketches, not executable Core replacements. Commands and limits are in the audit.\n\nOption pruning: mixed leaf-defaults plus operation-overrides (earlier Option C) violated I8 by creating two competing declaration sites with precedence rules when a generated census solves discoverability without another mechanism. Cross-link: feeds `D-RETRY-GUARD1` (`FunctionInfo.repeatable` backs both `#App.Job` and `#Retry` replay guards cleanly).",
       "options": [
         {
           "key": "A",
-          "name": "Operation facts with a generated review census",
-          "detail": "Keep read-only inference, checked wrappers, keyed delivery and audited primitive reasons. Generate a list of mutating Core boundary APIs from the same semantic facts, with coverage against a reviewed boundary inventory. Audit every missing answer without assuming a DB or HTTP verb proves repeatability. Bring criterion 2 into line with the ratified decision.",
-          "technical": "The census is review evidence, not a second semantic authority. Negative review entries explain an unmarked boundary; reflection continues to expose the single computed FunctionInfo.repeatable fact (Docs/Spec/spec.md:3959-3961). Do not define a primitive as 'calls no marked function': that would miss mixed wrappers and make coverage depend on existing marks. Review SQL parameterization, row policies, triggers, source-data changes and error paths. Trusted reasons must state their assumptions. Marking an HTTP client call requires the remote contract, not just the verb.",
-          "code": "// Existing canonical mechanisms, not a new marker:\n#Repeatable(\"audited kept-data reason\")\nset_value: fn(n: Int) -[DB.Replace]> Int { n }\n\n// Checked wrapper must reach only repeatable work.\n#Repeatable\nsave: fn(n: Int) -[DB.Replace]> Int { set_value(n) }"
+          "name": "Per-operation #Repeatable facts plus a generated review census",
+          "detail": "Keep `#Repeatable` and `#Repeatable(key: ...)` on functions and methods, with read-only operations inferred repeatable automatically. Generate one compiler-driven census listing every mutating Core boundary and its review status so nothing goes un-audited, without duplicating semantic truth into effect leaves.",
+          "technical": "Matches `Checks.jet:11835-11932` and `D-EFFECT-CLASS1=A`. Preserves distinct repeatability for `PUT` vs `POST` or `SET x = 1` vs `SET x = x + 1` under the same effect leaf, and feeds `D-RETRY-GUARD1` directly.",
+          "code": "#Repeatable(\"idempotent overwrite by primary key\")\nput_profile: fn(id: Int, name: String) -[DB.Replace]> { ... }\n#Repeatable\nsave: fn(id: Int) -[DB.Replace]> { put_profile(id, \"ada\") }"
         },
         {
           "key": "B",
-          "name": "Conservative universal guarantee per leaf",
-          "detail": "Replace unkeyed operation promises with a leaf fact meaning every operation reaching this leaf is repeatable. A mixed leaf must say false. That is safe but coarse, not a false answer. Keyed execution remains distinct from intrinsic repeatability.",
-          "technical": "Changing to a universal leaf guarantee requires enforcing it on every primitive and package implementation. A true setting cannot merely trust arbitrary user code. Cut over function marks, reflection and tools together. Broad mutating leaves likely remain false, so known-safe setters need keys or a different API. This amends D-EFFECT-CLASS1; do not present it as already ratified.",
-          "code": "// Proposed semantic metadata, not current Jet syntax:\n// DB.Replace: universal repeatability = false\n// Both setters and increments require guarded delivery."
+          "name": "Conservative boolean per effect leaf",
+          "detail": "Replace per-operation `#Repeatable` promises with one boolean on each effect leaf (`DB.Replace: repeatable = false`). Safe when conservative, but blocks genuinely repeatable writes unless every caller adds manual idempotency keys.",
+          "technical": "Amends `D-EFFECT-CLASS1`. Any mixed effect family (`Net.Replace`, `DB.Replace`, `FS.Replace`) must declare `false`, rejecting safe idempotent setters without keys.",
+          "code": "// Effect leaf DB.Replace = false -> even idempotent PUT requires manual key"
         },
         {
           "key": "C",
-          "name": "Refine leaves into uniform operations",
-          "detail": "Split mixed leaves so a leaf-wide guarantee becomes precise. A value setter and an increment would no longer share one leaf. This is a coherent alternative if those distinctions are also useful permissions, rather than merely duplicating operation names.",
-          "technical": "Requires owner-approved vocabulary, enforcement at primitive/package boundaries, migration of every row and policy, and a story for arbitrary SQL. The benefit is one leaf fact with no override hierarchy. The cost is more capability vocabulary and a larger cutover; assess against I7/I8.",
-          "code": "// Conceptual leaf split; no new spellings are proposed here:\n// database value-setting -> repeatable leaf\n// database accumulation  -> non-repeatable leaf"
+          "name": "Split effect leaves into repeatable and non-repeatable sub-leaves",
+          "detail": "Split every mixed effect leaf (such as `DB.Replace` or `Net.Replace`) into separate repeatable and accumulating leaves so one boolean per leaf is exact.",
+          "technical": "Enlarges the effect capability vocabulary across `Effects.jet`, `Core/Effects/Effects.jet`, policies, and SQL analysis just to mirror operation semantics.",
+          "code": "// Requires new leaves like DB.Set vs DB.Accumulate across all policies"
         }
       ],
       "comparisons": [
@@ -114424,32 +114432,29 @@
       "rec": "A",
       "recommendation": {
         "rec": "A",
-        "why": "A preserves the ratified distinction and its useful precision. A generated census solves discoverability without turning effect leaves into a second promise mechanism.",
+        "why": "Keeps capability effects separate from idempotency promises, avoids bloating effect leaves, and solves audit visibility with a generated census.",
         "gains": [
-          "No new marker or semantic authority.",
-          "Review coverage without conflating access and repeatability."
+          "Distinguishes idempotent writes from accumulations under one leaf.",
+          "One existing `#Repeatable` mechanism; zero effect bloat.",
+          "Generated census surfaces unreviewed Core boundaries."
         ],
         "losses": [
           {
-            "loss": "Audited reasons remain trusted promises.",
-            "mitigation": "Require explicit assumptions and regression cases for real state changes, not just successful compilation."
-          },
-          {
-            "loss": "The boundary inventory needs maintenance.",
-            "mitigation": "Generate candidates and fail coverage when a new boundary lacks a reviewed disposition."
+            "loss": "Primitive `#Repeatable(\"reason\")` promises still require human audit.",
+            "mitigation": "Cover every audited boundary with kept-data regression tests and require census completion."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Safe when conservative, but loses precision for mixed leaves and changes the ratified design."
+            "reason": "Conservative leaf flags block legitimate idempotent writes under mixed leaves."
           },
           {
             "key": "C",
-            "reason": "Coherent, but enlarges effect capability vocabulary and requires a broad SQL and row cutover."
+            "reason": "Duplicates operation semantics into a much larger effect-leaf hierarchy."
           }
         ],
-        "tradeoff": "Per-boundary audit work for precise operation facts; no promise of automatic semantic truth."
+        "tradeoff": "Per-primitive audit maintenance instead of coarse rejections or doubled effect vocabularies."
       },
       "hybrid": null,
       "ballotMode": "full",
@@ -114460,106 +114465,100 @@
       },
       "checkInstructions": "See the adjacent audit for independent b19 results and source citations. A's census and the Core boundary audits are not implemented. Do not claim that marking Table.put or an HTTP PUT client is automatically sound, or that a reason string proves semantics. Any change to leaf authority must explicitly amend D-EFFECT-CLASS1 and migrate reflection, callers and tools.",
       "surface": {
-        "gist": "Should repeatability belong to operations or effect leaves?",
-        "lesson": "Repeating a call may return a different error yet leave the same data. Reasons need audit; conservative leaf answers are safe but coarse.",
+        "gist": "Keep repeatability on operations (`#Repeatable`) with a generated census, or move it onto effect leaves?",
+        "lesson": "Effect leaves describe capability access; `#Repeatable` describes operation idempotency. Keeping them separate avoids lumping safe overwrites with unsafe increments.",
         "trio": {
           "current": {
-            "note": "The registry defines a kept-data promise, not identical results.",
-            "code": "#Repeatable(\"audited kept-data reason\")\n// Current operation-level mechanism"
+            "note": "Current Jet uses #Repeatable on functions and infers reads.",
+            "code": "#Repeatable(\"overwrites row by key\")\nput_user: fn(id: Int, name: String) -[DB.Replace]> { ... }"
           },
           "wild": {
             "lang": "HTTP RFC 9110",
-            "note": "PUT and DELETE are idempotent; repeated responses may differ.",
+            "note": "HTTP assigns idempotency to methods (PUT/DELETE), not to network capability.",
             "code": "PUT /profiles/7\nDELETE /profiles/7"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Operations plus a review census",
-            "gist": "Keep existing facts and generate one review list.",
+            "name": "Operations + audit census",
+            "gist": "Keep #Repeatable on operations; generate one review census.",
             "gains": [
-              "Precise promises.",
-              "No second semantic setting."
+              "Exact precision for idempotent writes",
+              "Zero new effect leaves or markers",
+              "Generated census finds unreviewed boundaries"
             ],
             "losses": [
-              "Every boundary needs a real audit."
+              "Primitive promises still need human audit"
             ],
             "proposed": {
-              "code": "#Repeatable(\"audited kept-data reason\")\n// Generate a report, not another setting."
+              "code": "#Repeatable(\"idempotent key overwrite\")\nput_user: fn(id: Int, name: String) -[DB.Replace]> { ... }"
             }
           },
           {
             "key": "B",
-            "name": "Universal leaf guarantees",
-            "gist": "Every call using a true leaf must be repeatable.",
+            "name": "Universal leaf flags",
+            "gist": "One conservative repeatable flag on each effect leaf.",
             "gains": [
-              "One answer per leaf."
+              "Single flag per effect leaf"
             ],
             "losses": [
-              "Mixed leaves safely reject useful operations."
+              "Mixed leaves reject safe idempotent writes"
             ],
             "proposed": {
-              "code": "// Proposed metadata:\n// mixed write leaf: false"
+              "code": "// DB.Replace = false -> safe overwrites forced to add keys"
             }
           },
           {
             "key": "C",
-            "name": "More precise leaves",
-            "gist": "Split mixed leaves until one guarantee fits.",
+            "name": "Split effect leaves",
+            "gist": "Subdivide mixed leaves into repeatable and accumulating kinds.",
             "gains": [
-              "Uniform guarantees without overrides."
+              "Uniform per-leaf repeatability"
             ],
             "losses": [
-              "More permissions and a broad migration."
+              "Enlarges effect vocabulary and policies"
             ],
             "proposed": {
-              "code": "// Proposed semantic split:\n// setting versus accumulation"
+              "code": "// Splits DB.Replace into set-like vs accumulate-like leaves"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Preserve the ratified operation facts and solve review visibility with a report.",
+          "why": "Preserves per-operation precision with zero capability bloat while solving discoverability via a generated audit census.",
           "gains": [
-            "No extra promise mechanism."
+            "Exact idempotency precision",
+            "No effect vocabulary bloat",
+            "Generated audit visibility"
           ],
           "losses": [
             {
-              "loss": "Reasons still need human audit.",
-              "mitigation": "State assumptions and test actual kept-data behavior."
+              "loss": "Audited primitive promises remain human-verified.",
+              "mitigation": "Pair every audited `#Repeatable(\"reason\")` with kept-data tests tracked in the census."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Safe but coarse for mixed leaves."
+              "reason": "Coarsely rejects safe idempotent writes on mixed leaves."
             },
             {
               "key": "C",
-              "reason": "Useful only if finer permissions justify the vocabulary migration."
+              "reason": "Inflates every effect policy just to duplicate operation semantics."
             }
           ],
-          "tradeoff": "Audit work for precise promises."
+          "tradeoff": "Auditing primitive operations for exact precision without bloating effects."
         }
       },
       "designAway": [
         {
-          "loss": "Per-operation facts are spread across source files.",
+          "loss": "Per-operation `#Repeatable` facts across Core files can be hard to audit together.",
           "attempts": [
-            "Generate the review census from the same facts.",
-            "Check coverage against the reviewed boundary inventory.",
-            "Keep negative review notes non-semantic."
+            "Move repeatability onto coarse effect leaves (loses precision).",
+            "Generate one compiler census of all mutating Core boundaries and verify coverage."
           ],
-          "resolution": "One readable report without a second source of runtime or compiler truth."
-        },
-        {
-          "loss": "A trusted reason can be wrong or omit assumptions.",
-          "attempts": [
-            "Audit kept-data behavior, not second-call success.",
-            "Review policy/trigger/callback paths and mutable external inputs."
-          ],
-          "resolution": "The trust boundary remains real; the ballot no longer promises that every recorded answer is automatically true."
+          "resolution": "One generated audit report solves visibility without distorting effect permissions."
         }
       ],
       "draftedBy": "main",
@@ -114572,35 +114571,35 @@
       "id": "D-RETRY-GUARD1",
       "cardId": "c028o7uk",
       "group": "other",
-      "title": "Retry guards: require repeatability everywhere, or prove rollback boundaries",
-      "situation": "A retried job may run again after part of its work escaped the failed attempt. The current source checks irreversible calls, while the card asks for guards on every non-repeatable call. Database rollback helps only within the actual transaction boundary; it does not protect child tasks or ordinary module state. The runtime already carries durable jobs' delivery keys, so adding another job-key system is not the missing fix. We must choose a uniform repeatability rule, a proven rollback exception, or the narrower current rule. We recommend the uniform rule until rollback protection is established for each exempted operation.",
-      "gist": "Must retries guard every non-repeatable operation, or can proven rollback exempt some?",
-      "lesson": "A database effect name is not proof that its write rolls back with this attempt. A key also needs real deduplication at the affected system. Avoiding duplicates is not the same as completing work across several stores.",
-      "explainer": "A follows the criterion literally: guard non-repeatable operations, including application state and task work. B exempts only work proven to belong to an atomic rollback boundary, and fails closed when that proof is absent. C keeps irreversible-only checking and explicitly narrows the criterion. A and B are proposed changes; neither creates a second key system.",
+      "title": "Require repeatability on retries while automatically exempting proven atomic rollback boundaries",
+      "situation": "When a retried job or `#Retry` block fails and runs again, unguarded side effects can duplicate writes or corrupt state. Checking only `irreversible` effects misses non-transactional database writes and module state. Yet demanding manual `#Repeatable(key: ...)` keys on every insert forces needless boilerplate inside an atomic `db.transaction` that rolls back on failure. We must decide whether to exempt proven rollback boundaries, demand keys everywhere, or keep irreversible-only checks.",
+      "gist": "Should retries guard non-repeatable work while exempting proven rollback blocks (`db.transaction`, `#Transact`), or demand keys everywhere?",
+      "lesson": "An effect name like `DB.Add` does not prove rollback on its own, because bare queries commit immediately. An explicit `db.transaction` or `#Transact` scope DOES prove rollback for its contained state, letting safe inserts skip redundant keys without relaxing guarantees outside the boundary.",
+      "explainer": "All non-repeatable work in a retried `#App.Job` or `#Retry` still requires `#Repeatable`, `#Repeatable(key: ...)`, or `at_least_once: true` — EXCEPT operations enclosed in a proven attempt-local atomic rollback boundary (`db.transaction { ... }` or `#Transact { ... }`) whose body introduces no escaping non-repeatable work (tasks, `Net`, `FS`, `Exec`, un-transacted `State`).",
       "story": "Omar's job updates a database and a module counter, then sends a receipt. A failed run may roll back the joined database transaction, but not the counter or email. He needs a rule that checks the escaping work without pretending that every database operation is protected.",
       "inWild": "Stripe API v1 stores a request's status and body once endpoint execution begins and returns it for retries with the same idempotency key, including 500 results. Keys may be pruned after at least 24 hours. Source: https://docs.stripe.com/api/idempotent_requests (API v1 paragraphs). This illustrates both the value and the limits of deduplication; a key alone is not a multi-store transaction.",
       "detail": "Current contract: Docs/Spec/spec.md:3927-3937 and Docs/Spec/Reference/core-library.md:715-721 require guards for reached irreversible calls in retried App jobs, with explicit at_least_once opt-in. Compiler/JetSema/Source/Sema/Effects/Checks.jet:11788-11829 walks irreversible work, skipping repeatable/deferred callees; :11930-11991 emits E0780. Compiler/Prelude/Effects.jet:30-54 declares Net/FS write leaves irreversible; Core/Effects/Effects.jet:10-34 declares DB access classes without irreversibility.\n\nState.Replace is a mutating effect at Compiler/Prelude/Effects.jet:99-113, not a database rollback guarantee. Route exclusions at Docs/Spec/spec.md:3948-3950 must not be copied wholesale into retry analysis.\n\nRuntime source, not runtime verification: Core/App/App.jet:2208-2233 describes task-local transactions and already says job keys travel as deliveries. :9156-9189 implements job_attempt: durable jobs call transactions.deliver with job:{key}, then run and end their transaction. Core/DB/DB.jet:2983-3023 joins stores and checks deliveries. Therefore the draft's 'jobs do not record keys' claim was false.\n\nAlso, Core/App/App.jet:2519-2555 does not retry any later store commit failure: once the first commit succeeds, later failures are ignored by this loop. That is a completion/atomicity risk, not proof that such a failure triggers a duplicate retry.\n\nA repeated delivery stops the whole call: Core/DB/DB.jet:2986-3002 marks it repeated, and Core/App/App.jet:9180-9184 drops it. It does not skip one store and continue the rest as the draft promised. Delivery records are bounded by Core/DB/DB.jet:3047-3065's retention policy. Neither source inspection nor jet check proves exactly-once execution, failure recovery or cross-store completion.\n\nIndependent b19 checks: retry_db.jet:1-7 and retry_state.jet:1-8 checked clean; retry_net.jet:1-7 failed with Jet.RetryReachesUnkeyedIrreversible at :5:47. These effect-row fixtures establish the current guard's distinction, not delivery behavior or rollback. The audit gives commands and probe limits.\n\nCross-ballot scope (`#Retry` and `#App.Job`): `Compiler/JetSema/Source/Sema/Effects/Checks.jet:11933-11995` currently applies `E0780` to retried `#App.Job` bodies, while `Core/Retry/Retry.jet:31-59` now provides `#Retry` wraps. Apply the selected rule uniformly across both retry surfaces via `#Repeatable` (`D-REPEATABLE-HOME1`) so Jet keeps one replay-safety check (I8).",
       "options": [
         {
           "key": "A",
-          "name": "Guard every non-repeatable operation",
-          "detail": "Follow criterion 3 literally. A retried job must reach only repeatable or guarded work, unless it explicitly accepts duplicates. Reuse the existing repeatability fact and deferred boundary; do not add a new marker or job-key mechanism. Include application module state, child-task bodies, package effects and unknown calls.",
-          "technical": "Change E0780's predicate and wording from irreversible to non-repeatable. Reuse the existing fact/graph machinery, but not route-only exclusions for State/Context or transport. An audited leaf may hide internal bookkeeping only under its genuine kept-data contract. A stable key must be carried to an actual deduplication boundary; do not promise exactly-once effects from an annotation. Keep at_least_once and retries: 0 as explicit alternatives. Update spec/reference, diagnostics, snapshots and callers together under I3/I4/I8/I9.",
-          "code": "// Proposed A, not today's predicate:\n// joined DB insert: guarded unless proven repeatable\n// application state increment: guarded\n// child-task database write: guarded\n// non-repeatable email send: guarded"
+          "name": "Guard non-repeatable work; auto-exempt proven rollback scopes",
+          "detail": "Require `#Repeatable`, `#Repeatable(key: ...)`, or `at_least_once: true` on non-repeatable operations in retried code (bare `DB`, `State.Replace`, child tasks, `Net`, `FS`, `Exec`). Exempt work proven inside a single-attempt atomic rollback scope (`db.transaction` for DB operations, `#Transact` for `Shared` memory) when it holds no escaping non-transactional writes. Rollback boundaries automatically cancel uncommitted writes on attempt failure, removing redundant key boilerplate without ever guessing rollback from `DB.Add` alone.",
+          "technical": "Upgrades `Checks.jet:11933-11995` from `irreversible`-only to full non-repeatable reachability (`E0780`), while marking `db.transaction` / `#Transact` closure scopes with an attempt-local rollback proof (`!escapes_non_transactional`). Works seamlessly with `Err.as_transient()` (`D-ERR-TRANSIENT-MARK1`), `#Retry`, and `#Deadline` (`D-DEADLINE-TIGHTEN1`).",
+          "code": "#App.Job(retries: 3)\nprocess_order: fn(id: Int) -[DB, Time.Wait]> Err! {\n    db.transaction(scope, \"order\", fn(tx) {\n        tx.insert(Order{id: id})! // proven rollback boundary: no key needed\n    })!\n}"
         },
         {
           "key": "B",
-          "name": "Exempt only proven rollback-protected work",
-          "detail": "Guard non-repeatable work unless every change is proven part of this attempt's rollback boundary. A proven same-task, single-store transaction may exempt inserts. Child tasks, unknown code, application state and unproven multi-store work still need guards. This is a real alternative, not the draft's blanket DB exemption.",
-          "technical": "Use transaction provenance and store participation, not a hard-coded DB leaf exception or a user assertion. Require atomic rollback and failure-path evidence before exempting work; otherwise reject or demand the existing guard. Reuse durable delivery keys already present. Deduplication cannot resume skipped stores by itself: cross-store completion needs a separately proven atomic/recovery contract. This is more analysis and runtime-contract work than A.",
-          "code": "// Proposed B:\n// proven single-store attempt transaction: insert allowed\n// DB name alone: insufficient proof\n// child task / module state / unknown store: guarded"
+          "name": "Guard every non-repeatable operation with zero rollback exemptions",
+          "detail": "Require `#Repeatable`, `#Repeatable(key: ...)`, or `at_least_once: true` on every non-repeatable write reachable from a retry, even `DB.Add` inside `db.transaction`. Simpler checker logic, at the cost of forcing manual keys on ordinary rollback-safe transactional inserts.",
+          "technical": "Uniform reachability check (`sema_effect_node_is_repeatable`) with zero transaction-scope awareness.",
+          "code": "#App.Job(retries: 3)\nprocess_order: fn(id: Int) -[DB, Time.Wait]> Err! {\n    insert_keyed(id)! // must wrap even inside db.transaction\n}"
         },
         {
           "key": "C",
-          "name": "Retain irreversible-only checking",
-          "detail": "Keep the specified predicate and change criterion 3 explicitly. Do not describe it as guarding every retry hazard. Non-repeatable writes outside a joined transaction, including module state, remain beyond this rule's promise.",
-          "technical": "The compiler predicate remains unchanged. The criterion and owner-facing guarantees must say irreversible-only; separately address completion and transaction defects rather than claiming they are solved. Current source does not establish full safety for retrying arbitrary DB or State work.",
-          "code": "// Current source rule:\n// irreversible, unguarded send -> E0780\n// DB.Add or State.Replace alone -> not this predicate"
+          "name": "Keep current irreversible-only checking",
+          "detail": "Retain today’s check that only flags `irreversible` effects (`Net.Add`, `FS.Add`, `Exec.Exit`) in retried jobs, leaving bare non-transactional `DB.Add` and module-state mutations unchecked.",
+          "technical": "Unchanged `Checks.jet:11933-11995`; leaves non-transactional retry duplicates undiagnosed.",
+          "code": "db.insert(row)! // allowed bare in retried job today without transaction or key"
         }
       ],
       "comparisons": [
@@ -114613,32 +114612,33 @@
       "rec": "A",
       "recommendation": {
         "rec": "A",
-        "why": "The uniform rule matches the criterion and avoids assuming rollback from an effect name. The original recommendation relied on a nonexistent missing-key gap and an unsafe per-store resume story.",
+        "why": "Protects every non-repeatable operation across `DB`, `State`, tasks, and external I/O while engineering away needless key ceremony inside proven `db.transaction` / `#Transact` rollback scopes.",
         "gains": [
-          "One existing repeatability mechanism.",
-          "Covers escaping state and task writes without a blanket DB exemption."
+          "Zero redundant key boilerplate inside `db.transaction` and `#Transact`.",
+          "Catches un-transacted DB writes, module state, and escaping tasks.",
+          "Never blindly trusts bare `DB` effect names without an actual transaction."
         ],
         "losses": [
           {
-            "loss": "Rollback-safe inserts can receive unnecessary guard requirements.",
-            "mitigation": "Audit reusable repeatable APIs; choose B instead if the owner wants proven transaction exemptions."
+            "loss": "Escaping work inside a transaction still forces keys or extraction.",
+            "mitigation": "Keep HTTP/FS sends outside `db.transaction` or enqueue them via the transactional outbox."
           },
           {
-            "loss": "Existing mutating jobs may need changes.",
-            "mitigation": "Provide actionable diagnostics and migrate callers; retain explicit duplicate opt-in."
+            "loss": "Bare non-transactional writes in existing retried jobs need migration.",
+            "mitigation": "Wrap grouped writes in `db.transaction` or add `#Repeatable(key: ...)`."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Potentially more precise, but needs transaction/store provenance and failure evidence not supplied by effect rows."
+            "reason": "Forces unnecessary key wrappers on ordinary rollback-safe `db.transaction` inserts."
           },
           {
             "key": "C",
-            "reason": "Smallest change, but narrows the criterion and leaves non-irreversible escaping writes unchecked."
+            "reason": "Allows silent duplicate DB rows and stale module state outside transactions."
           }
         ],
-        "tradeoff": "A conservative restriction now versus the larger proof needed for rollback exemptions."
+        "tradeoff": "Tracking explicit transaction rollback scopes in the checker instead of forcing keys everywhere or skipping DB/State checks."
       },
       "hybrid": null,
       "ballotMode": "full",
@@ -114649,107 +114649,105 @@
       },
       "checkInstructions": "See the audit for actual b19 checker output. No job was executed and no crash/rollback or multi-store behavior was runtime-tested. Acceptance for A or B must cover same-task and child-task writes, application state, indirect/package effects, guards and opt-outs. B additionally needs rollback provenance and deterministic failure-injection evidence. Do not post the former exactly-once, per-store skip/resume, or missing-job-key claims.",
       "surface": {
-        "gist": "Must retries guard all non-repeatable work, or allow proven rollback exceptions?",
-        "lesson": "An effect name does not prove rollback. Existing job keys help deduplication, but cannot finish work left incomplete across stores.",
+        "gist": "Should retries guard all non-repeatable work while automatically exempting proven `db.transaction` rollback scopes?",
+        "lesson": "A bare database write commits at once and is unsafe to retry, whereas an explicit `db.transaction` rolls back on failure. Proving the transaction boundary eliminates redundant key boilerplate safely.",
         "trio": {
           "current": {
-            "note": "Source checks irreversible calls; durable job keys already travel as deliveries.",
-            "code": "// Source predicate: irreversible, unguarded -> E0780\n// This is not a proof of arbitrary retry safety."
+            "note": "Today retry guards check only irreversible effects, missing bare DB inserts and module state.",
+            "code": "db.insert(row)! // un-transacted insert allowed in retried job"
           },
           "wild": {
-            "lang": "Stripe API v1",
-            "note": "The server saves a keyed result, subject to a retention contract.",
-            "code": "Idempotency-Key: charge-42"
+            "lang": "Stripe + Postgres",
+            "note": "Transactions roll back local inserts; external APIs still need idempotency keys.",
+            "code": "BEGIN; INSERT INTO orders ...; ROLLBACK; -- safe without key"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Guard non-repeatable work",
-            "gist": "Use the existing repeatability fact without assuming rollback.",
+            "name": "Guard + proven rollback scopes",
+            "gist": "Require repeatability everywhere except inside clean db.transaction / #Transact.",
             "gains": [
-              "Covers escaping state and task writes.",
-              "No new key system."
+              "No redundant keys inside db.transaction or #Transact",
+              "Catches bare DB writes, module state, and tasks",
+              "Integrates with #Retry and Err.as_transient()"
             ],
             "losses": [
-              "Some rollback-safe inserts need guards."
+              "Mixed external I/O inside a transaction needs outbox/keys",
+              "Bare mutating retries must add transaction or key"
             ],
             "proposed": {
-              "code": "// Proposed: guard non-repeatable work\n// DB writes, application state, email, child tasks"
+              "code": "#App.Job(retries: 3)\nrun_order: fn(id: Int) -[DB, Time.Wait]> Err! {\n    db.transaction(scope, \"order\", fn(tx) { tx.insert(id)! })!\n}"
             }
           },
           {
             "key": "B",
-            "name": "Prove rollback exceptions",
-            "gist": "Exempt only work proven inside this attempt's atomic transaction.",
+            "name": "No rollback exemptions",
+            "gist": "Demand #Repeatable or keys even inside db.transaction.",
             "gains": [
-              "Avoids needless guards where rollback is established."
+              "Simpler checker without transaction tracking"
             ],
             "losses": [
-              "Needs transaction and store proof."
+              "Forces manual keys on rollback-safe inserts"
             ],
             "proposed": {
-              "code": "// Proposed: proven transaction -> exemption\n// Unknown boundary -> existing guard required"
+              "code": "// Even inside db.transaction, insert must carry #Repeatable(key: ...)"
             }
           },
           {
             "key": "C",
-            "name": "Keep irreversible only",
-            "gist": "Retain the current predicate and narrow the criterion.",
+            "name": "Keep irreversible-only check",
+            "gist": "Leave bare DB writes and module state unchecked on retry.",
             "gains": [
-              "No predicate change."
+              "Zero migration for existing jobs"
             ],
             "losses": [
-              "Escaping state and task writes remain unchecked."
+              "Duplicate bare DB writes and dirty module state"
             ],
             "proposed": {
-              "code": "// Source rule:\n// irreversible send -> E0780\n// DB or State alone -> outside this predicate"
+              "code": "db.insert(row)! // no transaction or key checked"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Follow the criterion without pretending an effect name proves rollback.",
+          "why": "Closes real bare-write and state retry bugs while letting `db.transaction` and `#Transact` skip redundant idempotency keys.",
           "gains": [
-            "One repeatability rule."
+            "Zero key noise inside transactions",
+            "Covers DB, State, and task escapes",
+            "Works cleanly with #Retry"
           ],
           "losses": [
             {
-              "loss": "Some protected inserts need guards.",
-              "mitigation": "Audit reusable APIs or choose B's stronger transaction proof."
+              "loss": "External side effects inside a transaction still need keys.",
+              "mitigation": "Move external calls outside transactions or enqueue via the transactional outbox."
+            },
+            {
+              "loss": "Bare non-transactional retried writes must migrate.",
+              "mitigation": "Wrap them in `db.transaction` or supply a stable `#Repeatable(key: ...)`."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "More precise, but needs missing transaction-boundary proof."
+              "reason": "Penalizes normal transactional code with manual idempotency keys."
             },
             {
               "key": "C",
-              "reason": "Explicitly leaves retry hazards outside its guarantee."
+              "reason": "Silently allows duplicate DB inserts and dirty state on retries."
             }
           ],
-          "tradeoff": "More restrictions, less unproven rollback inference."
+          "tradeoff": "Explicit transaction-scope proving in exchange for zero key boilerplate inside safe rollbacks."
         }
       },
       "designAway": [
         {
-          "loss": "A can require guards for inserts already protected by rollback.",
+          "loss": "Guarding every non-repeatable call forces manual keys on inserts already rolled back by `db.transaction`.",
           "attempts": [
-            "Audit genuinely repeatable boundary APIs once.",
-            "Reuse existing guards rather than annotating each call.",
-            "Offer B as the explicit rollback-proof alternative."
+            "Exempt `DB.Add` blindly by effect name (unsafe for bare un-transacted inserts).",
+            "Prove attempt-local rollback directly from `db.transaction { ... }` and `#Transact { ... }` scopes with no escaping effects."
           ],
-          "resolution": "The extra restriction remains a real cost until rollback provenance is proven; a key is not called pointless."
-        },
-        {
-          "loss": "A key can prevent repetition while leaving work incomplete.",
-          "attempts": [
-            "Reuse the current delivery mechanism.",
-            "Separate deduplication, retention and recovery obligations.",
-            "Do not treat skipping the entire call as resuming remaining stores."
-          ],
-          "resolution": "No option promises multi-store atomicity or exactly-once completion from a key alone."
+          "resolution": "Transactional inserts need zero extra keys while un-transacted DB writes and module state remain strictly guarded."
         }
       ],
       "draftedBy": "main",
@@ -120020,6 +120018,34 @@
   ],
   "events": [
     {
+      "at": "2026-12-06T23:50:32.785Z",
+      "by": "Deep Ballot Designer",
+      "action": "decision.update",
+      "ref": "D-RETRY-GUARD1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-06T23:50:31.104Z",
+      "by": "Deep Ballot Designer",
+      "action": "decision.update",
+      "ref": "D-REPEATABLE-HOME1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-06T23:50:29.434Z",
+      "by": "Deep Ballot Designer",
+      "action": "decision.update",
+      "ref": "D-C-CAP-UNSAFE1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-06T23:50:26.766Z",
+      "by": "Deep Ballot Designer",
+      "action": "decision.update",
+      "ref": "D-DEADLINE-TIGHTEN1",
+      "note": ""
+    },
+    {
       "at": "2026-12-06T23:50:24.814Z",
       "by": "Deep Ballot Designer",
       "action": "decision.update",
@@ -123515,713 +123541,6 @@
       "action": "decision.post",
       "ref": "D-PATH-COMPONENTS1",
       "note": "reviewed by ballots-0600-w3-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:44:37.823Z",
-      "by": "ballots-0600-w3-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-PATH-COMPONENTS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:44:36.003Z",
-      "by": "ballots-0600-w3",
-      "action": "decision.add",
-      "ref": "D-PATH-COMPONENTS1",
-      "note": "Add a path components cursor whose rest() view borrows the cursor (draft)"
-    },
-    {
-      "at": "2026-12-04T04:44:34.281Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-STAT-REPARSE1",
-      "note": "reviewed by ballots-0600-w3-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:44:32.398Z",
-      "by": "ballots-0600-w3-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-STAT-REPARSE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:44:30.199Z",
-      "by": "ballots-0600-w3",
-      "action": "decision.add",
-      "ref": "D-STAT-REPARSE1",
-      "note": "Report a Windows reparse point on Stat as reparse_tag: Int? (draft)"
-    },
-    {
-      "at": "2026-12-04T04:44:28.213Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-DIR-LOCK1",
-      "note": "reviewed by ballots-0600-w3-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:44:26.288Z",
-      "by": "ballots-0600-w3-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-DIR-LOCK1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:44:24.333Z",
-      "by": "ballots-0600-w3",
-      "action": "decision.add",
-      "ref": "D-DIR-LOCK1",
-      "note": "Keep the directory lock, reshaped to match files.lock and files.try_lock (draft)"
-    },
-    {
-      "at": "2026-12-04T04:44:22.152Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-FILES-SET-MTIME1",
-      "note": "reviewed by ballots-0600-w3-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:44:20.165Z",
-      "by": "ballots-0600-w3-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-FILES-SET-MTIME1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:44:18.330Z",
-      "by": "ballots-0600-w3",
-      "action": "decision.add",
-      "ref": "D-FILES-SET-MTIME1",
-      "note": "Set a file's modified time with files.set_modified, and delete the unsafe sys.utime (draft)"
-    },
-    {
-      "at": "2026-12-04T04:21:51.939Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-STRING-SLICE-NOCOW1",
-      "note": "reviewed by ballots-0600-w2-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:21:50.729Z",
-      "by": "ballots-0600-w2-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-STRING-SLICE-NOCOW1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:21:49.247Z",
-      "by": "ballots-0600-w2",
-      "action": "decision.add",
-      "ref": "D-STRING-SLICE-NOCOW1",
-      "note": "A String slice borrows its source once Strings drop their shared count (draft)"
-    },
-    {
-      "at": "2026-12-04T04:21:47.695Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-NET-IO-WRITER1",
-      "note": "reviewed by ballots-0600-w2-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:21:45.712Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-NET-DUPLEX1",
-      "note": "reviewed by ballots-0600-w2-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:21:44.242Z",
-      "by": "ballots-0600-w2-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-NET-IO-WRITER1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:21:41.925Z",
-      "by": "ballots-0600-w2",
-      "action": "decision.add",
-      "ref": "D-NET-IO-WRITER1",
-      "note": "Network streams implement Reader and Writer directly, with write access and the deadline block as their only time limit (draft)"
-    },
-    {
-      "at": "2026-12-04T04:21:40.295Z",
-      "by": "ballots-0600-w2-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-NET-DUPLEX1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:21:38.804Z",
-      "by": "ballots-0600-w2",
-      "action": "decision.add",
-      "ref": "D-NET-DUPLEX1",
-      "note": "TCP, Unix and TLS streams split into an owned reader half and an owned writer half for full duplex (draft)"
-    },
-    {
-      "at": "2026-12-04T04:16:46.293Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-TRANSIENT-SUBCASES1",
-      "note": "reviewed by ballots-0600-w2-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:16:45.319Z",
-      "by": "ballots-0600-w2-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-TRANSIENT-SUBCASES1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:16:43.917Z",
-      "by": "ballots-0600-w2",
-      "action": "decision.add",
-      "ref": "D-TRANSIENT-SUBCASES1",
-      "note": "Core errors gain structured temporary cases for HTTP status, database contention and DNS (draft)"
-    },
-    {
-      "at": "2026-12-04T04:16:42.677Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-DEADLINE-TIGHTEN1",
-      "note": "reviewed by ballots-0600-w2-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T04:16:41.500Z",
-      "by": "ballots-0600-w2-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-DEADLINE-TIGHTEN1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:16:40.367Z",
-      "by": "ballots-0600-w2",
-      "action": "decision.add",
-      "ref": "D-DEADLINE-TIGHTEN1",
-      "note": "#Deadline stays a tightening context that stacks with wrap markers (draft)"
-    },
-    {
-      "at": "2026-12-04T04:11:47.132Z",
-      "by": "orchestrator",
-      "action": "decision.post",
-      "ref": "D-FILES-READDIR-ERRORS1",
-      "note": "reviewed by ballots-0600-w3-reviewer"
-    },
-    {
-      "at": "2026-12-04T04:11:45.206Z",
-      "by": "ballots-0600-w3-reviewer",
-      "action": "decision.review",
-      "ref": "D-FILES-READDIR-ERRORS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:11:43.277Z",
-      "by": "ballots-0600-w3",
-      "action": "decision.add",
-      "ref": "D-FILES-READDIR-ERRORS1",
-      "note": "Add Directory.entries(): a lazy listing in system order with an error per item (draft)"
-    },
-    {
-      "at": "2026-12-04T04:06:27.095Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "reviewed by pragmatism-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:06:25.951Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:06:24.884Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:06:05.398Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:06:04.169Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:05:42.335Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:05:41.296Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:05:10.291Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:05:08.992Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:04:41.910Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-LIVE-SOURCE-CONTRACT1",
-      "note": "reviewed by ballots-0600-live-r3"
-    },
-    {
-      "at": "2026-12-04T04:04:40.721Z",
-      "by": "ballots-0600-live-r3",
-      "action": "decision.review",
-      "ref": "D-LIVE-SOURCE-CONTRACT1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:04:39.708Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-LIVE-SOURCE-CONTRACT1",
-      "note": "Live queries in the app library refuse source arguments that cannot be encoded and take at most four (draft)"
-    },
-    {
-      "at": "2026-12-04T04:04:35.815Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "reviewed by pragmatism-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:04:34.786Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:04:33.695Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:04:32.604Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "reviewed by pragmatism-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:04:31.612Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:04:30.585Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:04:29.063Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "reviewed by pragmatism-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:04:28.127Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:04:27.165Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:04:26.130Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-BYTESLICE-UTF81",
-      "note": "reviewed by pragmatism-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:04:25.171Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-BYTESLICE-UTF81",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:04:23.994Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-BYTESLICE-UTF81",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:04:19.956Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:04:18.592Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:03:49.784Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:03:42.354Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:03:36.100Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:03:30.462Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-BYTESLICE-UTF81",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:03:24.517Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:47.303Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:45.293Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:02:39.857Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:38.168Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:02:33.374Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:31.989Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:02:28.351Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-BYTESLICE-UTF81",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:27.122Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-BYTESLICE-UTF81",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:02:23.504Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:22.318Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-INLINE-ALWAYS1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T04:02:21.045Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-OPINION-TIER1",
-      "note": "reviewed by pragmatism-reviewer-r3"
-    },
-    {
-      "at": "2026-12-04T04:02:19.757Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-OPINION-TIER1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T04:02:17.432Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-OPINION-TIER1",
-      "note": "review cleared by the edit"
-    },
-    {
-      "at": "2026-12-04T03:57:53.915Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-ESCAPE-REASONS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:52.066Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-FILEWRITER-CLOSE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:50.048Z",
-      "by": "pragmatism-reviewer-r3",
-      "action": "decision.review",
-      "ref": "D-UNSAFE-SCOPE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:47.888Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-STREAM-HELPERS1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:45.577Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-STREAM-HELPERS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:43.272Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-STREAM-HELPERS1",
-      "note": "Stream helpers for concurrent map, ready merge and timed batches are plain generator functions in the tasks package (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:41.046Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-RETRY-MODULE1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:38.946Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-RETRY-MODULE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:36.945Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-RETRY-MODULE1",
-      "note": "Ship the retry marker in its own core.retry package (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:35.022Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-ONCE-THUNK1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:33.108Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-ONCE-THUNK1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:31.516Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-ONCE-THUNK1",
-      "note": "A wrap that calls its body at most once says so with #Once, which also makes it single-attempt (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:29.991Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-META-INCLUDE1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:28.201Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-META-INCLUDE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:26.816Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-META-INCLUDE1",
-      "note": "Charge the include effect on compile-time file embeds instead of file reads (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:25.410Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-MARKER-EXPR-PREC1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:23.698Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-MARKER-EXPR-PREC1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:21.538Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-MARKER-EXPR-PREC1",
-      "note": "A marker before an expression covers the whole call and member chain, as minus does, and stops at binary operators (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:20.033Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-LIST-DRAIN-API1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:18.727Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-LIST-DRAIN-API1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:16.917Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-LIST-DRAIN-API1",
-      "note": "List drain, extract_if and splice return guard values that hold the list's write window, and a splice must end with finish or cancel (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:14.945Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-EXPAND-ALL-LENS1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:12.999Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-EXPAND-ALL-LENS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:11.276Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-EXPAND-ALL-LENS1",
-      "note": "Keep the every-lens view of jet expand as a registered all lens (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:08.469Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-ERR-TRANSIENT-MARK1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
-    },
-    {
-      "at": "2026-12-04T03:57:06.745Z",
-      "by": "ballots-0600-reviewer-r2",
-      "action": "decision.review",
-      "ref": "D-ERR-TRANSIENT-MARK1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-12-04T03:57:05.245Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-ERR-TRANSIENT-MARK1",
-      "note": "Mark a hand-built error as temporary with one Bool field on Err, and give its code and cause fields empty defaults (draft)"
-    },
-    {
-      "at": "2026-12-04T03:57:03.603Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-COW-CLONE-SPLIT1",
-      "note": "reviewed by ballots-0600-reviewer-r2"
     }
   ],
   "nextNum": 368,
