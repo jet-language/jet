@@ -152,6 +152,16 @@ A violation stops the affected work until fixed at the root.
 - **Collect-all:** prefer `--keep-going` sweeps to serial rebuilds; before
   landing a stricter rule, guard or gate, sweep every Jet source and fix every
   hit in the same batch.
+- **Release preflight, then one admit:** before any `admit`, run every admit
+  stage that can run alone on the candidate (the registry suite with all
+  shards, a one-round speed gate and throughput cell, the golden/ui/cases
+  suites, `--check-gate`) at once, collect every failure, and fix or
+  disposition all of them in one batch. An admit confirms a candidate already
+  known green; never start one to discover failures. Size its memory scope
+  (`SLOT_MEMORY_MAX`) to the stages it runs together.
+- **Use the authorized fan-out:** while a heavy job runs, keep every
+  authorized subagent slot writing code on disjoint cards; the orchestrator
+  never idles workers waiting on a build or admit.
 - **Verification scoped to the claim:** Run the exact narrow proof for your
   change: a code review for structural or cutover claims, a targeted test for
   behavior, per-tier runs for tier claims, the close gate below for
