@@ -76,6 +76,11 @@ export const COMMAND_FLAGS = {
     list: [],
     show: [],
   }},
+  notify: { verbs: {
+    post: payload('title', 'body', 'kind', 'links', 'expectRev'),
+    list: ['all'],
+    clear: by('all', 'expectRev'),
+  }},
   state: { flags: [] },
   help: { flags: ['check'] },
   card: { verbs: {
@@ -188,6 +193,7 @@ const PAYLOAD_WAIVER = ['file', 'stdin'];
 const REQUIRED = {
   'status post': { flags: ['file'], waivedBy: ['stdin'] },
   'briefing post': { flags: ['file'] },
+  'notify post': { flags: ['title'], waivedBy: PAYLOAD_WAIVER },
   'card show': { arg: 'REF', waivedBy: ['hardeningDedupKey'] },
   'card add': { flags: ['title'], waivedBy: [...PAYLOAD_WAIVER, 'hardeningDedupKey'] },
   'card update': { arg: 'REF' },
@@ -556,6 +562,69 @@ function cmdBriefing(store, { pos, flags }) {
     return out(flags, null, record);
   }
   throw new TowerError('E_USAGE', 'briefing requires post/list/show');
+}
+
+function cmdNotify(store, { pos, flags }) {
+  const [verb, id] = pos;
+  if (verb === 'post') {
+    let input = {};
+    if (flags.file !== undefined || flags.stdin) {
+      const source = flags.file === '-' || flags.stdin ? 0 : flags.file;
+      const named = source === 0 ? 'stdin' : source;
+      let raw;
+      try { raw = readFileSync(source, 'utf8'); }
+      catch (error) { throw new TowerError('E_USAGE', `cannot read ${named}: ${error.message}`); }
+      const trimmed = raw.trim();
+      if (!flags.title || trimmed.startsWith('{')) {
+        try { input = JSON.parse(raw); }
+        catch (error) {
+          if (!flags.title) throw new TowerError('E_USAGE', `${named} is not a JSON payload: ${error.message}`);
+          input = { body: raw };
+        }
+      } else {
+        input = { body: raw };
+      }
+    }
+    let links = input.links ?? [];
+    if (flags.links !== undefined) {
+      const text = String(flags.links).trim();
+      try {
+        links = text.startsWith('[') ? JSON.parse(text) : JSON.parse(readFileSync(flags.links, 'utf8'));
+      } catch (error) {
+        throw new TowerError('E_USAGE', `invalid --links value: ${error.message}`);
+      }
+    }
+    const { result } = store.mutate(s => db.postNotification(s, {
+      title: flags.title ?? input.title,
+      body: flags.body ?? input.body ?? '',
+      kind: flags.kind ?? input.kind ?? 'info',
+      links,
+      by: flags.by ?? input.by,
+    }), { expectRev: flags.expectRev });
+    return out(flags, `posted notification ${result.id} — ${result.title}`, result);
+  }
+  if (verb === 'list') {
+    const records = db.listNotifications(store.loadLive(), { all: !!flags.all });
+    if (flags.json) return out(flags, null, records);
+    for (const record of records) {
+      const state = record.clearedAt ? 'cleared' : 'unread';
+      console.log(`${record.id}  [${state}/${record.kind}]  ${record.created}  [${record.by}] ${record.title}`);
+    }
+    if (!records.length) console.log(flags.all ? '(no notifications)' : '(no unread notifications)');
+    return;
+  }
+  if (verb === 'clear') {
+    if (flags.all) {
+      const { result } = store.mutate(s => db.clearAllNotifications(s, { by: flags.by }),
+        { expectRev: flags.expectRev });
+      return out(flags, `cleared ${result.count} notification${result.count === 1 ? '' : 's'}`, result);
+    }
+    if (!id) throw new TowerError('E_USAGE', 'notify clear requires ID or --all');
+    const { result } = store.mutate(s => db.clearNotification(s, id, { by: flags.by }),
+      { expectRev: flags.expectRev });
+    return out(flags, `cleared notification ${result.id}`, result);
+  }
+  throw new TowerError('E_USAGE', 'notify requires post/list/clear');
 }
 
 function cmdStatusReport(store, { pos, flags }) {
@@ -1888,6 +1957,7 @@ export async function run(argv) {
       }
       case 'status':    return sub.pos.length ? cmdStatusReport(store, sub) : cmdStatus(store, sub);
       case 'briefing':  return cmdBriefing(store, sub);
+      case 'notify':    return cmdNotify(store, sub);
       case 'state':     return out(flags, null, store.project());
       case 'card':      return cmdCard(store, sub);
       case 'decision':  return cmdDecision(store, sub);

@@ -5,7 +5,7 @@ import {
 import { renderMarkdown, splitBlocks } from './markdown.js';
 import { buildDoneMessageQueue, renderDoneMessageQueue } from './done-messages.js';
 import { applyIndexDelta } from './live-delta.js';
-import { renderNowReports, refreshRelativeTimes, briefingBody } from './now.js';
+import { renderNotifications, renderNowReports, refreshRelativeTimes, briefingBody } from './now.js';
 import { renderBallotIntro, lossText } from './ballot.js';
 
 import { gauntletDetail, projectGauntletStandings, renderGauntletDetail, renderGauntletStandings } from './gauntlet.js';
@@ -71,7 +71,7 @@ function toast(text, err = false) {
 // Undoable actions surface a toast with an Undo button; expectRev pins the
 // undo to the state the action produced, so it can never revert someone
 // else's interleaved write.
-const UNDOABLE = { 'card/delete': 'Card deleted', 'clearance': 'Decision recorded', 'clearance/batch': 'Decisions recorded', 'idea/delete': 'Idea dismissed', 'milestone/delete': 'Milestone deleted' };
+const UNDOABLE = { 'card/delete': 'Card deleted', 'clearance': 'Decision recorded', 'clearance/batch': 'Decisions recorded', 'idea/delete': 'Idea dismissed', 'milestone/delete': 'Milestone deleted', 'notification/clear': 'Notification cleared', 'notification/clear-all': 'Notifications cleared' };
 
 const api = async (route, payload, headers = {}) => {
   let r;
@@ -464,8 +464,10 @@ function renderChrome() {
     const n = v.count?.();
     const decisions = v.alert ? openGenericDecisions().length : 0;
     const checks = v.alert ? verifyQueue().length : 0;
-    const badge = v.alert && n
+    const notifs = v.alert ? (S.notifications || []).length : 0;
+    const badge = v.alert && (n || notifs)
       ? [
+        notifs ? `<span class="tab__n tab__n--notif" title="${notifs} unread notification${notifs === 1 ? '' : 's'}">${notifs}</span>` : '',
         decisions ? `<span class="tab__n alert" title="${decisions} decisions">${decisions}</span>` : '',
         checks ? `<span class="tab__n tab__n--verify" title="${checks} owner checks">${checks}</span>` : '',
       ].join('')
@@ -554,6 +556,7 @@ function viewNow() {
     ${openGenericDecisions().length ? `<div class="viewhead__actions"><button class="btn btn--red" id="focus-all">Decide All →</button></div>` : ''}</div>`;
   $('#focus-all')?.addEventListener('click', () => focusAll(openGenericDecisions()[0].id));
 
+  v.appendChild(nowNotificationsNode());
   v.appendChild(nowReportsNode());
 
   const queue = doneMessageBlock();
@@ -583,6 +586,41 @@ function viewNow() {
   if (decs.length) section('Decisions');
   for (const it of decs) v.appendChild(dutyDecision(it.decision));
   updateNowSel();
+}
+
+let nowNotifs = null; // { html, node }
+function nowNotificationsNode() {
+  const html = renderNotifications(S.notifications || [], { isOpen: reportIsOpen });
+  if (nowNotifs?.html === html) return nowNotifs.node;
+  const node = el(`<div class="now-reports now-notifications">${html}</div>`);
+  node.addEventListener('click', (event) => {
+    const clearOne = event.target.closest('[data-notif-clear]');
+    if (clearOne) {
+      event.preventDefault();
+      api('notification/clear', { id: clearOne.dataset.notifClear, by: 'owner' }).catch(() => {});
+      return;
+    }
+    const clearAll = event.target.closest('[data-notif-clear-all]');
+    if (clearAll) {
+      event.preventDefault();
+      api('notification/clear-all', { by: 'owner' }).catch(() => {});
+      return;
+    }
+    const summary = event.target.closest('summary');
+    const fold = summary?.parentElement;
+    if (fold?.matches('details[data-report]') && node.contains(fold)) {
+      setTimeout(() => saveReportFold(fold.dataset.report, fold.open), 0);
+      return;
+    }
+    const button = event.target.closest('[data-report-card], [data-report-decision]');
+    if (!button) return;
+    const decision = S.decisions.find(d => d.id === button.dataset.reportDecision);
+    if (decision && decision.group !== 'acceptance') return focusAll(decision.id);
+    const cardId = decision?.cardId || button.dataset.reportCard;
+    if (cardId) showDetail(cardId);
+  });
+  nowNotifs = { html, node };
+  return node;
 }
 
 // The reports block is the heaviest part of Now and rarely changes, while
